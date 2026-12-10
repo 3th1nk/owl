@@ -26,10 +26,15 @@ func TestParseSourceMetadata(t *testing.T) {
 	}
 }
 
-func TestParseUnsupportedFormat(t *testing.T) {
+func TestParseBrokenDocumentErrors(t *testing.T) {
+	// 已支持格式的内容损坏时返回解析错误（而非 ErrUnsupported 占位）。
 	_, err := Parse(t.Context(), NewSource("文档.pdf", strings.NewReader("%PDF-1.7\n垃圾内容")))
-	if !errors.Is(err, ErrUnsupported) {
-		t.Errorf("PDF 应返回 ErrUnsupported, 得到 %v", err)
+	if err == nil || errors.Is(err, ErrUnsupported) {
+		t.Errorf("损坏 PDF 应返回解析错误, 得到 %v", err)
+	}
+	_, err = Parse(t.Context(), NewSource("空.docx", strings.NewReader("PK\x03\x04残")))
+	if err == nil {
+		t.Error("损坏 DOCX 应返回解析错误")
 	}
 }
 

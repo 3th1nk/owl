@@ -33,6 +33,15 @@ func (d *Dict) Set(name string, v Object) { d.entries[name] = v }
 // Get 取键值，缺失返回 nil。
 func (d *Dict) Get(name string) Object { return d.entries[name] }
 
+// Keys 返回全部键名（无序）。
+func (d *Dict) Keys() []string {
+	out := make([]string, 0, len(d.entries))
+	for k := range d.entries {
+		out = append(out, k)
+	}
+	return out
+}
+
 // Has 判断键是否存在。
 func (d *Dict) Has(name string) bool {
 	_, ok := d.entries[name]
