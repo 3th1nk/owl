@@ -16,6 +16,15 @@ This product includes software developed as part of the owl project
    裁剪：未移植 isProbablyReaderable、JSON-LD、meta/byline 提取、
    懒加载图片处理与序列化输出。
    登记日期：2026-12-11
+4. PDF 对象层、内容流解释器与字体层（语义移植）
+   来源：hayro（hayro-syntax、hayro-interpret、hayro-font）
+   地址：https://github.com/LaurenzV/hayro
+   许可：Apache License, Version 2.0
+   用法：internal/pdf/ 参照其模块拆分（syntax/font/interpret）与容错
+   语义（截断容忍、对象缺失跳过）按 ISO 32000 重写为 Go，未复制代码。
+   裁剪：不含加密、LZW/RunLength/CCITT/DCT/JBIG2/JPX 滤镜、字宽
+   度量、Type3 字形（见仓库 AGENTS.md 欠账记录）。
+   登记日期：2026-12-11
 2. OPC 容器与 XLSX 读取器（语义移植）
    来源：craft-libs（crates/opc、crates/xlsx、crates/sheet）
    地址：https://github.com/storytold/craft-libs

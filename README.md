@@ -13,7 +13,7 @@
 
 ## 状态
 
-开发中。P1 轻格式已全部交付：HTML、DOCX、XLSX、PPTX、TXT、CSV、Markdown；PDF（数字版与扫描件）在 P2/P4 路线图中，见 [docs/design.md](docs/design.md)。
+开发中。P1 轻格式全部交付（HTML、DOCX、XLSX、PPTX、TXT、CSV、Markdown）；PDF 数字版文本路径已可用（S0-a 最小闭环，标题推断、表格装配与 OCR 属 P2/P4 后续），见 [docs/design.md](docs/design.md)。
 
 ## 安装
 
