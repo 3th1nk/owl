@@ -36,6 +36,8 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 		err = parseCSV(doc, data)
 	case FormatMarkdown:
 		err = parseMarkdown(doc, data)
+	case FormatHTML:
+		err = parseHTML(doc, data)
 	default:
 		// 已识别但尚无后端的格式，与无法识别的格式区分报错。
 		if doc.Format != FormatUnknown {
