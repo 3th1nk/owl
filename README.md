@@ -13,7 +13,7 @@
 
 ## 状态
 
-开发中（P0 骨架阶段）。当前已支持 TXT、CSV、Markdown；PDF、DOCX、XLSX、PPTX、HTML 在路线图中，见 [docs/design.md](docs/design.md)。
+开发中（P1 轻格式阶段）。当前已支持 HTML、TXT、CSV、Markdown；DOCX、XLSX、PPTX、PDF 在路线图中，见 [docs/design.md](docs/design.md)。
 
 ## 安装
 
