@@ -15,4 +15,12 @@ This product includes software developed as part of the owl project
    用法：internal/html/ 包为其 Go 移植（x/net/html DOM 适配）。
    裁剪：未移植 isProbablyReaderable、JSON-LD、meta/byline 提取、
    懒加载图片处理与序列化输出。
+2. OPC 容器与 XLSX 读取器（语义移植）
+   来源：craft-libs（crates/opc、crates/xlsx、crates/sheet）
+   地址：https://github.com/storytold/craft-libs
+   许可：MIT OR Apache-2.0
+   用法：internal/ooxml/ 与 internal/ooxml/xlsx/ 参照其解析路径、
+   关系回退次序、Limits 语义与单元格类型分派重写为 Go，未复制代码。
+   裁剪：不含样式字体、批注、超链接、独立表格部件与 xlsb（见
+   仓库 AGENTS.md 欠账记录）。
    登记日期：2026-12-11
