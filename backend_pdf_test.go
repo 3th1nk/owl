@@ -8,15 +8,15 @@ import (
 	"testing"
 )
 
-// buildTestPDF 构造含 Type0 中文字体与 WinAnsi 英文的测试 PDF。
-// 页面布局：两行中文（不同 y）与一行英文，验证行聚合与解码。
+// buildTestPDF 构造含 Type0 中文字体与 WinAnsi 英文的单页测试 PDF。
+// 布局：标题行（大字号）、中文正文行与英文正文行（同基准字号）。
 func buildTestPDF(t *testing.T) []byte {
 	t.Helper()
 
-	// 内容流：两行中文（Type0）与一行英文（WinAnsi 简单字体）。
-	content := "BT /F1 12 Tf 72 720 Td <41424243> Tj ET\n" +
-		"BT /F1 12 Tf 72 700 Td <4342> Tj ET\n" +
-		"BT /F2 10 Tf 72 660 Td (English line) Tj ET\n"
+	// 内容流：标题（18 号）与正文（12 号），字号差异驱动标题推断。
+	content := "BT /F2 18 Tf 72 720 Td (Annual Report) Tj ET\n" +
+		"BT /F1 12 Tf 72 660 Td <41424243414242434142424341424243> Tj ET\n" +
+		"BT /F2 12 Tf 72 620 Td (The quick brown fox jumps over the lazy dog) Tj ET\n"
 
 	// ToUnicode CMap：<4142>→中 <4243>→文 <4342>→表
 	cmap := `/CIDInit /ProcSet findresource begin
@@ -28,11 +28,6 @@ beginbfchar
 endbfchar
 end
 end`
-
-	objects := map[string]string{
-		"_rels": "",
-	}
-	_ = objects
 
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.7\n")
@@ -55,12 +50,11 @@ end`
 	writeObj(4, `<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 5 0 R >>`)
 	writeStream(5, `<< /Length %d >>`, []byte(cmap))
 	writeObj(6, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
-	// 内容流 Flate 压缩。
 	var comp bytes.Buffer
 	zw := zlib.NewWriter(&comp)
 	zw.Write([]byte(content))
 	zw.Close()
-	writeStream(7, fmt.Sprintf(`<< /Length %d /Filter /FlateDecode >>`, comp.Len()), comp.Bytes())
+	writeStream(7, `<< /Length %d /Filter /FlateDecode >>`, comp.Bytes())
 
 	xref := buf.Len()
 	buf.WriteString("xref\n0 8\n0000000000 65535 f\r\n")
@@ -84,38 +78,36 @@ func TestParsePDFTextPath(t *testing.T) {
 		t.Errorf("页面尺寸不符: %+v", doc.Pages[0])
 	}
 
-	// 行聚合：中文行 1、中文行 2、英文行 —— 按自上而下顺序。
+	// 行聚合：标题、中文正文与英文正文各自独立节点。
 	out := Text(doc)
-	for _, want := range []string{"中文", "表", "English line"} {
+	for _, want := range []string{"中文", "The quick brown fox", "Annual Report"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("文本导出缺少 %q:\n%s", want, out)
 		}
 	}
-	// 三行应各自独立节点（不同 y）。
-	textNodes := 0
-	var first, second *Node
+	var title, cjkBody *Node
 	Walk(doc, func(n *Node) bool {
-		if n.Type == LabelText && n.Layer == LayerBody {
-			textNodes++
-			if first == nil {
-				first = n
-			} else if second == nil {
-				second = n
+		switch {
+		case n.Type == LabelTitle:
+			title = n
+		case n.Type == LabelText && n.Layer == LayerBody && strings.Contains(n.Text, "中文"):
+			if cjkBody == nil {
+				cjkBody = n
 			}
 		}
 		return true
 	})
-	if textNodes != 3 {
-		t.Errorf("行节点数 = %d, 期望 3", textNodes)
+	if title == nil || title.Text != "Annual Report" || title.Level != 1 {
+		t.Errorf("标题推断不符: %+v", title)
 	}
-	if first == nil || first.Text != "中文" {
-		t.Errorf("首行不符: %+v", first)
+	if cjkBody == nil {
+		t.Error("中文正文缺失（不应被误判为标题）")
 	}
-	// 溯源：页码与矩形。
-	if first.Prov == nil || first.Prov[0].Page != 1 || first.Prov[0].BBox == nil {
-		t.Errorf("溯源不符: %+v", first.Prov)
-	} else if first.Prov[0].BBox.Y1 > 792 {
-		t.Errorf("翻转后矩形越界: %+v", first.Prov[0].BBox)
+	// 溯源：页码与矩形（原点已翻转为左上）。
+	if cjkBody.Prov == nil || cjkBody.Prov[0].Page != 1 || cjkBody.Prov[0].BBox == nil {
+		t.Errorf("溯源不符: %+v", cjkBody.Prov)
+	} else if cjkBody.Prov[0].BBox.Y1 > 792 {
+		t.Errorf("翻转后矩形越界: %+v", cjkBody.Prov[0].BBox)
 	}
 
 	// JSON 往返。
@@ -137,5 +129,129 @@ func TestParsePDFEncrypted(t *testing.T) {
 	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
 	if _, err := Parse(t.Context(), NewSource("加密.pdf", bytes.NewReader(buf.Bytes()))); err == nil {
 		t.Error("加密 PDF 应报错")
+	}
+}
+
+// buildAssemblePDF 构造 3 页测试 PDF：重复页眉、页码、两级标题、
+// 列表与正文，验证结构装配的端到端行为。
+func buildAssemblePDF(t *testing.T) []byte {
+	t.Helper()
+
+	const headerLine = "BT /F2 8 Tf 72 760 Td (Company Report 2026) Tj ET\n"
+	page := func(num int, body string) string {
+		return headerLine + body + fmt.Sprintf("BT /F2 10 Tf 300 40 Td (%d) Tj ET\n", num)
+	}
+	contents := []string{
+		page(1, "BT /F2 24 Tf 72 700 Td (Annual Report) Tj ET\n"+
+			"BT /F1 12 Tf 72 650 Td <41424243414242434142424341424243> Tj ET\n"+
+			"BT /F2 12 Tf 72 620 Td (The quick brown fox jumps over the lazy dog) Tj ET\n"),
+		page(2, "BT /F2 16 Tf 72 700 Td (Chapter Two) Tj ET\n"+
+			"BT /F2 12 Tf 72 650 Td (- First item) Tj ET\n"+
+			"BT /F2 12 Tf 72 630 Td (- Second item) Tj ET\n"),
+		page(3, "BT /F2 12 Tf 72 700 Td (Another body paragraph here for testing) Tj ET\n"),
+	}
+	fontRes := `<< /Font << /F1 4 0 R /F2 6 0 R >> >>`
+	contentNums := []int{8, 10, 12}
+	pageNums := []int{7, 9, 11}
+
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.7\n")
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [7 0 R 9 0 R 11 0 R] /Count 3 >>`)
+	writeObj(4, `<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 5 0 R >>`)
+	writeObj(6, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
+	writeStream := func(num int, data []byte) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n<< /Length %d >>\nstream\n", num, len(data))
+		buf.Write(data)
+		buf.WriteString("\nendstream\nendobj\n")
+	}
+	writeStream(5, []byte("/CIDInit /ProcSet findresource begin 1 begin beginbfchar <4142> <4E2D> <4243> <6587> endbfchar end end"))
+	for i, content := range contents {
+		var comp bytes.Buffer
+		zw := zlib.NewWriter(&comp)
+		zw.Write([]byte(content))
+		zw.Close()
+		cn, pg := contentNums[i], pageNums[i]
+		offsets[cn] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n<< /Length %d /Filter /FlateDecode >>\nstream\n", cn, comp.Len())
+		buf.Write(comp.Bytes())
+		buf.WriteString("\nendstream\nendobj\n")
+		offsets[pg] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources %s /Contents %d 0 R >>\nendobj\n", pg, fontRes, cn)
+	}
+
+	xref := buf.Len()
+	buf.WriteString("xref\n0 13\n0000000000 65535 f\r\n")
+	for n := 1; n <= 12; n++ {
+		if off, ok := offsets[n]; ok {
+			fmt.Fprintf(&buf, "%010d 00000 n\r\n", off)
+		} else {
+			buf.WriteString("0000000000 65535 f\r\n")
+		}
+	}
+	buf.WriteString("trailer\n<< /Size 13 /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
+	return buf.Bytes()
+}
+
+func TestParsePDFAssembly(t *testing.T) {
+	doc := parseSourceBytes(t, "报告.pdf", buildAssemblePDF(t))
+	if len(doc.Pages) != 3 {
+		t.Fatalf("页数 = %d, 期望 3", len(doc.Pages))
+	}
+
+	var headers, footers, titles, listItems, bodies int
+	var docTitle, section2 *Node
+	var listParent *Node
+	Walk(doc, func(n *Node) bool {
+		switch {
+		case n.Layer == LayerFurniture:
+			if n.Attrs["pdf.part"] == "header" {
+				headers++
+			} else {
+				footers++
+			}
+		case n.Type == LabelTitle:
+			titles++
+			docTitle = n
+		case n.Type == LabelSectionHeader:
+			titles++
+			if section2 == nil && n.Level == 2 {
+				section2 = n
+			}
+		case n.Type == LabelListItem:
+			listItems++
+			listParent = doc.Node(n.Parent)
+		case n.Type == LabelText && n.Layer == LayerBody:
+			bodies++
+		}
+		return true
+	})
+	if headers != 3 || footers != 3 {
+		t.Errorf("家具数不符: header=%d footer=%d, 期望各 3", headers, footers)
+	}
+	if titles != 2 || docTitle == nil || docTitle.Text != "Annual Report" || docTitle.Level != 1 {
+		t.Errorf("标题不符: titles=%d docTitle=%+v", titles, docTitle)
+	}
+	if section2 == nil || section2.Text != "Chapter Two" || section2.Level != 2 {
+		t.Errorf("二级标题不符: %+v", section2)
+	}
+	if listItems != 2 || listParent == nil || listParent.Group.Kind != GroupList {
+		t.Errorf("列表不符: items=%d", listItems)
+	}
+	// 页眉页脚不进 Markdown 投影。
+	md := Markdown(doc)
+	if strings.Contains(md, "Company Report") {
+		t.Error("页眉不应进入 Markdown 投影")
+	}
+	// 列表导出为 - 前缀。
+	if !strings.Contains(md, "- First item") || !strings.Contains(md, "- Second item") {
+		t.Errorf("列表导出不符:\n%s", md)
 	}
 }

@@ -1,0 +1,127 @@
+// Package assemble 提供 PDF 页面事实到结构的规则装配：行聚合、
+// 页眉页脚判定、字号标题推断与列表检测。规则思路参照
+// PdfCraft（text/order、reading，MIT OR Apache-2.0）与 docling，
+// 全部为保守启发式，见仓库 AGENTS.md 的参数说明。
+package assemble
+
+import (
+	"math"
+	"sort"
+	"strings"
+
+	"github.com/3th1nk/owl/internal/pdf/interpret"
+)
+
+// Line 为聚合后的一行文本事实。
+type Line struct {
+	Text                  string
+	X0, X1                float64 // 行的横向范围（用户空间，原点左下）
+	Y                     float64 // 行基线中心
+	Size                  float64 // 行内字号（取最大）
+	Page                  int     // 页码，1 起
+	PageWidth, PageHeight float64
+}
+
+// GroupLines 把字符事实聚合为行：y 中心聚类（容差取全部字号的中位数
+// 一半），行内按 x 排序，间距超过 0.5 倍字号补空格。
+// coordinates 保持用户空间（原点左下），翻转为投影层职责。
+func GroupLines(glyphs []interpret.Glyph, pageNum int, pageWidth, pageHeight float64) []Line {
+	if len(glyphs) == 0 {
+		return nil
+	}
+	sizes := make([]float64, len(glyphs))
+	for i, g := range glyphs {
+		sizes[i] = g.Size
+	}
+	sort.Float64s(sizes)
+	tolerance := sizes[len(sizes)/2] * 0.5
+	if tolerance <= 0 {
+		tolerance = 2
+	}
+
+	sorted := make([]interpret.Glyph, len(glyphs))
+	copy(sorted, glyphs)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].Y != sorted[j].Y {
+			return sorted[i].Y > sorted[j].Y
+		}
+		return sorted[i].X < sorted[j].X
+	})
+
+	var lines []Line
+	var cur []interpret.Glyph
+	curY := math.NaN()
+
+	flush := func() {
+		if len(cur) == 0 {
+			return
+		}
+		lines = append(lines, buildLine(cur, pageNum, pageWidth, pageHeight))
+		cur = cur[:0]
+	}
+	for _, g := range sorted {
+		if !math.IsNaN(curY) && math.Abs(g.Y-curY) > tolerance {
+			flush()
+			curY = math.NaN()
+		}
+		if math.IsNaN(curY) {
+			curY = g.Y
+		}
+		cur = append(cur, g)
+	}
+	flush()
+	return lines
+}
+
+// buildLine 由一行内的字符事实构造行事实。
+func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64) Line {
+	sort.SliceStable(cur, func(i, j int) bool { return cur[i].X < cur[j].X })
+	var text strings.Builder
+	x0, x1 := math.MaxFloat64, -math.MaxFloat64
+	size := 0.0
+	prev := cur[0]
+	for i, g := range cur {
+		if i > 0 && g.X-prev.X > prev.Size*0.5 {
+			text.WriteString(" ")
+		}
+		text.WriteString(g.Text)
+		x0 = math.Min(x0, g.X)
+		x1 = math.Max(x1, g.X+estimateWidth(g))
+		if g.Size > size {
+			size = g.Size
+		}
+		prev = g
+	}
+	return Line{
+		Text:       text.String(),
+		X0:         x0,
+		X1:         x1,
+		Y:          cur[0].Y,
+		Size:       size,
+		Page:       pageNum,
+		PageWidth:  pageWidth,
+		PageHeight: pageHeight,
+	}
+}
+
+// estimateWidth 估算字符事实的横向宽度：无字宽度量时按字号 × 字符
+// 估值（CJK 满宽、拉丁半宽的混合近似）。
+func estimateWidth(g interpret.Glyph) float64 {
+	w := 0.0
+	for _, r := range g.Text {
+		if r > 0x2E80 { // CJK 与全宽区
+			w += g.Size
+		} else {
+			w += g.Size * 0.5
+		}
+	}
+	if w == 0 {
+		w = g.Size * 0.5
+	}
+	return w
+}
+
+// NormalizeText 归一化行文本用于重复性比较：压缩空白。
+func NormalizeText(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}

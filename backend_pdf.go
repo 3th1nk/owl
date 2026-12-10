@@ -2,19 +2,18 @@ package owl
 
 import (
 	"fmt"
-	"math"
-	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/3th1nk/owl/internal/pdf/assemble"
 	"github.com/3th1nk/owl/internal/pdf/font"
 	"github.com/3th1nk/owl/internal/pdf/interpret"
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
 // parsePDF 把 PDF 的文本层投影为 IR：页树展开为页面事实，内容流
-// 解释为字符事实并聚合成行。扫描件 OCR 与标题/表格规则装配属 P2
-// 后续批次。
+// 解释为字符事实并聚合成行，再经结构装配区分页眉页脚、标题层级
+// 与列表。扫描件 OCR、表格线框与多栏阅读顺序属后续批次。
 func parsePDF(doc *Document, data []byte) error {
 	pdf, err := syntax.Open(data, syntax.DefaultLimits())
 	if err != nil {
@@ -28,52 +27,144 @@ func parsePDF(doc *Document, data []byte) error {
 	if !ok {
 		return fmt.Errorf("pdf: 缺少页树")
 	}
-
 	pages := collectPages(pdf, pagesDict, 0)
 	if len(pages) == 0 {
 		return fmt.Errorf("pdf: 无页面")
 	}
 
+	// 第一遍：逐页解释内容流并聚合行事实。
+	var allLines [][]assemble.Line
+	pageSizes := make([]Page, len(pages))
 	for pi, pageDict := range pages {
-		width, height := pageBox(pdf, pageDict)
-		doc.Pages = append(doc.Pages, Page{Width: width, Height: height})
-
+		w, h := pageBox(pdf, pageDict)
+		pageSizes[pi] = Page{Width: w, Height: h}
 		fonts := pageFonts(pdf, pageDict)
-		glyphs := pageGlyphs(pdf, pageDict, fonts, width, height)
-		lines := groupLines(glyphs)
+		glyphs := pageGlyphs(pdf, pageDict, fonts)
+		allLines = append(allLines, assemble.GroupLines(glyphs, pi+1, w, h))
+	}
+	doc.Pages = pageSizes
 
-		for li, line := range lines {
-			id := doc.NewNode()
-			n := doc.Node(id)
-			n.Layer = LayerBody
-			n.Type = LabelText
-			n.Text = line.text
-			n.Prov = []Provenance{{
-				Page: pi + 1,
-				BBox: &Rect{
-					X0: line.minX,
-					Y0: height - line.maxY, // 坐标原点翻转为左上
-					X1: line.maxX,
-					Y1: height - line.minY,
-				},
-				Locators: []Locator{{Kind: LocatorLine, Value: strconv.Itoa(li + 1)}},
-			}}
-			doc.AddChild(doc.Root, id)
+	// 第二遍：全文档装配分类后投影。
+	classified := assemble.Classify(allLines)
+	proj := &pdfProjector{doc: doc, sizes: pageSizes}
+	for pi, lines := range classified {
+		proj.pageNum = pi + 1
+		proj.lineNum = 0
+		proj.list = 0 // 列表容器按页断开
+		for _, cl := range lines {
+			proj.lineNum++
+			switch {
+			case cl.Kind == assemble.KindHeader:
+				proj.furniture(cl.Text, "header", cl.Line)
+			case cl.Kind == assemble.KindFooter:
+				proj.furniture(cl.Text, "footer", cl.Line)
+			case cl.Kind == assemble.KindTitle:
+				proj.heading(cl)
+			case cl.List:
+				proj.listItem(cl)
+			default:
+				proj.body(cl.ListText, cl.Line)
+			}
 		}
 	}
 	return nil
 }
 
-// nameOf 取语法层对象的 Name 值。
-func nameOf(v syntax.Object) string {
-	if n, ok := v.(syntax.Name); ok {
-		return string(n)
-	}
-	return ""
+// pdfProjector 持有第二遍投影的上下文。
+type pdfProjector struct {
+	doc     *Document
+	sizes   []Page
+	pageNum int
+	lineNum int
+	list    NodeID // 当前连续列表容器，0 为无
 }
 
-// collectPages 深度优先收集页树全部 /Page 字典（继承属性由调用方
-// 逐级回填），depth 防页树环。
+// prov 构造行的溯源：页码、翻转后的行矩形与行号。
+func (p *pdfProjector) prov(ln assemble.Line) []Provenance {
+	page := p.sizes[p.pageNum-1]
+	return []Provenance{{
+		Page: p.pageNum,
+		BBox: &Rect{
+			X0: ln.X0,
+			Y0: page.Height - ln.Y - ln.Size*0.3,
+			X1: ln.X1,
+			Y1: page.Height - ln.Y + ln.Size*0.8,
+		},
+		Locators: []Locator{{Kind: LocatorLine, Value: strconv.Itoa(p.lineNum)}},
+	}}
+}
+
+// furniture 投影页眉页脚行到家具层。
+func (p *pdfProjector) furniture(text, part string, ln assemble.Line) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	id := p.doc.NewNode()
+	n := p.doc.Node(id)
+	n.Layer = LayerFurniture
+	n.Type = LabelText
+	n.Text = text
+	n.Attrs = Attrs{"pdf.part": part}
+	n.Prov = p.prov(ln)
+	p.doc.AddChild(p.doc.Root, id)
+}
+
+// heading 投影标题（首个最高档为文档标题）。
+func (p *pdfProjector) heading(cl assemble.ClassifiedLine) {
+	p.list = 0
+	id := p.doc.NewNode()
+	n := p.doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelSectionHeader
+	if cl.DocTitle {
+		n.Type = LabelTitle
+	}
+	n.Level = cl.Level
+	n.Text = cl.Text
+	n.Prov = p.prov(cl.Line)
+	p.doc.AddChild(p.doc.Root, id)
+}
+
+// listItem 投影列表项：连续项归同一容器，页界断开。
+func (p *pdfProjector) listItem(cl assemble.ClassifiedLine) {
+	if p.list == 0 {
+		id := p.doc.NewNode()
+		g := p.doc.Node(id)
+		g.Layer = LayerBody
+		g.Type = LabelGroup
+		g.Group = &Group{Kind: GroupList}
+		p.doc.AddChild(p.doc.Root, id)
+		p.list = id
+	}
+	id := p.doc.NewNode()
+	n := p.doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelListItem
+	n.Text = cl.ListText
+	if cl.ListLevel > 0 {
+		n.Attrs = Attrs{"pdf.level": cl.ListLevel}
+	}
+	n.Prov = p.prov(cl.Line)
+	p.doc.AddChild(p.list, id)
+}
+
+// body 投影正文行。
+func (p *pdfProjector) body(text string, ln assemble.Line) {
+	p.list = 0
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	id := p.doc.NewNode()
+	n := p.doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelText
+	n.Text = text
+	n.Prov = p.prov(ln)
+	p.doc.AddChild(p.doc.Root, id)
+}
+
+// collectPages 深度优先收集页树全部 /Page 字典，父级可继承属性
+// （MediaBox/Resources）回填到缺失处，depth 防页树环。
 func collectPages(pdf *syntax.Document, node *syntax.Dict, depth int) []*syntax.Dict {
 	if depth > 32 || node == nil {
 		return nil
@@ -120,6 +211,25 @@ func pageBox(pdf *syntax.Document, pageDict *syntax.Dict) (w, h float64) {
 	return w, h
 }
 
+// nameOf 取语法层对象的 Name 值。
+func nameOf(v syntax.Object) string {
+	if n, ok := v.(syntax.Name); ok {
+		return string(n)
+	}
+	return ""
+}
+
+// toFloat 宽容取数值。
+func toFloat(v syntax.Object) float64 {
+	switch t := v.(type) {
+	case syntax.Int:
+		return float64(t)
+	case syntax.Real:
+		return float64(t)
+	}
+	return 0
+}
+
 // pageFonts 构造页资源字体表（资源名 → 字体）。
 func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict) interpret.FontResolver {
 	res, ok := pdf.Resolve(pageDict.Get("Resources")).(*syntax.Dict)
@@ -131,7 +241,7 @@ func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict) interpret.FontResolv
 		return nil
 	}
 	table := map[string]*font.Font{}
-	for _, key := range fontDictNames(fontDicts) {
+	for _, key := range fontDicts.Keys() {
 		fd, ok := pdf.Resolve(fontDicts.Get(key)).(*syntax.Dict)
 		if !ok {
 			continue
@@ -147,12 +257,8 @@ func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict) interpret.FontResolv
 	return func(name string) *font.Font { return table[name] }
 }
 
-// fontDictNames 返回字体资源字典的键名（语法层不暴露键遍历，这里
-// 通过 Resolve 的有序副本实现最小遍历）。
-func fontDictNames(d *syntax.Dict) []string { return d.Keys() }
-
 // pageGlyphs 解释页内容流（/Contents 为流或流数组）。
-func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, width, height float64) []interpret.Glyph {
+func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver) []interpret.Glyph {
 	var content []byte
 	switch c := pdf.Resolve(pageDict.Get("Contents")).(type) {
 	case *syntax.Stream:
@@ -170,91 +276,4 @@ func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.Fon
 	in := interpret.New([6]float64{1, 0, 0, 1, 0, 0}, fonts, 200_000)
 	in.Run(content, pdf.Resolve)
 	return in.Glyphs()
-}
-
-// textLine 为聚合后的一行文本。
-type textLine struct {
-	text       string
-	minX, maxX float64
-	minY, maxY float64
-}
-
-// groupLines 按 y 中心聚类字符事实为行：容差取全部字号的中位数一半，
-// 行内按 x 排序，间距超过 0.5 倍字号补空格。
-func groupLines(glyphs []interpret.Glyph) []textLine {
-	if len(glyphs) == 0 {
-		return nil
-	}
-	sizes := make([]float64, len(glyphs))
-	for i, g := range glyphs {
-		sizes[i] = g.Size
-	}
-	sort.Float64s(sizes)
-	tolerance := sizes[len(sizes)/2] * 0.5
-	if tolerance <= 0 {
-		tolerance = 2
-	}
-
-	// 按 y 排序后聚类（PDF 坐标 y 向上，行自上而下 = y 递减）。
-	sorted := make([]interpret.Glyph, len(glyphs))
-	copy(sorted, glyphs)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		if sorted[i].Y != sorted[j].Y {
-			return sorted[i].Y > sorted[j].Y
-		}
-		return sorted[i].X < sorted[j].X
-	})
-
-	var lines []textLine
-	var cur []interpret.Glyph
-	flush := func() {
-		if len(cur) == 0 {
-			return
-		}
-		sort.SliceStable(cur, func(i, j int) bool { return cur[i].X < cur[j].X })
-		var text strings.Builder
-		minX, maxX := math.MaxFloat64, -math.MaxFloat64
-		minY, maxY := math.MaxFloat64, -math.MaxFloat64
-		prev := cur[0]
-		for i, g := range cur {
-			if i > 0 && g.X-prev.X > prev.Size*0.5 {
-				text.WriteString(" ")
-			}
-			text.WriteString(g.Text)
-			minX = math.Min(minX, g.X)
-			maxX = math.Max(maxX, g.X+float64(len(g.Text))*g.Size*0.5)
-			minY = math.Min(minY, g.Y-g.Size*0.3)
-			maxY = math.Max(maxY, g.Y+g.Size*0.8)
-			prev = g
-		}
-		lines = append(lines, textLine{
-			text: text.String(), minX: minX, maxX: maxX, minY: minY, maxY: maxY,
-		})
-		cur = cur[:0]
-	}
-
-	curY := math.NaN()
-	for _, g := range sorted {
-		if !math.IsNaN(curY) && math.Abs(g.Y-curY) > tolerance {
-			flush()
-			curY = math.NaN()
-		}
-		if math.IsNaN(curY) {
-			curY = g.Y
-		}
-		cur = append(cur, g)
-	}
-	flush()
-	return lines
-}
-
-// toFloat 宽容取数值。
-func toFloat(v syntax.Object) float64 {
-	switch t := v.(type) {
-	case syntax.Int:
-		return float64(t)
-	case syntax.Real:
-		return float64(t)
-	}
-	return 0
 }
