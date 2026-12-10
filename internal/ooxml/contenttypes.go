@@ -18,7 +18,7 @@ func parseContentTypes(data []byte) *ContentTypes {
 		overrides: map[string]string{},
 		defaults:  map[string]string{},
 	}
-	_ = decodeXMLTokenize(data, func(_ *xml.Decoder, tok xml.Token) error {
+	_ = DecodeXMLTokenize(data, func(_ *xml.Decoder, tok xml.Token) error {
 		se, ok := tok.(xml.StartElement)
 		if !ok {
 			return nil

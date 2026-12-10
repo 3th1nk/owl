@@ -34,6 +34,8 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 		err = parseText(doc, data)
 	case FormatCSV:
 		err = parseCSV(doc, data)
+	case FormatXLSX:
+		err = parseXLSX(doc, data)
 	case FormatMarkdown:
 		err = parseMarkdown(doc, data)
 	case FormatHTML:

@@ -150,7 +150,7 @@ func (p *Package) XMLPart(name string) ([]byte, error) {
 
 // decodeXMLTokenize 供子包共用：把 XML 字节交给回调逐 token 处理。
 // 出错即返回错误；调用方按需容忍截断。
-func decodeXMLTokenize(data []byte, each func(*xml.Decoder, xml.Token) error) error {
+func DecodeXMLTokenize(data []byte, each func(*xml.Decoder, xml.Token) error) error {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	dec.Strict = false // OOXML 生成器常见实体缺漏，宽容解析
 	for {

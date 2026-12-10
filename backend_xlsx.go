@@ -1,0 +1,220 @@
+package owl
+
+import (
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/3th1nk/owl/internal/ooxml"
+	"github.com/3th1nk/owl/internal/ooxml/xlsx"
+)
+
+// parseXLSX 把工作簿投影为 IR：每个工作表一个容器节点，其下挂表格节点。
+// 合并单元格转为左上格跨度；首行全为文本时标记表头。
+func parseXLSX(doc *Document, data []byte) error {
+	pkg, err := ooxml.Open(data, ooxml.DefaultLimits())
+	if err != nil {
+		return err
+	}
+	wb, err := xlsx.Read(pkg)
+	if err != nil {
+		return err
+	}
+	shared := xlsx.SharedStrings(pkg)
+	styles := xlsx.ParseStyles(mustPart(pkg, "xl/styles.xml"), wb.Date1904)
+
+	for _, entry := range wb.Sheets {
+		sh, err := xlsx.ReadSheet(pkg, entry, shared, styles)
+		if err != nil {
+			// 单表失败不拖垮整簿：跳过并记录。
+			continue
+		}
+		groupID := doc.NewNode()
+		group := doc.Node(groupID)
+		group.Layer = LayerBody
+		group.Type = LabelGroup
+		group.Group = &Group{Kind: GroupSheet, Label: entry.Name}
+		if entry.State != "" && !strings.EqualFold(entry.State, "visible") {
+			group.Attrs = Attrs{"xlsx.state": entry.State}
+		}
+		group.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorSheet, Value: entry.Name}}}}
+		doc.AddChild(doc.Root, groupID)
+
+		tableID := doc.NewNode()
+		table := doc.Node(tableID)
+		table.Layer = LayerBody
+		table.Type = LabelTable
+		table.Table = buildSheetTable(sh)
+		doc.AddChild(groupID, tableID)
+	}
+	return nil
+}
+
+// mustPart 读部件，缺失或超限返回 nil（styles 缺失时无日期判定）。
+func mustPart(pkg *ooxml.Package, name string) []byte {
+	data, err := pkg.Part(name)
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
+// buildSheetTable 把工作表转换为表格数据：补齐稀疏列、应用合并跨度、
+// 做表头启发式标记。
+func buildSheetTable(sh *xlsx.Sheet) *TableData {
+	td := &TableData{}
+
+	// 行按记录序放置，列补齐到全局最大列宽。
+	for _, row := range sh.Rows {
+		cells := make([]Cell, len(row.Cells))
+		for i, c := range row.Cells {
+			oc := Cell{Text: c.Text}
+			if c.Formula != "" {
+				oc.Attrs = Attrs{"xlsx.formula": c.Formula}
+			}
+			cells[i] = oc
+		}
+		td.Cells = append(td.Cells, cells)
+	}
+	td.Rows = len(td.Cells)
+	for _, row := range td.Cells {
+		if len(row) > td.Cols {
+			td.Cols = len(row)
+		}
+	}
+	for i := range td.Cells {
+		for j := len(td.Cells[i]); j < td.Cols; j++ {
+			td.Cells[i] = append(td.Cells[i], Cell{})
+		}
+	}
+
+	// 先做表头启发式（基于原始数据），再应用合并补位。
+	markHeaderRow(td)
+	applyMerges(td, sh.Merges)
+	return td
+}
+
+// applyMerges 把合并区域转换为左上格跨度，覆盖格置空占位。
+// 区域重叠或越界时忽略后到者。
+func applyMerges(td *TableData, merges []string) {
+	covered := map[[2]int]bool{}
+	for _, ref := range merges {
+		c0, r0, c1, r1, ok := parseRange(ref)
+		if !ok {
+			continue
+		}
+		// 转为 0 基下标并检查范围。
+		top, left, bottom, right := r0-1, c0-1, r1-1, c1-1
+		if top < 0 || left < 0 || top > bottom || left > right ||
+			bottom >= td.Rows || right >= td.Cols || (top == bottom && left == right) {
+			continue
+		}
+		conflict := false
+		for r := top; r <= bottom && !conflict; r++ {
+			for c := left; c <= right; c++ {
+				if covered[[2]int{r, c}] {
+					conflict = true
+					break
+				}
+			}
+		}
+		if conflict {
+			continue
+		}
+		td.Cells[top][left].RowSpan = bottom - top + 1
+		td.Cells[top][left].ColSpan = right - left + 1
+		for r := top; r <= bottom; r++ {
+			for c := left; c <= right; c++ {
+				if r != top || c != left {
+					td.Cells[r][c] = Cell{}
+				}
+				covered[[2]int{r, c}] = true
+			}
+		}
+	}
+}
+
+// markHeaderRow 做表头启发式：首行的非空格全部为文本（非数字、日期、
+// 布尔）时，把这些格标记为表头。补齐的空格与较窄的表头行不受影响。
+func markHeaderRow(td *TableData) {
+	if td.Rows < 2 || td.Cols == 0 {
+		return
+	}
+	any := false
+	for _, c := range td.Cells[0] {
+		if c.Text == "" {
+			continue
+		}
+		any = true
+		if isNumericStr(c.Text) {
+			return
+		}
+	}
+	if !any {
+		return
+	}
+	for j, c := range td.Cells[0] {
+		if c.Text != "" {
+			td.Cells[0][j].Header = true
+		}
+	}
+}
+
+// isNumericStr 判断文本是否形如数据值（数字、日期、布尔不作表头）。
+func isNumericStr(s string) bool {
+	s = strings.TrimSpace(s)
+	if _, err := strconv.ParseFloat(s, 64); err == nil {
+		return true
+	}
+	// 日期文本（解析层产出 "2006-01-02[ 15:04:05]"）与布尔视为数据。
+	for _, layout := range []string{"2006-01-02", "2006-01-02 15:04:05"} {
+		if _, err := time.Parse(layout, s); err == nil {
+			return true
+		}
+	}
+	return s == "true" || s == "false"
+}
+
+// parseRange 解析 "A1:D4" → (c0, r0, c1, r1)，1 基。
+func parseRange(ref string) (c0, r0, c1, r1 int, ok bool) {
+	i := strings.IndexByte(ref, ':')
+	if i < 0 {
+		return 0, 0, 0, 0, false
+	}
+	// 复用 xlsx 包的引用解析语义：字母段为列、数字段为行。
+	if c0, r0, ok = parseA1(ref[:i]); !ok {
+		return 0, 0, 0, 0, false
+	}
+	if c1, r1, ok = parseA1(ref[i+1:]); !ok {
+		return 0, 0, 0, 0, false
+	}
+	return c0, r0, c1, r1, true
+}
+
+// parseA1 解析单个 A1 引用。
+func parseA1(ref string) (col, row int, ok bool) {
+	i := 0
+	for ; i < len(ref); i++ {
+		c := ref[i]
+		switch {
+		case c >= 'A' && c <= 'Z':
+			col = col*26 + int(c-'A') + 1
+		case c >= 'a' && c <= 'z':
+			col = col*26 + int(c-'a') + 1
+		default:
+			goto digits
+		}
+		if col > 1<<20 {
+			return 0, 0, false
+		}
+	}
+digits:
+	if col == 0 || i >= len(ref) {
+		return 0, 0, false
+	}
+	row, err := strconv.Atoi(ref[i:])
+	if err != nil || row <= 0 {
+		return 0, 0, false
+	}
+	return col, row, true
+}

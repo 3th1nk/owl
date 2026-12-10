@@ -1,14 +1,20 @@
 package owl
 
 import (
-	"strings"
+	"bytes"
 	"testing"
 )
 
 // parseSource 构造输入并解析，测试共用的便捷入口。
 func parseSource(t *testing.T, name, content string) *Document {
 	t.Helper()
-	doc, err := Parse(t.Context(), NewSource(name, strings.NewReader(content)))
+	return parseSourceBytes(t, name, []byte(content))
+}
+
+// parseSourceBytes 为字节流版本的测试入口。
+func parseSourceBytes(t *testing.T, name string, content []byte) *Document {
+	t.Helper()
+	doc, err := Parse(t.Context(), NewSource(name, bytes.NewReader(content)))
 	if err != nil {
 		t.Fatalf("Parse(%q): %v", name, err)
 	}

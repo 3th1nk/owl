@@ -132,7 +132,7 @@ func hexVal(c byte) int {
 func parseRels(data []byte, part string, stored func(string) bool) Rels {
 	dir := pathDir(part)
 	var rels Rels
-	_ = decodeXMLTokenize(data, func(_ *xml.Decoder, tok xml.Token) error {
+	_ = DecodeXMLTokenize(data, func(_ *xml.Decoder, tok xml.Token) error {
 		se, ok := tok.(xml.StartElement)
 		if !ok || se.Name.Local != "Relationship" {
 			return nil
