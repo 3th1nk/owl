@@ -1,0 +1,87 @@
+// Package font 提供 PDF 字体的最小解码层：内置编码表、ToUnicode CMap
+// 与简单字体/复合字体（Type0 + Identity-H）的字节到 Unicode 映射。
+// 语义按 ISO 32000 第 9 章实现，容错参照 hayro-font（Apache-2.0，
+// 见 NOTICE）；不含字宽度量与 Type3 字形（见仓库 AGENTS.md 欠账）。
+package font
+
+import (
+	"strings"
+)
+
+// Kind 为字体类别。
+type Kind int
+
+const (
+	// KindSimple 为简单字体（单字节编码）。
+	KindSimple Kind = iota
+	// KindType0 为复合字体（/Subtype /Type0，2 字节 CID）。
+	KindType0
+)
+
+// Font 为解析后的字体信息。
+type Font struct {
+	Kind      Kind
+	Encoding  string // 简单字体的 /Encoding：""（内置）、"StandardEncoding"、"WinAnsiEncoding"
+	ToUnicode *CMap  // CID 或字节码 → Unicode，可为 nil
+}
+
+// Decode 把编码字节串转为 Unicode 文本。
+func (f *Font) Decode(data []byte) string {
+	if f == nil {
+		return string(data)
+	}
+	if f.Kind == KindType0 {
+		return f.decodeCID(data)
+	}
+	return f.decodeSimple(data)
+}
+
+// decodeSimple 按单字节编码映射，再走 ToUnicode 覆盖。
+func (f *Font) decodeSimple(data []byte) string {
+	var b strings.Builder
+	for _, c := range data {
+		b.WriteRune(simpleRune(f.Encoding, c))
+	}
+	if f.ToUnicode != nil {
+		return f.ToUnicode.OverrideSingle(data, b.String())
+	}
+	return b.String()
+}
+
+// decodeCID 按双字节 CID 映射。
+func (f *Font) decodeCID(data []byte) string {
+	if f.ToUnicode != nil {
+		return f.ToUnicode.MapDouble(data)
+	}
+	// 无 ToUnicode：以 U+FFFD 占位，长度保留。
+	return strings.Repeat("\uFFFD", len(data)/2)
+}
+
+// simpleRune 按编码表返回单字节的 Rune。
+func simpleRune(encoding string, c byte) rune {
+	switch encoding {
+	case "WinAnsiEncoding":
+		return winAnsiRune(c)
+	default: // StandardEncoding 或未声明
+		return standardRune(c)
+	}
+}
+
+// FontFromDict 从字体字典构造 Font（/Subtype、/Encoding、
+// /ToUnicode 的最小集）。dict 为语法层字典，取值经 resolve 解引用。
+type DictGetter interface {
+	Get(name string) any
+}
+
+// FromDict 依据字体字典字段构造。resolve 用于解 /ToUnicode 的间接引用；
+// cmapData 为 ToUnicode CMap 的文本内容（由调用方读取流后传入）。
+func FromDict(subtype, encoding string, cmapData []byte) *Font {
+	f := &Font{Encoding: encoding}
+	if subtype == "Type0" {
+		f.Kind = KindType0
+	}
+	if len(cmapData) > 0 {
+		f.ToUnicode = ParseCMap(string(cmapData))
+	}
+	return f
+}

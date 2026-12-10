@@ -1,0 +1,448 @@
+// Package interpret 提供 PDF 内容流的文本算子解释器：图形状态栈、
+// 文本矩阵与显示算子（Tj/TJ/'/"），输出字符事实
+// （Unicode、页内坐标、字号）。格式语义按 ISO 32000 第 9 章，
+// 容错参照 hayro-interpret（Apache-2.0，见 NOTICE）；图形绘制类
+// 算子只消费操作数不产生输出，Type3 字形程序暂不支持
+// （见仓库 AGENTS.md 欠账）。
+package interpret
+
+import (
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/3th1nk/owl/internal/pdf/font"
+	"github.com/3th1nk/owl/internal/pdf/syntax"
+)
+
+// Glyph 为字符事实。
+type Glyph struct {
+	Text    string  // 解码后的文本（一次显示算子的产物）
+	X, Y    float64 // 该段文本起点的用户空间坐标（原点左下）
+	Size    float64 // 字号（Tf 值，未含缩放）
+	FontRef string  // 字体资源名（如 /F1），供上游查字体
+}
+
+// FontResolver 依据资源名返回字体（资源字典 → 字体字典 → font.Font）。
+type FontResolver func(resourceName string) *font.Font
+
+// Interpreter 解释单页内容流（可多段拼接）。
+type Interpreter struct {
+	fonts FontResolver
+	out   []Glyph
+
+	ctm     [6]float64 // 当前变换矩阵
+	stack   [][6]float64
+	tmSet   bool
+	tm      [6]float64 // 文本矩阵
+	tlm     [6]float64 // 行矩阵
+	leading float64
+	tf      string // 当前字体资源名
+	tfSize  float64
+	tz      float64 // 水平缩放（百分数）
+	maxOut  int
+}
+
+// maxDepth 限制 q/Q 嵌套与 Form XObject 递归。
+const maxDepth = 64
+
+// New 建解释器；初始 CTM 由页面继承（如旋转页的矩阵）传入。
+func New(initialCTM [6]float64, fonts FontResolver, maxGlyphs int) *Interpreter {
+	return &Interpreter{ctm: initialCTM, fonts: fonts, tz: 100, maxOut: maxGlyphs}
+}
+
+// Glyphs 返回解释产物。
+func (in *Interpreter) Glyphs() []Glyph { return in.out }
+
+// Run 解释一段内容流。ops 为操作数缓冲，随算子清空。
+func (in *Interpreter) Run(content []byte, resolve func(syntax.Object) syntax.Object) {
+	p := &contentParser{src: content}
+	var operands []syntax.Object
+
+	// endOp 处理一个算子。
+	endOp := func(op string) {
+		in.apply(op, operands, resolve)
+		operands = operands[:0]
+	}
+
+	for {
+		p.skipSpace()
+		if p.pos >= len(p.src) {
+			if len(operands) > 0 {
+				operands = operands[:0]
+			}
+			return
+		}
+		c := p.src[p.pos]
+		switch {
+		case c == '/' || c == '(' || c == '[' || c == '<' || c == '+' || c == '-' ||
+			c == '.' || (c >= '0' && c <= '9'):
+			if v, ok := p.parseOperand(); ok {
+				operands = append(operands, v)
+			}
+		default:
+			kw := p.parseName()
+			if kw != "" {
+				endOp(kw)
+			}
+		}
+	}
+}
+
+// apply 执行单个算子。
+func (in *Interpreter) apply(op string, operands []syntax.Object, resolve func(syntax.Object) syntax.Object) {
+	nums := func(n int) []float64 {
+		out := make([]float64, n)
+		for i := 0; i < n && i < len(operands); i++ {
+			out[i] = toNum(operands[i])
+		}
+		return out
+	}
+	strOf := func(v syntax.Object) []byte {
+		if s, ok := v.(syntax.String); ok {
+			return s
+		}
+		return nil
+	}
+
+	switch op {
+	case "q": // 保存图形状态
+		if len(in.stack) < maxDepth {
+			in.stack = append(in.stack, in.ctm)
+		}
+	case "Q": // 恢复
+		if len(in.stack) > 0 {
+			in.ctm = in.stack[len(in.stack)-1]
+			in.stack = in.stack[:len(in.stack)-1]
+		}
+	case "cm":
+		if m := nums(6); len(m) == 6 {
+			in.ctm = mul([6]float64(m), in.ctm)
+		}
+	case "BT":
+		in.tmSet = false
+		in.leading = 0
+	case "Tf":
+		if len(operands) >= 2 {
+			if name, ok := operands[0].(syntax.Name); ok {
+				in.tf = string(name)
+			}
+			in.tfSize = toNum(operands[1])
+		}
+	case "TL":
+		if m := nums(1); len(m) == 1 {
+			in.leading = m[0]
+		}
+	case "Td":
+		if m := nums(2); len(m) == 2 {
+			if !in.tmSet {
+				in.resetTextLine()
+			}
+			in.newLine(m[0], m[1])
+		}
+	case "TD":
+		if m := nums(2); len(m) == 2 {
+			if !in.tmSet {
+				in.resetTextLine()
+			}
+			in.leading = -m[1]
+			in.newLine(m[0], m[1])
+		}
+	case "Tm":
+		if m := nums(6); len(m) == 6 {
+			in.tm = [6]float64(m)
+			in.tlm = in.tm
+			in.tmSet = true
+		}
+	case "T*":
+		if !in.tmSet {
+			in.resetTextLine()
+		}
+		in.newLine(0, -in.leading)
+	case "Tj", "'", `"`:
+		if op == "'" {
+			if !in.tmSet {
+				in.resetTextLine()
+			}
+			in.newLine(0, -in.leading)
+		} else if op == `"` {
+			if len(operands) >= 3 {
+				if !in.tmSet {
+					in.resetTextLine()
+				}
+				in.newLine(0, -toNum(operands[2]))
+			}
+		}
+		// 最后一个操作数为字符串（' 与 " 前的数值为行距与字距）。
+		if s := strOf(lastOperand(operands, -1)); s != nil {
+			in.showText(s)
+		}
+	case "TJ":
+		if arr, ok := lastOperand(operands, -1).(syntax.Array); ok {
+			var b strings.Builder
+			for _, item := range arr {
+				if s, ok := item.(syntax.String); ok {
+					b.Write(s)
+				}
+				// TJ 数值位移（水平）影响精确字距；本批字号近似，不落盘。
+			}
+			if b.Len() > 0 {
+				in.showText([]byte(b.String()))
+			}
+		}
+	case "Do":
+		// Form XObject：由上层提供递归（需要在资源层解析），此处跳过。
+	case "BI":
+		// 内联图像由 contentParser 的 parseOperand 之外处理：跳过到 EI。
+	}
+}
+
+// resetTextLine 在无 BT 后 Tm 的容错场景初始化文本矩阵。
+func (in *Interpreter) resetTextLine() {
+	in.tm = [6]float64{1, 0, 0, 1, 0, 0}
+	in.tlm = in.tm
+	in.tmSet = true
+}
+
+// newLine 以行矩阵平移 (tx, ty)。
+func (in *Interpreter) newLine(tx, ty float64) {
+	in.tlm = mul([6]float64{1, 0, 0, 1, tx, ty}, in.tlm)
+	in.tm = in.tlm
+}
+
+// showText 输出一次显示算子的字符事实。
+func (in *Interpreter) showText(data []byte) {
+	if len(in.out) >= in.maxOut {
+		return
+	}
+	// 文本空间 → 用户空间：CTM × Tm；字号沿行向量长度近似。
+	x := in.ctm[0]*in.tm[4] + in.ctm[2]*in.tm[5] + in.ctm[4]
+	y := in.ctm[1]*in.tm[4] + in.ctm[3]*in.tm[5] + in.ctm[5]
+	size := in.tfSize * math.Hypot(in.ctm[0]*in.tm[0]+in.ctm[1]*in.tm[1],
+		in.ctm[2]*in.tm[0]+in.ctm[3]*in.tm[1])
+	if size == 0 {
+		size = in.tfSize
+	}
+	var text string
+	if f := in.fontOf(in.tf); f != nil {
+		text = f.Decode(data)
+	} else {
+		text = strings.Map(func(r rune) rune {
+			if r < 0x20 {
+				return -1
+			}
+			return r
+		}, string(data))
+	}
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	in.out = append(in.out, Glyph{Text: text, X: x, Y: y, Size: size, FontRef: in.tf})
+}
+
+// fontOf 取字体解析结果。
+func (in *Interpreter) fontOf(name string) *font.Font {
+	if in.fonts != nil {
+		return in.fonts(name)
+	}
+	return nil
+}
+
+// mul 计算 a × b 矩阵乘积（PDF 行向量约定）。
+func mul(a, b [6]float64) [6]float64 {
+	return [6]float64{
+		a[0]*b[0] + a[1]*b[2],
+		a[0]*b[1] + a[1]*b[3],
+		a[2]*b[0] + a[3]*b[2],
+		a[2]*b[1] + a[3]*b[3],
+		a[4]*b[0] + a[5]*b[2] + b[4],
+		a[4]*b[1] + a[5]*b[3] + b[5],
+	}
+}
+
+// toNum 宽容取数值。
+func toNum(v syntax.Object) float64 {
+	switch t := v.(type) {
+	case syntax.Int:
+		return float64(t)
+	case syntax.Real:
+		return float64(t)
+	}
+	return 0
+}
+
+// lastOperand 取倒数第 i 个操作数（i=-1 为最后一个），越界返回 nil。
+func lastOperand(l []syntax.Object, i int) syntax.Object {
+	idx := len(l) + i
+	if idx < 0 || idx >= len(l) {
+		return nil
+	}
+	return l[idx]
+}
+
+// contentParser 为内容流词法：操作数与算子名。
+type contentParser struct {
+	src []byte
+	pos int
+}
+
+func (p *contentParser) skipSpace() {
+	for p.pos < len(p.src) {
+		c := p.src[p.pos]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0 || c == 0xC {
+			p.pos++
+			continue
+		}
+		return
+	}
+}
+
+// parseOperand 解析一个操作数（名字/字符串/数组/数值）。
+// 数组内允许嵌套；内联图像（BI...EI）不做支持，遇 BI 跳过到 EI。
+func (p *contentParser) parseOperand() (syntax.Object, bool) {
+	c := p.src[p.pos]
+	switch c {
+	case '/':
+		p.pos++
+		start := p.pos
+		for p.pos < len(p.src) && isRegularContent(p.src[p.pos]) {
+			p.pos++
+		}
+		return syntax.Name(p.src[start:p.pos]), true
+	case '(':
+		start := p.pos
+		depth := 0
+		for p.pos < len(p.src) {
+			ch := p.src[p.pos]
+			if ch == '\\' {
+				p.pos += 2
+				continue
+			}
+			if ch == '(' {
+				depth++
+			} else if ch == ')' {
+				depth--
+				if depth == 0 {
+					p.pos++
+					return syntax.String(p.src[start+1 : p.pos-1]), true
+				}
+			}
+			p.pos++
+		}
+		return nil, false
+	case '[':
+		p.pos++
+		arr := syntax.Array{}
+		for {
+			p.skipSpace()
+			if p.pos >= len(p.src) {
+				return arr, true
+			}
+			if p.src[p.pos] == ']' {
+				p.pos++
+				return arr, true
+			}
+			if v, ok := p.parseOperand(); ok {
+				arr = append(arr, v)
+			}
+		}
+	case '<':
+		if p.pos+1 < len(p.src) && p.src[p.pos+1] == '<' {
+			// 内容流中不应出现字典；跳过配对的 << >>。
+			p.pos += 2
+			depth := 1
+			for p.pos < len(p.src) && depth > 0 {
+				if p.src[p.pos] == '<' && p.pos+1 < len(p.src) && p.src[p.pos+1] == '<' {
+					depth++
+					p.pos++
+				} else if p.src[p.pos] == '>' && p.pos+1 < len(p.src) && p.src[p.pos+1] == '>' {
+					depth--
+					p.pos++
+				}
+				p.pos++
+			}
+			return nil, true
+		}
+		// 十六进制字符串。
+		p.pos++
+		start := p.pos
+		for p.pos < len(p.src) && p.src[p.pos] != '>' {
+			p.pos++
+		}
+		out := hexToBytes(string(p.src[start:p.pos]))
+		p.pos++
+		return syntax.String(out), true
+	default:
+		start := p.pos
+		for p.pos < len(p.src) {
+			ch := p.src[p.pos]
+			if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '/' ||
+				ch == '(' || ch == '[' || ch == '<' || ch == ']' || ch == '>' {
+				break
+			}
+			p.pos++
+		}
+		token := string(p.src[start:p.pos])
+		if f, err := strconv.ParseFloat(token, 64); err == nil {
+			if f == math.Trunc(f) && !strings.ContainsAny(token, ".eE") {
+				return syntax.Int(int64(f)), true
+			}
+			return syntax.Real(f), true
+		}
+		// 非数值词元（算子误入操作数位）按名字处理，交由 apply 忽略。
+		return syntax.Name(token), true
+	}
+}
+
+// parseName 消费一个算子名（常规字符序列）。
+func (p *contentParser) parseName() string {
+	start := p.pos
+	for p.pos < len(p.src) && isRegularContent(p.src[p.pos]) {
+		p.pos++
+	}
+	return string(p.src[start:p.pos])
+}
+
+// isRegularContent 判断内容流词法的常规字符（排除算子分界空白与括号）。
+func isRegularContent(c byte) bool {
+	switch c {
+	case ' ', '\t', '\r', '\n', 0, 0xC, '/', '(', '[', '<', ']':
+		return false
+	}
+	return true
+}
+
+// hexToBytes 解码十六进制（尾半字节补 0）。
+func hexToBytes(s string) []byte {
+	clean := strings.Map(func(r rune) rune {
+		if strings.ContainsRune(" \t\r\n\f", r) {
+			return -1
+		}
+		return r
+	}, s)
+	if len(clean)%2 == 1 {
+		clean += "0"
+	}
+	out := make([]byte, len(clean)/2)
+	for i := 0; i < len(out); i++ {
+		hi := hexDigit(clean[i*2])
+		lo := hexDigit(clean[i*2+1])
+		if hi < 0 || lo < 0 {
+			return nil
+		}
+		out[i] = byte(hi<<4 | lo)
+	}
+	return out
+}
+
+func hexDigit(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0')
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10
+	case c >= 'A' && c <= 'F':
+		return int(c-'A') + 10
+	}
+	return -1
+}
