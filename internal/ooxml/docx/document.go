@@ -1,0 +1,349 @@
+package docx
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/3th1nk/owl/internal/ooxml"
+)
+
+// Para 为段落块：文本与属性已按最小集解析。
+type Para struct {
+	Text    string
+	StyleID string // pStyle 引用的样式 ID
+	NumID   int    // 编号定义 ID，-1 表示非列表项
+	Level   int    // 列表层级，缺省 0
+	Images  []string
+	Links   []string
+}
+
+// IsListItem 判断段落是否为列表项（w:numPr 存在即列表项）。
+func (p *Para) IsListItem() bool { return p.NumID >= 0 }
+
+// TCell 为表格单元格。VMerge 为 ""（无）、"restart" 或 "continue"。
+type TCell struct {
+	Text   string
+	Span   int // gridSpan，缺省 1
+	VMerge string
+	Images []string
+	Links  []string
+}
+
+// TRow 为表格行。
+type TRow struct {
+	Cells []TCell
+}
+
+// Table 为表格块。
+type Table struct {
+	Rows []TRow
+}
+
+// Block 为正文块：段落或表格。
+type Block struct {
+	Para  *Para
+	Table *Table
+}
+
+// Document 为 document.xml 的解析结果。
+type Document struct {
+	Blocks  []Block
+	Headers []string // 页眉文本
+	Footers []string // 页脚文本
+}
+
+// Read 解析 DOCX 主部件：块级元素（w:p/w:tbl，sdt 与 ins 穿透）、
+// sectPr 引用的页眉页脚部件文本。
+func Read(p *ooxml.Package) (*Document, *Styles, error) {
+	main := "word/document.xml"
+	if target, ok := p.ByKind(p.RootRels(), "officeDocument"); ok {
+		main = target
+	}
+	data, err := p.Part(main)
+	if err != nil {
+		return nil, nil, fmt.Errorf("docx: %w", err)
+	}
+	root, _ := ooxml.ParseTree(data)
+	body := root.Child("body")
+	if body == nil {
+		return nil, nil, fmt.Errorf("docx: 缺少 w:body")
+	}
+
+	styles := ReadStyles(p, main)
+	rels := p.RelsOf(main)
+
+	doc := &Document{}
+	doc.Blocks = readBlocks(body, rels, 0)
+
+	// 页眉页脚：收集全部 sectPr 的 headerReference/footerReference，
+	// 按部件路径去重后读取文本。
+	seen := map[string]bool{}
+	for _, sect := range body.Descendants("sectPr") {
+		for _, ref := range sect.Children {
+			kind := ""
+			switch ref.Name {
+			case "headerReference":
+				kind = "header"
+			case "footerReference":
+				kind = "footer"
+			default:
+				continue
+			}
+			rel, ok := rels.ByID(ref.Attr("id"))
+			if !ok || rel.External || seen[rel.Target] {
+				continue
+			}
+			seen[rel.Target] = true
+			if data, err := p.Part(rel.Target); err == nil {
+				text := partText(data, rels)
+				if strings.TrimSpace(text) != "" {
+					if kind == "header" {
+						doc.Headers = append(doc.Headers, text)
+					} else {
+						doc.Footers = append(doc.Footers, text)
+					}
+				}
+			}
+		}
+	}
+	return doc, styles, nil
+}
+
+// readBlocks 解析块级子元素。depth 用于表格嵌套守卫。
+func readBlocks(n *ooxml.TreeNode, rels ooxml.Rels, depth int) []Block {
+	var blocks []Block
+	for _, c := range n.Children {
+		switch c.Name {
+		case "p":
+			if b := readPara(c, rels); b != nil {
+				blocks = append(blocks, Block{Para: b})
+			}
+		case "tbl":
+			if t := readTable(c, rels, depth); t != nil {
+				blocks = append(blocks, Block{Table: t})
+			}
+		case "sdt":
+			// 内容控件：穿透到 sdtContent。
+			if content := c.Child("sdtContent"); content != nil {
+				blocks = append(blocks, readBlocks(content, rels, depth)...)
+			}
+		case "ins":
+			// 修订插入：内容视为正文，穿透。
+			blocks = append(blocks, readBlocks(c, rels, depth)...)
+		}
+	}
+	return blocks
+}
+
+// readPara 解析段落：pPr 最小集与行内内容收集。
+func readPara(n *ooxml.TreeNode, rels ooxml.Rels) *Para {
+	para := &Para{NumID: -1}
+	var text strings.Builder
+
+	var walk func(*ooxml.TreeNode)
+	walk = func(el *ooxml.TreeNode) {
+		switch el.Name {
+		case "pPr":
+			readPPr(el, para)
+			return // 属性内的内容不进正文
+		case "t":
+			text.WriteString(cleanText(el.Text.String()))
+			return
+		case "tab":
+			text.WriteString("\t")
+			return
+		case "br", "cr":
+			text.WriteString("\n")
+			return
+		case "drawing":
+			// 图片：blip 的 r:embed 经关系解析为包内路径。
+			for _, blip := range el.Descendants("blip") {
+				if id := blip.Attr("embed"); id != "" {
+					if rel, ok := rels.ByID(id); ok && !rel.External {
+						para.Images = append(para.Images, rel.Target)
+					}
+				}
+			}
+			return
+		case "hyperlink":
+			if id := el.Attr("id"); id != "" {
+				if rel, ok := rels.ByID(id); ok && !rel.External {
+					para.Links = append(para.Links, rel.Target)
+				}
+			}
+			// 锚点链接无 rel，文本照常收集。
+			for _, c := range el.Children {
+				walk(c)
+			}
+			return
+		}
+		for _, c := range el.Children {
+			walk(c)
+		}
+	}
+	walk(n)
+
+	para.Text = text.String()
+	return para
+}
+
+// readPPr 解析段落属性最小集：pStyle、numPr、outlineLvl 本身不在此处理
+// （标题判定经 styles），编号引用记录 numId 与 ilvl。
+func readPPr(ppr *ooxml.TreeNode, para *Para) {
+	if style := ppr.Child("pStyle"); style != nil {
+		para.StyleID = style.Attr("val")
+	}
+	if numPr := ppr.Child("numPr"); numPr != nil {
+		numID := -1
+		if el := numPr.Child("numId"); el != nil {
+			if v, err := parseInt(el.Attr("val")); err == nil {
+				numID = v
+			}
+		}
+		para.Level = 0
+		if el := numPr.Child("ilvl"); el != nil {
+			if v, err := parseInt(el.Attr("val")); err == nil && v >= 0 && v <= 8 {
+				para.Level = v
+			}
+		}
+		// numId=0 表示清除继承的编号，不算列表项。
+		if numID > 0 {
+			para.NumID = numID
+		}
+	}
+}
+
+// readTable 解析表格：行、单元格与合并标记。depth 超限退化为文本。
+func readTable(n *ooxml.TreeNode, rels ooxml.Rels, depth int) *Table {
+	t := &Table{}
+	for _, tr := range n.ChildrenOf("tr") {
+		row := TRow{}
+		for _, tc := range tr.ChildrenOf("tc") {
+			cell := TCell{Span: 1}
+			var text strings.Builder
+			var nested []string
+
+			if tcPr := tc.Child("tcPr"); tcPr != nil {
+				if span := tcPr.Child("gridSpan"); span != nil {
+					if v, err := parseInt(span.Attr("val")); err == nil && v > 1 {
+						if v > 63 {
+							v = 63
+						}
+						cell.Span = v
+					}
+				}
+				if vm := tcPr.Child("vMerge"); vm != nil {
+					if vm.Attr("val") == "restart" {
+						cell.VMerge = "restart"
+					} else {
+						cell.VMerge = "continue" // 缺省 val 即 continue
+					}
+				}
+			}
+			// 单元格内容：段落文本与嵌套表格（拍平为文本）。
+			for _, c := range tc.Children {
+				switch c.Name {
+				case "p":
+					if b := readPara(c, rels); b != nil {
+						if text.Len() > 0 {
+							text.WriteString("\n")
+						}
+						text.WriteString(b.Text)
+						cell.Images = append(cell.Images, b.Images...)
+						cell.Links = append(cell.Links, b.Links...)
+					}
+				case "tbl":
+					if depth < 8 {
+						if nested_t := readTable(c, rels, depth+1); nested_t != nil {
+							nested = append(nested, tableText(nested_t))
+						}
+					}
+				}
+			}
+			cell.Text = text.String()
+			if len(nested) > 0 {
+				if cell.Text != "" {
+					cell.Text += "\n"
+				}
+				cell.Text += strings.Join(nested, "\n")
+			}
+			row.Cells = append(row.Cells, cell)
+		}
+		t.Rows = append(t.Rows, row)
+	}
+	if len(t.Rows) == 0 {
+		return nil
+	}
+	return t
+}
+
+// tableText 把表格拍平为文本（每行一行、单元格以制表符分隔）。
+func tableText(t *Table) string {
+	var lines []string
+	for _, row := range t.Rows {
+		var cells []string
+		for _, c := range row.Cells {
+			cells = append(cells, strings.ReplaceAll(c.Text, "\n", " "))
+		}
+		lines = append(lines, strings.Join(cells, "\t"))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// partText 提取页眉页脚部件的段落文本（段落间换行）。
+func partText(data []byte, rels ooxml.Rels) string {
+	root, _ := ooxml.ParseTree(data)
+	blocks := readBlocks(root, rels, 0)
+	var paras []string
+	for _, b := range blocks {
+		if b.Para != nil && strings.TrimSpace(b.Para.Text) != "" {
+			paras = append(paras, b.Para.Text)
+		}
+	}
+	return strings.Join(paras, "\n")
+}
+
+// cleanText 对齐 craft 的 clean_text：换行归空格、控制符剔除、
+// 制表符与 U+FFFC 之后的对象占位符剔除。
+func cleanText(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\r':
+			b.WriteByte(' ')
+		case r == '\t':
+			b.WriteRune(r)
+		case r < 0x20 || r == 0xFFFC:
+			// 控制符与内联对象占位符丢弃。
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// parseInt 宽容解析整型属性。
+func parseInt(s string) (int, error) {
+	s = strings.TrimSpace(s)
+	neg := false
+	if strings.HasPrefix(s, "-") {
+		neg, s = true, s[1:]
+	}
+	if s == "" {
+		return 0, fmt.Errorf("empty")
+	}
+	v := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return 0, fmt.Errorf("not a number")
+		}
+		v = v*10 + int(c-'0')
+		if v > 1<<30 {
+			return 0, fmt.Errorf("overflow")
+		}
+	}
+	if neg {
+		v = -v
+	}
+	return v, nil
+}

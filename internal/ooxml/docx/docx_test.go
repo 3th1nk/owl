@@ -1,0 +1,138 @@
+package docx
+
+import (
+	"archive/zip"
+	"bytes"
+	"testing"
+
+	"github.com/3th1nk/owl/internal/ooxml"
+)
+
+// buildDocx 构造最小 DOCX 包。
+func buildDocx(t *testing.T, entries map[string]string) *ooxml.Package {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range entries {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip.Create: %v", err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip.Close: %v", err)
+	}
+	p, err := ooxml.Open(buf.Bytes(), ooxml.DefaultLimits())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	return p
+}
+
+const relsXML = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`
+
+const stylesXML = `<?xml version="1.0"?><styles xmlns:w="urn:test">
+<w:style w:type="paragraph" w:styleId="T1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+<w:style w:type="paragraph" w:styleId="T2"><w:name w:val="heading 2"/></w:style>
+<w:style w:type="paragraph" w:styleId="H9"><w:name w:val="heading 9"/></w:style>
+<w:style w:type="paragraph" w:styleId="Body" w:customStyle="1"><w:name w:val="heading 5"/></w:style>
+</styles>`
+
+const documentXML = `<?xml version="1.0"?><doc xmlns:w="urn:test"><w:body>
+<w:p><w:pPr><w:pStyle w:val="T1"/></w:pPr><w:r><w:t>文档标题</w:t></w:r></w:p>
+<w:p><w:r><w:t>正文段落</w:t></w:r><w:r><w:t>带 结尾</w:t></w:r><w:r><w:tab/><w:t>制表</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="7"/></w:numPr></w:pPr><w:r><w:t>列表甲</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:numId w:val="7"/></w:numPr></w:pPr><w:r><w:t>列表乙</w:t></w:r></w:p>
+<w:p><w:r><w:drawing><a:blip r:embed="rImg1"/></w:drawing></w:r></w:p>
+<w:tbl><w:tr>
+<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>横跨格</w:t></w:r></w:p></w:tc>
+<w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>纵起</w:t></w:r></w:p></w:tc>
+</w:tr><w:tr>
+<w:tc><w:p><w:r><w:t>普通格</w:t></w:r></w:p></w:tc>
+<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>续格</w:t></w:r></w:p></w:tc>
+</w:tr></w:tbl>
+<w:sdt><w:sdtContent><w:p><w:r><w:t>控件内文本</w:t></w:r></w:p></w:sdtContent></w:sdt>
+<w:sectPr><w:headerReference w:type="default" r:id="rH1"/></w:sectPr>
+</body></doc>`
+
+func testPackage(t *testing.T) *ooxml.Package {
+	return buildDocx(t, map[string]string{
+		"_rels/.rels":                  relsXML,
+		"[Content_Types].xml":          `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"word/document.xml":            documentXML,
+		"word/_rels/document.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/><Relationship Id="rH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>`,
+		"word/styles.xml":              stylesXML,
+		"word/header1.xml":             `<?xml version="1.0"?><hdr xmlns:w="urn:test"><w:p><w:r><w:t>页眉文字</w:t></w:r></w:p></hdr>`,
+	})
+}
+
+func TestStylesHeadingLevels(t *testing.T) {
+	p := testPackage(t)
+	s := ReadStyles(p, "word/document.xml")
+	cases := map[string]int{"T1": 0, "T2": 1, "H9": 8, "Body": -1, "不存在": -1}
+	for id, want := range cases {
+		if got := s.OutlineLevel(id); got != want {
+			t.Errorf("OutlineLevel(%q) = %d, 期望 %d", id, got, want)
+		}
+	}
+	// styleId 兜底：styles.xml 无 "Heading3" 样式，构造直接测匹配函数。
+	if got := styleIDHeadingLevel("Heading3"); got != 2 {
+		t.Errorf("styleIDHeadingLevel(Heading3) = %d", got)
+	}
+	if got := builtinHeadingLevel("  HEADING 2 "); got != 1 {
+		t.Errorf("builtinHeadingLevel 大小写与空白 = %d", got)
+	}
+	if got := builtinHeadingLevel("heading 12"); got != -1 {
+		t.Errorf("多位数字应拒绝 = %d", got)
+	}
+}
+
+func TestReadDocumentBlocks(t *testing.T) {
+	p := testPackage(t)
+	dx, styles, err := Read(p)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if len(dx.Blocks) != 7 {
+		t.Fatalf("块数 = %d, 期望 7（含 sdt 穿透段）", len(dx.Blocks))
+	}
+	b0 := dx.Blocks[0].Para
+	if styles.OutlineLevel(b0.StyleID) != 0 || b0.Text != "文档标题" {
+		t.Errorf("标题段不符: %+v", b0)
+	}
+	// 文本清洗：tab 保留。
+	if got := dx.Blocks[1].Para.Text; got != "正文段落带 结尾\t制表" {
+		t.Errorf("正文文本 = %q", got)
+	}
+	// 列表项：连续 numPr。
+	l1, l2 := dx.Blocks[2].Para, dx.Blocks[3].Para
+	if !l1.IsListItem() || l1.NumID != 7 || l1.Level != 1 {
+		t.Errorf("列表甲不符: %+v", l1)
+	}
+	if !l2.IsListItem() || l2.Level != 0 {
+		t.Errorf("列表乙不符: %+v", l2)
+	}
+	// 图片引用经关系解析。
+	if got := dx.Blocks[4].Para.Images; len(got) != 1 || got[0] != "word/media/image1.png" {
+		t.Errorf("图片引用 = %v", got)
+	}
+	// 表格：横跨与纵向合并标记。
+	tb := dx.Blocks[5].Table
+	if tb.Rows[0].Cells[0].Span != 2 || tb.Rows[0].Cells[1].VMerge != "restart" {
+		t.Errorf("表格合并标记不符: %+v", tb.Rows[0].Cells)
+	}
+	if tb.Rows[1].Cells[1].VMerge != "continue" {
+		t.Errorf("续格缺省 val 应为 continue: %+v", tb.Rows[1].Cells[1])
+	}
+	// sdt 穿透。
+	if got := dx.Blocks[5]; got.Table == nil {
+		t.Errorf("末块应为表格")
+	}
+	// 页眉文本。
+	if len(dx.Headers) != 1 || dx.Headers[0] != "页眉文字" {
+		t.Errorf("页眉不符: %v", dx.Headers)
+	}
+}

@@ -1,0 +1,217 @@
+package owl
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/3th1nk/owl/internal/ooxml"
+	"github.com/3th1nk/owl/internal/ooxml/docx"
+)
+
+// parseDOCX 把 DOCX 投影为 IR：正文块（标题/文本/列表/表格/图片）、
+// 页眉页脚归入页面家具层。
+func parseDOCX(doc *Document, data []byte) error {
+	pkg, err := ooxml.Open(data, ooxml.DefaultLimits())
+	if err != nil {
+		return err
+	}
+	dx, styles, err := docx.Read(pkg)
+	if err != nil {
+		return err
+	}
+
+	proj := &docxProjector{doc: doc, styles: styles}
+	for i, b := range dx.Blocks {
+		switch {
+		case b.Para != nil:
+			proj.para(b.Para, i)
+		case b.Table != nil:
+			proj.table(b.Table, i)
+		}
+	}
+
+	// 页眉页脚 → 页面家具层。
+	proj.furniture(dx.Headers, "header")
+	proj.furniture(dx.Footers, "footer")
+	return nil
+}
+
+// docxProjector 持有单次 DOCX 投影的上下文。
+type docxProjector struct {
+	doc         *Document
+	styles      *docx.Styles
+	currentList NodeID // 当前连续列表容器，0 表示无
+	blockNum    int
+}
+
+// para 投影段落：标题、列表项或正文。
+func (pj *docxProjector) para(p *docx.Para, index int) {
+	text := strings.TrimSpace(p.Text)
+	if text == "" && len(p.Images) == 0 {
+		return
+	}
+
+	// 标题判定：样式大纲级别（0 基）→ IR Level 加一。
+	if level := pj.styles.OutlineLevel(p.StyleID); level >= 0 {
+		pj.heading(text, level+1, index)
+		return
+	}
+	if p.IsListItem() {
+		pj.listItem(text, p.Level, index)
+		return
+	}
+	pj.textBlock(text, p, index)
+}
+
+// heading 投影标题节点。
+func (pj *docxProjector) heading(text string, level, index int) {
+	pj.currentList = 0
+	id := pj.doc.NewNode()
+	n := pj.doc.Node(id)
+	n.Layer = LayerBody
+	if level == 1 {
+		n.Type = LabelTitle
+	} else {
+		n.Type = LabelSectionHeader
+	}
+	n.Level = level
+	n.Text = text
+	n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: anchorAt(index)}}}}
+	pj.doc.AddChild(pj.doc.Root, id)
+}
+
+// listItem 投影列表项：连续列表项归入同一容器。
+func (pj *docxProjector) listItem(text string, level, index int) {
+	if pj.currentList == 0 {
+		id := pj.doc.NewNode()
+		g := pj.doc.Node(id)
+		g.Layer = LayerBody
+		g.Type = LabelGroup
+		g.Group = &Group{Kind: GroupList}
+		pj.doc.AddChild(pj.doc.Root, id)
+		pj.currentList = id
+	}
+	id := pj.doc.NewNode()
+	n := pj.doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelListItem
+	n.Text = text
+	if level > 0 {
+		n.Attrs = Attrs{"docx.level": level}
+	}
+	n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: anchorAt(index)}}}}
+	pj.doc.AddChild(pj.currentList, id)
+}
+
+// textBlock 投影正文段落（含图片）。
+func (pj *docxProjector) textBlock(text string, p *docx.Para, index int) {
+	pj.currentList = 0
+	id := pj.doc.NewNode()
+	n := pj.doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelText
+	n.Text = text
+	if len(p.Links) > 0 {
+		if n.Attrs == nil {
+			n.Attrs = Attrs{}
+		}
+		n.Attrs["docx.links"] = append([]string(nil), p.Links...)
+	}
+	n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: anchorAt(index)}}}}
+	pj.doc.AddChild(pj.doc.Root, id)
+
+	for _, ref := range p.Images {
+		pj.picture(ref, id)
+	}
+}
+
+// picture 登记媒体并建图片节点。
+func (pj *docxProjector) picture(ref string, parent NodeID) {
+	idx := len(pj.doc.Media)
+	pj.doc.Media = append(pj.doc.Media, Media{Ref: ref})
+
+	id := pj.doc.NewNode()
+	n := pj.doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelPicture
+	n.Media = &MediaRef{Index: idx}
+	pj.doc.AddChild(parent, id)
+}
+
+// table 投影表格：跨度、vMerge 现算、嵌套内容已在单元格文本中。
+func (pj *docxProjector) table(t *docx.Table, index int) {
+	pj.currentList = 0
+	td := &TableData{}
+	for _, row := range t.Rows {
+		cells := make([]Cell, len(row.Cells))
+		for i, c := range row.Cells {
+			oc := Cell{Text: c.Text}
+			if c.Span > 1 {
+				oc.ColSpan = c.Span
+			}
+			cells[i] = oc
+		}
+		td.Cells = append(td.Cells, cells)
+	}
+	td.Rows = len(td.Cells)
+	for _, row := range td.Cells {
+		if len(row) > td.Cols {
+			td.Cols = len(row)
+		}
+	}
+	applyVMerges(td, t)
+	markHeaderRow(td)
+
+	id := pj.doc.NewNode()
+	n := pj.doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelTable
+	n.Table = td
+	n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: anchorAt(index)}}}}
+	pj.doc.AddChild(pj.doc.Root, id)
+}
+
+// applyVMerges 沿 restart/continue 标记现算垂直合并跨度，
+// continue 格置空占位；列按行内序号对齐（不含 gridBefore 场景）。
+func applyVMerges(td *TableData, t *docx.Table) {
+	for ci := range t.Rows {
+		for ri := range t.Rows[ci].Cells {
+			c := t.Rows[ci].Cells[ri]
+			if c.VMerge != "restart" {
+				continue
+			}
+			if ci >= len(td.Cells) || ri >= len(td.Cells[ci]) {
+				continue
+			}
+			span := 1
+			for r := ci + 1; r < len(t.Rows); r++ {
+				if ri >= len(t.Rows[r].Cells) || t.Rows[r].Cells[ri].VMerge != "continue" {
+					break
+				}
+				span++
+				if r < len(td.Cells) && ri < len(td.Cells[r]) {
+					td.Cells[r][ri] = Cell{}
+				}
+			}
+			if span > 1 {
+				td.Cells[ci][ri].RowSpan = span
+			}
+		}
+	}
+}
+
+// furniture 投影页眉页脚文本到页面家具层。
+func (pj *docxProjector) furniture(texts []string, kind string) {
+	for _, text := range texts {
+		id := pj.doc.NewNode()
+		n := pj.doc.Node(id)
+		n.Layer = LayerFurniture
+		n.Type = LabelText
+		n.Text = text
+		n.Attrs = Attrs{"docx.part": kind}
+		pj.doc.AddChild(pj.doc.Root, id)
+	}
+}
+
+// anchorAt 生成块序号锚点 "p:N"。
+func anchorAt(index int) string { return "p:" + strconv.Itoa(index) }
