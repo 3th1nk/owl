@@ -1,0 +1,254 @@
+package syntax
+
+import (
+	"bytes"
+	"compress/zlib"
+	"fmt"
+	"testing"
+)
+
+// pdfBuilder 动态构造最小 PDF 字节流（经典 xref 表）。
+type pdfBuilder struct {
+	objects map[int]string // 对象号 → "N 0 obj ... endobj" 全文
+	rootNum int
+}
+
+func newPDFBuilder(rootNum int) *pdfBuilder {
+	return &pdfBuilder{objects: map[int]string{}, rootNum: rootNum}
+}
+
+// add 登记对象正文（不含 "N 0 obj/endobj" 包装时自动包装）。
+func (b *pdfBuilder) add(num int, body string) *pdfBuilder {
+	b.objects[num] = fmt.Sprintf("%d 0 obj\n%s\nendobj", num, body)
+	return b
+}
+
+// addStream 登记流对象。
+func (b *pdfBuilder) addStream(num int, dict string, data []byte) *pdfBuilder {
+	b.objects[num] = fmt.Sprintf("%d 0 obj\n%s\nstream\n%s\nendstream\nendobj", num, dict, data)
+	return b
+}
+
+// build 生成完整 PDF 字节：头、对象体、xref 表、trailer、startxref。
+func (b *pdfBuilder) build() []byte {
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.7\n")
+
+	// 对象号排序输出。
+	nums := make([]int, 0, len(b.objects))
+	maxNum := 0
+	for n := range b.objects {
+		nums = append(nums, n)
+		if n > maxNum {
+			maxNum = n
+		}
+	}
+	for i := 0; i < len(nums); i++ {
+		for j := i + 1; j < len(nums); j++ {
+			if nums[j] < nums[i] {
+				nums[i], nums[j] = nums[j], nums[i]
+			}
+		}
+	}
+
+	offsets := map[int]int{}
+	for _, n := range nums {
+		offsets[n] = buf.Len()
+		buf.WriteString(b.objects[n])
+		buf.WriteString("\n")
+	}
+
+	xrefPos := buf.Len()
+	fmt.Fprintf(&buf, "xref\n0 %d\n", maxNum+1)
+	fmt.Fprintf(&buf, "0000000000 65535 f\r\n")
+	for n := 1; n <= maxNum; n++ {
+		if off, ok := offsets[n]; ok {
+			fmt.Fprintf(&buf, "%010d 00000 n\r\n", off)
+		} else {
+			fmt.Fprintf(&buf, "0000000000 65535 f\r\n")
+		}
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n", maxNum+1, b.rootNum, xrefPos)
+	return buf.Bytes()
+}
+
+func TestParseObjects(t *testing.T) {
+	p := &parser{data: []byte(`[42 -7 3.14 (str\)ing) <48656C6C6F> /Name#20X << /A 1 /B (x) >> true null]`)}
+	v, err := p.parseObject(false)
+	if err != nil {
+		t.Fatalf("parseObject: %v", err)
+	}
+	arr := v.(Array)
+	if len(arr) != 9 {
+		t.Fatalf("数组元素数 = %d, 期望 9", len(arr))
+	}
+	if arr[0].(Int) != 42 || arr[1].(Int) != -7 || arr[2].(Real) != 3.14 {
+		t.Errorf("数值解析不符: %v %v %v", arr[0], arr[1], arr[2])
+	}
+	if string(arr[3].(String)) != "str)ing" {
+		t.Errorf("转义括号 = %q", arr[3])
+	}
+	if string(arr[4].(String)) != "Hello" {
+		t.Errorf("十六进制串 = %q", arr[4])
+	}
+	if arr[5].(Name) != "Name X" {
+		t.Errorf("名字转义 = %q", arr[5])
+	}
+	dict := arr[6].(*Dict)
+	if dict.Get("A").(Int) != 1 {
+		t.Errorf("字典取值不符")
+	}
+	if arr[7] != true || arr[8] != nil {
+		t.Errorf("布尔与 null 不符: %v %v", arr[7], arr[8])
+	}
+}
+
+func TestOpenClassicXref(t *testing.T) {
+	data := newPDFBuilder(1).
+		add(1, `<< /Type /Catalog /Pages 2 0 R >>`).
+		add(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`).
+		add(3, `<< /Type /Page /Parent 2 0 R >>`).
+		build()
+
+	doc, err := Open(data, DefaultLimits())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	root := doc.Root()
+	if nameOf(root.Get("Type")) != "Catalog" {
+		t.Errorf("Root /Type = %v", root.Get("Type"))
+	}
+	pages := doc.Resolve(root.Get("Pages")).(*Dict)
+	if nameOf(pages.Get("Type")) != "Pages" {
+		t.Errorf("Pages 解析失败")
+	}
+	kids := doc.Resolve(pages.Get("Kids")).(Array)
+	if nameOf(doc.Resolve(kids[0]).(*Dict).Get("Type")) != "Page" {
+		t.Errorf("Kids[0] 解析失败")
+	}
+}
+
+func TestOpenXrefStream(t *testing.T) {
+	catalog := "1 0 obj\n<< /Type /Catalog /Pages 3 0 R >>\nendobj\n"
+	pageTree := "3 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"
+
+	// 条目 /W [1 4 2]：type、偏移（4 字节）、field3（2 字节）。
+	var raw []byte
+	appendEntry := func(typ byte, f2 int64) {
+		raw = append(raw, typ)
+		for shift := 24; shift >= 0; shift -= 8 {
+			raw = append(raw, byte(f2>>shift))
+		}
+		raw = append(raw, 0, 0)
+	}
+	appendEntry(0, 0)
+
+	var pre bytes.Buffer
+	pre.WriteString("%PDF-1.7\n")
+	appendEntry(1, int64(pre.Len()))
+	pre.WriteString(catalog)
+	appendEntry(1, int64(pre.Len()))
+	pre.WriteString(pageTree)
+	appendEntry(1, int64(pre.Len()))
+	offXref := pre.Len()
+
+	var comp bytes.Buffer
+	zw := zlib.NewWriter(&comp)
+	zw.Write(raw)
+	zw.Close()
+
+	var final bytes.Buffer
+	final.Write(pre.Bytes())
+	fmt.Fprintf(&final, "2 0 obj\n<< /Type /XRef /W [1 4 2] /Index [0 4] /Root 1 0 R /Size 4 /Filter /FlateDecode /Length %d >>\nstream\n", comp.Len())
+	final.Write(comp.Bytes())
+	final.WriteString("\nendstream\nendobj\nstartxref\n")
+	fmt.Fprintf(&final, "%d\n%%%%EOF\n", offXref)
+
+	doc, err := Open(final.Bytes(), DefaultLimits())
+	if err != nil {
+		t.Fatalf("Open xref stream: %v", err)
+	}
+	root := doc.Root()
+	if nameOf(root.Get("Type")) != "Catalog" {
+		t.Errorf("xref stream 下 Root 解析失败: %v", root.Get("Type"))
+	}
+}
+
+func TestIncrementalUpdate(t *testing.T) {
+	// v1 定义对象 (A)；增量更新把 1 号改为 (B)：新 xref 段 + /Prev 指回旧段。
+	var full bytes.Buffer
+	full.WriteString("%PDF-1.7\n")
+	off1 := full.Len()
+	full.WriteString("1 0 obj\n(A)\nendobj\n")
+	xref1 := full.Len()
+	full.WriteString("xref\n0 2\n0000000000 65535 f\r\n")
+	fmt.Fprintf(&full, "%010d 00000 n\r\n", off1)
+	full.WriteString("trailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&full, "%d\n%%%%EOF\n", xref1)
+	// 增量段：新的 1 号与新的 xref。
+	off2 := full.Len()
+	full.WriteString("1 0 obj\n(B)\nendobj\n")
+	xref2 := full.Len()
+	full.WriteString("xref\n0 2\n0000000000 65535 f\r\n")
+	fmt.Fprintf(&full, "%010d 00000 n\r\n", off2)
+	fmt.Fprintf(&full, "trailer\n<< /Size 2 /Root 1 0 R /Prev %d >>\nstartxref\n%d\n%%%%EOF\n", xref1, xref2)
+
+	doc, err := Open(full.Bytes(), DefaultLimits())
+	if err != nil {
+		t.Fatalf("Open incremental: %v", err)
+	}
+	// 最新值应为 B（新段优先，旧段不覆盖）。
+	obj := doc.objectByNum(1)
+	if s, ok := obj.(String); !ok || string(s) != "B" {
+		t.Errorf("增量更新后的值 = %v, 期望 (B)", obj)
+	}
+}
+
+func TestRepairMode(t *testing.T) {
+	data := newPDFBuilder(1).
+		add(1, `<< /Type /Catalog >>`).
+		add(5, `<< /Type /Pages >>`).
+		build()
+	// 破坏 startxref 指向（指向 0，非 xref）。
+	idx := bytes.LastIndex(data, []byte("startxref"))
+	copy(data[idx+len("startxref")+1:], "0000000000")
+
+	doc, err := Open(data, DefaultLimits())
+	if err != nil {
+		t.Fatalf("Open repair: %v", err)
+	}
+	if doc.objectByNum(1) == nil || doc.objectByNum(5) == nil {
+		t.Error("修复模式应找回对象 1 与 5")
+	}
+}
+
+func TestEncryptDetection(t *testing.T) {
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.7\n")
+	xref := buf.Len()
+	buf.WriteString("xref\n0 1\n0000000000 65535 f\r\n")
+	buf.WriteString("trailer\n<< /Size 1 /Encrypt 9 0 R /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
+	if _, err := Open(buf.Bytes(), DefaultLimits()); err != ErrEncrypted {
+		t.Errorf("加密文件应返回 ErrEncrypted, 得到 %v", err)
+	}
+}
+
+func TestFilters(t *testing.T) {
+	// ASCIIHex。
+	dict := NewDict()
+	dict.Set("Filter", Name("ASCIIHexDecode"))
+	if got := decodeFilters([]byte("48656C6C6F>"), dict, nil); string(got) != "Hello" {
+		t.Errorf("ASCIIHex = %q", got)
+	}
+	// Flate。
+	var comp bytes.Buffer
+	zw := zlib.NewWriter(&comp)
+	zw.Write([]byte("flate 内容"))
+	zw.Close()
+	dict2 := NewDict()
+	dict2.Set("Filter", Name("FlateDecode"))
+	if got := decodeFilters(comp.Bytes(), dict2, nil); string(got) != "flate 内容" {
+		t.Errorf("Flate = %q", got)
+	}
+}
