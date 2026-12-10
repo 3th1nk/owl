@@ -1,0 +1,102 @@
+package owl
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Markdown 把文档投影为 Markdown。IR 是中心数据，Markdown 是有损投影：
+// 页面家具、隐藏文本与备注层不输出，行内样式不保留。
+func Markdown(doc *Document) string {
+	var b strings.Builder
+	exportNode(doc, doc.Root, &b, map[NodeID]int{})
+	return b.String()
+}
+
+// exportNode 递归输出节点。listCounter 记录每个有序列表容器已输出的项数。
+func exportNode(doc *Document, id NodeID, b *strings.Builder, listCounter map[NodeID]int) {
+	n := doc.Node(id)
+	if n == nil {
+		return
+	}
+	// 页面家具、背景、隐藏文本与备注层不进入 Markdown 投影。
+	switch n.Layer {
+	case LayerFurniture, LayerBackground, LayerInvisible, LayerNotes:
+		return
+	}
+
+	switch n.Type {
+	case LabelTitle, LabelSectionHeader:
+		b.WriteString("\n" + strings.Repeat("#", maxInt(n.Level, 1)) + " " + n.Text + "\n")
+	case LabelText:
+		if n.Text != "" {
+			b.WriteString("\n" + n.Text + "\n")
+		}
+	case LabelListItem:
+		parent := doc.Node(n.Parent)
+		if parent != nil && parent.Group != nil && parent.Group.Kind == GroupList {
+			if ordered, _ := parent.Attrs["md.ordered"].(bool); ordered {
+				listCounter[parent.ID]++
+				b.WriteString("\n" + fmt.Sprintf("%d.", listCounter[parent.ID]) + " " + n.Text + "\n")
+			} else {
+				b.WriteString("\n- " + n.Text + "\n")
+			}
+		} else {
+			b.WriteString("\n- " + n.Text + "\n")
+		}
+	case LabelCode:
+		lang, _ := n.Attrs["md.lang"].(string)
+		b.WriteString("\n```" + lang + "\n" + strings.TrimRight(n.Text, "\n") + "\n```\n")
+	case LabelTable:
+		b.WriteString("\n" + tableMarkdown(n.Table) + "\n")
+	case LabelPicture:
+		b.WriteString("![alt](" + mediaRefURL(doc, n.Media) + ")\n")
+	case LabelFormula:
+		b.WriteString("\n$$" + n.Text + "$$\n")
+	case LabelUnknown:
+		if n.Text != "" {
+			b.WriteString("\n" + n.Text + "\n")
+		}
+	case LabelGroup:
+		// 容器本身不输出内容，只递归子节点。
+	}
+
+	for _, c := range n.Children {
+		exportNode(doc, c, b, listCounter)
+	}
+}
+
+// tableMarkdown 把表格数据渲染为管道表格。
+func tableMarkdown(td *TableData) string {
+	if td == nil {
+		return ""
+	}
+	var b strings.Builder
+	for i, row := range td.Cells {
+		cells := make([]string, len(row))
+		for j, c := range row {
+			// 管道与换行会破坏表格结构，替换为空格。
+			cells[j] = strings.NewReplacer("|", "\\|", "\n", " ").Replace(c.Text)
+		}
+		b.WriteString("| " + strings.Join(cells, " | ") + " |\n")
+		if i == 0 {
+			b.WriteString("|" + strings.Repeat(" --- |", len(cells)) + "\n")
+		}
+	}
+	return b.String()
+}
+
+// mediaRefURL 返回图片节点的引用地址，无引用时返回空串。
+func mediaRefURL(doc *Document, ref *MediaRef) string {
+	if ref == nil || ref.Index < 0 || ref.Index >= len(doc.Media) {
+		return ""
+	}
+	return doc.Media[ref.Index].Ref
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}

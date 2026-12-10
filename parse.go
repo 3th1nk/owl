@@ -1,0 +1,81 @@
+package owl
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/3th1nk/owl/internal/detect"
+)
+
+// Parse 读入并解析一份文档，返回统一 IR。格式由探测自动确定；
+// 已识别但尚无后端的格式返回 ErrUnsupported。
+func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) {
+	if src == nil {
+		return nil, ErrEmptySource
+	}
+	data, err := src.ReadAll()
+	if err != nil {
+		return nil, err
+	}
+
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+
+	doc := &Document{Schema: SchemaVersion, Root: 0}
+	doc.Format = Format(detect.Sniff(src.Name, data))
+	src.MIME = mimeOf(doc.Format)
+	doc.Source = *src
+	doc.newRoot()
+
+	switch doc.Format {
+	case FormatText:
+		err = parseText(doc, data)
+	case FormatCSV:
+		err = parseCSV(doc, data)
+	case FormatMarkdown:
+		err = parseMarkdown(doc, data)
+	default:
+		// 已识别但尚无后端的格式，与无法识别的格式区分报错。
+		if doc.Format != FormatUnknown {
+			return nil, fmt.Errorf("%w: %s", ErrUnsupported, doc.Format)
+		}
+		return nil, fmt.Errorf("%w: %q", ErrUnknownFormat, src.Name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return doc, nil
+}
+
+// newRoot 创建根虚拟容器节点。根的 Parent 指向自身，表示无父节点。
+func (d *Document) newRoot() {
+	d.Root = d.NewNode()
+	root := d.Node(d.Root)
+	root.Type = LabelGroup
+	root.Group = &Group{Kind: GroupRoot}
+	root.Parent = d.Root
+}
+
+// mimeOf 返回格式对应的 MIME 类型。
+func mimeOf(f Format) string {
+	switch f {
+	case FormatPDF:
+		return "application/pdf"
+	case FormatDOCX:
+		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	case FormatXLSX:
+		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	case FormatPPTX:
+		return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+	case FormatHTML:
+		return "text/html"
+	case FormatMarkdown:
+		return "text/markdown"
+	case FormatCSV:
+		return "text/csv"
+	default:
+		return "text/plain"
+	}
+}
