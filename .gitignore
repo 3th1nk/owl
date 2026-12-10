@@ -1,0 +1,14 @@
+# 测试与覆盖率产物
+*.test
+*.out
+coverage.txt
+
+# 构建产物
+/dist/
+cmd/owl/owl
+
+# 编辑器与系统文件
+.DS_Store
+.idea/
+.vscode/
+.zcode/

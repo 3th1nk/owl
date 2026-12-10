@@ -1,0 +1,592 @@
+# owl 设计方案
+
+纯 Go 通用文档解析库
+
+**版本**: V1.0
+
+**创建日期**: 2026-12-11
+
+**状态**: 草案
+
+**模块路径**: `github.com/3th1nk/owl`
+
+**许可证**: Apache-2.0
+
+---
+
+## 一、目标与边界
+
+### 1.1 定位
+
+一套**纯 Go、单二进制、无外部进程与服务依赖**的文档解析库：把主流文档格式解析为统一的树形结构化数据（IR，中间表示），并提供 Markdown / JSON 等导出。公共 API 全部放在根包，除 OCR 外的格式一律内置，业务方引入一个包即可使用；实现按格式隔离在 `internal/` 下；重依赖能力（OCR）是唯一的可选子包，按需引入。
+
+### 1.2 "纯 Go"的口径
+
+"纯 Go"有三种理解，本方案按下表最严格的一档定义：
+
+| 档 | 定义 | 示例 | 本方案态度 |
+|---|---|---|---|
+| L3 源码级纯 Go | 实现全部为 Go 源码，`CGO_ENABLED=0`，不内嵌二进制模块 | 手解 OOXML、移植 pdfminer | **目标** |
+| L2 宿主纯 Go | 宿主为纯 Go，但内嵌 wasm 字节码 | wazero + PDFium | 仅作备选（见 7.4） |
+| L1 免 cgo | 经 purego/dlopen 调用原生共享库 | purego + onnxruntime | 不采用 |
+
+模型权重（ONNX 张量数据）属于数据文件，不计为二进制代码依赖。
+
+### 1.3 目标
+
+- **G1 统一 IR**：所有格式输出同一结构，下游（导出、检索、分块）写一份代码通吃；格式特有信息不丢失。
+- **G2 格式覆盖**：一期为 PDF（数字版 + 扫描版）、DOCX、XLSX、PPTX、HTML、Markdown、TXT、CSV；二期为旧版二进制 Office（.doc/.xls/.ppt）、EPUB、EML、图片。
+- **G3 质量对标**：数字版 PDF 对齐 docling-parse / pymupdf4llm；中文扫描件 OCR 对齐 RapidOCR；Office 对齐 docling 对应后端。
+- **G4 工程属性**：输出确定性（同输入同输出）、支持 `context` 取消、资源占用有上限、可 fuzz、交叉编译无障碍。
+- **G5 可评测**：在公开基准上有可复现的分数，并维护回归样本集。
+
+### 1.4 非目标
+
+- 不做文档的生成、编辑、签名、格式转换。
+- 不做像素级保真渲染，渲染只为 OCR 服务。
+- 不内置任何依赖云端 API 的能力；大模型增强仅以可选接口存在。
+- 一期不追求端到端视觉大模型式 OCR 的效果。
+- 不做分块与向量化（属下游能力，不进核心包）。
+
+---
+
+## 二、调研结论（2026-12 核实）
+
+### 2.1 Go 生态现状
+
+| 观察 | 实测数据 |
+|---|---|
+| 通用文档解析类 Go 仓库 | GitHub 按 "document parsing" 检索共 131 个，最高 58★，均为专用格式（AsyncAPI、XBRL、KDL 等） |
+| 最接近本方案的现成实现 | `unitedrhino/docling`：115★ / 26 fork，MIT，2026-09 创建（详见 2.3） |
+| 纯 Go PDF | `pdfcpu` 8940★（Apache-2.0，v0.16.4，偏处理而非提取）；`ledongthuc/pdf` 634★（BSD-3，基础读取）；`coregx/gxpdf` 56★（v0.x，过新） |
+| 纯 Go 商业库 | `unidoc/unipdf` 3139★，商业授权，证明该路线在商业上成立 |
+| 纯 Go ONNX 推理 | `gonnx`（85★，MPL-2.0）2025-03 后无更新；`onnx-go`（909★，MIT）2024-09 后无更新 |
+| 纯 Go OCR | 无成熟实现。`lib-x/ppocr-v6-go`（1★）自述 pure Go，实际经 purego 调用原生 onnxruntime |
+| 纯 Go 推理框架 | `gomlx` 1709★（Apache-2.0，活跃），其 `go` backend 为纯 Go 实现，带 SIMD 微内核 |
+| 邻近语言的同类实现 | Rust 侧有 PdfCraft（22876★）、hayro（913★）、craft-libs（640★），详见 2.2 |
+
+### 2.2 其他语言中的纯实现先例
+
+Rust 侧近两年出现了一组与本项目高度同构的纯实现，许可宽松，可作为移植参照：
+
+| 项目 | 实测数据 | 与本项目的关系 |
+|---|---|---|
+| PdfCraft（`storytold/pdfcraft`） | 22876★ / 8013 fork，2026-09-30 创建，alpha | 纯 Rust 从零实现的 PDF 阅读器与编辑器，对标 Acrobat；引擎分层、容错方法论与许可治理可直接借鉴 |
+| hayro（`LaurenzV/hayro`） | 913★，Apache-2.0，2025-04 创建，活跃 | PdfCraft 的底层引擎家族：语法、解释、字体、CMap、JBIG2、JPEG2000、CCITT、渲染，各自独立可裁剪；自述有 1600 余个 PDF 的视觉回归集 |
+| craft-libs（`storytold/craft-libs`） | 640★，260 个库 | 纯 Rust 文档格式库集合：PDF、DOCX、旧版 DOC、PPTX、旧版 PPT、XLSX、旧版 XLS、ODF、RTF、EPUB、HTML、Markdown |
+| ocrs（`robertknight/ocrs`） | 1932★，Apache-2.0，活跃 | 纯 Rust OCR 引擎，不依赖 ONNX 运行时 |
+
+前三者的许可均为 MIT OR Apache-2.0。PdfCraft 自述为 clean-room 实现，行为来自 ISO 32000 规范与黑箱观测；在 pdf.js 语料的 983 个文件上 0 崩溃，其中 963 个可正常打开并渲染。它的不足是 OCR 以 Tesseract 为主、面向拉丁文字，且不含版面与表格模型。
+
+### 2.3 直接相关项目：unitedrhino/docling
+
+**事实**（仓库自述与依赖清单核实）：
+
+- 格式覆盖广：PDF、.doc/.docx、.pptx、.xls/.xlsx、CSV、EPUB、CHM、HTML、Markdown、AsciiDoc、EML、图片、DWG/DXF、GLB、纯文本。
+- 输出对齐 Docling Core 1.10 JSON 协议，并附带层级/混合分块器。
+- 架构为**规则引擎 + 大模型钩子**（`OCRHook` / `PDFVisualHook`），不内置任何模型；高乱码页可回退到外部 `pdftotext`。
+- PDF 部分基于 `ledongthuc/pdf` + `pdfcpu`，自研 `internal/pdfenc` 做 CJK 字体乱码恢复，用递归 XY-cut 定阅读顺序、用坐标网格恢复表格。
+- 代码规模：53 个源文件 883KB，45 个测试文件 574KB；其中 43 个源文件（780KB）在根包；直接依赖 16 个。
+- 项目方自述的性能优势明显，但未提供公开基准上的分数（性能数据为其自测，未独立验证）。
+
+**对本方案的启示**：
+
+1. 纯 Go 规则引擎路线已被验证可行，且速度是真实卖点。
+2. 它明确不做、也因而留白的几项，正是本方案的差异化所在：进程内纯 Go OCR、页面渲染、Tagged PDF 利用、可选版面与表格模型、权威基准上的公开分数。
+3. 它把全部后端放进根包，业务方一个 import 即用，代价是 16 个直接依赖全部进入依赖图。本方案采用同样的"根包内置"形态，但直接依赖只保留 goldmark 与 Go 官方子仓，见第六章。
+4. 对齐 Docling Core JSON 协议是正确的生态位选择，本方案以"自有 IR + 适配器"的方式跟进。
+5. 风险信号：项目仅 3 个月、单一维护者、无公开评测数据。不宜作为本方案的依赖，但应作为重要参照与潜在协作对象。
+
+### 2.4 空位
+
+- Go 生态尚无主流的通用文档解析库：最大的项目 115★，对照 Python docling 的 71787★。
+- 已有的尝试把识别类能力交给外部模型，自身只做规则引擎。
+- 尚未被占据的位置：**进程内纯 Go OCR 与模型推理、页面渲染、高保真 PDF 引擎、可复现的质量数据**。Rust 侧的 PdfCraft 与 hayro 表明这些能力可以用纯语言实现，并提供了许可宽松的移植参照。
+
+---
+
+## 三、参照系、许可与样本集
+
+### 3.1 可移植或可参照的实现
+
+| 领域 | 参照实现 | 许可 | 用法 |
+|---|---|---|---|
+| PDF 引擎分层、渲染、带阅读顺序的文本提取 | hayro（913★） | Apache-2.0 | **PDF 部分的首要移植参照**；库拆分可直接映射为 `internal/pdf/` 下的包 |
+| PDF 引擎分层规则、容错方法、许可治理、Tagged PDF | PdfCraft（22876★） | MIT OR Apache-2.0 | 架构与工程方法的参照；`render`、`a11y`、`ocr` 等库可移植 |
+| Office 及其他格式（DOCX、旧版 DOC、PPTX、XLSX、ODF、RTF、EPUB） | craft-libs（640★） | MIT OR Apache-2.0 | Office 部分的移植参照 |
+| PDF 字体编码与版面规则 | pdfminer.six（7065★） | MIT | 字体编码与版面规则的补充参照；核心包 617KB，其中 glyphlist 与 fontmetrics 两张数据表占 244KB |
+| PDF 容错恢复、字体回退、CMap、Tagged PDF | pdf.js（54271★，`src/core` 130 个文件） | Apache-2.0 | 参照移植；与"无原生库环境"同构 |
+| 文本位置模型、算子处理器架构 | Apache PDFBox | Apache-2.0 | 参照 `TextPosition` 的接口形态 |
+| 架构骨架与 IR | docling / docling-core（71787★） | MIT | 借鉴其分层思路 |
+| PDF 事实提取的职责边界 | docling-parse（358★，C++） | MIT | 定位为"按坐标提取文本、路径、位图"，本方案沿用 |
+| 表格线框与对齐策略 | pdfplumber（10957★）、camelot（3865★） | MIT | 移植 lattice 与 stream 两种策略 |
+| OCR 模型与前后处理 | PaddleOCR、RapidOCR | Apache-2.0 | 权重与后处理移植 |
+| OOXML 覆盖度标尺 | Apache POI、python-docx、python-pptx | Apache-2.0 / MIT | 参照边角情况 |
+| 格式探测 | Apache Tika | Apache-2.0 | 参照魔数表 |
+
+Rust 到 Go 的移植要点：所有权与生命周期交给垃圾回收，trait 改为接口，迭代器链展开为循环，带数据的枚举改为带标签的结构体，`Result` 改为 error 返回值。两边都是静态类型语言，结构可以逐模块对应。
+
+### 3.2 只借鉴思路、不搬代码
+
+PyMuPDF / pymupdf4llm、go-fitz、MinerU、DocLayout-YOLO（AGPL 系）；`smalot/pdfparser`（LGPL-3.0）；`fumiama/go-docx`（AGPL-3.0）。
+
+### 3.3 可复用的底座与候选依赖
+
+表中 Go 库可直接依赖，hayro 一行为 Rust 库，属移植对象。
+
+| 底座 | 许可 | 实测状态 | 用途 |
+|---|---|---|---|
+| hayro | Apache-2.0 | 913★，活跃 | PDF 语法、解释、字体、CMap、JBIG2、JPEG2000、CCITT、渲染的移植来源 |
+| pdfcpu v0.16.4 | Apache-2.0 | 8940★，2026-10 发版 | 对象层与加密的对照实现和测试参照；v0.x 无 API 稳定承诺，不进核心依赖 |
+| ledongthuc/pdf | BSD-3-Clause | 634★，活跃 | 自有引擎完成前的事实层临时实现 |
+| go-text/typesetting | Unlicense OR BSD-3-Clause | 165★，活跃 | SFNT/CFF/TTC/Type1 字体解析与字形轮廓 |
+| golang.org/x/image | BSD-3-Clause | Go 官方子仓 | 图像解码、CCITT、`vector` 光栅化器 |
+| golang.org/x/text | BSD-3-Clause | Go 官方子仓 | CJK 旧编码（GBK、Big5、Shift_JIS、EUC-KR） |
+| golang.org/x/net/html | BSD-3-Clause | Go 官方子仓 | HTML 解析 |
+| gomlx（`go` backend） | Apache-2.0 | 1709★，活跃 | 纯 Go 张量计算与推理 |
+| goldmark | MIT | 5131★，活跃 | Markdown 解析 |
+| excelize v2 | BSD-3-Clause | 21173★，仓库已迁至 qax-os/excelize | 不计划引入：自研最小 xlsx 读取器，保持根包轻量 |
+
+### 3.4 样本集与基准
+
+| 数据集 | 规模 | 许可 | 用途 |
+|---|---|---|---|
+| OmniDocBench | 1651 个 PDF 页面，10 种文档类型、5 种版面类型、5 种语言类型 | 仓库 Apache-2.0 | 端到端质量标尺 |
+| olmOCR-Bench | 单页 PDF，检查式评测（约 1400 页 / 约 8400 条检查，以官方页面为准） | Apache-2.0 | 进 CI 的页面事实检查 |
+| pdf.js `test/pdfs` | 1598 个文件，其中 1126 个 PDF，744 个的文件名即标注了 bug、加密、CMap、字体、CID 等场景 | Apache-2.0 | 容错语料 |
+| pdfminer.six、pdfplumber 测试资源 | 小规模 | MIT | 字体与 CMap 边角组件 |
+| DocLayNet | 约 8 万页人工标注，11 类 | 非 SPDX 标准许可，使用前核对 | 版面模型阶段 |
+| PubTabNet、FinTabNet | 表格图像与结构标注 | 使用前核对 | 表格结构，指标为 TEDS |
+
+OmniDocBench 的总分公式（取自其 README）：`Overall = ((1 − 文本编辑距离) × 100 + 表格 TEDS + 公式 CDM) / 3`。
+
+---
+
+## 四、总体架构
+
+### 4.1 分层
+
+```
+业务方调用
+   │
+L5 导出层     Markdown / PlainText / JSON / Docling JSON 适配
+L4 增强层     标题归一、页眉页脚判定、阅读顺序、表格修补；可选的 OCR / 版面模型 / 大模型钩子
+L3 结构层     IR：节点树 + 页面事实 + 媒体引用 + 格式扩展
+L2 事实层     页面尺寸、字符与词与行框、字体、矢量路径、位图放置、单元格、DOM 节点
+L1 格式后端   pdf / docx / xlsx / pptx / html / markdown / text
+L0 输入层     格式探测（魔数优先）、Source 抽象、资源预算
+```
+
+### 4.2 四条架构原则
+
+1. **事实与语义分离**：PDF 引擎只回答"页面上有什么、在哪里"，不解释"这是标题还是正文"。语义由上层规则或模型装配。docling-parse 的自我定位与此一致。
+2. **IR 是中心，导出是投影**：Markdown 不是 IR，它是有损输出。
+3. **识别类能力全部接口化**：OCR、版面模型、大模型增强都实现根包定义的接口，核心不绑定任何具体实现。
+4. **增强不破坏**：任何可选增强失败或低置信时，回退到规则结果，绝不产出更差的输出。
+
+### 4.3 PDF 数据流
+
+```
+PDF 字节 → 对象层 → 字体层 → 内容流解释器 → 页面事实 → 结构装配 → IR
+                                              │
+                              扫描页：页面渲染 → OCR ┘
+```
+
+---
+
+## 五、IR 设计
+
+### 5.1 设计原则
+
+1. **核心取最小公分母**：只保留所有格式都能填的字段。
+2. **格式特有信息进扩展槽**：不丢弃，也不进核心。
+3. **空值有语义**：指针为 nil、切片为 nil 表示"该格式不具备此能力"；非 nil 的空集合表示"具备但本页恰好为空"。
+4. **对未知透明**：无法识别的结构以 `unknown` 类型原样携带，不丢数据。
+5. **带版本**：IR 是公共契约，`Schema` 字段自第一天起存在。
+
+### 5.2 核心类型
+
+```go
+package owl
+
+// SchemaVersion 为 IR 结构版本号，发生破坏性变更时递增。
+const SchemaVersion = 1
+
+// Node 为树上的通用节点：所有类型共用一组字段，类型专属内容放扩展字段。
+type Node struct {
+	ID       NodeID   `json:"id"`                // 节点池下标，文档内稳定
+	Type     Label    `json:"type"`              // 开放枚举：title/section_header/text/list_item/table/picture/code/formula/group…
+	Layer    Layer    `json:"layer"`             // 内容层：正文/页面家具/背景/隐藏文本/备注
+	Parent   NodeID   `json:"parent,omitempty"`
+	Children []NodeID `json:"children,omitempty"`
+
+	Text   string       `json:"text,omitempty"`   // 文本类节点的纯文本
+	Level  int          `json:"level,omitempty"`  // 标题层级，非标题为 0
+	Group  *Group       `json:"group,omitempty"`  // 容器语义：list/sheet/slide/chapter
+	Table  *TableData   `json:"table,omitempty"`  // 单元格网格，含行列跨度与表头标记
+	Media  *MediaRef    `json:"media,omitempty"`  // 图片或附件的引用，二进制不入 IR
+	Style  *Style       `json:"style,omitempty"`  // 字号、字重等，供下游二次判定
+	Prov   []Provenance `json:"prov,omitempty"`   // 溯源，按后端能力填写
+	Attrs  Attrs        `json:"attrs,omitempty"`  // 格式特有补充信息，键名带命名空间前缀
+}
+```
+
+```go
+// Document 为解析结果：节点树 + 页面事实 + 媒体索引 + 格式扩展。
+type Document struct {
+	Schema int     `json:"schema"`           // 取 SchemaVersion
+	Source Source  `json:"source"`          // 文件名、MIME、大小、摘要
+	Format string  `json:"format"`          // 实际使用的后端标识
+	Root   NodeID  `json:"root"`            // 根节点，虚拟容器
+	Nodes  []*Node `json:"nodes"`           // 节点池，下标即 NodeID
+	Pages  []Page  `json:"pages,omitempty"` // 仅分页格式填写
+	Media  []Media `json:"media,omitempty"` // 图片与附件的元数据
+	Ext    Ext     `json:"ext,omitempty"`   // 格式专属扩展，仅对应后端填写
+}
+```
+
+`Ext` 内按格式分槽（`PDF`、`Workbook`、`Slides`），只有对应后端填写对应槽。
+
+### 5.3 能力矩阵与空值语义
+
+| IR 字段 | PDF | DOCX | XLSX | PPTX | HTML | Markdown | TXT/CSV |
+|---|---|---|---|---|---|---|---|
+| 标题层级 | 推断（规则，或 Tagged PDF） | 精确（样式） | 不适用 | 精确（占位符） | 精确（标签） | 精确 | 启发式 |
+| `Prov` 页内矩形 | 有 | 无 | 无 | 有 | 无 | 无 | 无 |
+| `Prov` 格式内定位 | 无 | 书签、段落序号 | sheet 名 + 单元格范围 | 幻灯片号 | DOM 路径 | 行号 | 行号 |
+| `Style` | 有 | 有 | 单元格级 | 有 | 仅标签语义 | 仅标记语法 | 无 |
+| `Table` | 推断 | 精确，含合并 | 单元格即数据 | 精确 | 精确，含跨度 | 无跨度 | 仅 CSV |
+| `Media` | 可切图 | 有 | 有 | 有 | 外链 | 外链 | 无 |
+| 页眉页脚层 | 推断 | 有（专用部件） | 无 | 无 | 无 | 无 | 无 |
+| 备注层 | 批注 | 批注 | 批注 | 演讲者备注 | 无 | 无 | 无 |
+
+### 5.4 关键取舍
+
+- **扁平节点池 + 下标树，而非接口多态**：序列化简单、遍历无需类型断言、JSON 可无损往返。节点 ID 一经分配不变，删除不回收下标。
+- **开放枚举**：`Label` 是字符串枚举，内置常量之外允许自定义值，下游遇到不认识的类型按 `unknown` 处理。
+- **溯源是异构的**：`Provenance` 同时容纳页码、矩形、文本偏移、格式内定位符，后端按能力填写。
+- **媒体外置**：IR 只存引用与元数据，二进制经 `ResourceStore` 接口写入调用方指定位置。
+- **内容层而非单独的树**：页眉页脚等"页面家具"留在树上的原位，用 `Layer` 标记。这样保留几何与顺序信息，下游一行过滤即可剔除。
+
+### 5.5 与 Docling Core JSON 的互操作
+
+Docling Core JSON 是当前事实上的文档交换格式。本方案 IR 自有，另设 `internal/docling` 适配器做双向转换并经根包方法暴露，用 docling 官方样例与 `unitedrhino/docling` 的输出做交叉验证。好处是可复用其下游工具链，而不必跟随其 schema 的快速演进。
+
+---
+
+## 六、仓库与包结构
+
+### 6.1 业界实践
+
+Go 社区里"一个库支持多种格式"有三种成熟做法：
+
+| 模式 | 代表 | 做法 |
+|---|---|---|
+| 根包内置全部格式 | viper（格式实现放 `internal/encoding/`）、excelize、`unitedrhino/docling` | 一个 import 即全支持，实现下沉到 `internal/` |
+| 模块化子包、显式装配 | koanf（`parsers/`、`providers/`）、goldmark（`extension/`）、tdewolff/parse（每种格式一个子包） | 只引入所需格式，装配靠显式传参 |
+| 注册加空导入 | 标准库 `database/sql`、`image` | 驱动在 `init()` 中注册 |
+
+Go 官方的模块布局指引（go.dev/doc/modules/layout）：根包放主 API；每个可导入的包占一个目录；"尽量把包放在 `internal/` 下"；命令放 `cmd/`。Google 的 Go 风格指引另有两处相关：避免 util、common、helper、model 这类无信息量的包名；接口由使用方定义。
+
+### 6.2 选定方案：根包内置，实现下沉，OCR 可选
+
+本库各格式的依赖都很轻，最重的 PDF 也只用到 `x/image` 与 `x/text`，因此选"根包内置全部格式"，把易用性给到业务方；唯一依赖重的 OCR 做成可选子包。按格式隔离的目标没有放弃，而是下沉到了 `internal/`：每个格式仍是独立的包、独立的测试，可以单独重构。
+
+```
+owl/
+├── go.mod  go.sum  LICENSE  README.md  NOTICE
+│   ── 根包：全部公共 API，默认支持除 OCR 外的全部格式 ──
+├── document.go node.go label.go table.go page.go media.go provenance.go   # IR
+├── parse.go detect.go option.go source.go errors.go                       # 入口
+├── backend_docx.go backend_pptx.go backend_xlsx.go backend_html.go …      # 各格式后端适配，只做接线
+├── walk.go export_markdown.go export_text.go serialize.go                 # 遍历与导出
+│
+├── internal/                 # 实现细节，对外不可见
+│   ├── detect/               #   魔数与扩展名表
+│   ├── ooxml/                #   zip 容器、关系、XML 公共件
+│   │   └── docx/  pptx/  xlsx/
+│   ├── html/  markdown/  plaintext/
+│   ├── pdf/                  #   拆分方式对应 hayro，见 7.1
+│   │   ├── syntax/           #     对象、xref、内容流词法
+│   │   ├── interpret/        #     内容流解释器
+│   │   ├── font/  cmap/      #     字体与字符映射
+│   │   ├── codec/            #     ccitt、jbig2、jpx 及基本过滤器
+│   │   ├── raster/           #     光栅化
+│   │   └── text/             #     字符事实与阅读顺序
+│   ├── layout/               #   页面事实到结构的规则装配
+│   └── docling/              #   Docling Core JSON 适配
+│
+├── ocr/                      # 唯一的公开子包：纯 Go OCR，重依赖，按需引入
+├── cmd/owl/                  # CLI：解析、导出、调试
+├── tools/                    # 维护脚本（拉取语料与模型），构建时忽略
+└── testdata/                 # 自建回归样本
+```
+
+### 6.3 依赖策略
+
+| 范围 | 第三方依赖 |
+|---|---|
+| 根包（含全部内置格式） | goldmark，以及 Go 官方子仓 x/net/html、x/image、x/text |
+| `ocr` 子包 | gomlx；仅当该包被 import 时参与编译 |
+
+xlsx 使用自研的最小读取器而不引入 excelize，目的是不让根包带上它的整条依赖链。
+
+### 6.4 业务方接入方式
+
+```go
+import "github.com/3th1nk/owl"
+
+// 一个 import 即可解析全部内置格式，自动探测并分发。
+doc, err := owl.Parse(ctx, owl.NewSource("手册.pdf", f))
+md := owl.Markdown(doc)
+```
+
+```go
+import (
+	"github.com/3th1nk/owl"
+	"github.com/3th1nk/owl/ocr"
+)
+
+// 需要处理扫描件时再显式接入 OCR。
+doc, err := owl.Parse(ctx, src, owl.WithOCR(ocr.Default()))
+```
+
+- 一期不开放第三方格式后端的注册，保持 API 面精简，确有需求时再增加。
+- 日后若某个格式需要重依赖（例如旧版 Office 的外部解析库），把它提升为与 `ocr` 同级的公开可选子包，而不是加重根包。
+
+### 6.5 没有选"模块化子包"的原因
+
+koanf 那种做法适合单个格式的依赖很重的情况。本库若照搬，业务方要为每种格式各写一行 import，或者再造一个聚合包。如果日后某个格式的依赖显著变重，按 6.4 的规则把它提升为可选子包即可，不需要现在就拆。
+
+### 6.6 模块与版本
+
+- 单模块，`ocr/` 不单独 `go.mod`。Go 1.17 起的惰性加载已保证未被 import 的包不参与编译；拆成独立模块只会增加打 tag 与 replace 的负担。
+- `v0.x` 阶段不承诺 IR 兼容；三种真实格式（PDF、DOCX、XLSX）驱动 IR 定稿后再发布 `v1.0` 冻结。
+
+---
+
+## 七、PDF 引擎
+
+### 7.1 职责边界与主要参照
+
+PDF 引擎的输出是**页面事实**，对单页包含：页面尺寸、字符（Unicode、字形、字体、字号、矩形、方向、渲染模式）、词与行、矢量路径、位图放置、表单域、链接。
+
+**主要参照**是 hayro 与在其之上构建的 PdfCraft。hayro 的库拆分可以直接映射为 `internal/pdf/` 下的包：
+
+| hayro 库 | 源码规模 | 职责 | 对应本库 |
+|---|---|---|---|
+| hayro-syntax | 434KB | 对象、xref、内容流词法 | `internal/pdf/syntax` |
+| hayro-interpret | 329KB | 内容流解释器 | `internal/pdf/interpret` |
+| hayro-font | 533KB | 字体解析与度量 | `internal/pdf/font` |
+| hayro-cmap | 87KB | 字符映射 | `internal/pdf/cmap` |
+| hayro-jbig2 | 294KB | JBIG2 解码 | `internal/pdf/codec/jbig2` |
+| hayro-jpeg2000 | 284KB | JPEG2000 解码 | `internal/pdf/codec/jpx` |
+| hayro-ccitt | 29KB | 传真编码解码 | `internal/pdf/codec/ccitt` |
+| hayro | 88KB | 渲染入口 | `internal/pdf/raster` |
+
+### 7.2 子模块
+
+| 子模块 | 职责 | 参照实现 |
+|---|---|---|
+| 对象层 | xref 表、增量更新、对象流、间接对象、损坏修复、加密（RC4、AES-128/256） | hayro-syntax；pdfminer（psparser、pdfparser、pdftypes、pdfdocument）；pdf.js（parser、xref、crypto） |
+| 过滤器 | Flate、LZW、ASCIIHex、ASCII85、RunLength、CCITT、DCT、JBIG2、JPX | hayro-ccitt、hayro-jbig2、hayro-jpeg2000；x/image |
+| 字体层 | 简单字体编码、复合字体与 CMap、ToUnicode、Type1/CFF/TrueType 嵌入字体、度量 | hayro-font、hayro-cmap；pdfminer（pdffont、cmapdb、encodingdb 及两张数据表）；go-text/typesetting |
+| 内容流解释器 | 词法、算子表、图形状态栈、Form XObject 递归、Type3 字形程序、异常恢复 | hayro-interpret；pdfminer（pdfinterp、converter）；pdf.js（evaluator、operator_list） |
+| 几何 | 字符矩形、行与词聚合、书写方向、旋转页 | hayro；pdfminer（layout，LAParams 参数体系） |
+| 矢量路径 | 路径算子转线段与矩形集合，供表格与分隔线检测 | hayro；pdfplumber |
+| 结构装配 | 标题判定、阅读顺序、页眉页脚、列表、线框表格与对齐表格、跨页续表 | PdfCraft（text/order、reading）；camelot；docling；unitedrhino/docling |
+| Tagged PDF | 读取结构树，存在时提供真实标题层级、列表、表格语义（排期 v1.1） | PdfCraft（a11y）；PDFBox；pdf.js（struct_tree） |
+| 光栅化 | 路径填充与描边、字形渲染、图像绘制、裁剪、基本透明混合 | hayro；x/image/vector |
+
+对象层以 hayro-syntax 为参照自研移植，不依赖 pdfcpu：pdfcpu 处于 v0.x，API 无稳定承诺，且解析需要对其内部结构的深度控制。pdfcpu 保留为对照实现与测试参照。
+
+### 7.3 扫描件与页面渲染
+
+扫描件的 OCR 输入是页面位图，因此需要渲染能力。
+
+| 页面类型 | 处理 |
+|---|---|
+| 整页单图（扫描件最常见） | 解码嵌入图像并应用变换，无需完整光栅化 |
+| 图文混排 | 需要光栅化器 |
+| 矢量文字页 | 一般不走 OCR |
+
+目标是**OCR 服务级保真**：文字清晰可辨即可，不追求像素一致。透明组、图案填充、ICC 色彩管理等长尾做降级处理并记录警告。默认输出 150 至 200 DPI，可配置。
+
+渲染器以 hayro 为移植参照。hayro 自述有 1600 余个 PDF 的视觉回归测试集，明确不支持的只有 knockout 组、CMYK 混合、3D 内容等几乎仅 Acrobat 才支持的特性，与这里的保真边界一致。PdfCraft 在 pdf.js 语料 983 个文件上 0 崩溃、963 个可正常打开并渲染，可作本库容错验收的参照线。
+
+### 7.4 路线对比
+
+| 路线 | 口径 | 优势 | 代价 | 结论 |
+|---|---|---|---|---|
+| A 自研移植 | L3 | 完全掌控，许可干净，构成差异化；hayro 提供了逐模块的移植参照 | 工作量最大 | **目标路线** |
+| B wazero + PDFium wasm | L2 | 渲染与文本提取一步到位，Chrome 同款引擎，BSD-3 | 内嵌约 4 至 5 MB（第三方数据，未验证）；Emscripten 模块在 wazero 上的宿主适配未验证；需 C++ 工具链 | 仅当渲染验证失败时启用 |
+| C purego + 原生库 | L1 | 性能最好 | 部署带原生库 | 不采用；仅在 OCR 接口上保留插拔能力 |
+
+### 7.5 扫描判定与隐藏文本层
+
+每页按文本字符数、乱码比例、位图覆盖率判定走文本路径还是 OCR 路径。许多扫描件带有 OCR 软件写入的隐藏文本层（渲染模式为不可见），需比较隐藏层与自识别结果的可信度后择优，隐藏层内容归入 `LayerInvisible`。
+
+---
+
+## 八、OCR 与模型推理
+
+| 环节 | 方案 | 参照 |
+|---|---|---|
+| 模型 | PP-OCRv5 mobile：检测为 DBNet，识别为 SVTR_LCNet，可选方向分类；约 5M 参数 | PaddleOCR（Apache-2.0） |
+| 推理 | gomlx `go` backend 搭建前向图 | gomlx（Apache-2.0） |
+| 权重加载 | 自研轻量 ONNX 读取（解析 protobuf 取权重张量），并用模型图的算子清单做白名单校验 | ONNX 规范 |
+| 前处理 | 缩放、归一化，尺寸对齐模型要求 | RapidOCR |
+| 后处理 | 检测：阈值二值化、连通域、膨胀、选框；识别：CTC 贪心解码加字典 | PaddleOCR |
+| 验收 | 与 RapidOCR 同权重逐框逐字段对齐：框 IoU 不低于 0.99，文本一致率不低于 99.9% | — |
+
+要点：
+
+- **不依赖通用纯 Go ONNX 引擎**：现成的两个都已停更。改为按已知模型手工搭建前向图，复杂度可控，且便于优化。
+- **性能预期**：纯 Go 推理比原生 onnxruntime 慢数倍（量级参考 gomlx 生态的公开说明）。缓解手段是页级并行，以及必要时把固定的前向图冻结为手写算子。
+- **引擎接口化**：OCR 引擎实现根包定义的识别接口，日后可替换为更快的实现而不影响上层。
+- **可行性佐证**：纯 Rust 的 ocrs（1932★，Apache-2.0）不依赖 ONNX 运行时即完成 OCR 推理，说明固定模型的前向计算可以用纯语言实现。
+
+---
+
+## 九、其余格式后端
+
+| 格式 | 实现 | 要点 |
+|---|---|---|
+| DOCX、PPTX | 手解 OOXML | 标题取样式大纲级别；编号、表格合并与嵌套、脚注尾注、批注、修订、内容控件；公式转 LaTeX；嵌入图片；页眉页脚归入页面家具层；PPTX 备注归入备注层并识别占位符层级 |
+| XLSX | 自研最小读取器 | 每个 sheet 投影为容器加表格；合并单元格转跨度；保留单元格类型与公式缓存值；识别表头行 |
+| HTML | x/net/html 加自研正文抽取 | 正文抽取（原 Go 移植 `go-readability` 已归档，需自行移植 Readability.js 的逻辑，MIT）；标题层级、表格跨度、代码块、链接 |
+| Markdown | goldmark | 语法树转 IR |
+| TXT、CSV | 标准库 | TXT 做段落切分与标题启发式；CSV 首行作表头 |
+| 二期 | 旧版 Office、EPUB、EML、图片 | 旧版格式移植 craft-libs 的 doc-binary、ppt-binary、xls 等库；Go 现成的 .doc 读取库有的不带许可证（如 `bytexlee/doc`），不可直接依赖 |
+
+Office 格式的实现细节参照 craft-libs 对应库，源码规模：DOCX 约 1.4MB，旧版 DOC 约 1.7MB，PPTX 与 DrawingML 合计约 1.3MB，XLSX 与旧版 XLS 合计约 0.7MB。
+
+---
+
+## 十、评测体系
+
+| 层 | 语料 | 指标 | 用途 |
+|---|---|---|---|
+| 端到端 | OmniDocBench | 文本编辑距离、表格 TEDS、公式 CDM 及总分 | 对外口径、版本对比 |
+| 页面事实 | olmOCR-Bench | 检查通过率 | 进 CI，防回归 |
+| 容错 | pdf.js `test/pdfs` 等 | 不崩溃率、与参照一致率 | 解析器健壮性 |
+| 分层对齐 | OmniDocBench 数字版子集 | 字符级事实与 docling-parse 输出逐字段比对 | 开发期定位问题层 |
+| OCR | OmniDocBench 扫描页子集加自建中文扫描件 | 框 IoU、文本一致率，对比 RapidOCR | 推理正确性 |
+| 版面与表格模型 | DocLayNet、PubTabNet、FinTabNet | mAP、TEDS | 后期模型选型 |
+
+- OmniDocBench 官方评测脚本为 Python（Apache-2.0），一期直接使用，评测工具不进发布物；匹配逻辑（IoU 匹配、编辑距离、TEDS）后续移植为纯 Go，放入 `cmd/` 下的评测命令。
+- 以权威样本集为主，自建样本墙为辅：线上失败样本入库并转成回归用例，用于防分布漂移。
+- 每次发布记录各层基线分数。
+- 对拍参照：文本层以 poppler 与 docling-parse 的输出为参照，渲染层以 hayro 的输出为参照，均为黑箱比对，只取行为不取代码。
+- 语料按 commit 与 SHA-256 固定版本，由维护脚本拉取，不入库。
+
+---
+
+## 十一、许可合规
+
+- **本库许可证**：Apache-2.0，与全部移植来源（MIT、Apache-2.0）兼容。
+- **依赖准入**：只接受 MIT、BSD、Apache-2.0、Unlicense；不带许可证的仓库一律不依赖。
+- **移植登记**：凡移植的代码保留原版权声明，并在 `NOTICE` 中逐项登记来源与许可。
+- **数据资源登记**：字形列表、核心字体度量、CMap 资源、Unicode 数据，逐项核对许可后登记。
+- **模型权重登记**：核对权重自身的许可，不以训练框架的许可代替。
+- **README 公开声明**许可全景，供企业用户评估。
+- **资产登记**：每个随库分发的数据文件（字体度量、CMap、测试样本、模型权重）登记来源、许可与 SHA-256，`ATTRIBUTION.md` 由登记文件生成。做法参照 PdfCraft。
+- **依赖白名单**：新增依赖的许可必须先列入白名单，否则不引入。
+- **Foxit 字体与 Adobe 字体度量**：hayro 与 PdfCraft 都随库携带这两类文件，各有独立的许可声明，移植时一并核对并保留声明。
+
+---
+
+## 十二、安全与资源约束
+
+解析器处理的是不可信输入，以下为强制项：
+
+- 解压上限，防御压缩炸弹。
+- 递归深度上限：Form XObject、Type3 字形、嵌套容器。
+- 页数、像素、内存上限；大对象惰性加载。
+- 时间预算：全部接口接受 `context`。
+- 不执行文档内的脚本与宏。
+- 解包容器时不落盘，杜绝路径穿越。
+- 对对象层、内容流词法、CMap 解析、ONNX 读取启用 Go 原生 fuzz。
+- 页面级故障隔离：单页解析或渲染失败不影响整份文档，失败页降级并记录。
+
+---
+
+## 十三、里程碑与工作量
+
+估算口径为单人全职人月，属粗估。
+
+| 阶段 | 内容 | 出口判据 | 估算 |
+|---|---|---|---|
+| S0 技术验证 | 见下方验证项 | 各项给出明确的可行或不可行结论 | 1.5 至 2 |
+| P0 骨架 | IR、解析入口、探测、导出、CI、评测夹具 | IR 评审通过，OmniDocBench 工具链跑通 | 0.5 至 1 |
+| P1 轻格式 | DOCX、XLSX、PPTX、HTML、Markdown、TXT、CSV | 与 docling 对应后端在对照集上一致 | 2 至 3 |
+| P2 PDF 文本路径 | 对象层、字体、内容流、规则装配、表格 | OmniDocBench 数字版子集对齐 docling-parse | 5 至 7 |
+| P3 渲染器 | OCR 级光栅化与编解码 | pdf.js 语料渲染成功率达标 | 5 至 8 |
+| P4 OCR | PP-OCR 纯 Go 推理 | 对齐 RapidOCR | 3 至 5 |
+
+- **数字版 PDF 加 Office 的可用版**（P0 至 P2）：8 至 11 人月。
+- **含扫描件 OCR 的完整一期**：17 至 26 人月。
+
+S0 技术验证项：
+
+| 项 | 内容 | 周期 | 回答的问题 |
+|---|---|---|---|
+| S-a | 以 hayro-syntax 与 hayro-interpret 为参照，做内容流最小闭环：20 个数字版 PDF 的字符级提取，与 docling-parse 输出比对 | 2 周 | 对象层到事实层的移植路径是否顺畅 |
+| S-b | gomlx 跑通 PP-OCR 识别模型，与 RapidOCR 结果比对并测延迟 | 2 周 | 纯 Go 推理的精度与性能 |
+| S-c | 以 hayro 为参照做最小渲染器：一页纯扫描件加一页矢量文字页 | 3 周 | 路线 A 的渲染成本 |
+| S-d | wazero 加载 PDFium wasm | 2 周，可选 | 路线 B 是否成立 |
+| S-e | 评估 `unitedrhino/docling` 的 PDF 事实层能否充当 P2 之前的临时实现 | 1 周 | 能否提前交付 |
+
+S-a 与 S-c 同时用来实测 Rust 到 Go 的移植速度，作为 P2、P3 估算的校准依据。
+
+---
+
+## 十四、风险登记
+
+| # | 风险 | 等级 | 缓解 |
+|---|---|---|---|
+| 1 | 纯 Go OCR 精度对不齐 RapidOCR | 高 | 同权重对齐验收；分模块比对中间张量；引擎接口化，保留替换余地 |
+| 2 | 纯 Go 推理性能不达标 | 中高 | S-b 先测；页级并行；必要时冻结为手写算子 |
+| 3 | 渲染器长尾拖垮进度 | 高 | 明确 OCR 级保真目标；长尾降级并告警；路线 B 作备选 |
+| 4 | PDF 容错长尾属十年打磨型工作 | 高 | 以 pdf.js 1126 个样本为底线；多家实现互为参照 |
+| 5 | 小众依赖失维 | 中 | 引入前评估；关键件移植自维护 |
+| 6 | IR 一期设计失误导致破坏性变更 | 中高 | v0 阶段不承诺兼容；以真实格式驱动定稿；JSON 往返测试 |
+| 7 | 与 `unitedrhino/docling` 及 Python docling 的生态竞争 | 中 | 差异化在进程内 OCR 与可复现的质量数据；协议对齐降低使用方迁移成本 |
+| 8 | 数据资源许可不清 | 中 | 第十一章的登记制度 |
+| 9 | 参照项目仍在快速演进：PdfCraft 为 alpha，hayro 自述 API 尚在调整 | 中 | 按固定 commit 移植，只取算法与结构；以自有测试为准 |
+
+---
+
+## 十五、待决策事项
+
+| # | 决策 | 建议 |
+|---|---|---|
+| D1 | "纯 Go"按哪一档执行 | 按 L3 执行，L2 仅作渲染失败时的备选 |
+| D2 | 与 `unitedrhino/docling` 的关系 | 自建为主，借鉴其实现，协议对齐；不作为依赖 |
+| D3 | PDF 部分的首要参照 | 以 hayro 为逐模块移植参照，PdfCraft 为架构与方法参照，pdfminer.six 补字体编码与版面规则 |
+| D4 | 包结构 | 根包内置全部格式，实现下沉 `internal/`，仅 `ocr` 为公开子包 |
+| D5 | 首个里程碑是否包含扫描件 | 不包含，先交付数字版 PDF 加 Office |
+
+---
+
+## 十六、库名与吉祥物
+
+- **库名**：`owl`。包名与仓库名一致，模块路径为 `github.com/3th1nk/owl`。
+- **吉祥物**：戴眼镜的猫头鹰。猫头鹰是通用的阅读与学识符号，眼镜直接表达"读文档、看细节"；圆身大眼的造型在头像尺寸下也易辨认。
+- **命名约定**：根包内的类型名不与包名重复，如 `owl.Document`、`owl.Node`，不设 `owl.Owl`。
+- **消歧**：README 首屏注明本库与 W3C 的 OWL（Web Ontology Language）无关。
+
+---
+
+## 附录：待核实事项
+
+以下事项在调研环境中无法核实，采用前需确认：
+
+- pkg.go.dev 与 Go 模块索引不可达，已发布模块中的同名情况未核对。
+- HuggingFace 不可达，PP-OCRv5 官方 ONNX 权重仓库与其许可未直接核对。
+- OmniDocBench、olmOCR-Bench 的数据集许可以其托管页面为准，本文仅核对代码仓库许可。
+- PDFium wasm 的体积数据来自第三方验证报告，未经本方案验证。
+- olmOCR-Bench 的规模数字来自检索摘要，未从官方 README 提取成功。
+- PdfCraft、hayro、craft-libs 只核对了仓库结构、依赖清单与自述，未逐文件评估代码质量；其容错数据（983 个文件 0 崩溃等）与测试集规模（1600 余个）均为项目方自述。
+- hayro 对加密 PDF 的支持范围未核实，加密部分仍以 pdfminer.six 与 pdf.js 为参照。
+- `unitedrhino/docling` 的性能数据为其项目方自测。
