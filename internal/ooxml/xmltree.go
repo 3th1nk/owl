@@ -43,7 +43,15 @@ func ParseTree(data []byte) (*TreeNode, error) {
 				Parent: cur,
 			}
 			for _, a := range t.Attr {
-				node.Attrs[a.Name.Local] = a.Value
+				if _, dup := node.Attrs[a.Name.Local]; dup && a.Name.Space != "" {
+					// 同 Local 名冲突（如 sldId 的裸 id 与 r:id）：
+					// 带命名空间前缀者胜出，关系引用属性更常被需要。
+					node.Attrs[a.Name.Local] = a.Value
+					continue
+				}
+				if _, dup := node.Attrs[a.Name.Local]; !dup {
+					node.Attrs[a.Name.Local] = a.Value
+				}
 			}
 			cur.Children = append(cur.Children, node)
 			cur = node
