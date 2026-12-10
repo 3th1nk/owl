@@ -1,0 +1,18 @@
+owl
+Copyright 2026 the owl authors
+
+This product includes software developed as part of the owl project
+(released under the Apache License, Version 2.0).
+
+=======================================================================
+
+组件登记（design.md 第十一章：凡移植的代码逐项登记来源与许可）。
+
+1. Readability 正文抽取算法
+   来源：mozilla/readability，Readability.js
+   地址：https://github.com/mozilla/readability
+   许可：Apache License, Version 2.0（文件头 Copyright (c) 2010 Arc90）
+   用法：internal/html/ 包为其 Go 移植（x/net/html DOM 适配）。
+   裁剪：未移植 isProbablyReaderable、JSON-LD、meta/byline 提取、
+   懒加载图片处理与序列化输出。
+   登记日期：2026-12-11

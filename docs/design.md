@@ -454,7 +454,7 @@ PDF 引擎的输出是**页面事实**，对单页包含：页面尺寸、字符
 |---|---|---|
 | DOCX、PPTX | 手解 OOXML | 标题取样式大纲级别；编号、表格合并与嵌套、脚注尾注、批注、修订、内容控件；公式转 LaTeX；嵌入图片；页眉页脚归入页面家具层；PPTX 备注归入备注层并识别占位符层级 |
 | XLSX | 自研最小读取器 | 每个 sheet 投影为容器加表格；合并单元格转跨度；保留单元格类型与公式缓存值；识别表头行 |
-| HTML | x/net/html 加自研正文抽取 | 正文抽取（原 Go 移植 `go-readability` 已归档，需自行移植 Readability.js 的逻辑，MIT）；标题层级、表格跨度、代码块、链接 |
+| HTML | x/net/html 加自研正文抽取 | 正文抽取（原 Go 移植 `go-readability` 已归档，需自行移植 Readability.js 的逻辑，Apache-2.0）；标题层级、表格跨度、代码块、链接 |
 | Markdown | goldmark | 语法树转 IR |
 | TXT、CSV | 标准库 | TXT 做段落切分与标题启发式；CSV 首行作表头 |
 | 二期 | 旧版 Office、EPUB、EML、图片 | 旧版格式移植 craft-libs 的 doc-binary、ppt-binary、xls 等库；Go 现成的 .doc 读取库有的不带许可证（如 `bytexlee/doc`），不可直接依赖 |
