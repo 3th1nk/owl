@@ -20,9 +20,10 @@ const (
 
 // Font 为解析后的字体信息。
 type Font struct {
-	Kind      Kind
-	Encoding  string // 简单字体的 /Encoding：""（内置）、"StandardEncoding"、"WinAnsiEncoding"
-	ToUnicode *CMap  // CID 或字节码 → Unicode，可为 nil
+	Kind        Kind
+	Encoding    string        // 简单字体的 /Encoding：""（内置）、"StandardEncoding"、"WinAnsiEncoding"
+	Differences map[byte]rune // /Differences 差异编码的字节 → Rune 映射，可为 nil
+	ToUnicode   *CMap         // CID 或字节码 → Unicode，可为 nil
 }
 
 // Decode 把编码字节串转为 Unicode 文本。
@@ -36,10 +37,14 @@ func (f *Font) Decode(data []byte) string {
 	return f.decodeSimple(data)
 }
 
-// decodeSimple 按单字节编码映射，再走 ToUnicode 覆盖。
+// decodeSimple 按单字节编码映射（/Differences 优先），再走 ToUnicode 覆盖。
 func (f *Font) decodeSimple(data []byte) string {
 	var b strings.Builder
 	for _, c := range data {
+		if r, ok := f.Differences[c]; ok {
+			b.WriteRune(r)
+			continue
+		}
 		b.WriteRune(simpleRune(f.Encoding, c))
 	}
 	if f.ToUnicode != nil {
@@ -48,13 +53,21 @@ func (f *Font) decodeSimple(data []byte) string {
 	return b.String()
 }
 
-// decodeCID 按双字节 CID 映射。
+// decodeCID 按双字节 CID 映射。无 ToUnicode 时以 CID 值恒等作为码点
+// （对齐 poppler 的回退行为，保留字符顺序信息）。
 func (f *Font) decodeCID(data []byte) string {
 	if f.ToUnicode != nil {
 		return f.ToUnicode.MapDouble(data)
 	}
-	// 无 ToUnicode：以 U+FFFD 占位，长度保留。
-	return strings.Repeat("\uFFFD", len(data)/2)
+	var b strings.Builder
+	for i := 0; i+1 < len(data); i += 2 {
+		cid := rune(data[i])<<8 | rune(data[i+1])
+		if cid < 0x20 {
+			cid = 0xFFFD
+		}
+		b.WriteRune(cid)
+	}
+	return b.String()
 }
 
 // simpleRune 按编码表返回单字节的 Rune。
@@ -73,10 +86,11 @@ type DictGetter interface {
 	Get(name string) any
 }
 
-// FromDict 依据字体字典字段构造。resolve 用于解 /ToUnicode 的间接引用；
-// cmapData 为 ToUnicode CMap 的文本内容（由调用方读取流后传入）。
-func FromDict(subtype, encoding string, cmapData []byte) *Font {
-	f := &Font{Encoding: encoding}
+// FromDict 依据字体字典字段构造。cmapData 为 ToUnicode CMap 的文本
+// 内容（由调用方读取流后传入）；differences 为 /Encoding 字典的
+// /Differences 差异映射（由调用方解析，可为 nil）。
+func FromDict(subtype, encoding string, differences map[byte]rune, cmapData []byte) *Font {
+	f := &Font{Encoding: encoding, Differences: differences}
 	if subtype == "Type0" {
 		f.Kind = KindType0
 	}

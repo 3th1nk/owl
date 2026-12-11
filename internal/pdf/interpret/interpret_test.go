@@ -14,7 +14,7 @@ endbfchar`
 
 func testFont(name string) *font.Font {
 	if name == "F1" {
-		return font.FromDict("Type0", "", []byte(testCMap))
+		return font.FromDict("Type0", "", nil, []byte(testCMap))
 	}
 	return nil
 }

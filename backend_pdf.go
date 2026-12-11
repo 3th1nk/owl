@@ -291,14 +291,49 @@ func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict) interpret.FontResolv
 			continue
 		}
 		subtype := nameOf(fd.Get("Subtype"))
-		encoding := nameOf(fd.Get("Encoding"))
+		encoding, differences := parseFontEncoding(pdf, fd)
 		var cmapData []byte
 		if tu, ok := pdf.Resolve(fd.Get("ToUnicode")).(*syntax.Stream); ok {
 			cmapData = pdf.ReadStreamData(tu)
 		}
-		table[key] = font.FromDict(subtype, encoding, cmapData)
+		table[key] = font.FromDict(subtype, encoding, differences, cmapData)
 	}
 	return func(name string) *font.Font { return table[name] }
+}
+
+// parseFontEncoding 解析 /Encoding：名字直接返回；字典时取
+// /BaseEncoding 名并解析 /Differences 数组（锚点 + glyph 名序列）
+// 为字节 → Rune 映射。
+func parseFontEncoding(pdf *syntax.Document, fd *syntax.Dict) (string, map[byte]rune) {
+	v := pdf.Resolve(fd.Get("Encoding"))
+	switch enc := v.(type) {
+	case syntax.Name:
+		return string(enc), nil
+	case *syntax.Dict:
+		base := nameOf(enc.Get("BaseEncoding"))
+		var diffs map[byte]rune
+		arr, ok := pdf.Resolve(enc.Get("Differences")).(syntax.Array)
+		if !ok {
+			return base, nil
+		}
+		diffs = map[byte]rune{}
+		code := -1
+		for _, item := range arr {
+			switch t := item.(type) {
+			case syntax.Int:
+				code = int(t)
+			case syntax.Name:
+				if code >= 0 && code <= 255 {
+					if r := font.GlyphNameRune(string(t)); r >= 0 {
+						diffs[byte(code)] = r
+					}
+					code++
+				}
+			}
+		}
+		return base, diffs
+	}
+	return "", nil
 }
 
 // pageGlyphs 解释页内容流（/Contents 为流或流数组），返回字符事实

@@ -69,3 +69,49 @@ endbfchar`)
 		t.Errorf("无 CMap = %q", got)
 	}
 }
+
+func TestDifferencesEncoding(t *testing.T) {
+	// /Differences：字节 65 映射到 α（uni03B1 形式）与 β（内置名 beta 不存在时占位）。
+	diffs := map[byte]rune{
+		65: GlyphNameRune("uni03B1"),
+		66: GlyphNameRune("beta"),
+	}
+	f := &Font{Kind: KindSimple, Encoding: "WinAnsiEncoding", Differences: diffs}
+	if got := f.Decode([]byte{65, 66}); got != "α\uFFFD" {
+		t.Errorf("Differences 解码 = %q, 期望 α+占位（beta 不在内置表）", got)
+	}
+	// 内置名：b 是 ASCII 字母映射。
+	diffs2 := map[byte]rune{80: GlyphNameRune("P"), 81: GlyphNameRune("Q")}
+	f2 := &Font{Kind: KindSimple, Encoding: "WinAnsiEncoding", Differences: diffs2}
+	if got := f2.Decode([]byte{80, 81}); got != "PQ" {
+		t.Errorf("内置名差异 = %q, 期望 PQ", got)
+	}
+}
+
+func TestOverrideSingleWithRange(t *testing.T) {
+	// Symbol 场景：单字节 bfrange（<01>-<06> → 希腊字母）参与覆盖。
+	cmap := ParseCMap(`1 begincodespacerange <01> <06> end
+6 beginbfrange
+<01> <01> <03A3>
+<02> <02> <03B5>
+<03> <03> <03C7>
+<04> <04> <03BF>
+<05> <05> <03BD>
+<06> <06> <03B4>
+endbfrange`)
+	f := &Font{Kind: KindSimple, Encoding: "StandardEncoding", ToUnicode: cmap}
+	got := f.Decode([]byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06})
+	if got != "Σεχονδ" {
+		t.Errorf("bfrange 覆盖 = %q, 期望 Σεχονδ", got)
+	}
+}
+
+func TestCIDFallbackIdentity(t *testing.T) {
+	// Type0 无 ToUnicode：CID 码点恒等（对齐 poppler），控制码占位。
+	f := &Font{Kind: KindType0}
+	got := f.Decode([]byte{0x03, 0x3D, 0x00, 0x03})
+	// 0x033D 是有效码点，0x0003 是控制码占位 FFFD。
+	if got != "\u033D\uFFFD" {
+		t.Errorf("CID 回退 = %q, 期望 U+033D + 占位", got)
+	}
+}

@@ -152,31 +152,42 @@ func (m *CMap) MapDouble(data []byte) string {
 	var b strings.Builder
 	for i := 0; i+1 < len(data); i += 2 {
 		cid := uint16(data[i])<<8 | uint16(data[i+1])
-		b.WriteString(m.lookup(cid))
+		if s, ok := m.lookup(cid); ok {
+			b.WriteString(s)
+		} else {
+			b.WriteRune('\uFFFD')
+		}
 	}
 	return b.String()
 }
 
-// OverrideSingle 用单字节 CMap 覆盖内置编码的解码结果。
+// OverrideSingle 用单字节 CMap 覆盖内置编码的解码结果：
+// bfchar 精确表与单字节 bfrange 区间均参与。
 func (m *CMap) OverrideSingle(data []byte, fallback string) string {
 	var b strings.Builder
-	overridden := false
+	fallbackRunes := []rune(fallback)
 	for i, c := range data {
 		if s, ok := m.single[c]; ok {
 			b.WriteString(s)
-			overridden = true
-		} else if i < len(fallback) {
-			b.WriteString(string([]rune(fallback)[min(i, len([]rune(fallback))-1)]))
+			continue
 		}
+		if s, ok := m.lookup(uint16(c)); ok {
+			b.WriteString(s)
+			continue
+		}
+		if i < len(fallbackRunes) {
+			b.WriteRune(fallbackRunes[i])
+			continue
+		}
+		b.WriteRune(latin1Rune(c))
 	}
-	_ = overridden
 	return b.String()
 }
 
-// lookup 查单码点：精确表 → 区间。
-func (m *CMap) lookup(cid uint16) string {
+// lookup 查单码点：精确表 → 区间。第二个返回值表示是否命中。
+func (m *CMap) lookup(cid uint16) (string, bool) {
 	if s, ok := m.double[cid]; ok {
-		return s
+		return s, true
 	}
 	for _, r := range m.ranges {
 		if cid < r.lo || cid > r.hi {
@@ -185,17 +196,17 @@ func (m *CMap) lookup(cid uint16) string {
 		if r.step {
 			start := []rune(r.dstStr)
 			if len(start) == 1 {
-				return string(start[0] + rune(cid-r.lo))
+				return string(start[0] + rune(cid-r.lo)), true
 			}
-			return r.dstStr
+			return r.dstStr, true
 		}
 		idx := int(cid - r.lo)
 		if idx < len(r.dst) {
-			return string(r.dst[idx])
+			return string(r.dst[idx]), true
 		}
-		return "\uFFFD"
+		return "\uFFFD", true
 	}
-	return "\uFFFD"
+	return "", false
 }
 
 // hexValue 把 <XXXX> 词元转为字节序列。
