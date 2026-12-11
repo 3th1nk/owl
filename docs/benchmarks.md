@@ -256,3 +256,28 @@
 - **批次期间插曲**：页级 recover 故障隔离吞下一个调试期 panic
   （临时打印引用了 nil 的 ToUnicode 字段），曾致 bug1146106 输出
   空文本——recover 分支的可观测性教训入 AGENTS.md 踩坑记录。
+
+## 2026-12-11 · 预定义 CMap Ordering 全表（cid2code 数据源）
+
+- **修复**：① Japan1/GB1/CNS1/Korea1 四张 CID→Unicode 从 UniXX-UCS2-H
+  反转（不含 supplement 拉丁区，Japan1 CID 1-230 空洞）换为
+  cmap-resources 各 collection 的 cid2code.txt 全表（2022 修订）：
+  UCS2 列优先、缺格取 UTF16-H 列（8 位连写为 UTF-16 代理对）；多码
+  位剔除字形变体区（部首/兼容表意/兼容形式）取首个常规码位——与
+  poppler-data 全量对拍残余 0.40%（64392 交集 260 差异，GB1 竖排
+  兼容形式、PUA 等处本口径反而更正确）。② 内容流纯空白段（TJ 内
+  空格字形独立成段）不再丢弃——词间分隔常态，丢弃致词粘连（poppler
+  同保留）。③ Uni 系编码（UniXX-UCS2/UTF16/UTF32）恒等解码，不接
+  Ordering 全表（CID=码点，全表会把 Latin 区 CID 解成 Japan1 表值）。
+- **样本**：arial_unicode_en_cidfont 0% → **100%/100%**（Ordering=
+  Japan1 装 Latin 文本）、mixedfonts 相似度 82.0% → **99.2%**、
+  issue8372 50% → **100%**、issue6286 42.6% → **57.4%**（剩余差距
+  为行装配分段口径）、issue16538 89.4% → **97.5%**。
+- **全量基线更新**：打开率 98.0% 不变；双侧有文本子集 406 个，
+  **trigram 87.4% → 89.8%、相似度 78.7% → 79.8%**。逐样本净提升
+  53 个（60 升 7 降；降者定性：希伯来/泰文词间空格 owl 更正确、
+  行装配分段口径、1 例噪声）。
+- **批次教训**：对 poppler 行为的推断必须先双向语料验证——曾误加
+  "ToUnicode miss 不回退 Ordering"（issue5010 证伪，poppler 有
+  Ordering 回退）与"bfchar 非升序跳条目"（误杀 5960 条，poppler
+  实际全录+后写覆盖），均已回滚。
