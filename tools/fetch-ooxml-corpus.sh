@@ -3,44 +3,106 @@
 # （Apache-2.0，业界标准测试语料），存放到
 # ${OOXML_CORPUS:-/tmp/ooxml-corpus}/poi/<类别>/。
 # 语料不入库（.gitignore 已忽略），完整性以 tools/ooxml-corpus.sha256
-# 校验（sh tools/fetch-ooxml-corpus.sh --verify）。
-# 语料基点：apache/poi test-data（2026-12-11 当日 main head）。
-# 单元级小样本（testdata/docx|pptx|xlssx 下的 7 个 POI 样本）直接
-# 入库，见 testdata/README.md。
+# 校验（sh tools/fetch-ooxml-corpus.sh --verify，清单拉取后按
+# --verify 模式同款命令生成）。
+# 语料基点：apache/poi test-data@trunk（POI 默认分支为 trunk，
+# 2026-12-11 当日 head；此前误写 main 曾致 404）。
 #
 # 用法：sh tools/fetch-ooxml-corpus.sh [--verify]
-#   缺省逐类别枚举 + 12 路并行逐文件拉取（gh 认证 5000 次/时）；
-#   --verify 只按清单校验本地文件。
+#   缺省：curated 名单 15 个（每类 5 个代表样本，contents API 串行
+#   直拉，与 fetch-pdf-corpus.sh 缺省档同构）；
+#   FULL=1：三类别全量（document/slideshow/spreadsheet，trees 枚举
+#   + 12 路并行逐文件）；
+#   --verify 只按清单校验本地文件（在仓库根执行）。
 set -e
 DEST="${OOXML_CORPUS:-/tmp/ooxml-corpus}/poi"
 SHA_LIST="$(dirname "$0")/ooxml-corpus.sha256"
+BRANCH=trunk
 
 if [ "${1:-}" = "--verify" ]; then
-  (cd "$(dirname "$SHA_LIST")" && shasum -a 256 -c "$(basename "$SHA_LIST")")
+  (cd "$(dirname "$SHA_LIST")/.." && shasum -a 256 -c "$(basename "$SHA_LIST")")
   exit 0
 fi
 
-CATEGORIES="document slideshow spreadsheet"
-mkdir -p "$DEST"
+# curated 名单：15 个（每类 5 个），覆盖常见生成器形态与特性
+#（Word/图表/页眉页脚/master/SmartArt/宏表/裁剪图等）。特征以
+# 文件名与 POI 用途注释，内容以 owl 解析断言为准。
+DOC_CURATED='
+51921-Word-Crash067.docx
+52288.docx
+60293.docx
+Bug54771a.docx
+Bug54771b.docx
+'
+PPT_CURATED='
+2411-Performance_Up.pptx
+45541_Footer.pptx
+SampleShow.pptx
+SmartArt.pptx
+WithMaster.pptx
+'
+XLS_CURATED='
+123233_charts.xlsx
+45544.xlsx
+46535.xlsx
+47089.xlsm
+ExcelPivotTableSample.xlsx
+'
 
-for cat in $CATEGORIES; do
-  echo "枚举 test-data/$cat ..."
-  # trees API 枚举权威无分页歧义（pdf.js 语料批的教训）。
-  td_tree=$(gh api repos/apache/poi/git/trees/main --jq '.tree[] | select(.path == "test-data") | .sha')
-  cat_tree=$(gh api "repos/apache/poi/git/trees/$td_tree" --jq ".tree[] | select(.path == \"$cat\") | .sha")
-  gh api "repos/apache/poi/git/trees/$cat_tree" --jq '.tree[] | select(.blob) | .path + " " + .sha' > "$DEST/$cat.paths"
-  total=$(grep -c . "$DEST/$cat.paths")
-  echo "  $cat: $total 个文件"
-  mkdir -p "$DEST/$cat"
-  # 逐文件：contents API 拿内容；SHA 记入清单（拉取完成后统一汇总）。
-  cut -d' ' -f1 "$DEST/$cat.paths" | grep '\.\(docx\|pptx\|xlsx\|xlsm\)$' | xargs -P 12 -n 1 sh -c '
-    dest="$0/$1"
-    [ -s "$dest" ] && exit 0
-    gh api "repos/apache/poi/contents/test-data/$2/$1" -H "Accept: application/vnd.github.raw" > "$dest" || rm -f "$dest"
-  ' "$DEST/$cat" "$cat"
+fetch_one() { # cat name dest
+  if gh api "repos/apache/poi/contents/test-data/$1/$2" \
+      -H "Accept: application/vnd.github.raw" > "$3" 2>/dev/null \
+     && head -c 2 "$3" | grep -q "PK"; then
+    echo "拉取 $1/$2"
+  else
+    echo "失败 $1/$2"
+    rm -f "$3"
+  fi
+}
+
+if [ "${FULL:-0}" != "1" ]; then
+  # curated 档：串行直拉（15 个，分钟级）。
+  mkdir -p "$DEST/document" "$DEST/slideshow" "$DEST/spreadsheet"
+  ok=0; fail=0
+  for name in $DOC_CURATED; do
+    fetch_one document "$name" "$DEST/document/$name" && ok=$((ok+1)) || fail=$((fail+1))
+  done
+  for name in $PPT_CURATED; do
+    fetch_one slideshow "$name" "$DEST/slideshow/$name" && ok=$((ok+1)) || fail=$((fail+1))
+  done
+  for name in $XLS_CURATED; do
+    fetch_one spreadsheet "$name" "$DEST/spreadsheet/$name" && ok=$((ok+1)) || fail=$((fail+1))
+  done
+  echo "完成：成功 $ok，失败 $fail，目录 $DEST"
+  echo "语料基点：apache/poi@test-data@$BRANCH"
+  exit 0
+fi
+
+# 全量档：trees 枚举 + 12 路并行逐文件。
+td_tree=$(gh api "repos/apache/poi/git/trees/$BRANCH" --jq '.tree[] | select(.path == "test-data") | .sha')
+mkdir -p "$DEST"
+for cat in document slideshow spreadsheet; do
+  cat_tree=$(gh api "repos/apache/poi/git/trees/$td_tree" --jq '.tree[] | select(.path == "'$cat'") | .sha')
+  gh api "repos/apache/poi/git/trees/$cat_tree" --jq '.tree[].path | select(endswith(".docx") or endswith(".pptx") or endswith(".xlsx") or endswith(".xlsm"))' > "$DEST/$cat.list"
+  echo "$cat: $(grep -c . "$DEST/$cat.list") 个文件"
 done
 
-# 汇总 SHA-256 清单（相对语料根的路径）。
-(cd "$DEST" && find . -type f ! -name "*.paths" | sed 's|^\./||' | sort | xargs shasum -a 256 > "$SHA_LIST")
-echo "完成：$(grep -c . "$SHA_LIST") 个文件，清单 $SHA_LIST"
-echo "校验：sh tools/fetch-ooxml-corpus.sh --verify（在语料根执行时）"
+for cat in document slideshow spreadsheet; do
+  mkdir -p "$DEST/$cat"
+  cat "$DEST/$cat.list" | xargs -P 12 -n 1 sh -c '
+    dest="$0/$1"
+    [ -s "$dest" ] && head -c 2 "$dest" | grep -q "PK" && exit 0
+    if gh api "repos/apache/poi/contents/test-data/'"$cat"'/$1" \
+        -H "Accept: application/vnd.github.raw" > "$dest" 2>/dev/null \
+       && head -c 2 "$dest" | grep -q "PK"; then
+      :
+    else
+      rm -f "$dest"
+      echo "失败 $1"
+    fi
+  ' "$DEST/$cat"
+  echo "  $cat 落盘 $(ls "$DEST/$cat" | wc -l | tr -d ' ')"
+done
+echo "完成：目录 $DEST"
+echo "生成清单：cd $DEST && find . -type f ! -name '*.list' | sed 's|^\./||' | sort | xargs shasum -a 256 > tools/ooxml-corpus.sha256"
+echo "语料基点：apache/poi@test-data@$BRANCH"

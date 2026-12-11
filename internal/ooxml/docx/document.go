@@ -252,8 +252,9 @@ func readPPr(ppr *ooxml.TreeNode, para *Para) {
 // readTable 解析表格：行、单元格与合并标记。depth 超限退化为文本。
 func readTable(n *ooxml.TreeNode, rels ooxml.Rels, depth int) *Table {
 	t := &Table{}
-	// tbl 直接子级的 sdt 行穿透（POI Bug66263：SDT row test——sdt
-	// 包裹 tr 或 tr 集合），穿透后行内 tc 还可能再含 sdt。
+	// tbl 内任意层级都可能有 sdt 包裹行或单元格（POI Bug66263
+	// "SDT row test" 与 Bug54771：tbl 级、tr 级、tc 级三种包裹形态），
+	// 统一递归穿透收集。
 	collectRows(t, n, rels, depth)
 	if len(t.Rows) == 0 {
 		return nil
@@ -261,91 +262,94 @@ func readTable(n *ooxml.TreeNode, rels ooxml.Rels, depth int) *Table {
 	return t
 }
 
-// collectRows 收集容器（tbl 或 sdtContent）内的行；行内的 tc 同样
-// 穿透 sdt（cell 级内容控件）。
+// collectRows 收集容器（tbl 或 sdtContent）内的行；行内 tc 同样
+// 穿透 sdt（任意包裹层级）。
 func collectRows(t *Table, n *ooxml.TreeNode, rels ooxml.Rels, depth int) {
 	for _, tr := range n.ChildrenOf("tr") {
 		row := TRow{}
-		for _, tc := range tr.ChildrenOf("tc") {
-			cell := TCell{Span: 1}
-			var text strings.Builder
-			var nested []string
-
-			if tcPr := tc.Child("tcPr"); tcPr != nil {
-				if span := tcPr.Child("gridSpan"); span != nil {
-					if v, err := parseInt(span.Attr("val")); err == nil && v > 1 {
-						if v > 63 {
-							v = 63
-						}
-						cell.Span = v
-					}
-				}
-				if vm := tcPr.Child("vMerge"); vm != nil {
-					if vm.Attr("val") == "restart" {
-						cell.VMerge = "restart"
-					} else {
-						cell.VMerge = "continue" // 缺省 val 即 continue
-					}
-				}
-			}
-			// 单元格内容：段落文本与嵌套表格（拍平为文本）；sdt 穿透。
-			for _, c := range tc.Children {
-				switch c.Name {
-				case "p":
-					if b := readPara(c, rels); b != nil {
-						if text.Len() > 0 {
-							text.WriteString("\n")
-						}
-						text.WriteString(b.Text)
-						cell.Images = append(cell.Images, b.Images...)
-						cell.Links = append(cell.Links, b.Links...)
-					}
-				case "tbl":
-					if depth < 8 {
-						if nested_t := readTable(c, rels, depth+1); nested_t != nil {
-							nested = append(nested, tableText(nested_t))
-						}
-					}
-				case "sdt":
-					if content := c.Child("sdtContent"); content != nil {
-						for _, c2 := range content.Children {
-							switch c2.Name {
-							case "p":
-								if b := readPara(c2, rels); b != nil {
-									if text.Len() > 0 {
-										text.WriteString("\n")
-									}
-									text.WriteString(b.Text)
-									cell.Images = append(cell.Images, b.Images...)
-									cell.Links = append(cell.Links, b.Links...)
-								}
-							case "tbl":
-								if depth < 8 {
-									if nested_t := readTable(c2, rels, depth+1); nested_t != nil {
-										nested = append(nested, tableText(nested_t))
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-			cell.Text = text.String()
-			if len(nested) > 0 {
-				if cell.Text != "" {
-					cell.Text += "\n"
-				}
-				cell.Text += strings.Join(nested, "\n")
-			}
-			row.Cells = append(row.Cells, cell)
+		collectCells(&row, tr, rels, depth)
+		if len(row.Cells) > 0 {
+			t.Rows = append(t.Rows, row)
 		}
-		t.Rows = append(t.Rows, row)
 	}
 	// sdt 包裹的行集合：穿透到 sdtContent 继续收集行。
 	for _, c := range n.Children {
 		if c.Name == "sdt" {
 			if content := c.Child("sdtContent"); content != nil {
 				collectRows(t, content, rels, depth)
+			}
+		}
+	}
+}
+
+// collectCells 收集容器（tr 或 sdtContent）内的单元格；cell 处理含
+// sdt 穿透（tc 直接子级或更深层包裹）。
+func collectCells(row *TRow, n *ooxml.TreeNode, rels ooxml.Rels, depth int) {
+	for _, tc := range n.ChildrenOf("tc") {
+		cell := TCell{Span: 1}
+		var text strings.Builder
+		var nested []string
+
+		if tcPr := tc.Child("tcPr"); tcPr != nil {
+			if span := tcPr.Child("gridSpan"); span != nil {
+				if v, err := parseInt(span.Attr("val")); err == nil && v > 1 {
+					if v > 63 {
+						v = 63
+					}
+					cell.Span = v
+				}
+			}
+			if vm := tcPr.Child("vMerge"); vm != nil {
+				if vm.Attr("val") == "restart" {
+					cell.VMerge = "restart"
+				} else {
+					cell.VMerge = "continue" // 缺省 val 即 continue
+				}
+			}
+		}
+		collectCellContent(tc, rels, depth, &text, &cell, &nested)
+		cell.Text = text.String()
+		if len(nested) > 0 {
+			if cell.Text != "" {
+				cell.Text += "\n"
+			}
+			cell.Text += strings.Join(nested, "\n")
+		}
+		row.Cells = append(row.Cells, cell)
+	}
+	// tr 内 sdt 包裹的 tc：穿透 sdtContent 继续收集单元格。
+	for _, c := range n.Children {
+		if c.Name == "sdt" {
+			if content := c.Child("sdtContent"); content != nil {
+				collectCells(row, content, rels, depth)
+			}
+		}
+	}
+}
+
+// collectCellContent 收集单元格内容：段落、嵌套表格与 sdt 穿透。
+func collectCellContent(tc *ooxml.TreeNode, rels ooxml.Rels, depth int,
+	text *strings.Builder, cell *TCell, nested *[]string) {
+	for _, c := range tc.Children {
+		switch c.Name {
+		case "p":
+			if b := readPara(c, rels); b != nil {
+				if text.Len() > 0 {
+					text.WriteString("\n")
+				}
+				text.WriteString(b.Text)
+				cell.Images = append(cell.Images, b.Images...)
+				cell.Links = append(cell.Links, b.Links...)
+			}
+		case "tbl":
+			if depth < 8 {
+				if nested_t := readTable(c, rels, depth+1); nested_t != nil {
+					*nested = append(*nested, tableText(nested_t))
+				}
+			}
+		case "sdt":
+			if content := c.Child("sdtContent"); content != nil {
+				collectCellContent(content, rels, depth, text, cell, nested)
 			}
 		}
 	}
