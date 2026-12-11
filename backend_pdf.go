@@ -46,9 +46,9 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		}
 		w, h := pageBox(pdf, pageDict)
 		pageSizes[pi] = Page{Width: w, Height: h}
-		fonts := pageFonts(pdf, pageDict)
-		glyphs, paths := pageGlyphs(pdf, pageDict, fonts)
-		annotTexts[pi], ag = pageAnnotations(pdf, pageDict, fonts)
+		fonts := pageFonts(pdf, pageDict, opts)
+		glyphs, paths := pageGlyphs(pdf, pageDict, fonts, opts)
+		annotTexts[pi], ag = pageAnnotations(pdf, pageDict, fonts, opts)
 		glyphs = append(glyphs, ag...)
 		lines := assemble.OrderColumns(assemble.GroupLines(glyphs, pi+1, w, h), w)
 		pageTables[pi], consumed[pi] = assemble.DetectTables(paths, lines, w, h)
@@ -300,7 +300,7 @@ func toFloat(v syntax.Object) float64 {
 }
 
 // pageFonts 构造页资源字体表（资源名 → 字体）。
-func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict) interpret.FontResolver {
+func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions) interpret.FontResolver {
 	res, ok := pdf.Resolve(pageDict.Get("Resources")).(*syntax.Dict)
 	if !ok {
 		return nil
@@ -323,6 +323,7 @@ func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict) interpret.FontResolv
 			cmapData = pdf.ReadStreamData(tu)
 		}
 		f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fd))
+		f.DstLogical = opts.rtlDstMode == RTLDstLogical
 		font.AttachPredef(f, encoding, cidOrdering(pdf, fd))
 		attachEncodingCMap(pdf, fd, f)
 		attachType3Matrix(pdf, fd, f)
@@ -459,7 +460,7 @@ func parseFontEncoding(pdf *syntax.Document, fd *syntax.Dict) (string, map[byte]
 // pageGlyphs 解释页内容流（/Contents 为流或流数组），返回字符事实
 // 与矢量线段。字体与 XObject 经页资源解析，Form XObject 递归。
 // 单页故障隔离：解释期 panic（语料坏内容触发）降级为空页，不炸整份文档。
-func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver) (glyphs []interpret.Glyph, paths []interpret.Seg) {
+func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions) (glyphs []interpret.Glyph, paths []interpret.Seg) {
 	defer func() {
 		if recover() != nil {
 			glyphs, paths = nil, nil
@@ -482,14 +483,14 @@ func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.Fon
 	res, _ := pdf.Resolve(pageDict.Get("Resources")).(*syntax.Dict)
 	in := interpret.New([6]float64{1, 0, 0, 1, 0, 0}, fonts, 200_000)
 	in.SetContext(pdf.Context())
-	in.SetForms(formResolver(pdf, res, fonts))
+	in.SetForms(formResolver(pdf, res, fonts, opts))
 	in.Run(content, pdf.Resolve)
 	return in.Glyphs(), in.Paths()
 }
 
 // formResolver 构造 Form XObject 解析回调：页 /Resources/XObject 的
 // 名字 → Form 流 + 局部字体表（/Resources 缺失继承页面字体）。
-func formResolver(pdf *syntax.Document, res *syntax.Dict, pageFonts interpret.FontResolver) interpret.FormProvider {
+func formResolver(pdf *syntax.Document, res *syntax.Dict, pageFonts interpret.FontResolver, opts parseOptions) interpret.FormProvider {
 	var xoDict *syntax.Dict
 	if res != nil {
 		xoDict, _ = pdf.Resolve(res.Get("XObject")).(*syntax.Dict)
@@ -523,6 +524,7 @@ func formResolver(pdf *syntax.Document, res *syntax.Dict, pageFonts interpret.Fo
 							cmapData = pdf.ReadStreamData(tu)
 						}
 						f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fdict))
+						f.DstLogical = opts.rtlDstMode == RTLDstLogical
 						font.AttachPredef(f, encoding, cidOrdering(pdf, fdict))
 						attachEncodingCMap(pdf, fdict, f)
 						attachType3Matrix(pdf, fdict, f)
@@ -539,7 +541,7 @@ func formResolver(pdf *syntax.Document, res *syntax.Dict, pageFonts interpret.Fo
 // pageAnnotations 提取页面 /Annots 的注释文本：优先 /AP/N 外观流
 // （渲染实际可见的来源，复用解释器），无外观流时用 /Contents。
 // 外观流无文本产出时回退 /Contents（对齐 poppler 的注释层提取）。
-func pageAnnotations(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver) ([]string, []interpret.Glyph) {
+func pageAnnotations(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions) ([]string, []interpret.Glyph) {
 	annots, ok := pdf.Resolve(pageDict.Get("Annots")).(syntax.Array)
 	if !ok {
 		return nil, nil
@@ -557,13 +559,13 @@ func pageAnnotations(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpre
 		case "Popup", "Link":
 			continue
 		}
-		if glyphs := annotGlyphsCTM(pdf, ann, fonts); len(glyphs) > 0 {
+		if glyphs := annotGlyphsCTM(pdf, ann, fonts, opts); len(glyphs) > 0 {
 			// AP 外观流字形（已变换到页面坐标）并入页几何流，按位置
 			// 参与统一聚合与阅读排序（issue16500：独立块前置曾错序）。
 			annotGlyphs = append(annotGlyphs, glyphs...)
 			continue
 		}
-		text := annotationText(pdf, ann, fonts)
+		text := annotationText(pdf, ann, fonts, opts)
 		if strings.TrimSpace(text) != "" {
 			out = append(out, text)
 		}
@@ -573,7 +575,7 @@ func pageAnnotations(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpre
 
 // annotGlyphsCTM 提取 AP/N 外观流字形并变换到页面坐标（ISO 32000
 // 12.5.5：BBox 映射到 /Rect，含 Form /Matrix 前乘）。
-func annotGlyphsCTM(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.FontResolver) []interpret.Glyph {
+func annotGlyphsCTM(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.FontResolver, opts parseOptions) []interpret.Glyph {
 	ap, ok := pdf.Resolve(ann.Get("AP")).(*syntax.Dict)
 	if !ok {
 		return nil
@@ -582,7 +584,7 @@ func annotGlyphsCTM(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.Font
 	if !ok || n.Subtype() != "Form" {
 		return nil
 	}
-	resources := annResources(pdf, n)
+	resources := annResources(pdf, n, opts)
 	identity := [6]float64{1, 0, 0, 1, 0, 0}
 	ctm := identity
 	rect, ok := pdf.Resolve(ann.Get("Rect")).(syntax.Array)
@@ -613,11 +615,11 @@ func annotGlyphsCTM(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.Font
 }
 
 // annotationText 提取单个注释的文本：/AP/N 外观流优先，/Contents 兜底。
-func annotationText(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.FontResolver) string {
+func annotationText(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.FontResolver, opts parseOptions) string {
 	if ap, ok := pdf.Resolve(ann.Get("AP")).(*syntax.Dict); ok {
 		n, ok := pdf.Resolve(ap.Get("N")).(*syntax.Stream)
 		if ok && n.Subtype() == "Form" {
-			resources := annResources(pdf, n)
+			resources := annResources(pdf, n, opts)
 			glyphs, _ := pageGlyphsStream(pdf, n, resources, fonts, [6]float64{1, 0, 0, 1, 0, 0})
 			var lines []string
 			for _, g := range glyphs {
@@ -638,15 +640,15 @@ func annotationText(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.Font
 
 // annResources 解析外观流的字体资源：优先流自身 /Resources，
 // 缺失时继承页面的。
-func annResources(pdf *syntax.Document, stm *syntax.Stream) interpret.FontResolver {
+func annResources(pdf *syntax.Document, stm *syntax.Stream, opts parseOptions) interpret.FontResolver {
 	if res, ok := pdf.Resolve(stm.Dict.Get("Resources")).(*syntax.Dict); ok {
-		return fontsFromResources(pdf, res)
+		return fontsFromResources(pdf, res, opts)
 	}
 	return nil
 }
 
 // fontsFromResources 由资源字典构造字体表。
-func fontsFromResources(pdf *syntax.Document, res *syntax.Dict) interpret.FontResolver {
+func fontsFromResources(pdf *syntax.Document, res *syntax.Dict, opts parseOptions) interpret.FontResolver {
 	fontDicts, ok := pdf.Resolve(res.Get("Font")).(*syntax.Dict)
 	if !ok {
 		return nil
@@ -665,6 +667,7 @@ func fontsFromResources(pdf *syntax.Document, res *syntax.Dict) interpret.FontRe
 			cmapData = pdf.ReadStreamData(tu)
 		}
 		f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fd))
+		f.DstLogical = opts.rtlDstMode == RTLDstLogical
 		font.AttachPredef(f, encoding, cidOrdering(pdf, fd))
 		attachEncodingCMap(pdf, fd, f)
 		attachType3Matrix(pdf, fd, f)

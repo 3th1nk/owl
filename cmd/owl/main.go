@@ -16,8 +16,9 @@ func main() {
 	format := flag.String("format", "text", "导出格式：text | md | json")
 	out := flag.String("o", "", "输出文件（缺省为标准输出）")
 	password := flag.String("password", "", "加密文档的密码")
+	rtlDst := flag.String("rtl-dst", "visual", "RTL 连字 dst 序：visual（跟随 poppler 反转）| logical（规范逻辑序直出，修复 lam-alef 颠倒）")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owl：纯 Go 通用文档解析库的命令行工具\n\n用法：owl [-format text|md|json] [-password 密码] [-o 输出文件] <输入文件>\n\n格式：\n  text  纯文本投影（缺省）\n  md    Markdown 投影\n  json  IR 序列化\n")
+		fmt.Fprintf(os.Stderr, "owl：纯 Go 通用文档解析库的命令行工具\n\n用法：owl [-format text|md|json] [-password 密码] [-rtl-dst visual|logical] [-o 输出文件] <输入文件>\n\n格式：\n  text  纯文本投影（缺省）\n  md    Markdown 投影\n  json  IR 序列化\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -35,7 +36,11 @@ func main() {
 	}
 	defer f.Close()
 
-	doc, err := owl.Parse(context.Background(), owl.NewSource(input, f), owl.WithPassword(*password))
+	opts := []owl.Option{owl.WithPassword(*password)}
+	if *rtlDst == "logical" {
+		opts = append(opts, owl.WithRTLDstOrder(owl.RTLDstLogical))
+	}
+	doc, err := owl.Parse(context.Background(), owl.NewSource(input, f), opts...)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "owl: 解析失败: %v\n", err)
 		os.Exit(1)

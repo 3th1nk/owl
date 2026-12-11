@@ -35,6 +35,7 @@ type Font struct {
 	encCMap *EncodingCMap // 嵌入 Encoding CMap：混合码宽切分 + code→CID（PerfSans 类）
 
 	advanceScale float64 // 宽度→文本空间系数；0 = 缺省 1/1000（Type3 为 FontMatrix[0]）
+	DstLogical   bool    // RTL 连字 dst 按逻辑序直出（业务侧显式指定；缺省视觉序反转）
 }
 
 // SetAdvanceScale 设置宽度换算系数（Type 3 的 Widths 为 glyph 空间
@@ -279,7 +280,7 @@ func (f *Font) decodeCID(data []byte) (string, bool) {
 		return b.String(), false
 	}
 	if f.ToUnicode != nil {
-		return f.ToUnicode.DecodeDouble(data)
+		return f.ToUnicode.DecodeDouble(data, f.DstLogical)
 	}
 	var b strings.Builder
 	for i := 0; i+1 < len(data); i += 2 {

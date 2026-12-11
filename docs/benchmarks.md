@@ -397,3 +397,16 @@
   双模式（dst 序判定）留待后续设计。
 - **全量基线**：91.5%/81.2% 持平（ArabicCIDTrueType 100% 保持、
   issue12705 57.1% 保持、lam-alef_lig 构造样本规范序输出）。
+
+## 2026-12-11 · RTL dst 序行为控制（WithRTLDstOrder / -rtl-dst）
+
+- **能力**：`owl.WithRTLDstOrder(RTLDstVisual|RTLDstLogical)` 库选项
+  与 `owl -rtl-dst visual|logical` CLI 旗标——单码位 ToUnicode dst
+  （lam-alef 连字等）的生成器分歧无法静态判定，行为控制交业务侧：
+  缺省 visual 跟随 poppler（对拍口径不变，全量 91.5%/81.2% 实测
+  无回退）；logical 跟随 PDFBox/Docling 与 ISO 32000 9.10.3 规范
+  （连字 dst 直出，修复颠倒）。链路：options → font.Font.DstLogical
+  → DecodeDouble(logicalEnabled) → Glyph.Logical → assemble 反转
+  跳过。端到端两模式码点实测验证。
+- **工程原则落地**（AGENTS.md 工作约定新增首要条目）：竞品对比为
+  首要思路、协议/数据源次之、无法静态判定时行为控制交业务侧。

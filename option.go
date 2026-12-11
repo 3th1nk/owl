@@ -3,10 +3,30 @@ package owl
 // Option 为 Parse 的可选项。
 type Option func(*options)
 
-// options 为 Parse 的内部配置。
+// RTL dst 序的处理模式：阿拉伯文连字等单码位 ToUnicode dst（多字
+// 符串）在 PDF 生成器中存在两种约定，无法静态判定。
 type options struct {
-	ocr      OCR
-	password string // 加密文档的密码
+	ocr        OCR
+	password   string // 加密文档的密码
+	rtlDstMode string // RTL 连字 dst 序："visual"（缺省）|"logical"；空串同缺省
+}
+
+// RTL dst 序模式常量，供 WithRTLDstOrder 使用。
+const (
+	// RTLDstVisual 为缺省模式：dst 按视觉序处理，RTL 行反转时 dst
+	// 段内字符一并反转（跟随 poppler 行为）。
+	RTLDstVisual = "visual"
+	// RTLDstLogical 按逻辑序直出 dst 段（跟随 PDFBox/Docling 与
+	// ISO 32000 9.10.3 的规范约定，修复 lam-alef 连字颠倒）。
+	RTLDstLogical = "logical"
+)
+
+// WithRTLDstOrder 指定 RTL 连字等单码位 ToUnicode dst 的顺序约定。
+// 生成器分歧无法从文档静态判定：主流渲染器（poppler/MuPDF/PDFium/
+// pdf.js）按视觉序反转，PDFBox/Docling 按 dst 直出（规范逻辑序）。
+// 缺省 visual。
+func WithRTLDstOrder(mode string) Option {
+	return func(o *options) { o.rtlDstMode = mode }
 }
 
 // WithPassword 设置加密文档的密码（空密码文档传空串即可自动处理）。

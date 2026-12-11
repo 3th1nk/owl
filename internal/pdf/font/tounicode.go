@@ -166,7 +166,7 @@ func parseBFRange(toks []string, i int, m *CMap) int {
 // 出——poppler 对 ToUnicode miss 同样跳过（issue5874：owl 的 FFFD
 // 是纯噪声字符，poppler 侧不存在）。
 func (m *CMap) MapDouble(data []byte) string {
-	s, _ := m.DecodeDouble(data)
+	s, _ := m.DecodeDouble(data, false)
 	return s
 }
 
@@ -178,15 +178,19 @@ func (m *CMap) MapDouble(data []byte) string {
 //（basmala 类呈现形连写，poppler 反转后才与参照一致），直出会
 // 掉 4 个样本分。dst 序无法静态判定，跟随 poppler 口径（恒
 // false），双模式判定留待后续。
-func (m *CMap) DecodeDouble(data []byte) (string, bool) {
+func (m *CMap) DecodeDouble(data []byte, logicalEnabled bool) (string, bool) {
 	var b strings.Builder
+	logical := false
 	for i := 0; i+1 < len(data); i += 2 {
 		cid := uint16(data[i])<<8 | uint16(data[i+1])
 		if s, ok := m.lookup(cid); ok {
+			if logicalEnabled && len([]rune(s)) > 1 {
+				logical = true // 单码位 dst 多字符（连字）：dst 逻辑序直出
+			}
 			b.WriteString(s)
 		}
 	}
-	return b.String(), false
+	return b.String(), logical
 }
 
 // OverrideSingle 用单字节 CMap 覆盖内置编码的解码结果：
