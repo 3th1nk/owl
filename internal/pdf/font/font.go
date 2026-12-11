@@ -38,6 +38,13 @@ func (f *Font) GlyphWidth(code int) float64 {
 	return f.Widths.GlyphWidth(code)
 }
 
+func min2(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 // Decode 把编码字节串转为 Unicode 文本。
 func (f *Font) Decode(data []byte) string {
 	if f == nil {
@@ -78,8 +85,12 @@ func AttachPredef(f *Font, encoding, ordering string) {
 	if f == nil || f.Kind != KindType0 {
 		return
 	}
-	if t := predefCodeTable(encoding); t != nil {
-		f.predefCode = t
+	// UniXX-UCS2/UTF16/UTF32 系：码本身就是 Unicode，恒等直取即正确
+	//（poppler 同行为），不接 code→CID 变换。
+	if !strings.HasPrefix(encoding, "Uni") {
+		if t := predefCodeTable(encoding); t != nil {
+			f.predefCode = t
+		}
 	}
 	if t := predefUniTable(ordering); t != nil {
 		f.predefUni = t
@@ -87,7 +98,11 @@ func AttachPredef(f *Font, encoding, ordering string) {
 }
 
 // decodePredefCID 预定义 CMap 路径：code →(编码表)→ CID →
-// ToUnicode 优先，缺项按 Ordering 表 → Unicode；仍缺输出 U+FFFD。
+// ToUnicode 优先 → Ordering 表。两级都查不到时的回退分两种：
+// 编码表命中但无 Unicode（真实 CID 缺映射）输出 U+FFFD；编码表也
+// 未命中（UniXX-UCS2-H 等码即 Unicode 的字体，或 Ordering=Identity）
+// 按恒等回退——此前 identity 直通正是这些样本的正确解码，不能被
+// predef 路径毒化（全量回归实测）。
 func (f *Font) decodePredefCID(data []byte) string {
 	var b strings.Builder
 	var codes []uint32
@@ -100,14 +115,22 @@ func (f *Font) decodePredefCID(data []byte) string {
 		}
 	}
 	for _, code := range codes {
+		cidMapped := false
 		cid := code
 		if f.predefCode != nil {
 			if v, ok := f.predefCode.codeToCID(code); ok {
 				cid = v
+				cidMapped = true
 			}
 		}
 		if cid <= 0xFFFF && f.ToUnicode != nil {
 			if s, ok := f.ToUnicode.lookup(uint16(cid)); ok {
+				b.WriteString(s)
+				continue
+			}
+			// 非规范写法容错：ToUnicode 按原始码做键的文件（code→CID
+			// 变换会错位），回退按码查。
+			if s, ok := f.ToUnicode.lookup(uint16(code & 0xFFFF)); ok {
 				b.WriteString(s)
 				continue
 			}
@@ -118,7 +141,13 @@ func (f *Font) decodePredefCID(data []byte) string {
 				continue
 			}
 		}
-		b.WriteRune('\uFFFD')
+		if cidMapped {
+			b.WriteRune('\uFFFD')
+		} else if code >= 0x20 {
+			b.WriteRune(rune(code))
+		} else {
+			b.WriteRune('\uFFFD')
+		}
 	}
 	return b.String()
 }
