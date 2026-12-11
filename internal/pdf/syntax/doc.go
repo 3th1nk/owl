@@ -79,6 +79,27 @@ func OpenWithPassword(data []byte, limits Limits, password string) (*Document, e
 		}
 		doc.trailer = NewDict()
 	}
+
+	// 合并修复（线性化 xref 条目错位容错）：当对象表覆盖不足（/Size
+	// 的 90% 以下）或文档目录不可达时，用扫描重建的条目只补缺失、
+	// 不覆盖已有；清空缓存让修复后的条目重新解析。
+	expected := 0
+	if sizeV, ok := doc.trailer.Get("Size").(Int); ok {
+		expected = int(sizeV)
+	}
+	if expected > 0 && len(doc.xref)*10 < expected*9 || doc.Root() == nil {
+		repair := scanRepair(data, limits)
+		merged := 0
+		for num, entry := range repair {
+			if _, exists := doc.xref[num]; !exists {
+				doc.xref[num] = entry
+				merged++
+			}
+		}
+		if merged > 0 {
+			doc.cache = map[int]Object{}
+		}
+	}
 	return doc, nil
 }
 
