@@ -221,3 +221,20 @@
   TTF cmap 兜底缺失（complex_ttf_font）、阿拉伯文词序（ArabicCID
   TrueType 残余）、ObjStm 字体字典（issue18059）——已拆入欠账第 1
   项第二批。
+
+## 2026-12-11 · 复杂文种第二批：预定义 CMap + RTL（全量文本质量更新）
+
+- **修复**：① **预定义 CMap**——tools/gen-cmaps.py 离线把 Adobe
+  cmap-resources（BSD-3）的 4 个 CMap 转成 zlib 压缩内嵌表
+  cmaps.bin（GBK-EUC-H/90ms-RKSJ-H code→CID + UniGB/UniJIS-UCS2-H
+  反转为 GB1/Japan1 CID→Unicode），运行时 predef.go 二分查找，规范
+  9.10.2 两级映射（code→CID→ToUnicode 优先→Ordering 表兜底）；
+  backend 读 DescendantFont /CIDSystemInfo/Ordering（text string，
+  非 Name）。② **RTL 行反转**——isRTLText 判定（阿拉伯/希伯来区
+  过半）→ 整行反转 + U+202B/U+202C 包裹。
+- **样本**：issue2128r 0% → **65.0%/69.0%**（"浅谈校长的魅⼒"）、
+  issue16538 12.3% → **89.4%/96.2%**（Adobe-Japan1）、
+  ArabicCIDTrueType 0% → **71.8%/90.8%**（RTL 反转）。
+- **全量基线更新**：打开率 98.0% 不变；双侧有文本子集 407 个，
+  **trigram 86.3% → 87.1%、相似度 76.6% → 77.3%**；curated 24 样本
+  59.5%/62.6% → 62.2%/64.3%（注释 UTF-16BE 修复计入）。

@@ -320,7 +320,9 @@ func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict) interpret.FontResolv
 		if tu, ok := pdf.Resolve(fd.Get("ToUnicode")).(*syntax.Stream); ok {
 			cmapData = pdf.ReadStreamData(tu)
 		}
-		table[key] = font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fd))
+		f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fd))
+		font.AttachPredef(f, encoding, cidOrdering(pdf, fd))
+		table[key] = f
 	}
 	return func(name string) *font.Font { return table[name] }
 }
@@ -337,6 +339,31 @@ func embeddedFontData(pdf *syntax.Document, fd *syntax.Dict) []byte {
 		return nil
 	}
 	return pdf.ReadStreamData(ff3)
+}
+
+// cidOrdering 读 Type0 字体 DescendantFonts[0] 的 /CIDSystemInfo
+// /Ordering（如 Adobe-GB1 → "GB1"）；缺失返回空串。
+func cidOrdering(pdf *syntax.Document, fd *syntax.Dict) string {
+	dfs, ok := pdf.Resolve(fd.Get("DescendantFonts")).(syntax.Array)
+	if !ok || len(dfs) == 0 {
+		return ""
+	}
+	df, ok := pdf.Resolve(dfs[0]).(*syntax.Dict)
+	if !ok {
+		return ""
+	}
+	ci, ok := pdf.Resolve(df.Get("CIDSystemInfo")).(*syntax.Dict)
+	if !ok {
+		return ""
+	}
+	// 规范里 Registry/Ordering 是 text string，也容忍 Name 写法。
+	switch v := ci.Get("Ordering").(type) {
+	case syntax.String:
+		return string(v)
+	case syntax.Name:
+		return string(v)
+	}
+	return ""
 }
 
 // parseFontWidths 解析字体宽度度量：简单字体走 /Widths+/FirstChar
@@ -451,7 +478,9 @@ func formResolver(pdf *syntax.Document, res *syntax.Dict, pageFonts interpret.Fo
 						if tu, ok := pdf.Resolve(fdict.Get("ToUnicode")).(*syntax.Stream); ok {
 							cmapData = pdf.ReadStreamData(tu)
 						}
-						table[key] = font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fdict))
+						f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fdict))
+						font.AttachPredef(f, encoding, cidOrdering(pdf, fdict))
+						table[key] = f
 					}
 				}
 				localFonts = func(n string) *font.Font { return table[n] }
@@ -541,7 +570,9 @@ func fontsFromResources(pdf *syntax.Document, res *syntax.Dict) interpret.FontRe
 		if tu, ok := pdf.Resolve(fd.Get("ToUnicode")).(*syntax.Stream); ok {
 			cmapData = pdf.ReadStreamData(tu)
 		}
-		table[key] = font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fd))
+		f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fd))
+		font.AttachPredef(f, encoding, cidOrdering(pdf, fd))
+		table[key] = f
 	}
 	return func(name string) *font.Font { return table[name] }
 }

@@ -27,6 +27,9 @@ type Font struct {
 	ToUnicode   *CMap         // CID 或字节码 → Unicode，可为 nil
 	Widths      *Widths       // 宽度度量，可为 nil（调用方估值兜底）
 	cidWidth    int           // Type0 码宽（字节）；0 视为 2。嵌入 OneByteIdentityH CMap 时为 1
+
+	predefCode *predefTable // 预定义 /Encoding CMap：code → CID
+	predefUni  *predefTable // Ordering 表：CID → Unicode（无 ToUnicode 时的 9.10.2 二级）
 }
 
 // GlyphWidth 返回码位（简单字体）或 CID（Type0）的宽度，单位
@@ -69,9 +72,63 @@ func (f *Font) decodeSimple(data []byte) string {
 	return b.String()
 }
 
-// decodeCID 按双字节 CID 映射。无 ToUnicode 时以 CID 值恒等作为码点
-// （对齐 poppler 的回退行为，保留字符顺序信息）。
+// AttachPredef 按 /Encoding 名与 DescendantFont 的 CIDSystemInfo
+// Ordering 接线预定义 CMap 表（Type0 专用；名字未内置时不做任何事）。
+func AttachPredef(f *Font, encoding, ordering string) {
+	if f == nil || f.Kind != KindType0 {
+		return
+	}
+	if t := predefCodeTable(encoding); t != nil {
+		f.predefCode = t
+	}
+	if t := predefUniTable(ordering); t != nil {
+		f.predefUni = t
+	}
+}
+
+// decodePredefCID 预定义 CMap 路径：code →(编码表)→ CID →
+// ToUnicode 优先，缺项按 Ordering 表 → Unicode；仍缺输出 U+FFFD。
+func (f *Font) decodePredefCID(data []byte) string {
+	var b strings.Builder
+	var codes []uint32
+	if f.predefCode != nil {
+		codes = f.predefCode.decodeCodes(data)
+	} else {
+		// 仅 Ordering 表（Identity-H + Adobe-XX）：CID 即 2 字节码。
+		for i := 0; i+1 < len(data); i += 2 {
+			codes = append(codes, uint32(data[i])<<8|uint32(data[i+1]))
+		}
+	}
+	for _, code := range codes {
+		cid := code
+		if f.predefCode != nil {
+			if v, ok := f.predefCode.codeToCID(code); ok {
+				cid = v
+			}
+		}
+		if cid <= 0xFFFF && f.ToUnicode != nil {
+			if s, ok := f.ToUnicode.lookup(uint16(cid)); ok {
+				b.WriteString(s)
+				continue
+			}
+		}
+		if f.predefUni != nil {
+			if r, ok := f.predefUni.cidToUnicode(cid); ok {
+				b.WriteRune(r)
+				continue
+			}
+		}
+		b.WriteRune('\uFFFD')
+	}
+	return b.String()
+}
+
+// decodeCID 按双字节 CID 映射：预定义 CMap 路径优先，无 ToUnicode
+// 时以 CID 值恒等作为码点（对齐 poppler 的回退行为，保留字符顺序信息）。
 func (f *Font) decodeCID(data []byte) string {
+	if f.predefCode != nil || f.predefUni != nil {
+		return f.decodePredefCID(data)
+	}
 	if f.cidWidth == 1 {
 		// 嵌入 OneByteIdentityH CMap：1 字节码 → CID（恒等）。
 		var b strings.Builder

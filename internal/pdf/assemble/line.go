@@ -104,8 +104,15 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 		}
 		prev = g
 	}
+	lineText := text.String()
+	// RTL 行：X 升序读出的字符序恰为逻辑序逆序——反转整行并加
+	// U+202B/U+202C 包裹，对齐 poppler 的 bidi 输出。仅当行内映射
+	// 字符主体落在阿拉伯/希伯来区才触发。
+	if isRTLText(lineText) {
+		lineText = "\u202B" + reverseString(lineText) + "\u202C"
+	}
 	return Line{
-		Text:       text.String(),
+		Text:       lineText,
 		X0:         x0,
 		X1:         x1,
 		Y:          cur[0].Y,
@@ -114,6 +121,31 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 		PageWidth:  pageWidth,
 		PageHeight: pageHeight,
 	}
+}
+
+// isRTLText 判定行文本是否 RTL 主导：非空白 rune 中过半落在希伯来/
+// 阿拉伯基本区与呈现形区。
+func isRTLText(s string) bool {
+	total, rtl := 0, 0
+	for _, r := range s {
+		if r == ' ' || r == '\t' {
+			continue
+		}
+		total++
+		if (r >= 0x0590 && r <= 0x08FF) || (r >= 0xFB50 && r <= 0xFDFF) || (r >= 0xFE70 && r <= 0xFEFF) {
+			rtl++
+		}
+	}
+	return total > 0 && rtl*2 > total
+}
+
+// reverseString 按 rune 反转字符串。
+func reverseString(s string) string {
+	r := []rune(s)
+	for i, j := 0, len(r)-1; i < j; i, j = i+1, j-1 {
+		r[i], r[j] = r[j], r[i]
+	}
+	return string(r)
 }
 
 // estimateWidth 估算字符事实的横向宽度：无字宽度量时按字号 × 字符
