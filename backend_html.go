@@ -2,6 +2,8 @@ package owl
 
 import (
 	"bytes"
+	"encoding/json"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -30,33 +32,141 @@ func parseHTML(doc *Document, data []byte) error {
 	}
 	doc.Node(doc.Root).Attrs = Attrs{"html.mode": h.mode}
 
-	// <title> 输出为文档标题节点（readability 的 metadata.title 同源；
-	// 此前不输出，readability 同源基准的 title 对照仅 17.1%）。
-	if titles := htmlextract.CollectByTag(parsed, "title"); len(titles) > 0 {
-		var txt strings.Builder
-		var collect func(*xhtml.Node)
-		collect = func(n *xhtml.Node) {
-			if n.Type == xhtml.TextNode {
-				txt.WriteString(n.Data)
-			}
-			for c := n.FirstChild; c != nil; c = c.NextSibling {
-				collect(c)
-			}
-		}
-		collect(titles[0])
-		if s := strings.TrimSpace(txt.String()); s != "" {
-			id := doc.NewNode()
-			n := doc.Node(id)
-			n.Layer = LayerBody
-			n.Type = LabelTitle
-			n.Level = 1
-			n.Text = s
-			doc.AddChild(doc.Root, id)
-		}
+	// 文档标题：按 readability.js 的 metadata title 优先级链选择
+	//（jsonld → dc:title → dcterm:title → og:title → weibo 系 →
+	// meta title → twitter:title → parsely-title → <title> 元素带
+	// 分隔符截断）。此前只输出 <title> 原文，同源基准对照仅 17.1%。
+	if s := htmlTitle(parsed); s != "" {
+		id := doc.NewNode()
+		n := doc.Node(id)
+		n.Layer = LayerBody
+		n.Type = LabelTitle
+		n.Level = 1
+		n.Text = s
+		doc.AddChild(doc.Root, id)
 	}
 
 	h.block(content, doc.Root)
 	return nil
+}
+
+// htmlTitle 按 readability.js 的 metadata title 优先级链选标题。
+// meta 的 name/property 归一化（lowercase、去空格、点转冒号）并按
+// 空格拆多值匹配；<title> 元素 fallback 时应用层级分隔符截断
+//（_getArticleTitle 的主截断段）。
+func htmlTitle(root *xhtml.Node) string {
+	// readability.js 的两条匹配规则（原文照搬语义）：
+	// property 形态正则全局匹配取首命中；name 形态全串锚定。
+	var propertyRe = regexp.MustCompile(
+		`(?i)\s*(article|dc|dcterm|og|twitter)\s*:\s*(author|creator|description|published_time|title|site_name)\s*`)
+	var nameRe = regexp.MustCompile(
+		`(?i)^\s*(?:(dc|dcterm|og|twitter|parsely|weibo:(article|webpage))\s*[-\.:]\s*)?(author|creator|pub-date|description|title|site_name)\s*$`)
+
+	values := map[string]string{}
+	titleElem := ""
+	var walkHead func(*xhtml.Node)
+	walkHead = func(n *xhtml.Node) {
+		if n.Type == xhtml.ElementNode {
+			switch n.Data {
+			case "meta":
+				content := attrOf(n, "content")
+				prop := attrOf(n, "property")
+				nm := attrOf(n, "name")
+				if content == "" {
+					return
+				}
+				// property 形态：正则匹配取首个命中 token。
+				if prop != "" {
+					if m := propertyRe.FindString(prop); m != "" {
+						key := strings.ReplaceAll(strings.ToLower(m), " ", "")
+						values[key] = strings.TrimSpace(content)
+						return
+					}
+				}
+				// name 形态：全串锚定匹配（不命中跳过，如 004 的 author="FAIL"）。
+				if nm != "" && nameRe.MatchString(nm) {
+					key := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(nm, " ", ""), ".", ":"))
+					values[key] = strings.TrimSpace(content)
+				}
+			case "title":
+				var txt strings.Builder
+				var collect func(*xhtml.Node)
+				collect = func(n *xhtml.Node) {
+					if n.Type == xhtml.TextNode {
+						txt.WriteString(n.Data)
+					}
+					for c := n.FirstChild; c != nil; c = c.NextSibling {
+						collect(c)
+					}
+				}
+				collect(n)
+				titleElem = strings.TrimSpace(txt.String())
+			case "script":
+				// JSON-LD 的 title 字段（宽松解析顶层对象）。
+				if attrOf(n, "type") == "application/ld+json" {
+					var data strings.Builder
+					var collectJS func(*xhtml.Node)
+					collectJS = func(n *xhtml.Node) {
+						if n.Type == xhtml.TextNode {
+							data.WriteString(n.Data)
+						}
+						for c := n.FirstChild; c != nil; c = c.NextSibling {
+							collectJS(c)
+						}
+					}
+					collectJS(n)
+					var ld struct {
+						Title string `json:"title"`
+					}
+					if jerr := json.Unmarshal([]byte(data.String()), &ld); jerr == nil && ld.Title != "" {
+						values["jsonld:title"] = strings.TrimSpace(ld.Title)
+					}
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walkHead(c)
+		}
+	}
+	walkHead(root)
+
+	// readability 的 title 优先级链（源码 metadata.title 赋值序）。
+	pick := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := values[k]; ok && v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	if s := pick("jsonld:title", "dc:title", "dcterm:title", "og:title",
+		"weibo:article:title", "weibo:webpage:title", "title",
+		"twitter:title", "parsely:title"); s != "" {
+		return s
+	}
+	return truncateArticleTitle(titleElem)
+}
+
+// attrOf 取元素属性值。
+func attrOf(n *xhtml.Node, key string) string {
+	for _, a := range n.Attr {
+		if a.Key == key {
+			return a.Val
+		}
+	}
+	return ""
+}
+
+// truncateArticleTitle 应用 readability.js _getArticleTitle 的层级
+// 分隔符截断：标题含 " | " / " - " 等分隔时截到最后一个分隔符前的
+// 部分（站点名在分隔符之后的常见形态）。
+func truncateArticleTitle(s string) string {
+	sepRe := regexp.MustCompile(`\s[|\-–—/>»]\s`)
+	locs := sepRe.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	return s[:locs[len(locs)-1][0]]
 }
 
 // htmlParser 持有单次 HTML 解析的上下文。
