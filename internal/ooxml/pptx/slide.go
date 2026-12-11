@@ -16,9 +16,10 @@ func ReadSlide(p *ooxml.Package, path string) *Slide {
 	}
 	root, _ := ooxml.ParseTree(data)
 
-	// 顶层 spTree 的直接形状；分组（grpSp）不递归（欠账）。
+	// 顶层 spTree 的直接形状；分组（grpSp）递归拍平为顺序形状。
 	for _, spTree := range root.Descendants("spTree") {
-		for _, el := range spTree.Children {
+		var walk func(el *ooxml.TreeNode)
+		walk = func(el *ooxml.TreeNode) {
 			switch el.Name {
 			case "sp":
 				s.Shapes = append(s.Shapes, readShape(el, p.RelsOf(path)))
@@ -30,7 +31,15 @@ func ReadSlide(p *ooxml.Package, path string) *Slide {
 				if sh := readFrame(el, p.RelsOf(path)); sh != nil {
 					s.Shapes = append(s.Shapes, *sh)
 				}
+			case "grpSp":
+				// 分组递归：组内形状按文档序拍平（嵌套分组同样处理）。
+				for _, c := range el.Children {
+					walk(c)
+				}
 			}
+		}
+		for _, el := range spTree.Children {
+			walk(el)
 		}
 		break // 只取第一个 spTree（cSld 下）
 	}

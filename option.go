@@ -7,8 +7,9 @@ type Option func(*options)
 // 符串）在 PDF 生成器中存在两种约定，无法静态判定。
 type options struct {
 	ocr        OCR
-	password   string // 加密文档的密码
-	rtlDstMode string // RTL 连字 dst 序："visual"（缺省）|"logical"；空串同缺省
+	password   string         // 加密文档的密码
+	rtlDstMode string         // RTL 连字 dst 序："visual"（缺省）|"logical"；空串同缺省
+	store      ResourceStore // 媒体二进制外置存储；nil 时 Media.Ref 保持包内路径
 }
 
 // RTL dst 序模式常量，供 WithRTLDstOrder 使用。
@@ -27,6 +28,13 @@ const (
 // 缺省 visual。
 func WithRTLDstOrder(mode string) Option {
 	return func(o *options) { o.rtlDstMode = mode }
+}
+
+// WithResourceStore 设置媒体二进制的外置存储：DOCX/PPTX 的图片
+// 部件写入 store 后 Media.Ref 回填为 store 返回的引用名（并补全
+// Name/MIME/Size/SHA256）；未设置时 Media.Ref 保持包内部件路径。
+func WithResourceStore(store ResourceStore) Option {
+	return func(o *options) { o.store = store }
 }
 
 // WithPassword 设置加密文档的密码（空密码文档传空串即可自动处理）。

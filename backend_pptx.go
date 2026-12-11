@@ -1,6 +1,7 @@
 package owl
 
 import (
+	"context"
 	"strconv"
 	"strings"
 
@@ -10,7 +11,7 @@ import (
 
 // parsePPTX 把演示文稿投影为 IR：每页一个容器节点，占位符标题、
 // 正文、列表、表格与图片挂其下；演讲者备注归入备注层。
-func parsePPTX(doc *Document, data []byte) error {
+func parsePPTX(ctx context.Context, doc *Document, data []byte, opts parseOptions) error {
 	pkg, err := ooxml.Open(data, ooxml.DefaultLimits())
 	if err != nil {
 		return err
@@ -31,7 +32,7 @@ func parsePPTX(doc *Document, data []byte) error {
 		doc.AddChild(doc.Root, groupID)
 
 		slide := pptx.ReadSlide(pkg, path)
-		proj := pptxProjector{doc: doc, parent: groupID}
+		proj := pptxProjector{doc: doc, parent: groupID, ctx: ctx, store: opts.store, pkg: pkg, media: map[string]int{}}
 		titleDone := false
 		for _, sh := range slide.Shapes {
 			switch {
@@ -72,6 +73,10 @@ func normalizeNotePath(pkg *ooxml.Package, slidePath string) string {
 type pptxProjector struct {
 	doc    *Document
 	parent NodeID
+	ctx    context.Context
+	store  ResourceStore
+	pkg    *ooxml.Package
+	media  map[string]int // 包内路径 → Media 下标（同图多处引用共享条目）
 }
 
 // textShape 投影文本框：标题占位符或普通正文，含项目符号段落。
@@ -201,8 +206,22 @@ func (pj *pptxProjector) table(t *pptx.Table) {
 
 // picture 登记媒体并建图片节点。
 func (pj *pptxProjector) picture(ref string) {
+	if idx, ok := pj.media[ref]; ok {
+		id := pj.doc.NewNode()
+		n := pj.doc.Node(id)
+		n.Layer = LayerBody
+		n.Type = LabelPicture
+		n.Media = &MediaRef{Index: idx}
+		pj.doc.AddChild(pj.parent, id)
+		return
+	}
 	idx := len(pj.doc.Media)
-	pj.doc.Media = append(pj.doc.Media, Media{Ref: ref})
+	m := Media{Ref: ref}
+	if data, err := pj.pkg.Part(ref); err == nil {
+		storeMedia(pj.ctx, pj.store, &m, ref, data)
+	}
+	pj.media[ref] = idx
+	pj.doc.Media = append(pj.doc.Media, m)
 
 	id := pj.doc.NewNode()
 	n := pj.doc.Node(id)

@@ -1,6 +1,9 @@
 package owl
 
 import (
+	"bytes"
+	"context"
+	"io"
 	"strings"
 	"testing"
 )
@@ -115,5 +118,103 @@ func TestPPTXJSONRoundTrip(t *testing.T) {
 	}
 	if len(got.Nodes) != len(doc.Nodes) {
 		t.Errorf("往返节点数不一致: %d vs %d", len(got.Nodes), len(doc.Nodes))
+	}
+}
+
+// buildGroupPptx 构造含 grpSp 分组（嵌套）与图片的 PPTX。
+func buildGroupPptx(t *testing.T) []byte {
+	t.Helper()
+	entries := map[string]string{
+		"_rels/.rels":         `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rP" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
+		"[Content_Types].xml": `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/></Types>`,
+		"ppt/presentation.xml": `<?xml version="1.0"?><p:presentation xmlns:p="urn:p" xmlns:r="urn:r"><p:sldIdLst><p:sldId id="256" r:id="rS1"/></p:sldIdLst></p:presentation>`,
+		"ppt/_rels/presentation.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`,
+		"ppt/media/img1.png":              "\x89PNG-fake-bytes",
+		"ppt/slides/slide1.xml": `<?xml version="1.0"?><p:sld xmlns:p="urn:p" xmlns:a="urn:a" xmlns:r="urn:r"><p:cSld><p:spTree>
+<p:grpSp><p:nvGrpSpPr><p:cNvPr name="组一"/></p:nvGrpSpPr>
+<p:sp><p:nvSpPr><p:cNvPr name="组内文本"/><p:nvPr/></p:nvSpPr><p:txBody><a:p><a:r><a:t>分组文本</a:t></a:r></a:p></p:txBody></p:sp>
+<p:grpSp><p:nvGrpSpPr><p:cNvPr name="嵌套组"/></p:nvGrpSpPr>
+<p:pic><p:nvPicPr><p:cNvPr name="组内图"/></p:nvPicPr><p:blipFill><a:blip r:embed="rI"/></p:blipFill></p:pic>
+</p:grpSp>
+</p:grpSp>
+<p:pic><p:nvPicPr><p:cNvPr name="顶层图"/></p:nvPicPr><p:blipFill><a:blip r:embed="rI"/></p:blipFill></p:pic>
+</p:spTree></p:cSld></p:sld>`,
+		"ppt/slides/_rels/slide1.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rI" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/img1.png"/></Relationships>`,
+	}
+	return buildZipGeneric(t, entries)
+}
+
+// memStore 为 ResourceStore 的内存实现，记录写入内容。
+type memStore struct {
+	ctx     context.Context
+	written map[string][]byte
+}
+
+func newMemStore() *memStore { return &memStore{ctx: context.Background(), written: map[string][]byte{}} }
+
+func (s *memStore) Put(_ context.Context, name string, r ReadSeeker) (string, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return "", err
+	}
+	s.written[name] = data
+	return "stored/" + name, nil
+}
+
+func TestPPTXResourceStoreAndGroup(t *testing.T) {
+	data := buildGroupPptx(t)
+	store := newMemStore()
+	doc, err := Parse(context.Background(), NewSource("组.pptx", bytes.NewReader(data)), WithResourceStore(store))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	// grpSp 递归：组内文本、嵌套组内图、顶层图全部拍平。
+	var texts, pics int
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelPicture {
+			pics++
+		}
+		if n.Text == "分组文本" {
+			texts++
+		}
+		return true
+	})
+	if texts != 1 {
+		t.Errorf("分组内文本节点 = %d, 期望 1", texts)
+	}
+	if pics != 2 {
+		t.Errorf("图片节点 = %d, 期望 2（嵌套组内 + 顶层）", pics)
+	}
+
+	// ResourceStore：图片二进制写入并回填 Ref 与元数据。
+	if len(store.written) != 1 {
+		t.Fatalf("store 写入数 = %d, 期望 1", len(store.written))
+	}
+	b, ok := store.written["img1.png"]
+	if !ok || string(b) != "\x89PNG-fake-bytes" {
+		t.Errorf("store 内容不符: %v", store.written)
+	}
+	if len(doc.Media) != 1 {
+		t.Fatalf("Media 数 = %d, 期望 1", len(doc.Media))
+	}
+	m := doc.Media[0]
+	if m.Ref != "stored/img1.png" {
+		t.Errorf("Ref = %q, 期望 stored/img1.png", m.Ref)
+	}
+	if m.MIMEType != "image/png" || m.Size != int64(len("\x89PNG-fake-bytes")) {
+		t.Errorf("元数据不符: %+v", m)
+	}
+	if m.SHA256 == "" {
+		t.Errorf("SHA256 未回填")
+	}
+
+	// 未提供 store 时保持包内路径。
+	doc2, err := Parse(context.Background(), NewSource("组.pptx", bytes.NewReader(data)))
+	if err != nil {
+		t.Fatalf("Parse 无 store: %v", err)
+	}
+	if doc2.Media[0].Ref != "ppt/media/img1.png" {
+		t.Errorf("无 store Ref = %q, 期望包内路径", doc2.Media[0].Ref)
 	}
 }

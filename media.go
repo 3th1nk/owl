@@ -1,6 +1,13 @@
 package owl
 
-import "context"
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"path"
+	"strings"
+)
 
 // MediaRef 为节点对媒体资源的引用，二进制内容不进入 IR。
 type MediaRef struct {
@@ -28,4 +35,48 @@ type ResourceStore interface {
 type ReadSeeker interface {
 	Read(p []byte) (int, error)
 	Seek(offset int64, whence int) (int64, error)
+}
+
+// mimeByExt 按扩展名返回常见图片 MIME；未知返回空串。
+func mimeByExt(name string) string {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".bmp":
+		return "image/bmp"
+	case ".tif", ".tiff":
+		return "image/tiff"
+	case ".webp":
+		return "image/webp"
+	case ".emf":
+		return "image/emf"
+	case ".wmf":
+		return "image/x-wmf"
+	}
+	return ""
+}
+
+// storeMedia 把媒体字节写入 ResourceStore 并回填 m 的 Ref 与元数据
+//（Name/MIME/Size/SHA256）。store 为 nil 或写入失败时保持原 Ref
+//（包内路径或外部 URL）。ref 为包内路径时以基名作为 Name。
+func storeMedia(ctx context.Context, store ResourceStore, m *Media, ref string, data []byte) {
+	if store == nil || len(data) == 0 {
+		return
+	}
+	sum := sha256.Sum256(data)
+	m.SHA256 = hex.EncodeToString(sum[:])
+	m.Size = int64(len(data))
+	if m.MIMEType == "" {
+		m.MIMEType = mimeByExt(ref)
+	}
+	if m.Name == "" {
+		m.Name = path.Base(ref)
+	}
+	if newRef, err := store.Put(ctx, m.Name, bytes.NewReader(data)); err == nil {
+		m.Ref = newRef
+	}
 }

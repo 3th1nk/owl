@@ -1,6 +1,7 @@
 package owl
 
 import (
+	"context"
 	"strconv"
 	"strings"
 
@@ -10,7 +11,7 @@ import (
 
 // parseDOCX 把 DOCX 投影为 IR：正文块（标题/文本/列表/表格/图片）、
 // 页眉页脚归入页面家具层。
-func parseDOCX(doc *Document, data []byte) error {
+func parseDOCX(ctx context.Context, doc *Document, data []byte, opts parseOptions) error {
 	pkg, err := ooxml.Open(data, ooxml.DefaultLimits())
 	if err != nil {
 		return err
@@ -20,7 +21,7 @@ func parseDOCX(doc *Document, data []byte) error {
 		return err
 	}
 
-	proj := &docxProjector{doc: doc, styles: styles}
+	proj := &docxProjector{doc: doc, styles: styles, ctx: ctx, store: opts.store, pkg: pkg, media: map[string]int{}}
 	for i, b := range dx.Blocks {
 		switch {
 		case b.Para != nil:
@@ -58,6 +59,10 @@ type docxProjector struct {
 	styles      *docx.Styles
 	currentList NodeID // 当前连续列表容器，0 表示无
 	blockNum    int
+	ctx         context.Context
+	store       ResourceStore
+	pkg         *ooxml.Package
+	media       map[string]int // 包内路径 → Media 下标（同图多处引用共享条目）
 }
 
 // para 投影段落：标题、列表项或正文。
@@ -143,8 +148,22 @@ func (pj *docxProjector) textBlock(text string, p *docx.Para, index int) {
 
 // picture 登记媒体并建图片节点。
 func (pj *docxProjector) picture(ref string, parent NodeID) {
+	if idx, ok := pj.media[ref]; ok {
+		id := pj.doc.NewNode()
+		n := pj.doc.Node(id)
+		n.Layer = LayerBody
+		n.Type = LabelPicture
+		n.Media = &MediaRef{Index: idx}
+		pj.doc.AddChild(parent, id)
+		return
+	}
 	idx := len(pj.doc.Media)
-	pj.doc.Media = append(pj.doc.Media, Media{Ref: ref})
+	m := Media{Ref: ref}
+	if data, err := pj.pkg.Part(ref); err == nil {
+		storeMedia(pj.ctx, pj.store, &m, ref, data)
+	}
+	pj.media[ref] = idx
+	pj.doc.Media = append(pj.doc.Media, m)
 
 	id := pj.doc.NewNode()
 	n := pj.doc.Node(id)
