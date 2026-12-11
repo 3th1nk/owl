@@ -14,7 +14,12 @@ endbfchar`
 
 func testFont(name string) *font.Font {
 	if name == "F1" {
-		return font.FromDict("Type0", "", nil, []byte(testCMap))
+		// CID 0x4142→宽 500、0x4243→宽 600，供前进测试断言。
+		widths := font.ParseCIDWidths(1000, []font.WidthEntry{
+			{First: 0x4142, Last: 0x4142, Single: 500},
+			{First: 0x4243, Last: 0x4243, Single: 600},
+		})
+		return font.FromDict("Type0", "", nil, widths, []byte(testCMap))
 	}
 	return nil
 }
@@ -43,12 +48,20 @@ func TestTJArray(t *testing.T) {
 	in := New([6]float64{1, 0, 0, 1, 0, 0}, testFont, 1000)
 	content := "BT /F1 10 Tf 0 0 Td [<4142> -100 <41424243>] TJ ET"
 	in.Run([]byte(content), nil)
-	if len(in.Glyphs()) != 1 {
-		t.Fatalf("字符事实数 = %d", len(in.Glyphs()))
+	glyphs := in.Glyphs()
+	if len(glyphs) != 2 {
+		t.Fatalf("字符事实数 = %d, 期望 2（TJ 逐段）", len(glyphs))
 	}
-	// TJ 数组内的字符串拼接解码。
-	if got := in.Glyphs()[0].Text; got != "中中文" {
-		t.Errorf("TJ 拼接 = %q, 期望 中中文", got)
+	if glyphs[0].Text != "中" || glyphs[1].Text != "中文" {
+		t.Errorf("TJ 段文本不符: %q %q", glyphs[0].Text, glyphs[1].Text)
+	}
+	// 第一段一个 CID：500/1000 × 10pt = 5pt。
+	if got := glyphs[0].X1 - glyphs[0].X; got < 4.99 || got > 5.01 {
+		t.Errorf("宽度推进不符: %v, 期望 5pt", got)
+	}
+	// -100 的 TJ 位移：100/1000 × 10pt = 1pt 正向间隔。
+	if got := glyphs[1].X - glyphs[0].X1; got < 0.99 || got > 1.01 {
+		t.Errorf("TJ 位移 = %v, 期望 1pt（两段间隔）", got)
 	}
 }
 

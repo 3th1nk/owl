@@ -81,12 +81,24 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 	size := 0.0
 	prev := cur[0]
 	for i, g := range cur {
-		if i > 0 && g.X-prev.X > prev.Size*0.5 {
-			text.WriteString(" ")
+		if i > 0 {
+			// 间距判定用精确终点：上一段的 X1 与本段 X 的间隙超过
+			// 字号的 0.3 倍（近似空格宽）时补空格；无 X1 数据时退回估值。
+			gap := g.X - prev.X1
+			if prev.X1 <= 0 {
+				gap = g.X - prev.X
+			}
+			if gap > prev.Size*0.3 {
+				text.WriteString(" ")
+			}
 		}
 		text.WriteString(g.Text)
 		x0 = math.Min(x0, g.X)
-		x1 = math.Max(x1, g.X+estimateWidth(g))
+		end := g.X1
+		if end <= 0 {
+			end = g.X + estimateWidth(g)
+		}
+		x1 = math.Max(x1, end)
 		if g.Size > size {
 			size = g.Size
 		}

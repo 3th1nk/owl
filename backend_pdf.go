@@ -311,15 +311,18 @@ func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict) interpret.FontResolv
 		}
 		subtype := nameOf(fd.Get("Subtype"))
 		encoding, differences := parseFontEncoding(pdf, fd)
+		widths := parseFontWidths(pdf, fd, subtype)
 		var cmapData []byte
 		if tu, ok := pdf.Resolve(fd.Get("ToUnicode")).(*syntax.Stream); ok {
 			cmapData = pdf.ReadStreamData(tu)
 		}
-		table[key] = font.FromDict(subtype, encoding, differences, cmapData)
+		table[key] = font.FromDict(subtype, encoding, differences, widths, cmapData)
 	}
 	return func(name string) *font.Font { return table[name] }
 }
 
+// parseFontWidths 解析字体宽度度量：简单字体走 /Widths+/FirstChar
+// 与 /FontDescriptor /MissingWidth；Type0 走 DescendantFonts[0] 的
 // parseFontEncoding 解析 /Encoding：名字直接返回；字典时取
 // /BaseEncoding 名并解析 /Differences 数组（锚点 + glyph 名序列）
 // 为字节 → Rune 映射。
@@ -452,13 +455,88 @@ func fontsFromResources(pdf *syntax.Document, res *syntax.Dict) interpret.FontRe
 		}
 		subtype := nameOf(fd.Get("Subtype"))
 		encoding, differences := parseFontEncoding(pdf, fd)
+		widths := parseFontWidths(pdf, fd, subtype)
 		var cmapData []byte
 		if tu, ok := pdf.Resolve(fd.Get("ToUnicode")).(*syntax.Stream); ok {
 			cmapData = pdf.ReadStreamData(tu)
 		}
-		table[key] = font.FromDict(subtype, encoding, differences, cmapData)
+		table[key] = font.FromDict(subtype, encoding, differences, widths, cmapData)
 	}
 	return func(name string) *font.Font { return table[name] }
+}
+
+// parseFontWidths 解析字体宽度度量：简单字体走 /Widths+/FirstChar
+// 与 /FontDescriptor /MissingWidth；Type0 走 DescendantFonts[0] 的
+// /DW 与 /W。
+func parseFontWidths(pdf *syntax.Document, fd *syntax.Dict, subtype string) *font.Widths {
+	if subtype == "Type0" {
+		dw := 1000.0
+		var entries []font.WidthEntry
+		if dfs, ok := pdf.Resolve(fd.Get("DescendantFonts")).(syntax.Array); ok && len(dfs) > 0 {
+			if df, ok := pdf.Resolve(dfs[0]).(*syntax.Dict); ok {
+				if v, ok := pdf.Resolve(df.Get("DW")).(syntax.Int); ok && v > 0 {
+					dw = float64(v)
+				}
+				entries = parseWArray(pdf, pdf.Resolve(df.Get("W")))
+			}
+		}
+		return font.ParseCIDWidths(dw, entries)
+	}
+
+	first := 0
+	if v, ok := pdf.Resolve(fd.Get("FirstChar")).(syntax.Int); ok {
+		first = int(v)
+	}
+	var widths []float64
+	if arr, ok := pdf.Resolve(fd.Get("Widths")).(syntax.Array); ok {
+		for _, item := range arr {
+			widths = append(widths, toFloat(item))
+		}
+	}
+	missing := 0.0
+	if desc, ok := pdf.Resolve(fd.Get("FontDescriptor")).(*syntax.Dict); ok {
+		if v, ok := pdf.Resolve(desc.Get("MissingWidth")).(syntax.Int); ok {
+			missing = float64(v)
+		}
+	}
+	return font.ParseSimpleWidths(first, widths, missing)
+}
+
+// parseWArray 解析 Type0 /W 数组为条目列表：
+// `c [w1 …]` 与 `c1 c2 w` 两种格式。
+func parseWArray(pdf *syntax.Document, v syntax.Object) []font.WidthEntry {
+	arr, ok := v.(syntax.Array)
+	if !ok {
+		return nil
+	}
+	var out []font.WidthEntry
+	var cids []int // 待定数字缓冲：1 个为列表格式的起始 CID，2 个为区间的 c1 c2
+	flushRange := func(width float64) {
+		if len(cids) >= 2 {
+			out = append(out, font.RangeWidthEntry(cids[0], cids[1], width))
+		}
+		cids = cids[:0]
+	}
+	for _, item := range arr {
+		switch t := item.(type) {
+		case syntax.Int:
+			if len(cids) == 2 {
+				flushRange(toFloat(t))
+				continue
+			}
+			cids = append(cids, int(t))
+		case syntax.Array:
+			if len(cids) >= 1 {
+				var list []float64
+				for _, w := range t {
+					list = append(list, toFloat(w))
+				}
+				out = append(out, font.ListWidthEntry(cids[0], list))
+			}
+			cids = cids[:0]
+		}
+	}
+	return out
 }
 
 // pageGlyphsStream 解释任意 Form XObject 流。

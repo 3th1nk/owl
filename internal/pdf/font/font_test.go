@@ -115,3 +115,38 @@ func TestCIDFallbackIdentity(t *testing.T) {
 		t.Errorf("CID 回退 = %q, 期望 U+033D + 占位", got)
 	}
 }
+
+func TestWidthsSimple(t *testing.T) {
+	// /Widths 从 FirstChar=65 起三个宽度；MissingWidth=300。
+	w := ParseSimpleWidths(65, []float64{500, 600, 700}, 300)
+	if got := w.GlyphWidth(65); got != 500 {
+		t.Errorf("A 宽 = %v", got)
+	}
+	if got := w.GlyphWidth(67); got != 700 {
+		t.Errorf("C 宽 = %v", got)
+	}
+	if got := w.GlyphWidth(90); got != 300 {
+		t.Errorf("范围外应走 MissingWidth = %v", got)
+	}
+	// nil 兜底估值。
+	if got := (*Widths)(nil).GlyphWidth(65); got != 500 {
+		t.Errorf("nil 兜底 = %v", got)
+	}
+}
+
+func TestWidthsCIDFormats(t *testing.T) {
+	// 两种 /W 格式：列表 [c [w…]] 与区间 [c1 c2 w]。
+	w := ParseCIDWidths(1000, []WidthEntry{
+		ListWidthEntry(10, []float64{500, 600}),
+		RangeWidthEntry(20, 30, 750),
+	})
+	if got := w.GlyphWidth(10); got != 500 || w.GlyphWidth(11) != 600 {
+		t.Errorf("列表格式不符: %v %v", w.GlyphWidth(10), w.GlyphWidth(11))
+	}
+	if got := w.GlyphWidth(25); got != 750 {
+		t.Errorf("区间格式不符: %v", got)
+	}
+	if got := w.GlyphWidth(99); got != 1000 {
+		t.Errorf("缺省 /DW = %v", got)
+	}
+}

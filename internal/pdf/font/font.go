@@ -24,6 +24,13 @@ type Font struct {
 	Encoding    string        // 简单字体的 /Encoding：""（内置）、"StandardEncoding"、"WinAnsiEncoding"
 	Differences map[byte]rune // /Differences 差异编码的字节 → Rune 映射，可为 nil
 	ToUnicode   *CMap         // CID 或字节码 → Unicode，可为 nil
+	Widths      *Widths       // 宽度度量，可为 nil（调用方估值兜底）
+}
+
+// GlyphWidth 返回码位（简单字体）或 CID（Type0）的宽度，单位
+// 1/1000 字号。无度量时返回估值。
+func (f *Font) GlyphWidth(code int) float64 {
+	return f.Widths.GlyphWidth(code)
 }
 
 // Decode 把编码字节串转为 Unicode 文本。
@@ -89,8 +96,8 @@ type DictGetter interface {
 // FromDict 依据字体字典字段构造。cmapData 为 ToUnicode CMap 的文本
 // 内容（由调用方读取流后传入）；differences 为 /Encoding 字典的
 // /Differences 差异映射（由调用方解析，可为 nil）。
-func FromDict(subtype, encoding string, differences map[byte]rune, cmapData []byte) *Font {
-	f := &Font{Encoding: encoding, Differences: differences}
+func FromDict(subtype, encoding string, differences map[byte]rune, widths *Widths, cmapData []byte) *Font {
+	f := &Font{Encoding: encoding, Differences: differences, Widths: widths}
 	if subtype == "Type0" {
 		f.Kind = KindType0
 	}

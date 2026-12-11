@@ -19,9 +19,13 @@ import (
 type Glyph struct {
 	Text    string  // 解码后的文本（一次显示算子的产物）
 	X, Y    float64 // 该段文本起点的用户空间坐标（原点左下）
+	X1      float64 // 该段终点 x（按宽度度量推进，原点左下）
 	Size    float64 // 字号（Tf 值，未含缩放）
 	FontRef string  // 字体资源名（如 /F1），供上游查字体
 }
+
+// FontProvider 返回资源名对应的字体（含宽度度量）。
+type FontProvider func(resourceName string) *font.Font
 
 // Seg 为用户空间的一条线段（矢量路径绘制的产物，供表格线框检测）。
 type Seg struct {
@@ -34,11 +38,11 @@ type pathPoint struct {
 }
 
 // FontResolver 依据资源名返回字体（资源字典 → 字体字典 → font.Font）。
-type FontResolver func(resourceName string) *font.Font
+// 与 FontProvider 同构，保留别名以兼容既有调用点。
+type FontResolver = FontProvider
 
 // Interpreter 解释单页内容流（可多段拼接）。
 type Interpreter struct {
-	fonts FontResolver
 	out   []Glyph
 	paths []Seg
 
@@ -51,6 +55,9 @@ type Interpreter struct {
 	tf      string // 当前字体资源名
 	tfSize  float64
 	tz      float64 // 水平缩放（百分数）
+	tc      float64 // 字符间距（Tc）
+	tw      float64 // 空格间距（Tw）
+	fonts   FontProvider
 	maxOut  int
 
 	path      []pathPoint // 当前路径的点（构造中）
@@ -65,7 +72,7 @@ const maxDepth = 64
 const thinStroke = 3.0
 
 // New 建解释器；初始 CTM 由页面继承（如旋转页的矩阵）传入。
-func New(initialCTM [6]float64, fonts FontResolver, maxGlyphs int) *Interpreter {
+func New(initialCTM [6]float64, fonts FontProvider, maxGlyphs int) *Interpreter {
 	return &Interpreter{ctm: initialCTM, fonts: fonts, tz: 100, maxOut: maxGlyphs}
 }
 
@@ -162,6 +169,18 @@ func (in *Interpreter) apply(op string, operands []syntax.Object, resolve func(s
 		if m := nums(1); len(m) == 1 {
 			in.leading = m[0]
 		}
+	case "Tc":
+		if m := nums(1); len(m) == 1 {
+			in.tc = m[0]
+		}
+	case "Tw":
+		if m := nums(1); len(m) == 1 {
+			in.tw = m[0]
+		}
+	case "Tz":
+		if m := nums(1); len(m) == 1 {
+			in.tz = m[0]
+		}
 	case "Td":
 		if m := nums(2); len(m) == 2 {
 			if !in.tmSet {
@@ -208,15 +227,15 @@ func (in *Interpreter) apply(op string, operands []syntax.Object, resolve func(s
 		}
 	case "TJ":
 		if arr, ok := lastOperand(operands, -1).(syntax.Array); ok {
-			var b strings.Builder
 			for _, item := range arr {
-				if s, ok := item.(syntax.String); ok {
-					b.Write(s)
+				switch it := item.(type) {
+				case syntax.String:
+					in.showText(it)
+				case syntax.Int:
+					in.shiftText(float64(it))
+				case syntax.Real:
+					in.shiftText(float64(it))
 				}
-				// TJ 数值位移（水平）影响精确字距；本批字号近似，不落盘。
-			}
-			if b.Len() > 0 {
-				in.showText([]byte(b.String()))
 			}
 		}
 	case "m": // moveto：开启新子路径
@@ -327,21 +346,18 @@ func (in *Interpreter) newLine(tx, ty float64) {
 	in.tm = in.tlm
 }
 
-// showText 输出一次显示算子的字符事实。
+// showText 输出一次显示算子的字符事实，并按宽度度量精确推进文本
+// 矩阵（ISO 32000 9.4.4：tx = (w/1000 × Tfs + Tc + Tw×isSpace) × Th）。
 func (in *Interpreter) showText(data []byte) {
 	if len(in.out) >= in.maxOut {
+		in.advanceText(data)
 		return
 	}
-	// 文本空间 → 用户空间：CTM × Tm；字号沿行向量长度近似。
-	x := in.ctm[0]*in.tm[4] + in.ctm[2]*in.tm[5] + in.ctm[4]
-	y := in.ctm[1]*in.tm[4] + in.ctm[3]*in.tm[5] + in.ctm[5]
-	size := in.tfSize * math.Hypot(in.ctm[0]*in.tm[0]+in.ctm[1]*in.tm[1],
-		in.ctm[2]*in.tm[0]+in.ctm[3]*in.tm[1])
-	if size == 0 {
-		size = in.tfSize
-	}
-	var text string
-	if f := in.fontOf(in.tf); f != nil {
+	startX, startY := in.textOrigin()
+	startTm := in.tm
+
+	text := ""
+	if f := in.fonts(in.tf); f != nil {
 		text = f.Decode(data)
 	} else {
 		text = strings.Map(func(r rune) rune {
@@ -352,17 +368,70 @@ func (in *Interpreter) showText(data []byte) {
 		}, string(data))
 	}
 	if strings.TrimSpace(text) == "" {
+		in.advanceText(data)
 		return
 	}
-	in.out = append(in.out, Glyph{Text: text, X: x, Y: y, Size: size, FontRef: in.tf})
+
+	endTm := mul(translate(in.advanceText(data), 0), startTm)
+	endX := in.ctm[0]*endTm[4] + in.ctm[2]*endTm[5] + in.ctm[4]
+
+	size := in.currentSize()
+	in.out = append(in.out, Glyph{Text: text, X: startX, Y: startY, X1: endX, Size: size, FontRef: in.tf})
 }
 
-// fontOf 取字体解析结果。
-func (in *Interpreter) fontOf(name string) *font.Font {
-	if in.fonts != nil {
-		return in.fonts(name)
+// advanceText 按宽度度量推进文本矩阵，返回本次前进的用户空间水平量。
+func (in *Interpreter) advanceText(data []byte) float64 {
+	f := in.fonts(in.tf)
+	th := in.tz / 100
+	var total float64
+	if f != nil && f.Kind == font.KindType0 {
+		for i := 0; i+1 < len(data); i += 2 {
+			cid := int(data[i])<<8 | int(data[i+1])
+			w := f.GlyphWidth(cid)
+			total += (w/1000)*in.tfSize + in.tc
+		}
+	} else {
+		for _, c := range data {
+			w := 500.0
+			if f != nil {
+				w = f.GlyphWidth(int(c))
+			}
+			total += (w/1000)*in.tfSize + in.tc
+			if c == 32 {
+				total += in.tw
+			}
+		}
 	}
-	return nil
+	total *= th
+	in.tm = mul([6]float64{1, 0, 0, 1, total, 0}, in.tm)
+	return total
+}
+
+// textOrigin 返回当前文本矩阵经 CTM 变换后的用户空间起点。
+func (in *Interpreter) textOrigin() (float64, float64) {
+	return in.ctm[0]*in.tm[4] + in.ctm[2]*in.tm[5] + in.ctm[4],
+		in.ctm[1]*in.tm[4] + in.ctm[3]*in.tm[5] + in.ctm[5]
+}
+
+// currentSize 返回经 CTM 缩放的当前字号。
+func (in *Interpreter) currentSize() float64 {
+	size := in.tfSize * math.Hypot(in.ctm[0]*in.tm[0]+in.ctm[1]*in.tm[1],
+		in.ctm[2]*in.tm[0]+in.ctm[3]*in.tm[1])
+	if size == 0 {
+		size = in.tfSize
+	}
+	return size
+}
+
+// shiftText 沿文本行方向平移文本矩阵（TJ 数值项：-v/1000 × Tfs × Th）。
+func (in *Interpreter) shiftText(v float64) {
+	tx := -v / 1000 * in.tfSize * (in.tz / 100)
+	in.tm = mul([6]float64{1, 0, 0, 1, tx, 0}, in.tm)
+}
+
+// translate 构造平移矩阵。
+func translate(tx, ty float64) [6]float64 {
+	return [6]float64{1, 0, 0, 1, tx, ty}
 }
 
 // mul 计算 a × b 矩阵乘积（PDF 行向量约定）。
