@@ -44,6 +44,18 @@ testdata/
 
 ## 入库样本清单（SHA-256，2026-12-11）
 
+PDF 加密回归样本（testdata/pdf/）：
+
+```
+19e6370432a3f4edb77900afb3e8d8d6a71344fe0912854781c391a506668d0a  pdf/pdf-crypt-filters.pdf
+0f020604762fe289eaed602bfb5f4e3d921fb04ffc0fd61ec5423933a03f1948  pdf/pdf-shortkey-rc4-1.pdf
+247215f0ca711ec552289c3076cc7ee38f117c3e0d9c83bfc136ff99f2627216  pdf/pdf-shortkey-rc4-2.pdf
+```
+
+来源：pdf.js test/pdfs（crypt_filters 为 issue 手工构造样本；
+shortkey-rc4 = issue19484_1/2，R=4/V=4 短密钥 RC4 + Fm0 三层同名
+Form 链，Apache-2.0）。断言：backend_pdf_test.go。
+
 来源：Apache POI test-data（NOTICE 第 8 项）。断言：datafile_test.go。
 
 ```

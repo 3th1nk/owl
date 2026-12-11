@@ -666,3 +666,40 @@
   延伸成"数字版 PDF 页无需 OCR 即可评"（未见过数据包的推断）有误，
   台账三处已更正。**对 owl 的可评性 = S0-b（OCR）之后**；owl 现状
   全页空预测。owl 预测命名规则：`<GT image_path 基名>.md`。
+
+## 2026-12-12 · 短密钥 RC4 + 嵌套 Form 资源批
+
+清偿欠账"issue19484 短密钥 RC4"（三缺口批排查中发现）。
+
+- **三处加密缺陷**（叠加导致 issue19484_1/2 校验必败）：① `newEncryption`
+  对 R3+ 无视 /Length 强制 128 位 → 改为尊重 /Length（缺失按修订
+  缺省，封顶 16 字节）；② Algorithm 5 的 /U 校验（checkUserPassword/
+  computeUValue）硬编码 EncryptMetadata=true → 与文件密钥共用真实值
+  （R4 且 false 时派生链带 FFFFFFFF 后缀，/U 校验同样要带）；
+  ③ V=4 且密钥不足 16 字节补零到 16（Acrobat 未文档化行为，
+  pdf.js #19555），只影响对象密钥。此前"补零后 /U 仍不过、原因
+  未查明"的定性，根因是实验只改了补零、①② 未动。
+- **嵌套 Form 资源修复**：issue19484_1 的文本在 Fm0 三层同名 Form
+  链（页→27→26→25）。formResolver 此前只用页面级
+  /Resources/XObject，嵌套 Do 的同名回落到页面对象（自己）被环
+  剪枝误杀。FormProvider 增加**子级 provider**（Form 自己的
+  /Resources/XObject 递归构造），runForm 进入换装、退出恢复；
+  activeForms 环剪枝从按资源名改为按**对象身份**（同名不同对象是
+  合法嵌套；同对象再入才是环，TestFormCycle 语义不变）。
+- **效果**：issue19484_1/2 空密码打开（1377/440 字符）——
+  poppler/qpdf/docling-parse 至今打不开，owl 超越。全量 1127：
+  失败 23 → **21**（不崩溃率 **98.1%**），文本子集 406 → **408**，
+  trigram 91.7% → **91.8%**、反向覆盖 81.2% → **90.5%**、相似度
+  81.2% → **81.4%**；精选档 68.1%/66.2%/70.3% → **85.0%/80.8%/71.4%**。
+- **回归审计**：前后 diff 共 9 文件变化。预期：issue19484_1/2
+  （转正）、crypt_filters（此前 /Crypt 批、旧基线混入）。其余 6 个
+  未加密文件为嵌套 Form 修复的真实提升，逐一对照 poppler：
+  inks 2→23（poppler 24）、issue15629 12→32（35）、issue19800
+  13→26（27）、issue19971 5342→5428（5143）、issue5044 14→22
+  （22，与 poppler 一致）、perf_transparency_group_stacks 139→1082
+  （1302）。
+- 样本入库 testdata/pdf/pdf-shortkey-rc4-1/2.pdf（SHA-256 记
+  testdata/README.md），backend_pdf_test.go 端到端断言；
+  interpret 增 TestNestedSameNameForms（同名链下钻）与
+  TestFormSameObjectReentry（同对象再入剪枝）。双工具链测试绿，
+  POI 基线 93.6% 不变。

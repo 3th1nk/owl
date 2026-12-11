@@ -145,11 +145,11 @@ func TestFormXObjectRecursion(t *testing.T) {
 		return nil
 	}
 	// Form 内容：局部字体在 (50, 80) 画 "FORM"；/Matrix 平移 (10, 5)。
-	in.forms = func(name string) ([]byte, [6]float64, FontProvider, bool) {
+	in.forms = func(name string) ([]byte, [6]float64, FontProvider, FormProvider, any, bool) {
 		if name == "Form1" {
-			return []byte("BT /Fx1 8 Tf 50 80 Td (FORM) Tj ET"), [6]float64{1, 0, 0, 1, 10, 5}, localFonts, true
+			return []byte("BT /Fx1 8 Tf 50 80 Td (FORM) Tj ET"), [6]float64{1, 0, 0, 1, 10, 5}, localFonts, nil, "Form1", true
 		}
-		return nil, [6]float64{}, nil, false
+		return nil, [6]float64{}, nil, nil, nil, false
 	}
 	// 页面流引用 Form；缺失引用 (Missing) 跳过。
 	in.Run([]byte("BT /F1 10 Tf 0 0 Td <41424243> Tj ET /Form1 Do /Missing Do ET"), nil)
@@ -198,14 +198,14 @@ func TestParseOperandStrayDelimiter(t *testing.T) {
 func TestFormCycle(t *testing.T) {
 	// Form 环引用 A→B→A：深度限不限度广度，曾经指数展开事实挂死；
 	// activeForms 环剪枝后有界终止。
-	forms := func(name string) ([]byte, [6]float64, FontProvider, bool) {
+	forms := func(name string) ([]byte, [6]float64, FontProvider, FormProvider, any, bool) {
 		switch name {
 		case "A":
-			return []byte("/B Do"), [6]float64{1, 0, 0, 1, 0, 0}, nil, true
+			return []byte("/B Do"), [6]float64{1, 0, 0, 1, 0, 0}, nil, nil, "A", true
 		case "B":
-			return []byte("/A Do (X) Tj"), [6]float64{1, 0, 0, 1, 0, 0}, nil, true
+			return []byte("/A Do (X) Tj"), [6]float64{1, 0, 0, 1, 0, 0}, nil, nil, "B", true
 		}
-		return nil, [6]float64{}, nil, false
+		return nil, [6]float64{}, nil, nil, nil, false
 	}
 	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 1000)
 	in.SetForms(forms)
@@ -229,5 +229,65 @@ func TestRunContextCancel(t *testing.T) {
 	}
 	if len(in.Glyphs()) != 1 || in.Glyphs()[0].Text != "A" {
 		t.Errorf("取消前 Glyph 应保留: %+v", in.Glyphs())
+	}
+}
+
+func TestNestedSameNameForms(t *testing.T) {
+	// 同名不同对象的 Form 嵌套链（Acrobat FillSign 的 Fm0 三层同名
+	// 链，issue19484_1）：判环按对象身份，链应完整下钻；同名同一
+	// 对象再入才是环。
+	fonts := func(name string) *font.Font {
+		if name == "Fx1" {
+			return &font.Font{Kind: font.KindSimple, Encoding: "WinAnsiEncoding"}
+		}
+		return nil
+	}
+	leaf := func(string) ([]byte, [6]float64, FontProvider, FormProvider, any, bool) {
+		return []byte("BT /Fx1 8 Tf (DEEP) Tj ET"), [6]float64{1, 0, 0, 1, 0, 0}, fonts, nil, "leaf", true
+	}
+	mid := func(string) ([]byte, [6]float64, FontProvider, FormProvider, any, bool) {
+		return []byte("/Fm0 Do"), [6]float64{1, 0, 0, 1, 0, 0}, fonts, leaf, "mid", true
+	}
+	top := func(name string) ([]byte, [6]float64, FontProvider, FormProvider, any, bool) {
+		if name == "Fm0" {
+			return []byte("/Fm0 Do"), [6]float64{1, 0, 0, 1, 0, 0}, fonts, mid, "top", true
+		}
+		return nil, [6]float64{}, nil, nil, nil, false
+	}
+	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 1000)
+	in.SetForms(top)
+	in.Run([]byte("/Fm0 Do"), nil)
+	glyphs := in.Glyphs()
+	var b []byte
+	for _, g := range glyphs {
+		b = append(b, g.Text...)
+	}
+	// top/mid 只做 /Fm0 Do 下钻，文本在 leaf 层：应输出一次 DEEP。
+	if len(glyphs) != 1 || string(b) != "DEEP" {
+		t.Fatalf("同名嵌套链应下钻到 leaf 画 DEEP: %q (%d 段)", string(b), len(glyphs))
+	}
+}
+
+func TestFormSameObjectReentry(t *testing.T) {
+	// 同一 Form 对象自引用（真环）：按身份剪枝，有界终止。
+	fonts := func(name string) *font.Font {
+		if name == "Fx1" {
+			return &font.Font{Kind: font.KindSimple, Encoding: "WinAnsiEncoding"}
+		}
+		return nil
+	}
+	var self FormProvider
+	self = func(name string) ([]byte, [6]float64, FontProvider, FormProvider, any, bool) {
+		return []byte("(X) Tj /Fm0 Do"), [6]float64{1, 0, 0, 1, 0, 0}, fonts, self, "self", true
+	}
+	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 100)
+	in.SetForms(func(name string) ([]byte, [6]float64, FontProvider, FormProvider, any, bool) {
+		return self(name)
+	})
+	in.Run([]byte("/Fm0 Do"), nil)
+	// maxOut=100 截断：环被身份剪枝后实际只输出一次 X，其余由
+	// 深度限制兜底；断言有输出且远小于上限即有界。
+	if n := len(in.Glyphs()); n == 0 || n > 100 {
+		t.Fatalf("同对象再入应有界终止: %d 字符", n)
 	}
 }

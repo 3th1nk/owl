@@ -53,12 +53,19 @@ func newEncryption(encrypt *Dict, id0 []byte, password string) (*encryption, err
 	if revision < 2 || revision > 4 {
 		return nil, errf("不支持的 security handler 修订: R%d", revision)
 	}
+	// 密钥长度按 /Length（位）取，缺失时 V1/V2 缺省 40 位、R3+ 缺省
+	// 128 位（对齐 pdf.js：/Length 存在即尊重，不再按修订强制覆盖）。
+	// MD5 派生上限 16 字节，超出不合法，封顶。
 	keyLen := int(toInt(encrypt.Get("Length")) / 8)
 	if keyLen == 0 {
-		keyLen = 5 // V1/V2 缺省 40 位
+		if revision >= 3 {
+			keyLen = 16
+		} else {
+			keyLen = 5
+		}
 	}
-	if revision >= 3 {
-		keyLen = 16 // R3+ 固定 128 位
+	if keyLen > 16 {
+		keyLen = 16
 	}
 	oValue := bytesOf(encrypt.Get("O"))
 	uValue := bytesOf(encrypt.Get("U"))
@@ -72,7 +79,7 @@ func newEncryption(encrypt *Dict, id0 []byte, password string) (*encryption, err
 		encryptMeta = v
 	}
 	try := func(pw string) []byte {
-		if !checkUserPassword(pw, oValue, uValue, pValue, id0, revision, keyLen) {
+		if !checkUserPassword(pw, oValue, uValue, pValue, id0, revision, keyLen, encryptMeta) {
 			return nil
 		}
 		return fileKey(pw, oValue, pValue, id0, revision, keyLen, encryptMeta)
@@ -86,6 +93,12 @@ func newEncryption(encrypt *Dict, id0 []byte, password string) (*encryption, err
 		if key = try(decoded); key == nil {
 			return nil, ErrWrongPassword
 		}
+	}
+	// V=4 且密钥不足 16 字节：补零到 16（Acrobat 的未文档化行为，
+	// pdf.js #19555，issue19484_1/2 即此——/U 校验仍按原长度，
+	// 补零只影响其后的对象密钥派生）。
+	if int(toInt(encrypt.Get("V"))) == 4 && len(key) < 16 {
+		key = append(append([]byte{}, key...), make([]byte, 16-len(key))...)
 	}
 
 	e := &encryption{
@@ -144,19 +157,20 @@ func fileKey(password string, oValue []byte, p int, id0 []byte, revision, keyLen
 }
 
 // checkUserPassword 为 Algorithm 4/5 的 /U 校验。
-func checkUserPassword(password string, oValue, uValue []byte, p int, id0 []byte, revision, keyLen int) bool {
+func checkUserPassword(password string, oValue, uValue []byte, p int, id0 []byte, revision, keyLen int, encryptMeta bool) bool {
 	if len(uValue) < 16 {
 		return false
 	}
-	u := computeUValue(password, oValue, p, id0, revision, keyLen)
+	u := computeUValue(password, oValue, p, id0, revision, keyLen, encryptMeta)
 	return bytes.Equal(u[:16], uValue[:16])
 }
 
 // computeUValue 为 Algorithm 4（R2）与 Algorithm 5（R3+）：
 // 用户密码 → /U 的前 16 字节。R3+ 的起步值为 RC4(key, MD5(pad+ID0))。
-func computeUValue(password string, oValue []byte, p int, id0 []byte, revision, keyLen int) []byte {
-	// Algorithm 5 步骤 a 是完整的 Algorithm 2（/O 参与），不可省略。
-	key := fileKey(password, oValue, p, id0, revision, keyLen, true)
+func computeUValue(password string, oValue []byte, p int, id0 []byte, revision, keyLen int, encryptMeta bool) []byte {
+	// Algorithm 5 步骤 a 是完整的 Algorithm 2（/O 参与、含
+	// EncryptMetadata 处理），不可省略。
+	key := fileKey(password, oValue, p, id0, revision, keyLen, encryptMeta)
 	if revision >= 3 {
 		h := md5.New()
 		h.Write(padPassword(password))

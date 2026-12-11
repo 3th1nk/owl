@@ -46,10 +46,12 @@ type pathPoint struct {
 // 与 FontProvider 同构，保留别名以兼容既有调用点。
 type FontResolver = FontProvider
 
-// FormProvider 按资源名返回 Form XObject 的内容流、变换矩阵与
-// 局部字体表（外观流与页面的 /Resources/XObject 引用）。
-// ok 为 false 表示引用缺失（Do 跳过）。
-type FormProvider func(name string) (content []byte, matrix [6]float64, fonts FontProvider, ok bool)
+// FormProvider 按资源名返回 Form XObject 的内容流、变换矩阵、局部
+// 字体表、对象身份（id 参与环检测，须对同一对象稳定，如解析缓存里
+// 的 *Stream 指针）与子级 provider（该 Form 自己的 /Resources/XObject，
+// 嵌套 Do 用它解析；nil 表示无子级 XObject）。ok 为 false 表示引用
+// 缺失（Do 跳过）。
+type FormProvider func(name string) (content []byte, matrix [6]float64, fonts FontProvider, child FormProvider, id any, ok bool)
 
 // Interpreter 解释单页内容流（可多段拼接）。
 type Interpreter struct {
@@ -59,7 +61,7 @@ type Interpreter struct {
 
 	ctx         context.Context // 时间预算（G4），SetContext 注入；nil 视为永不取消
 	err         error           // 解析中断原因（ctx 取消），Run 检查后提前退出
-	activeForms map[string]bool // 活跃 Form 资源名：环引用剪枝（深度限不限度广度）
+	activeForms map[any]bool    // 活跃 Form 对象身份：环引用剪枝（深度限不限度广度）
 	ctm         [6]float64      // 当前变换矩阵
 	stack       [][6]float64
 	tmSet       bool
@@ -100,7 +102,7 @@ func New(initialCTM [6]float64, fonts FontProvider, maxGlyphs int) *Interpreter 
 	if fonts == nil {
 		fonts = func(string) *font.Font { return nil }
 	}
-	return &Interpreter{ctm: initialCTM, fonts: fonts, tz: 100, maxOut: maxGlyphs, activeForms: map[string]bool{}}
+	return &Interpreter{ctm: initialCTM, fonts: fonts, tz: 100, maxOut: maxGlyphs, activeForms: map[any]bool{}}
 }
 
 // SetContext 注入时间预算：Run/Do 循环检查取消，提前退出并保留已
@@ -385,19 +387,28 @@ func (in *Interpreter) emitPath(stroke, fillRect bool) {
 }
 
 // runForm 递归解释 Form XObject：内容流、/Matrix 前乘 CTM、局部
-// 字体表覆盖。文本与路径输出汇入同一解释结果。同名资源活跃中再入
-// （环引用 A→B→A）直接剪枝——maxDepth 只限深度，环会在深度内指数
-// 展开成事实挂死。
+// 字体表覆盖。文本与路径输出汇入同一解释结果。同一 Form 对象嵌套
+// 再入（环引用 A→B→A）直接剪枝——maxDepth 只限深度，环会在深度内
+// 指数展开成事实挂死。判环按对象身份而非资源名：不同对象的同名
+// Form 链是合法嵌套（Acrobat FillSign 的 Fm0 三层同名链，见
+// issue19484_1），按名剪枝会误杀。进入 Form 期间 Do 的名字解析换用
+// 其子级 provider（Form 自己的 /Resources/XObject，对齐 pdf.js 的
+// 资源栈语义），退出恢复。
 func (in *Interpreter) runForm(name string) {
-	if in.activeForms[name] {
-		return
-	}
-	content, matrix, fonts, ok := in.forms(name)
+	content, matrix, fonts, child, id, ok := in.forms(name)
 	if !ok || len(content) == 0 {
 		return
 	}
-	in.activeForms[name] = true
-	defer delete(in.activeForms, name)
+	if in.activeForms[id] {
+		return
+	}
+	in.activeForms[id] = true
+	defer delete(in.activeForms, id)
+	savedForms := in.forms
+	if child != nil {
+		in.forms = child
+	}
+	defer func() { in.forms = savedForms }()
 	// 保存当前状态：CTM、文本矩阵、字体。
 	savedCTM, savedTM, savedTLM, savedTmSet := in.ctm, in.tm, in.tlm, in.tmSet
 	savedTF, savedTFSize, savedFonts := in.tf, in.tfSize, in.fonts

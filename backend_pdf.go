@@ -495,19 +495,27 @@ func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.Fon
 // formResolver 构造 Form XObject 解析回调：页 /Resources/XObject 的
 // 名字 → Form 流 + 局部字体表（/Resources 缺失继承页面字体）。
 func formResolver(pdf *syntax.Document, res *syntax.Dict, pageFonts interpret.FontResolver, opts parseOptions) interpret.FormProvider {
-	var xoDict *syntax.Dict
-	if res != nil {
-		xoDict, _ = pdf.Resolve(res.Get("XObject")).(*syntax.Dict)
+	if res == nil {
+		return nil
 	}
+	xoDict, _ := pdf.Resolve(res.Get("XObject")).(*syntax.Dict)
 	if xoDict == nil {
 		return nil
 	}
-	return func(name string) ([]byte, [6]float64, interpret.FontProvider, bool) {
+	return xobjectProvider(pdf, xoDict, pageFonts, opts)
+}
+
+// xobjectProvider 按 XObject 字典构造 Form 解析回调。返回的 child
+// 为该 Form 自身 /Resources/XObject 的解析器：嵌套 Do 用 Form 自己
+// 的资源解析（对齐 pdf.js 资源栈），否则同名嵌套链会错误回落到
+// 页面级名字（issue19484_1 的 Fm0 三层同名链即此）。
+func xobjectProvider(pdf *syntax.Document, xoDict *syntax.Dict, pageFonts interpret.FontResolver, opts parseOptions) interpret.FormProvider {
+	return func(name string) ([]byte, [6]float64, interpret.FontProvider, interpret.FormProvider, any, bool) {
 		stm, ok := pdf.Resolve(xoDict.Get(name)).(*syntax.Stream)
 		if !ok || stm.Subtype() != "Form" {
-			return nil, [6]float64{}, nil, false
+			return nil, [6]float64{}, nil, nil, nil, false
 		}
-		// /Matrix 缺省单位矩阵；/Resources 缺失继承页面。
+		// /Matrix 缺省单位矩阵；/Resources 缺失继承页面字体与名字空间。
 		matrix := [6]float64{1, 0, 0, 1, 0, 0}
 		if m, ok := pdf.Resolve(stm.Dict.Get("Matrix")).(syntax.Array); ok && len(m) == 6 {
 			for i := 0; i < 6; i++ {
@@ -515,6 +523,7 @@ func formResolver(pdf *syntax.Document, res *syntax.Dict, pageFonts interpret.Fo
 			}
 		}
 		localFonts := pageFonts
+		var child interpret.FormProvider
 		if localRes, ok := pdf.Resolve(stm.Dict.Get("Resources")).(*syntax.Dict); ok {
 			if fd, ok := pdf.Resolve(localRes.Get("Font")).(*syntax.Dict); ok {
 				table := map[string]*font.Font{}
@@ -537,8 +546,11 @@ func formResolver(pdf *syntax.Document, res *syntax.Dict, pageFonts interpret.Fo
 				}
 				localFonts = func(n string) *font.Font { return table[n] }
 			}
+			if xod, ok := pdf.Resolve(localRes.Get("XObject")).(*syntax.Dict); ok {
+				child = xobjectProvider(pdf, xod, localFonts, opts)
+			}
 		}
-		return pdf.ReadStreamData(stm), matrix, localFonts, true
+		return pdf.ReadStreamData(stm), matrix, localFonts, child, stm, true
 	}
 }
 

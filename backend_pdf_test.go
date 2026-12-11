@@ -407,6 +407,31 @@ func TestParsePDFCryptFilters(t *testing.T) {
 	}
 }
 
+// TestParsePDFShortKeyRC4 端到端验证 R=4/V=4 短密钥 RC4（testdata 内，
+// pdf.js 语料 issue19484_1/2：/Length 40 与 48，Acrobat 把密钥补零到
+// 16 字节使用——pdf.js #19555）。此前 owl 按 R3+ 固定 128 位派生报
+// 密码错误；poppler/qpdf/docling-parse 至今打不开。文件另含 Fm0 三层
+// 同名 Form 嵌套链，锁定判环按对象身份。
+func TestParsePDFShortKeyRC4(t *testing.T) {
+	for _, tc := range []struct{ name, want string }{
+		{"testdata/pdf/pdf-shortkey-rc4-1.pdf", "unusual & under-documented encryption scheme"},
+		{"testdata/pdf/pdf-shortkey-rc4-2.pdf", "Metadata encrypted: false"},
+	} {
+		data, err := os.ReadFile(tc.name)
+		if err != nil {
+			t.Skipf("样本不可用: %v", err)
+		}
+		doc, err := Parse(t.Context(), NewSource(tc.name, bytes.NewReader(data)))
+		if err != nil {
+			t.Errorf("%s: 空密码解析失败: %v", tc.name, err)
+			continue
+		}
+		if out := Text(doc); !strings.Contains(out, tc.want) {
+			t.Errorf("%s: 输出缺少 %q:\n%s", tc.name, tc.want, out)
+		}
+	}
+}
+
 // buildFormPDF 构造含 Form XObject 的单页测试 PDF：页内容流引用
 // /Fx1（Form 内画 "in form"，/Resources 自带字体），页直画 "on page"。
 func buildFormPDF(t *testing.T) []byte {
