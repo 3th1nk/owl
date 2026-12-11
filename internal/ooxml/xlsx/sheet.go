@@ -1,6 +1,7 @@
 package xlsx
 
 import (
+	"bytes"
 	"encoding/xml"
 	"fmt"
 	"strconv"
@@ -20,6 +21,8 @@ type Cell struct {
 	Text    string
 	Style   int    // s 属性的样式索引，无样式为 0
 	Formula string // 公式原文，无公式为空
+
+	Hyperlink string // 超链接 URL（来自 /hyperlinks），无链接为空
 
 	typed      string // c 的 t 属性
 	formulaBuf strings.Builder
@@ -83,6 +86,7 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 		row = Row{}
 	}
 
+	hyper := hyperlinks(data, p, entry.Path)
 	err = ooxml.DecodeXMLTokenize(data, func(_ *xml.Decoder, tok xml.Token) error {
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -131,6 +135,11 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 			switch t.Name.Local {
 			case "c":
 				// 自闭合 <c/> 由解码器合成 EndElement，此处统一收口。
+				if cell.Col > 0 {
+					if link, ok := hyper[refKey(cell.Col, cell.Row)]; ok {
+						cell.Hyperlink = link
+					}
+				}
 				finishCell()
 			case "row":
 				finishRow()
@@ -154,6 +163,47 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 		return nil, fmt.Errorf("xlsx: worksheet 解析失败: %w", err)
 	}
 	return sh, nil
+}
+
+// refKey 构造单元格引用键（列、行）。
+func refKey(col, row int) string {
+	return strconv.Itoa(row) + ":" + strconv.Itoa(col)
+}
+
+// hyperlinks 解析 worksheet 的 /hyperlinks（ref → URL），r:id 经
+// sheet 自己的 rels 解析为外部目标。
+func hyperlinks(data []byte, p *ooxml.Package, sheetPath string) map[string]string {
+	if !bytes.Contains(data, []byte("<hyperlink")) {
+		return nil
+	}
+	rels := p.RelsOf(sheetPath)
+	out := map[string]string{}
+	_ = ooxml.DecodeXMLTokenize(data, func(_ *xml.Decoder, tok xml.Token) error {
+		se, ok := tok.(xml.StartElement)
+		if !ok || se.Name.Local != "hyperlink" {
+			return nil
+		}
+		ref := ""
+		target := ""
+		for _, a := range se.Attr {
+			switch a.Name.Local {
+			case "ref":
+				ref = a.Value
+			case "id":
+				if rel, ok := rels.ByID(a.Value); ok && rel.External {
+					target = rel.Target
+				}
+			}
+		}
+		if ref == "" || target == "" {
+			return nil
+		}
+		if col, row, ok := parseRef(ref); ok {
+			out[refKey(col, row)] = target
+		}
+		return nil
+	})
+	return out
 }
 
 // parseRef 解析单元格引用 "B3" → (列 2, 行 3)。

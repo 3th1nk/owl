@@ -40,14 +40,54 @@ func parseXLSX(doc *Document, data []byte) error {
 		group.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorSheet, Value: entry.Name}}}}
 		doc.AddChild(doc.Root, groupID)
 
+		// 单元格超链接 → Attrs["xlsx.link"]。
+		hasLink := false
+		for _, row := range sh.Rows {
+			for _, c := range row.Cells {
+				if c.Hyperlink != "" {
+					hasLink = true
+					break
+				}
+			}
+		}
+		if hasLink {
+			group.Attrs = Attrs{"xlsx.hasLinks": true}
+		}
+
 		tableID := doc.NewNode()
 		table := doc.Node(tableID)
 		table.Layer = LayerBody
 		table.Type = LabelTable
 		table.Table = buildSheetTable(sh)
 		doc.AddChild(groupID, tableID)
+
+		// 批注 → 备注层（定位到 sheet + 单元格）。
+		if comments := xlsx.ReadComments(pkg, commentsPartName(pkg, entry.Path)); comments != nil {
+			for _, c := range comments {
+				noteID := doc.NewNode()
+				n := doc.Node(noteID)
+				n.Layer = LayerNotes
+				n.Type = LabelText
+				n.Text = c.Text
+				n.Attrs = Attrs{"xlsx.part": "comment", "xlsx.ref": c.Ref}
+				n.Prov = []Provenance{{Locators: []Locator{
+					{Kind: LocatorSheet, Value: entry.Name},
+					{Kind: LocatorRange, Value: c.Ref},
+				}}}
+				doc.AddChild(groupID, noteID)
+			}
+		}
 	}
 	return nil
+}
+
+// commentsPartName 定位 sheet 关联的批注部件（sheet 的 rels 中
+// comments 关系的目标）。
+func commentsPartName(pkg *ooxml.Package, sheetPath string) string {
+	if rel, ok := pkg.RelsOf(sheetPath).First("comments"); ok && !rel.External {
+		return rel.Target
+	}
+	return ""
 }
 
 // mustPart 读部件，缺失或超限返回 nil（styles 缺失时无日期判定）。
@@ -71,6 +111,12 @@ func buildSheetTable(sh *xlsx.Sheet) *TableData {
 			oc := Cell{Text: c.Text}
 			if c.Formula != "" {
 				oc.Attrs = Attrs{"xlsx.formula": c.Formula}
+			}
+			if c.Hyperlink != "" {
+				if oc.Attrs == nil {
+					oc.Attrs = Attrs{}
+				}
+				oc.Attrs["xlsx.link"] = c.Hyperlink
 			}
 			cells[i] = oc
 		}

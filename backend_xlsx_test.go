@@ -17,14 +17,16 @@ func buildTestXlsx(t *testing.T) []byte {
 <sheet name="表一" sheetId="1" r:id="rS1" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>
 <sheet name="隐藏表" sheetId="2" r:id="rS2" state="hidden" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>
 </sheets></workbook>`,
-		"xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rS2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>`,
-		"xl/sharedStrings.xml":       `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>名称</t></si><si><t>数量</t></si><si><t>苹果</t></si></sst>`,
-		"xl/styles.xml":              `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellStyleXfs><xf numFmtId="0"/></cellStyleXfs><cellXfs><xf numFmtId="0"/></cellXfs></styleSheet>`,
-		"xl/worksheets/sheet1.xml": `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+		"xl/sharedStrings.xml": `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>名称</t></si><si><t>数量</t></si><si><t>苹果</t></si></sst>`,
+		"xl/styles.xml":        `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellStyleXfs><xf numFmtId="0"/></cellStyleXfs><cellXfs><xf numFmtId="0"/></cellXfs></styleSheet>`,
+		"xl/worksheets/sheet1.xml": `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="urn:r"><sheetData>
 <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
 <row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>12</v></c><c r="C2"><f>B2*2</f><v>24</v></c></row>
 <row r="3"><c r="A3" t="s"><v>2</v></c><c r="B3"><v>8</v></c></row>
-</sheetData><mergeCells><mergeCell ref="A2:C2"/></mergeCells></worksheet>`,
+</sheetData><mergeCells><mergeCell ref="A2:C2"/></mergeCells><hyperlinks><hyperlink ref="B1" r:id="rL1"/></hyperlinks></worksheet>`,
+		"xl/worksheets/_rels/sheet1.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rL1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/><Relationship Id="rCm1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments1.xml"/></Relationships>`,
+		"xl/comments1.xml":                    `<?xml version="1.0"?><comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>测试者</author></authors><commentList><comment ref="A1" authorId="0"><text><r><t>注意这个单元格</t></r></text></comment></commentList></comments>`,
+		"xl/_rels/workbook.xml.rels":          `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rS2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rCm" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments1.xml"/></Relationships>`,
 		"xl/worksheets/sheet2.xml": `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
 <row r="1"><c r="A1" t="inlineStr"><is><t>备注内容</t></is></c></row>
 </sheetData></worksheet>`,
@@ -101,6 +103,34 @@ func TestParseXLSXSheets(t *testing.T) {
 	// 合并区域内左上格优先，属预期行为。
 	if table.Cells[2][1].Text != "8" {
 		t.Errorf("数据行不符: %+v", table.Cells[2])
+	}
+}
+
+func TestParseXLSXHyperlinkAndComments(t *testing.T) {
+	doc := parseSourceBytes(t, "销售.xlsx", buildTestXlsx(t))
+	// 超链接：B1 的链接（合并 A2:C2 不影响 B1）。
+	var linkCell *Cell
+	var notes int
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable && doc.Node(n.Parent).Group.Label == "表一" {
+			for _, row := range n.Table.Cells {
+				for _, c := range row {
+					if c.Attrs != nil && c.Attrs["xlsx.link"] == "https://example.com" {
+						linkCell = &c
+					}
+				}
+			}
+		}
+		if n.Layer == LayerNotes && n.Attrs["xlsx.part"] == "comment" {
+			notes++
+		}
+		return true
+	})
+	if linkCell == nil {
+		t.Error("超链接未记录到单元格 Attrs")
+	}
+	if notes != 1 {
+		t.Errorf("批注数 = %d, 期望 1", notes)
 	}
 }
 
