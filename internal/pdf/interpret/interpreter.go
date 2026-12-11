@@ -7,6 +7,7 @@
 package interpret
 
 import (
+	"context"
 	"math"
 	"strconv"
 	"strings"
@@ -52,25 +53,32 @@ type Interpreter struct {
 	out   []Glyph
 	paths []Seg
 
-	ctm     [6]float64 // 当前变换矩阵
-	stack   [][6]float64
-	tmSet   bool
-	tm      [6]float64 // 文本矩阵
-	tlm     [6]float64 // 行矩阵
-	leading float64
-	tf      string // 当前字体资源名
-	tfSize  float64
-	tz      float64 // 水平缩放（百分数）
-	tc      float64 // 字符间距（Tc）
-	tw      float64 // 空格间距（Tw）
-	fonts   FontProvider
-	depth   int // Form 嵌套深度
-	maxOut  int
+	ctx         context.Context // 时间预算（G4），SetContext 注入；nil 视为永不取消
+	err         error           // 解析中断原因（ctx 取消），Run 检查后提前退出
+	activeForms map[string]bool // 活跃 Form 资源名：环引用剪枝（深度限不限度广度）
+	ctm         [6]float64      // 当前变换矩阵
+	stack       [][6]float64
+	tmSet       bool
+	tm          [6]float64 // 文本矩阵
+	tlm         [6]float64 // 行矩阵
+	leading     float64
+	tf          string // 当前字体资源名
+	tfSize      float64
+	tz          float64 // 水平缩放（百分数）
+	tc          float64 // 字符间距（Tc）
+	tw          float64 // 空格间距（Tw）
+	fonts       FontProvider
+	depth       int // Form 嵌套深度
+	maxOut      int
 
 	path      []pathPoint // 当前路径的点（构造中）
 	pathRect  *[4]float64 // re 构造的矩形（x y w h），非矩形路径为 nil
 	hasStroke bool        // 本路径是否含直线段（区别于单点）
 }
+
+// maxOperands 单算子操作数缓冲上限：垃圾内容流只堆数字不出算子时
+// 防分配爆炸（全量语料 poppler-90-0-fuzzed 实测）。
+const maxOperands = 100_000
 
 // maxDepth 限制 q/Q 嵌套与 Form XObject 递归。
 const maxDepth = 64
@@ -88,8 +96,15 @@ func New(initialCTM [6]float64, fonts FontProvider, maxGlyphs int) *Interpreter 
 	if fonts == nil {
 		fonts = func(string) *font.Font { return nil }
 	}
-	return &Interpreter{ctm: initialCTM, fonts: fonts, tz: 100, maxOut: maxGlyphs}
+	return &Interpreter{ctm: initialCTM, fonts: fonts, tz: 100, maxOut: maxGlyphs, activeForms: map[string]bool{}}
 }
+
+// SetContext 注入时间预算：Run/Do 循环检查取消，提前退出并保留已
+// 收集的 Glyph/Paths（页面降级，design.md G4）。
+func (in *Interpreter) SetContext(ctx context.Context) { in.ctx = ctx }
+
+// Err 返回解析中断原因（ctx 取消）；nil 为正常跑完。
+func (in *Interpreter) Err() error { return in.err }
 
 // Glyphs 返回字符事实。
 func (in *Interpreter) Glyphs() []Glyph { return in.out }
@@ -117,6 +132,10 @@ func (in *Interpreter) Run(content []byte, resolve func(syntax.Object) syntax.Ob
 	}
 
 	for {
+		if in.ctx != nil && in.ctx.Err() != nil {
+			in.err = in.ctx.Err()
+			return
+		}
 		p.skipSpace()
 		if p.pos >= len(p.src) {
 			if len(operands) > 0 {
@@ -129,12 +148,17 @@ func (in *Interpreter) Run(content []byte, resolve func(syntax.Object) syntax.Ob
 		case c == '/' || c == '(' || c == '[' || c == '<' || c == '+' || c == '-' ||
 			c == '.' || (c >= '0' && c <= '9'):
 			if v, ok := p.parseOperand(); ok {
+				if len(operands) >= maxOperands {
+					operands = operands[:0] // 只堆数字不出算子的垃圾流：丢弃重计
+				}
 				operands = append(operands, v)
 			}
 		default:
 			kw := p.parseName()
 			if kw != "" {
 				endOp(kw)
+			} else {
+				p.pos++ // 孤立 `]` 等定界符：parseName 不消费，强制推进防零推进死循环
 			}
 		}
 	}
@@ -311,6 +335,10 @@ func (in *Interpreter) apply(op string, operands []syntax.Object, resolve func(s
 	case "Do":
 		if len(operands) >= 1 && in.forms != nil && in.depth < maxDepth {
 			if name, ok := operands[0].(syntax.Name); ok {
+				if in.ctx != nil && in.ctx.Err() != nil {
+					in.err = in.ctx.Err()
+					return
+				}
 				in.runForm(string(name))
 			}
 		}
@@ -353,12 +381,19 @@ func (in *Interpreter) emitPath(stroke, fillRect bool) {
 }
 
 // runForm 递归解释 Form XObject：内容流、/Matrix 前乘 CTM、局部
-// 字体表覆盖。文本与路径输出汇入同一解释结果。
+// 字体表覆盖。文本与路径输出汇入同一解释结果。同名资源活跃中再入
+// （环引用 A→B→A）直接剪枝——maxDepth 只限深度，环会在深度内指数
+// 展开成事实挂死。
 func (in *Interpreter) runForm(name string) {
+	if in.activeForms[name] {
+		return
+	}
 	content, matrix, fonts, ok := in.forms(name)
 	if !ok || len(content) == 0 {
 		return
 	}
+	in.activeForms[name] = true
+	defer delete(in.activeForms, name)
 	// 保存当前状态：CTM、文本矩阵、字体。
 	savedCTM, savedTM, savedTLM, savedTmSet := in.ctm, in.tm, in.tlm, in.tmSet
 	savedTF, savedTFSize, savedFonts := in.tf, in.tfSize, in.fonts
@@ -609,6 +644,10 @@ func (p *contentParser) parseOperand() (syntax.Object, bool) {
 				break
 			}
 			p.pos++
+		}
+		if p.pos == start { // 首字符即定界符（如数组内的孤立 `)`）：空 token，强制推进防零推进
+			p.pos++
+			return nil, false
 		}
 		token := string(p.src[start:p.pos])
 		if f, err := strconv.ParseFloat(token, 64); err == nil {

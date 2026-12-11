@@ -1,6 +1,7 @@
 package interpret
 
 import (
+	"context"
 	"testing"
 
 	"github.com/3th1nk/owl/internal/pdf/font"
@@ -174,5 +175,59 @@ func TestNilFontResolver(t *testing.T) {
 	glyphs := in.Glyphs()
 	if len(glyphs) != 1 || glyphs[0].Text != "Hi" {
 		t.Errorf("nil 字体解析器解码不符: %+v", glyphs)
+	}
+}
+
+func TestRunOrphanDelimiter(t *testing.T) {
+	// 孤立 `]` 在算子位（isRegularContent 排除）：曾经零推进死循环，
+	// 现在强制推进跑完。
+	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 1000)
+	in.Run([]byte("BT 1 0 0 1 0 0 Tm ]] ]] (Hi) Tj ET"), nil)
+	if len(in.Glyphs()) != 1 || in.Glyphs()[0].Text != "Hi" {
+		t.Errorf("孤立 ] 后解码不符: %+v", in.Glyphs())
+	}
+}
+
+func TestParseOperandStrayDelimiter(t *testing.T) {
+	// 数组内孤立 `)`：parseOperand 空 token 曾不推进，数组循环原地
+	// 打转（全量语料 images_1bit_grayscale 的挂死根因）。
+	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 1000)
+	in.Run([]byte("BT [ 1 2 ) 3 ] TJ ET"), nil)
+}
+
+func TestFormCycle(t *testing.T) {
+	// Form 环引用 A→B→A：深度限不限度广度，曾经指数展开事实挂死；
+	// activeForms 环剪枝后有界终止。
+	forms := func(name string) ([]byte, [6]float64, FontProvider, bool) {
+		switch name {
+		case "A":
+			return []byte("/B Do"), [6]float64{1, 0, 0, 1, 0, 0}, nil, true
+		case "B":
+			return []byte("/A Do (X) Tj"), [6]float64{1, 0, 0, 1, 0, 0}, nil, true
+		}
+		return nil, [6]float64{}, nil, false
+	}
+	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 1000)
+	in.SetForms(forms)
+	in.Run([]byte("/A Do"), nil)
+	// A→B 处 A 被剪枝，B 的 Tj 输出一次。
+	if len(in.Glyphs()) != 1 || in.Glyphs()[0].Text != "X" {
+		t.Errorf("Form 环剪枝后输出不符: %+v", in.Glyphs())
+	}
+}
+
+func TestRunContextCancel(t *testing.T) {
+	// ctx 取消：Run 提前退出并记录原因，已收集 Glyph 保留。
+	ctx, cancel := context.WithCancel(context.Background())
+	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 1000)
+	in.SetContext(ctx)
+	in.Run([]byte("(A) Tj"), nil)
+	cancel()
+	in.Run([]byte("(B) Tj"), nil)
+	if in.Err() == nil {
+		t.Fatal("取消后 Run 应记录中断原因")
+	}
+	if len(in.Glyphs()) != 1 || in.Glyphs()[0].Text != "A" {
+		t.Errorf("取消前 Glyph 应保留: %+v", in.Glyphs())
 	}
 }

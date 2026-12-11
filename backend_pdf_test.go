@@ -3,6 +3,7 @@ package owl
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -516,5 +517,15 @@ func TestParsePDFCFFBuiltinEncoding(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("CFF 内建编码解码缺少 %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestParsePDFContextCancelled(t *testing.T) {
+	// G4 新语义：PDF 路径的取消 context 返回错误（轻格式不检查 ctx）。
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := Parse(ctx, NewSource("x.pdf", bytes.NewReader(buildTestPDF(t))))
+	if err == nil {
+		t.Fatal("取消的 context 下 PDF 解析应返回错误")
 	}
 }

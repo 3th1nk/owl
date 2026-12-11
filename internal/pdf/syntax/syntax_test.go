@@ -544,3 +544,11 @@ func TestStartXrefOffsetWrong(t *testing.T) {
 		t.Fatalf("Pages 解析失败: %T", doc.Resolve(root.Get("Pages")))
 	}
 }
+
+func TestParseObjectDeepNesting(t *testing.T) {
+	// 深嵌套 `[[[[…`（300 层 > maxParseDepth）：报错而非栈溢出。
+	p := &parser{data: []byte(strings.Repeat("[", 300) + strings.Repeat("]", 300))}
+	if _, err := p.parseObject(false); err == nil {
+		t.Fatal("深嵌套应报错")
+	}
+}

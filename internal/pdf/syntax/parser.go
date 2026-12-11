@@ -110,9 +110,14 @@ func contextOf(data []byte, pos int) string {
 
 // parser 为字节级扫描器。
 type parser struct {
-	data []byte
-	pos  int
+	data  []byte
+	pos   int
+	depth int // parseObject 嵌套深度（数组/字典递归）
 }
+
+// maxParseDepth 限制对象嵌套（`[[[[…`/`<<<<…`），超限报错——栈溢出
+// 是 crash 不是挂起，ctx 无用，须独立上限。
+const maxParseDepth = 128
 
 // skipSpace 跳过空白与注释。
 func (p *parser) skipSpace() {
@@ -147,6 +152,11 @@ func isRegular(c byte) bool {
 // keyword 为 true 时把裸关键词解析为 Keyword（xref 层需要识别 obj/R 等），
 // 否则裸关键词按 Name 之外的容错处理。
 func (p *parser) parseObject(allowKeyword bool) (Object, error) {
+	p.depth++
+	defer func() { p.depth-- }()
+	if p.depth > maxParseDepth {
+		return nil, errf("对象嵌套超过 %d 层", maxParseDepth)
+	}
 	p.skipSpace()
 	if p.pos >= len(p.data) {
 		return nil, errf("意外到达输入末尾")

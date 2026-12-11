@@ -55,6 +55,11 @@ func visitChain(doc *Document, data []byte, limits Limits) error {
 
 	visited := map[int64]bool{}
 	for {
+		if doc.ctx != nil {
+			if err := doc.ctx.Err(); err != nil {
+				return err
+			}
+		}
 		if offset < 0 || int(offset) >= len(data) || visited[offset] {
 			return nil
 		}

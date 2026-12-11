@@ -1,6 +1,7 @@
 package owl
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -14,8 +15,8 @@ import (
 // parsePDF 把 PDF 的文本层投影为 IR：页树展开为页面事实，内容流
 // 解释为字符事实并聚合成行，再经结构装配区分页眉页脚、标题层级
 // 与列表。扫描件 OCR、表格线框与多栏阅读顺序属后续批次。
-func parsePDF(doc *Document, data []byte, opts parseOptions) error {
-	pdf, err := syntax.OpenWithPassword(data, syntax.DefaultLimits(), opts.password)
+func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions) error {
+	pdf, err := syntax.OpenWithContext(ctx, data, syntax.DefaultLimits(), opts.password)
 	if err != nil {
 		return err
 	}
@@ -39,6 +40,9 @@ func parsePDF(doc *Document, data []byte, opts parseOptions) error {
 	consumed := make([]map[int]bool, len(pages))
 	annotTexts := make([][]string, len(pages))
 	for pi, pageDict := range pages {
+		if err := pdf.Context().Err(); err != nil {
+			return err // G4：页间检查点，病态文档按时中止
+		}
 		w, h := pageBox(pdf, pageDict)
 		pageSizes[pi] = Page{Width: w, Height: h}
 		fonts := pageFonts(pdf, pageDict)
@@ -397,6 +401,7 @@ func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.Fon
 	}
 	res, _ := pdf.Resolve(pageDict.Get("Resources")).(*syntax.Dict)
 	in := interpret.New([6]float64{1, 0, 0, 1, 0, 0}, fonts, 200_000)
+	in.SetContext(pdf.Context())
 	in.SetForms(formResolver(pdf, res, fonts))
 	in.Run(content, pdf.Resolve)
 	return in.Glyphs(), in.Paths()
@@ -623,6 +628,7 @@ func pageGlyphsStream(pdf *syntax.Document, stm *syntax.Stream, resources interp
 		fonts = fallback
 	}
 	in := interpret.New([6]float64{1, 0, 0, 1, 0, 0}, fonts, 200_000)
+	in.SetContext(pdf.Context())
 	in.Run(content, pdf.Resolve)
 	return in.Glyphs(), in.Paths()
 }
