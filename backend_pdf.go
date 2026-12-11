@@ -332,12 +332,16 @@ func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions) i
 	return func(name string) *font.Font { return table[name] }
 }
 
-// embeddedFontData 读嵌入的 CFF 字体程序（/FontDescriptor/FontFile3，
-// 仅认 /Subtype /Type1C），供内建编码解析；无嵌入或非 Type1C 返回 nil。
+// embeddedFontData 读嵌入的字体程序供内建编码解析：/FontFile3
+//（仅 /Subtype /Type1C，CFF）与 /FontFile（Type 1 裸 PS/PFB，
+// issue6231_1）；无嵌入或形态不符返回 nil。
 func embeddedFontData(pdf *syntax.Document, fd *syntax.Dict) []byte {
 	desc, ok := pdf.Resolve(fd.Get("FontDescriptor")).(*syntax.Dict)
 	if !ok {
 		return nil
+	}
+	if ff1, ok := pdf.Resolve(desc.Get("FontFile")).(*syntax.Stream); ok {
+		return pdf.ReadStreamData(ff1)
 	}
 	ff3, ok := pdf.Resolve(desc.Get("FontFile3")).(*syntax.Stream)
 	if !ok || ff3.Subtype() != "Type1C" {

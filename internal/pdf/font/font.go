@@ -333,10 +333,16 @@ func FromDict(subtype, encoding string, differences map[byte]rune, widths *Width
 	if f.Kind == KindType0 && encoding == "UniUtf8" {
 		f.cidWidth = -1 // 码流即 UTF-8 字节序列（issue18117 的 Uni-Utf8-H）
 	}
-	// 简单字体未声明 /Encoding（或 BaseEncoding 缺省）时，嵌入 CFF
-	// 字体的内建编码作为基准表。
+	// 简单字体未声明 /Encoding（或 BaseEncoding 缺省）时，嵌入字体
+	// 程序的内建编码作为基准表（ISO 32000 9.6.6）：FontFile3/Type1C
+	// 走 CFF 内建编码，FontFile（裸 PS/PFB）走 Type 1 明文段
+	// /Encoding（issue6231_1 的 TeX 子集）。
 	if f.Kind == KindSimple && encoding == "" && len(embedded) > 0 {
-		f.Builtin = cffBuiltinEncoding(embedded)
+		if len(embedded) > 1 && embedded[0] == '%' && embedded[1] == '!' {
+			f.Builtin = type1BuiltinEncoding(embedded)
+		} else {
+			f.Builtin = cffBuiltinEncoding(embedded)
+		}
 	}
 	return f
 }
