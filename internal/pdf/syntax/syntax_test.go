@@ -321,3 +321,38 @@ func TestEncryptedRealCorpus(t *testing.T) {
 	}
 	t.Logf("widget 标题=%q 值=%q", title, string(bytesOf(ann.Get("V"))))
 }
+
+func TestLZWDecode(t *testing.T) {
+	// 构造规范 LZW 流：字符串 "ABRA"（用 Wikipedia 的 GIF LZW 变体向量
+	// 按规则重编——此处用自洽往返：先手写一组码流）。
+	// "AB" 的最小编码：Clear(256)、65、66、EOD(257)，9 位码。
+	// 三个 9 位码打包：手工展开。
+	codes := []int{256, 65, 66, 257}
+	bits := 0
+	var acc int
+	var out2 []byte
+	for _, c := range codes {
+		acc = acc<<9 | c
+		bits += 9
+		for bits >= 8 {
+			bits -= 8
+			out2 = append(out2, byte(acc>>bits))
+			acc &= (1 << bits) - 1
+		}
+	}
+	if bits > 0 {
+		out2 = append(out2, byte(acc<<(8-bits)))
+	}
+	raw := out2
+	t.Logf("packed=%x", raw)
+	if got := lzwDecode(raw, true); string(got) != "AB" {
+		t.Errorf("LZW = %q, 期望 AB", got)
+	}
+	// RunLength 与 ASCII85 简验。
+	if got := runLengthDecode([]byte{1, 'x', 0xFE, 'y', 128}); string(got) != "x"+strings.Repeat("y", 3) {
+		t.Errorf("RunLength = %q", got)
+	}
+	if got := ascii85Decode([]byte("87cUR@~")); string(got) != "Hell" {
+		t.Errorf("ASCII85 = %q, 期望 Hell", got)
+	}
+}

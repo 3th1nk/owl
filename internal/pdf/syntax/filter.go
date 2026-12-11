@@ -317,3 +317,75 @@ func intOrDefault(v Object, def int) int {
 	}
 	return def
 }
+
+// lzwDecode 解码 LZW（PDF 变体：12 位上限、码 256 ClearTable、
+// 257 EOD、earlyChange 使每 4096 后提前 1 位换码长）。
+func lzwDecode(raw []byte, earlyChange bool) []byte {
+	const (
+		clearCode = 256
+		eodCode   = 257
+	)
+	table := make(map[int]string, 4096)
+	for i := 0; i < 256; i++ {
+		table[i] = string([]byte{byte(i)})
+	}
+	var out []byte
+	bitPos, codeLen := 0, 9
+	prev := ""
+	early := 1
+	if !earlyChange {
+		early = 0
+	}
+	nextCode := 258
+	readCode := func() (int, bool) {
+		if (bitPos+codeLen-early)/8 > len(raw) && bitPos+codeLen > len(raw)*8 {
+			return 0, false
+		}
+		var v int
+		for i := 0; i < codeLen; i++ {
+			bit := bitPos + i
+			if bit/8 >= len(raw) {
+				return 0, false
+			}
+			if raw[bit/8]&(0x80>>byte(bit%8)) != 0 {
+				v |= 1 << (codeLen - 1 - i)
+			}
+		}
+		bitPos += codeLen
+		return v, true
+	}
+	for {
+		code, ok := readCode()
+		if !ok {
+			return out
+		}
+		if code == eodCode {
+			return out
+		}
+		if code == clearCode {
+			table = make(map[int]string, 4096)
+			for i := 0; i < 256; i++ {
+				table[i] = string([]byte{byte(i)})
+			}
+			codeLen, nextCode, prev = 9, 258, ""
+			continue
+		}
+		entry, inTable := table[code]
+		if !inTable {
+			if prev == "" {
+				return out
+			}
+			entry = prev + prev[:1]
+		}
+		out = append(out, entry...)
+		if prev != "" && nextCode < 4096 {
+			table[nextCode] = prev + entry[:1]
+			nextCode++
+			// earlyChange：条目数达到 4096-1 时提前扩位（PDF 变体）。
+			if nextCode+early >= 1<<codeLen && codeLen < 12 {
+				codeLen++
+			}
+		}
+		prev = entry
+	}
+}
