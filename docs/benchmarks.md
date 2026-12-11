@@ -410,3 +410,16 @@
   跳过。端到端两模式码点实测验证。
 - **工程原则落地**（AGENTS.md 工作约定新增首要条目）：竞品对比为
   首要思路、协议/数据源次之、无法静态判定时行为控制交业务侧。
+
+## 2026-12-11 · Type 1 FontFile 内建编码（TeX 子集收口）
+
+- **修复**：FontFile（裸 PS/PFB）明文段 /Encoding 解析（type1.go）：
+  eexec 界取明文段，`256 array` + `dup N /name put` 序列逐条映射；
+  StandardEncoding 引用走缺省。此前仅认 FontFile3/Type1C。
+  **无需 TeX 布局特例**（此前误判）——子集 /Encoding 本身完整
+  （CMMI10 `dup 58 /period put`，period 来源即此，非 TeX 编码表）。
+  FromDict 按字体程序头自动探测（`%!PS` → Type 1，否则 CFF）。
+- **样本**：issue6231_1（TeX 数学图，dvipdfm 子集）32.5% →
+  **98.7%/88.6%**。
+- **全量基线更新**：trigram 91.5% → **91.7%**、相似度 81.2% 持平；
+  净 +1（106 升 13 降，降者全部为已定性项，零新回退）。
