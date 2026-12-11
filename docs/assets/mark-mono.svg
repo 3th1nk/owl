@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<!-- ============ owl 彩色主标 ============ -->
+<!-- 学位帽：菱形帽板 + 贴合的弧形帽圈 -->
+<path fill="#0E2A3A" d="M256 52 L318 70 L256 90 L194 70 Z"/>
+<path fill="#0E2A3A" d="M198 70 L256 88 L314 70 L314 84 Q256 118 198 84 Z"/>
+
+<!-- 耳羽（短、外斜，给帽子让位） -->
+<path fill="#0E2A3A" stroke="#0E2A3A" stroke-width="9" stroke-linejoin="round" d="M156 150 C138 116 142 90 168 70 C168 100 180 126 202 140 Z"/>
+<path fill="#0E2A3A" stroke="#0E2A3A" stroke-width="9" stroke-linejoin="round" d="M356 150 C374 116 370 90 344 70 C344 100 332 126 310 140 Z"/>
+
+<!-- 身体（蛋形圆身） -->
+<path fill="#0E2A3A" stroke="#0E2A3A" stroke-width="10" stroke-linejoin="round" d="M256 116 C344 116 406 184 406 274 C406 368 344 438 256 438 C168 438 106 368 106 274 C106 184 168 116 256 116 Z"/>
+
+<!-- 收拢的双翼 -->
+<path fill="#0E2A3A" stroke="#0E2A3A" stroke-width="9" stroke-linejoin="round" d="M118 246 C96 294 102 352 134 392 C142 348 148 296 162 256 Z"/>
+<path fill="#0E2A3A" stroke="#0E2A3A" stroke-width="9" stroke-linejoin="round" d="M394 246 C416 294 410 352 378 392 C370 348 364 296 350 256 Z"/>
+
+<!-- 腹羽纹 -->
+<path fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round" opacity="0.55" d="M214 400 Q256 418 298 400"/>
+
+<!-- 面盘（放大，在眼镜外围留出暖白脸盘） -->
+<path fill="#FFFFFF" stroke="#0E2A3A" stroke-width="9" stroke-linejoin="round" d="M256 152 C210 136 154 150 132 194 C112 234 130 288 182 302 C214 311 240 296 256 276 C272 296 298 311 330 302 C382 288 400 234 380 194 C358 150 302 136 256 152 Z"/>
+
+<!-- 眼白 -->
+<circle cx="196" cy="222" r="52" fill="#FFFFFF"/>
+<circle cx="316" cy="222" r="52" fill="#FFFFFF"/>
+
+<!-- 瞳孔 + 高光 -->
+<circle cx="204" cy="228" r="22" fill="#0E2A3A"/>
+<circle cx="308" cy="228" r="22" fill="#0E2A3A"/>
+<circle cx="195" cy="217" r="8" fill="#FFFFFF"/>
+<circle cx="299" cy="217" r="8" fill="#FFFFFF"/>
+
+<!-- 喙 -->
+<path fill="#FFFFFF" stroke="#0E2A3A" stroke-width="8" stroke-linejoin="round" d="M256 284 L238 312 Q256 328 274 312 Z"/>
+
+<!-- 圆框眼镜（核心符号：读文档 / 看细节） -->
+<circle cx="196" cy="222" r="56" fill="none" stroke="#0E2A3A" stroke-width="13"/>
+<circle cx="316" cy="222" r="56" fill="none" stroke="#0E2A3A" stroke-width="13"/>
+<path fill="none" stroke="#0E2A3A" stroke-width="11" stroke-linecap="round" d="M252 212 Q256 204 260 212"/>
+<path fill="none" stroke="#0E2A3A" stroke-width="11" stroke-linecap="round" d="M140 208 L116 194"/>
+<path fill="none" stroke="#0E2A3A" stroke-width="11" stroke-linecap="round" d="M372 208 L396 194"/>
+
+<!-- 领结（学者绅士符号） -->
+<path fill="#FFFFFF" stroke="#0E2A3A" stroke-width="7" stroke-linejoin="round" d="M256 356 L226 340 L226 372 Z"/>
+<path fill="#FFFFFF" stroke="#0E2A3A" stroke-width="7" stroke-linejoin="round" d="M256 356 L286 340 L286 372 Z"/>
+<circle cx="256" cy="356" r="10" fill="#FFFFFF" stroke="#0E2A3A" stroke-width="6"/>
+
+<!-- 站立的「文档脊」+ 双爪 -->
+<path fill="none" stroke="#0E2A3A" stroke-width="9" stroke-linecap="round" d="M162 464 L350 464"/>
+<ellipse cx="210" cy="446" rx="26" ry="13" fill="#FFFFFF" stroke="#0E2A3A" stroke-width="7"/>
+<ellipse cx="302" cy="446" rx="26" ry="13" fill="#FFFFFF" stroke="#0E2A3A" stroke-width="7"/>
+
+</svg>
