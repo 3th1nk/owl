@@ -45,6 +45,8 @@ func main() {
 	timeoutSec := flag.Int("timeout", 30, "单文件看门狗超时秒数")
 	parallel := flag.Int("P", runtime.NumCPU(), "并发 worker 数")
 	full := flag.Bool("full", false, "汇总输出（大语料）：总数 / 失败清单 / 文本子集均值 / 最差清单")
+	noNotes := flag.Bool("no-notes", false, "owl 侧排除备注层文本（LayerNotes；P1 口径对齐用，docling 文本导出不含备注）")
+	dumpDir := flag.String("dump", "", "只导出 owl 文本到目录（不对比），配合 -no-notes 供 tools/p1-align.py 归一化比较")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "owlcmp：owl 文本提取与参照文本的对拍\n\n用法：owlcmp [-pdftotext 路径 | -refdir 目录] [-ext 扩展名列表] [-password 密码] [-timeout 秒] [-P 并发] [-full] <语料目录>\n")
 		flag.PrintDefaults()
@@ -62,6 +64,16 @@ func main() {
 			extSet["."+strings.TrimPrefix(e, ".")] = true
 		}
 	}
+	// -dump：只导出 owl 侧文本到目录（<名字>.txt，可带 -no-notes），
+	// 供 P1 口径对齐脚本做两侧同规则归一化后比较。
+	if *dumpDir != "" {
+		if err := dumpOwlTexts(dir, *exts, *password, *timeoutSec, *parallel, *noNotes, *dumpDir); err != nil {
+			fmt.Fprintf(os.Stderr, "owlcmp: 导出失败: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	// 递归枚举：语料可带子目录（-refdir 的参照路径按相对路径对应）。
 	var names []string
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -104,7 +116,7 @@ func main() {
 		go func() {
 			defer wg.Done()
 			for i := range idx {
-				results[i] = compareOne(filepath.Join(dir, filepath.FromSlash(names[i])), names[i], *pdftotext, *refdir, *password, timeout)
+				results[i] = compareOne(filepath.Join(dir, filepath.FromSlash(names[i])), names[i], *pdftotext, *refdir, *password, timeout, *noNotes)
 			}
 		}()
 	}
@@ -206,13 +218,13 @@ func printSummary(results []result) {
 
 // compareOne 对单个样本执行两侧提取与覆盖率计算。refdir 非空时参照
 // 文本取自 <refdir>/<rel 去扩展名>.txt，否则调 pdftotext。
-func compareOne(path, rel, pdftotext, refdir, password string, timeout time.Duration) result {
+func compareOne(path, rel, pdftotext, refdir, password string, timeout time.Duration, noNotes bool) result {
 	r := result{name: rel}
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	owlText, err := extractOwl(ctx, path, password, timeout)
+	owlText, err := extractOwl(ctx, path, password, timeout, noNotes)
 	if err != nil {
 		r.err = "owl: " + err.Error()
 		return r
@@ -239,7 +251,7 @@ func compareOne(path, rel, pdftotext, refdir, password string, timeout time.Dura
 // extractOwl 用根包 API 提取文本，带看门狗超时。PDF 路径检查 ctx（取消
 // 即返回错误并保留已收集字形）；轻格式后端不检查，超时后解析 goroutine
 // 继续运行至结束——轻格式解析为线性时间，可接受。
-func extractOwl(ctx context.Context, path, password string, timeout time.Duration) (string, error) {
+func extractOwl(ctx context.Context, path, password string, timeout time.Duration, noNotes bool) (string, error) {
 	type outcome struct {
 		text string
 		err  error
@@ -264,7 +276,7 @@ func extractOwl(ctx context.Context, path, password string, timeout time.Duratio
 			ch <- outcome{"", err}
 			return
 		}
-		ch <- outcome{owl.Text(doc), nil}
+		ch <- outcome{owlTextProj(doc, noNotes), nil}
 	}()
 	select {
 	case o := <-ch:
@@ -272,6 +284,115 @@ func extractOwl(ctx context.Context, path, password string, timeout time.Duratio
 	case <-ctx.Done():
 		return "", fmt.Errorf("解析超时（%v；后端不检查 ctx 时 goroutine 继续运行至结束）", timeout)
 	}
+}
+
+// dumpOwlTexts 导出语料的 owl 文本到 outDir（<相对路径>.txt）。
+func dumpOwlTexts(dir, exts, password string, timeoutSec, parallel int, noNotes bool, outDir string) error {
+	extSet := map[string]bool{}
+	for _, e := range strings.Split(exts, ",") {
+		if e = strings.ToLower(strings.TrimSpace(e)); e != "" {
+			extSet["."+strings.TrimPrefix(e, ".")] = true
+		}
+	}
+	var names []string
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && extSet[strings.ToLower(filepath.Ext(d.Name()))] {
+			rel, err := filepath.Rel(dir, p)
+			if err != nil {
+				return err
+			}
+			names = append(names, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(names) == 0 {
+		return fmt.Errorf("语料目录中没有匹配 %s 的文件", exts)
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return err
+	}
+	sem := make(chan struct{}, parallel)
+	var wg sync.WaitGroup
+	errCh := make(chan error, len(names))
+	for _, name := range names {
+		wg.Add(1)
+		go func(name string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
+			defer cancel()
+			text, err := extractOwl(ctx, filepath.Join(dir, filepath.FromSlash(name)), password, time.Duration(timeoutSec)*time.Second, noNotes)
+			if err != nil {
+				return // 失败样本不产出（对齐脚本按缺失处理）
+			}
+			out := filepath.Join(outDir, filepath.FromSlash(name)+".txt")
+			if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+				errCh <- err
+				return
+			}
+			if err := os.WriteFile(out, []byte(text), 0o644); err != nil {
+				errCh <- err
+			}
+		}(name)
+	}
+	wg.Wait()
+	select {
+	case err := <-errCh:
+		return err
+	default:
+		return nil
+	}
+}
+
+// owlTextProj 文本投影；noNotes 时排除备注层（P1 口径对齐：docling
+// 的文本导出不包含 PPTX 备注）。
+func owlTextProj(doc *owl.Document, noNotes bool) string {
+	if !noNotes {
+		return owl.Text(doc)
+	}
+	var b strings.Builder
+	owl.Walk(doc, func(n *owl.Node) bool {
+		if n.Layer == owl.LayerNotes {
+			return false
+		}
+		switch n.Type {
+		case owl.LabelTitle, owl.LabelSectionHeader, owl.LabelText, owl.LabelCode, owl.LabelFormula, owl.LabelUnknown, owl.LabelListItem:
+			if n.Text != "" {
+				b.WriteString(n.Text + "\n\n")
+			}
+		case owl.LabelTable:
+			b.WriteString(tableLines(n.Table) + "\n\n")
+		case owl.LabelPicture:
+			if n.Media != nil && n.Media.Desc != "" {
+				b.WriteString(n.Media.Desc + "\n\n")
+			}
+		}
+		return true
+	})
+	return strings.TrimRight(b.String(), "\n") + "\n"
+}
+
+// tableLines 表格按行制表符拼接（与 owl.Text 的表格投影同形）。
+func tableLines(td *owl.TableData) string {
+	if td == nil {
+		return ""
+	}
+	var rows []string
+	for _, row := range td.Cells {
+		cells := make([]string, len(row))
+		for j, c := range row {
+			cells[j] = strings.ReplaceAll(c.Text, "\n", " ")
+		}
+		rows = append(rows, strings.Join(cells, "\t"))
+	}
+	return strings.TrimRight(strings.Join(rows, "\n"), "\n")
 }
 
 // extractReference 取参照文本：refdir 非空时读预生成文件（缺失即参照

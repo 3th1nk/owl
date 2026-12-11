@@ -23,6 +23,9 @@ func parsePPTX(ctx context.Context, doc *Document, data []byte, opts parseOption
 
 	seenNotes := map[string]bool{} // 共享 notesSlide 只挂首见页
 	for i, path := range paths {
+		if err := ctxErr(ctx); err != nil {
+			return err
+		}
 		groupID := doc.NewNode()
 		group := doc.Node(groupID)
 		group.Layer = LayerBody

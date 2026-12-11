@@ -57,9 +57,9 @@ func TestParseEmptySource(t *testing.T) {
 func TestParseContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	// 已取消的 context：解析仍可能成功完成（轻格式不检查 ctx），
-	// 此处只验证接口不崩溃。
-	if _, err := Parse(ctx, NewSource("a.txt", strings.NewReader("内容"))); err != nil {
-		t.Logf("取消的 context 下解析返回: %v", err)
+	// 已取消的 context：全部格式（含轻格式）立即返回取消错误
+	//（设计十二章"全部接口接受 context"）。
+	if _, err := Parse(ctx, NewSource("a.txt", strings.NewReader("内容"))); !errors.Is(err, context.Canceled) {
+		t.Fatalf("取消的 context 下解析应返回 context.Canceled, 得到 %v", err)
 	}
 }

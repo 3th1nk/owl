@@ -26,6 +26,10 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 		opt(&o)
 	}
 
+	if err := ctxErr(ctx); err != nil {
+		return nil, err // 已取消的 context：所有格式立即返回
+	}
+
 	doc := &Document{Schema: SchemaVersion, Root: 0}
 	doc.Format = Format(detect.Sniff(src.Name, data))
 	src.MIME = mimeOf(doc.Format)
@@ -38,7 +42,7 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	case FormatCSV:
 		err = parseCSV(doc, data)
 	case FormatXLSX:
-		err = parseXLSX(doc, data)
+		err = parseXLSX(ctx, doc, data)
 	case FormatDOCX:
 		err = parseDOCX(ctx, doc, data, o)
 	case FormatPPTX:
@@ -60,6 +64,15 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 		return nil, err
 	}
 	return doc, nil
+}
+
+// ctxErr 报告 context 取消：轻格式在解析循环边界检查（PDF 路径在
+// 解释器内检查），设计十二章"全部接口接受 context"。
+func ctxErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("解析中断: %w", err)
+	}
+	return nil
 }
 
 // newRoot 创建根虚拟容器节点。根的 Parent 指向自身，表示无父节点。

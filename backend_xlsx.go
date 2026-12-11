@@ -1,6 +1,7 @@
 package owl
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"time"
@@ -17,7 +18,7 @@ const maxSheetTextChars = 64 << 20 // 64M 字符（约 128MB UTF-16）
 
 // parseXLSX 把工作簿投影为 IR：每个工作表一个容器节点，其下挂表格节点。
 // 合并单元格转为左上格跨度；首行全为文本时标记表头。
-func parseXLSX(doc *Document, data []byte) error {
+func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 	pkg, err := ooxml.Open(data, ooxml.DefaultLimits())
 	if err != nil {
 		return err
@@ -31,6 +32,9 @@ func parseXLSX(doc *Document, data []byte) error {
 
 	chars := 0
 	for _, entry := range wb.Sheets {
+		if err := ctxErr(ctx); err != nil {
+			return err
+		}
 		sh, err := xlsx.ReadSheet(pkg, entry, shared, styles)
 		if err != nil {
 			// 单表失败不拖垮整簿：跳过并记录。

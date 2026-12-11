@@ -574,7 +574,7 @@ func TestParsePDFCFFBuiltinEncoding(t *testing.T) {
 }
 
 func TestParsePDFContextCancelled(t *testing.T) {
-	// G4 新语义：PDF 路径的取消 context 返回错误（轻格式不检查 ctx）。
+	// G4 语义：取消的 context 返回错误（轻格式在 Parse 入口同样检查）。
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err := Parse(ctx, NewSource("x.pdf", bytes.NewReader(buildTestPDF(t))))

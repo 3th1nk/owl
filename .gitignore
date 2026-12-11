@@ -25,3 +25,4 @@ cmd/owl/owl
 
 # 基准评测的预编译二进制
 /owl-bench
+/owlcmp

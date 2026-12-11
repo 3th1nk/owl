@@ -452,7 +452,7 @@ func (d *Document) fillStreamData(stm *Stream, num, gen int) {
 			return
 		}
 	}
-	stm.Data = decodeFilters(raw, stm.Dict, func(v Object) Object { return d.Resolve(v) })
+	stm.Data = decodeFilters(raw, stm.Dict, func(v Object) Object { return d.Resolve(v) }, d.limits)
 	d.read += int64(len(stm.Data))
 }
 

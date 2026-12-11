@@ -266,7 +266,7 @@ func TestFilters(t *testing.T) {
 	// ASCIIHex。
 	dict := NewDict()
 	dict.Set("Filter", Name("ASCIIHexDecode"))
-	if got := decodeFilters([]byte("48656C6C6F>"), dict, nil); string(got) != "Hello" {
+	if got := decodeFilters([]byte("48656C6C6F>"), dict, nil, DefaultLimits()); string(got) != "Hello" {
 		t.Errorf("ASCIIHex = %q", got)
 	}
 	// Flate。
@@ -276,7 +276,7 @@ func TestFilters(t *testing.T) {
 	zw.Close()
 	dict2 := NewDict()
 	dict2.Set("Filter", Name("FlateDecode"))
-	if got := decodeFilters(comp.Bytes(), dict2, nil); string(got) != "flate 内容" {
+	if got := decodeFilters(comp.Bytes(), dict2, nil, DefaultLimits()); string(got) != "flate 内容" {
 		t.Errorf("Flate = %q", got)
 	}
 }
@@ -346,11 +346,11 @@ func TestLZWDecode(t *testing.T) {
 	}
 	raw := out2
 	t.Logf("packed=%x", raw)
-	if got := lzwDecode(raw, true); string(got) != "AB" {
+	if got := lzwDecode(raw, true, 1<<20); string(got) != "AB" {
 		t.Errorf("LZW = %q, 期望 AB", got)
 	}
 	// RunLength 与 ASCII85 简验。
-	if got := runLengthDecode([]byte{1, 'x', 0xFE, 'y', 128}); string(got) != "x"+strings.Repeat("y", 3) {
+	if got := runLengthDecode([]byte{1, 'x', 0xFE, 'y', 128}, 1<<20); string(got) != "x"+strings.Repeat("y", 3) {
 		t.Errorf("RunLength = %q", got)
 	}
 	if got := ascii85Decode([]byte("87cUR@~")); string(got) != "Hell" {

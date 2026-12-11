@@ -272,6 +272,7 @@ func recoverTrailers(data []byte) *Dict {
 }
 
 // peekObjHeader 判断当前位置是否为 "N G obj" 对象头，成功则推进 pos。
+// 编号为 Real（"12.0 0 obj"）的容错：截断取整（fuzz 2026-12-12 抓到）。
 func peekObjHeader(p *parser) (int, int, bool) {
 	save := p.pos
 	p.skipSpace()
@@ -290,7 +291,7 @@ func peekObjHeader(p *parser) (int, int, bool) {
 		p.pos = save
 		return 0, 0, false
 	}
-	return int(numV.(Int)), int(genV.(Int)), true
+	return int(toInt(numV)), int(toInt(genV)), true
 }
 
 // parseXrefStreamBody 解析 xref stream 对象：字典即 trailer，流数据按
@@ -307,7 +308,7 @@ func parseXrefStreamBody(doc *Document, data []byte, p *parser, num, gen int, li
 	}
 	p.skipEOL()
 
-	raw := decodeFilters(readRawStreamAt(data, dict, int64(p.pos), limits), dict, nil)
+	raw := decodeFilters(readRawStreamAt(data, dict, int64(p.pos), limits), dict, nil, limits)
 	if raw == nil {
 		if doc.trailer == nil {
 			doc.trailer = dict

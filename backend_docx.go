@@ -23,6 +23,9 @@ func parseDOCX(ctx context.Context, doc *Document, data []byte, opts parseOption
 
 	proj := &docxProjector{doc: doc, styles: styles, ctx: ctx, store: opts.store, pkg: pkg, media: map[string]int{}}
 	for i, b := range dx.Blocks {
+		if err := ctxErr(ctx); err != nil {
+			return err
+		}
 		switch {
 		case b.Para != nil:
 			proj.para(b.Para, i)

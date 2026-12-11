@@ -13,26 +13,37 @@ import (
 // ASCIIHexDecode、ASCII85Decode 与 RunLengthDecode；DCT 与未知滤镜
 // 原样返回（文本路径可继续容忍）。/Crypt 不做数据变换：解密已在
 // fillStreamData 完成（见 cryptFilterParms），这里只跳过。
-func decodeFilters(raw []byte, dict *Dict, resolve func(Object) Object) []byte {
+// limits.MaxStream 为解压输出上限（压缩炸弹防御，超限截断）。
+func decodeFilters(raw []byte, dict *Dict, resolve func(Object) Object, limits Limits) []byte {
+	maxOut := limits.MaxStream
+	if maxOut <= 0 {
+		maxOut = 1 << 30
+	}
 	filters := filterNames(dict, resolve)
 	out := raw
 	for _, f := range filters {
 		switch f {
 		case "Crypt":
 		case "FlateDecode", "Fl":
-			out = flateDecode(out)
+			out = flateDecode(out, maxOut)
 		case "ASCIIHexDecode", "AHx":
 			out = asciiHexDecode(out)
 		case "ASCII85Decode", "A85":
 			out = ascii85Decode(out)
 		case "RunLengthDecode", "RL":
-			out = runLengthDecode(out)
+			out = runLengthDecode(out, maxOut)
+		case "LZWDecode", "LZW":
+			out = lzwDecode(out, true, maxOut)
 		case "DCTDecode", "DCT":
 			// JPEG 数据：文本路径不解码像素，原样保留供渲染层使用。
 			return out
 		default:
 			// 未知滤镜：返回当前结果，消费方按内容自行降级。
 			return out
+		}
+		if int64(len(out)) > maxOut {
+			out = out[:maxOut] // 超限截断：滤波链后续步不再有意义
+			return applyPredictor(out, dict, resolve)
 		}
 	}
 	// 预测器作用于滤镜链之后（/DecodeParms）。
@@ -86,8 +97,8 @@ func finalizeA85(group []byte) []byte {
 }
 
 // runLengthDecode 解码 RunLength（257 长度值：0–127 字面、129–255 重复、
-// 128 EOD）。
-func runLengthDecode(raw []byte) []byte {
+// 128 EOD）。maxOut 为输出上限，超限截断。
+func runLengthDecode(raw []byte, maxOut int64) []byte {
 	var out []byte
 	for i := 0; i < len(raw); {
 		l := int(raw[i])
@@ -108,6 +119,9 @@ func runLengthDecode(raw []byte) []byte {
 			count := 257 - l
 			for j := 0; j < count; j++ {
 				out = append(out, raw[i])
+				if int64(len(out)) >= maxOut {
+					return out
+				}
 			}
 			i++
 		}
@@ -139,31 +153,41 @@ func filterNames(dict *Dict, resolve func(Object) Object) []string {
 // flateDecode 解压 zlib 流；损坏时返回已解出的前缀。zlib 失败时
 // 回退裸 deflate（非规范生成器漏写 0x78 包装，poppler 同款容错；
 // 全量语料 ArabicCIDTrueType/issue7101 实测——deflate 自终结特性
-// 使 /Length 偏大的尾部垃圾被自然忽略）。
-func flateDecode(raw []byte) []byte {
-	if out := inflateZlib(raw); len(out) > 0 {
+// 使 /Length 偏大的尾部垃圾被自然忽略）。maxOut 为解压输出上限
+// （压缩炸弹防御，超限截断——解压输出 1000 倍膨胀很常见）。
+func flateDecode(raw []byte, maxOut int64) []byte {
+	if out := inflateZlib(raw, maxOut); len(out) > 0 {
 		return out
 	}
-	return inflateRaw(raw)
+	return inflateRaw(raw, maxOut)
 }
 
-func inflateZlib(raw []byte) []byte {
+func inflateZlib(raw []byte, maxOut int64) []byte {
 	zr, err := zlib.NewReader(bytes.NewReader(raw))
 	if err != nil {
 		return nil
 	}
 	defer zr.Close()
-	var out bytes.Buffer
-	_, _ = io.Copy(&out, zr) // 截断容错：保留已解出部分
-	return out.Bytes()
+	out, _ := copyCapped(zr, maxOut) // 截断容错：保留已解出部分
+	return out
 }
 
-func inflateRaw(raw []byte) []byte {
+func inflateRaw(raw []byte, maxOut int64) []byte {
 	fr := flate.NewReader(bytes.NewReader(raw))
 	defer fr.Close()
-	var out bytes.Buffer
-	_, _ = io.Copy(&out, fr)
-	return out.Bytes()
+	out, _ := copyCapped(fr, maxOut)
+	return out
+}
+
+// copyCapped 拷贝至多 maxOut 字节；超限截断。
+func copyCapped(r io.Reader, maxOut int64) ([]byte, bool) {
+	var buf bytes.Buffer
+	_, _ = io.CopyN(&buf, r, maxOut+1) // 多读一字节探测超限
+	truncated := int64(buf.Len()) > maxOut
+	if truncated {
+		buf.Truncate(int(maxOut))
+	}
+	return buf.Bytes(), truncated
 }
 
 // asciiHexDecode 解码十六进制流（'>' 结束，空白忽略，尾半字节补 0）。
@@ -342,7 +366,7 @@ func intOrDefault(v Object, def int) int {
 
 // lzwDecode 解码 LZW（PDF 变体：12 位上限、码 256 ClearTable、
 // 257 EOD、earlyChange 使每 4096 后提前 1 位换码长）。
-func lzwDecode(raw []byte, earlyChange bool) []byte {
+func lzwDecode(raw []byte, earlyChange bool, maxOut int64) []byte {
 	const (
 		clearCode = 256
 		eodCode   = 257
@@ -400,6 +424,9 @@ func lzwDecode(raw []byte, earlyChange bool) []byte {
 			entry = prev + prev[:1]
 		}
 		out = append(out, entry...)
+		if int64(len(out)) >= maxOut {
+			return out // 超限截断
+		}
 		if prev != "" && nextCode < 4096 {
 			table[nextCode] = prev + entry[:1]
 			nextCode++

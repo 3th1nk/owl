@@ -703,3 +703,41 @@
   interpret 增 TestNestedSameNameForms（同名链下钻）与
   TestFormSameObjectReentry（同对象再入剪枝）。双工具链测试绿，
   POI 基线 93.6% 不变。
+
+## 2026-12-12 · 十二章强制项 + P1 净一致率批
+
+**设计十二章强制项全部清偿**：
+
+- **Go 原生 fuzz**：三个目标——对象层（FuzzParse）、内容流词法
+  （FuzzContent）、CMap 解析（FuzzCMap，对应十二章点名范围；ONNX
+  读取待 P4）；`.github/workflows/fuzz.yml` 每日各 300 秒增量模糊，
+  崩溃语料随仓库提交。**fuzz 首日即抓到真 panic**：xref 修复扫描的
+  peekObjHeader 对 `0.0 0 obj`（Real 形式对象头）直接断言 Int——
+  改 toInt 容错，崩溃语料入库为永久回归种子。三目标各 40 秒复跑
+  无新崩溃。
+- **解压上限**：decodeFilters 接受 Limits（MaxStream，超限截断保留
+  前缀），flate/zlib/deflate 走 copyCapped、lzw/runLength 循环内
+  封顶；TestDecompressionBomb 锁定（1MB 零膨胀流截断到上限）。
+  **顺带发现真缺陷**：decodeFilters 的 switch 从未有 LZWDecode
+  分支——lzwDecode 实现与注释自欠账清扫批就在，LZW 流此前按
+  "未知滤镜"原样返回；本批接线（earlyChange 缺省 true）。
+- **轻格式 context**：Parse 入口立即检查（全部格式），XLSX 每表 /
+  DOCX 每块 / PPTX 每页循环边界检查；TestParseContextCancelled
+  更新为期望 context.Canceled。
+
+**P1 净一致率**（欠账 1② 清偿；两侧同规则归一化后经 owlcmp 算指标，
+实现零漂移）：
+
+| 格式 | 原始口径（C/R/S） | 对齐后（C/R/S） | 子集 |
+|---|---|---|---|
+| DOCX | 98.3 / 99.0 / 95.5 | **99.4 / 99.2 / 97.9** | 73 |
+| PPTX（owl 排除备注） | 96.3 / 96.6 / 82.8 | **98.2 / 98.2 / 89.2** | 47 |
+| XLSX | 84.9 / 83.8 / 85.1 | **91.8 / 90.3 / 85.3** | 305 |
+
+对齐规则：去行首列表符号（docling 无序列表加 `- ` 前缀，owl 纯文本
+不加）；表格行去空单元格 + 合并连续重复值（docling 合并单元格逐格
+重复，owl 左上格持值）。口径说明：对齐样本集与原始不完全一致
+（owlcmp -dump 跳过 owl 解析失败样本；空导出在 txt 重解析时计入
+owl 解析失败，非真实解析失败）；未对齐残余 = HTML 正文口径、PPTX
+占位文本（docling 计入）、列表编号细节。工具：owlcmp `-dump`/
+`-no-notes` + tools/p1-align.py。P1 判定依据已齐，待仓库所有者判定。
