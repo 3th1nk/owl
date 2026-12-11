@@ -133,3 +133,36 @@ func TestPathCTMTransform(t *testing.T) {
 		t.Errorf("CTM 变换不符: %+v", segs[0])
 	}
 }
+
+func TestFormXObjectRecursion(t *testing.T) {
+	in := New([6]float64{1, 0, 0, 1, 0, 0}, testFont, 1000)
+	// 表单字体：WinAnsi 直映。
+	localFonts := func(name string) *font.Font {
+		if name == "Fx1" {
+			return &font.Font{Kind: font.KindSimple, Encoding: "WinAnsiEncoding"}
+		}
+		return nil
+	}
+	// Form 内容：局部字体在 (50, 80) 画 "FORM"；/Matrix 平移 (10, 5)。
+	in.forms = func(name string) ([]byte, [6]float64, FontProvider, bool) {
+		if name == "Form1" {
+			return []byte("BT /Fx1 8 Tf 50 80 Td (FORM) Tj ET"), [6]float64{1, 0, 0, 1, 10, 5}, localFonts, true
+		}
+		return nil, [6]float64{}, nil, false
+	}
+	// 页面流引用 Form；缺失引用 (Missing) 跳过。
+	in.Run([]byte("BT /F1 10 Tf 0 0 Td <41424243> Tj ET /Form1 Do /Missing Do ET"), nil)
+
+	glyphs := in.Glyphs()
+	if len(glyphs) != 2 {
+		t.Fatalf("字符事实数 = %d, 期望 2（页面 + Form）", len(glyphs))
+	}
+	form := glyphs[1]
+	if form.Text != "FORM" {
+		t.Errorf("Form 文本不符: %+v", form)
+	}
+	// Form 坐标 = 局部 (50,80) + /Matrix (10,5)。
+	if form.X != 60 || form.Y != 85 {
+		t.Errorf("Form 坐标不符: %v %v, 期望 60 85", form.X, form.Y)
+	}
+}

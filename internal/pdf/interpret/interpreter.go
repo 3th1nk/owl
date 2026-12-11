@@ -41,8 +41,14 @@ type pathPoint struct {
 // 与 FontProvider 同构，保留别名以兼容既有调用点。
 type FontResolver = FontProvider
 
+// FormProvider 按资源名返回 Form XObject 的内容流、变换矩阵与
+// 局部字体表（外观流与页面的 /Resources/XObject 引用）。
+// ok 为 false 表示引用缺失（Do 跳过）。
+type FormProvider func(name string) (content []byte, matrix [6]float64, fonts FontProvider, ok bool)
+
 // Interpreter 解释单页内容流（可多段拼接）。
 type Interpreter struct {
+	forms FormProvider // Form XObject 解析回调，nil 时 Do 跳过
 	out   []Glyph
 	paths []Seg
 
@@ -58,6 +64,7 @@ type Interpreter struct {
 	tc      float64 // 字符间距（Tc）
 	tw      float64 // 空格间距（Tw）
 	fonts   FontProvider
+	depth   int // Form 嵌套深度
 	maxOut  int
 
 	path      []pathPoint // 当前路径的点（构造中）
@@ -70,6 +77,9 @@ const maxDepth = 64
 
 // thinStroke 为填充矩形视作线段的最大厚度（pt），常见表线画法。
 const thinStroke = 3.0
+
+// SetForms 设置 Form XObject 解析回调（nil 时 Do 跳过）。
+func (in *Interpreter) SetForms(fp FormProvider) { in.forms = fp }
 
 // New 建解释器；初始 CTM 由页面继承（如旋转页的矩阵）传入。
 func New(initialCTM [6]float64, fonts FontProvider, maxGlyphs int) *Interpreter {
@@ -294,7 +304,11 @@ func (in *Interpreter) apply(op string, operands []syntax.Object, resolve func(s
 	case "n": // 无绘制：丢弃路径
 		in.endSubpath()
 	case "Do":
-		// Form XObject：由上层提供递归（需要在资源层解析），此处跳过。
+		if len(operands) >= 1 && in.forms != nil && in.depth < maxDepth {
+			if name, ok := operands[0].(syntax.Name); ok {
+				in.runForm(string(name))
+			}
+		}
 	case "BI":
 		// 内联图像由 contentParser 的 parseOperand 之外处理：跳过到 EI。
 	}
@@ -331,6 +345,29 @@ func (in *Interpreter) emitPath(stroke, fillRect bool) {
 		a, b := in.path[i-1], in.path[i]
 		in.paths = append(in.paths, Seg{X0: a.x, Y0: a.y, X1: b.x, Y1: b.y})
 	}
+}
+
+// runForm 递归解释 Form XObject：内容流、/Matrix 前乘 CTM、局部
+// 字体表覆盖。文本与路径输出汇入同一解释结果。
+func (in *Interpreter) runForm(name string) {
+	content, matrix, fonts, ok := in.forms(name)
+	if !ok || len(content) == 0 {
+		return
+	}
+	// 保存当前状态：CTM、文本矩阵、字体。
+	savedCTM, savedTM, savedTLM, savedTmSet := in.ctm, in.tm, in.tlm, in.tmSet
+	savedTF, savedTFSize, savedFonts := in.tf, in.tfSize, in.fonts
+
+	in.ctm = mul(matrix, in.ctm)
+	if fonts != nil {
+		in.fonts = fonts
+	}
+	in.depth++
+	in.Run(content, nil)
+	in.depth--
+
+	in.ctm, in.tm, in.tlm, in.tmSet = savedCTM, savedTM, savedTLM, savedTmSet
+	in.tf, in.tfSize, in.fonts = savedTF, savedTFSize, savedFonts
 }
 
 // resetTextLine 在无 BT 后 Tm 的容错场景初始化文本矩阵。

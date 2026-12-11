@@ -359,7 +359,7 @@ func parseFontEncoding(pdf *syntax.Document, fd *syntax.Dict) (string, map[byte]
 }
 
 // pageGlyphs 解释页内容流（/Contents 为流或流数组），返回字符事实
-// 与矢量线段。
+// 与矢量线段。字体与 XObject 经页资源解析，Form XObject 递归。
 func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver) ([]interpret.Glyph, []interpret.Seg) {
 	var content []byte
 	switch c := pdf.Resolve(pageDict.Get("Contents")).(type) {
@@ -375,9 +375,56 @@ func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.Fon
 	if len(content) == 0 {
 		return nil, nil
 	}
+	res, _ := pdf.Resolve(pageDict.Get("Resources")).(*syntax.Dict)
 	in := interpret.New([6]float64{1, 0, 0, 1, 0, 0}, fonts, 200_000)
+	in.SetForms(formResolver(pdf, res, fonts))
 	in.Run(content, pdf.Resolve)
 	return in.Glyphs(), in.Paths()
+}
+
+// formResolver 构造 Form XObject 解析回调：页 /Resources/XObject 的
+// 名字 → Form 流 + 局部字体表（/Resources 缺失继承页面字体）。
+func formResolver(pdf *syntax.Document, res *syntax.Dict, pageFonts interpret.FontResolver) interpret.FormProvider {
+	var xoDict *syntax.Dict
+	if res != nil {
+		xoDict, _ = pdf.Resolve(res.Get("XObject")).(*syntax.Dict)
+	}
+	if xoDict == nil {
+		return nil
+	}
+	return func(name string) ([]byte, [6]float64, interpret.FontProvider, bool) {
+		stm, ok := pdf.Resolve(xoDict.Get(name)).(*syntax.Stream)
+		if !ok || stm.Subtype() != "Form" {
+			return nil, [6]float64{}, nil, false
+		}
+		// /Matrix 缺省单位矩阵；/Resources 缺失继承页面。
+		matrix := [6]float64{1, 0, 0, 1, 0, 0}
+		if m, ok := pdf.Resolve(stm.Dict.Get("Matrix")).(syntax.Array); ok && len(m) == 6 {
+			for i := 0; i < 6; i++ {
+				matrix[i] = toFloat(m[i])
+			}
+		}
+		localFonts := pageFonts
+		if localRes, ok := pdf.Resolve(stm.Dict.Get("Resources")).(*syntax.Dict); ok {
+			if fd, ok := pdf.Resolve(localRes.Get("Font")).(*syntax.Dict); ok {
+				table := map[string]*font.Font{}
+				for _, key := range fd.Keys() {
+					if fdict, ok := pdf.Resolve(fd.Get(key)).(*syntax.Dict); ok {
+						subtype := nameOf(fdict.Get("Subtype"))
+						encoding, differences := parseFontEncoding(pdf, fdict)
+						widths := parseFontWidths(pdf, fdict, subtype)
+						var cmapData []byte
+						if tu, ok := pdf.Resolve(fdict.Get("ToUnicode")).(*syntax.Stream); ok {
+							cmapData = pdf.ReadStreamData(tu)
+						}
+						table[key] = font.FromDict(subtype, encoding, differences, widths, cmapData)
+					}
+				}
+				localFonts = func(n string) *font.Font { return table[n] }
+			}
+		}
+		return pdf.ReadStreamData(stm), matrix, localFonts, true
+	}
 }
 
 // pageAnnotations 提取页面 /Annots 的注释文本：优先 /AP/N 外观流

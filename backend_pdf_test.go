@@ -377,3 +377,62 @@ func TestParsePDFEncryptedSamples(t *testing.T) {
 		}
 	}
 }
+
+// buildFormPDF 构造含 Form XObject 的单页测试 PDF：页内容流引用
+// /Fx1（Form 内画 "in form"，/Resources 自带字体），页直画 "on page"。
+func buildFormPDF(t *testing.T) []byte {
+	t.Helper()
+
+	formContent := "BT /Ff 12 Tf 50 80 Td (in form) Tj ET\n"
+	pageContent := "BT /Fp 12 Tf 72 700 Td (on page) Tj ET\n/Fx1 Do\n"
+
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.7\n")
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	writeStream := func(num int, dictFmt string, data string) {
+		offsets[num] = buf.Len()
+		dict := fmt.Sprintf(dictFmt, len(data))
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nstream\n", num, dict)
+		buf.WriteString(data)
+		buf.WriteString("\nendstream\nendobj\n")
+	}
+
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
+	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /Fp 6 0 R >> /XObject << /Fx1 5 0 R >> >> /Contents 7 0 R >>`)
+	writeObj(4, `<< /Type /Encoding /Differences [65 /A66 /B67 /C68 /D69 /E70 /F71 /G72 /H73 /I74 /J75 /K76 /L77 /M78 /N79 /O80 /P81 /Q] >>`)
+	writeStream(5, `<< /Type /XObject /Subtype /Form /BBox [0 0 200 100] /Matrix [1 0 0 1 10 5] /Resources << /Font << /Ff 8 0 R >> >> /Length %d >>`, formContent)
+	writeObj(6, `<< /Type /Font /Subtype /Type1 /Encoding 4 0 R >>`)
+	writeStream(7, `<< /Length %d >>`, pageContent)
+	writeObj(8, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
+
+	xref := buf.Len()
+	buf.WriteString("xref\n0 9\n0000000000 65535 f\r\n")
+	for n := 1; n <= 8; n++ {
+		if off, ok := offsets[n]; ok {
+			fmt.Fprintf(&buf, "%010d 00000 n\r\n", off)
+		} else {
+			buf.WriteString("0000000000 65535 f\r\n")
+		}
+	}
+	buf.WriteString("trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
+	return buf.Bytes()
+}
+
+func TestParsePDFFormXObject(t *testing.T) {
+	doc := parseSourceBytes(t, "form.pdf", buildFormPDF(t))
+	out := Text(doc)
+	// Form 内文本（经 /Matrix 平移）与页面直画文本都应出现。
+	for _, want := range []string{"in form", "on page"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("文本导出缺少 %q:\n%s", want, out)
+		}
+	}
+	// Differences 编码：Form 内 (50,80) 的 "in form" 用了 /Differences 映射
+	// （A–Q），宽度驱动坐标不应崩溃。
+}
