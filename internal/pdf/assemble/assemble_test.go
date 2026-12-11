@@ -89,3 +89,44 @@ func TestBaseFontSizeMode(t *testing.T) {
 		t.Errorf("基准字号 = %v, 期望 12（众数）", got)
 	}
 }
+
+func TestOrderColumns(t *testing.T) {
+	// 两栏：左栏 x 100–250、右栏 x 350–500，各 3 行（y 交错）。
+	mk := func(x0, y float64, text string) Line {
+		return Line{Text: text, X0: x0, X1: x0 + 120, Y: y, Size: 12, Page: 1, PageWidth: 612, PageHeight: 792}
+	}
+	lines := []Line{
+		mk(100, 700, "left-a"),
+		mk(350, 690, "right-a"),
+		mk(100, 660, "left-b"),
+		mk(350, 650, "right-b"),
+		mk(100, 620, "left-c"),
+		mk(350, 610, "right-c"),
+	}
+	out := OrderColumns(lines, 612)
+	// 栏序重排后：左栏三行在前，右栏三行在后。
+	if len(out) != 6 {
+		t.Fatalf("行数 = %d", len(out))
+	}
+	for i, want := range []string{"left-a", "left-b", "left-c", "right-a", "right-b", "right-c"} {
+		if out[i].Text != want {
+			t.Errorf("行 %d = %q, 期望 %q", i, out[i].Text, want)
+		}
+	}
+}
+
+func TestOrderColumnsSingleColumn(t *testing.T) {
+	// 无空白带的单栏布局：应原样返回（不重排）。
+	mk := func(x0, y float64, text string) Line {
+		return Line{Text: text, X0: x0, X1: x0 + 200, Y: y, Size: 12, Page: 1, PageWidth: 612, PageHeight: 792}
+	}
+	lines := []Line{
+		mk(72, 700, "full-width-a"),
+		mk(72, 660, "full-width-b"),
+		mk(72, 620, "full-width-c"),
+	}
+	out := OrderColumns(lines, 612)
+	if len(out) != 3 || out[0].Text != "full-width-a" {
+		t.Errorf("单栏布局不应重排")
+	}
+}

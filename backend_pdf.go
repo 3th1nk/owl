@@ -44,7 +44,7 @@ func parsePDF(doc *Document, data []byte, opts parseOptions) error {
 		fonts := pageFonts(pdf, pageDict)
 		glyphs, paths := pageGlyphs(pdf, pageDict, fonts)
 		annotTexts[pi] = pageAnnotations(pdf, pageDict, fonts)
-		lines := assemble.GroupLines(glyphs, pi+1, w, h)
+		lines := assemble.OrderColumns(assemble.GroupLines(glyphs, pi+1, w, h), w)
 		pageTables[pi], consumed[pi] = assemble.DetectTables(paths, lines, w, h)
 		// 表格消耗的行不参与后续分类。
 		var rest []assemble.Line

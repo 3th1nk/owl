@@ -436,3 +436,67 @@ func TestParsePDFFormXObject(t *testing.T) {
 	// Differences 编码：Form 内 (50,80) 的 "in form" 用了 /Differences 映射
 	// （A–Q），宽度驱动坐标不应崩溃。
 }
+
+// buildTwoColumnPDF 构造两栏测试 PDF：左栏与右栏各三行（y 交错）。
+func buildTwoColumnPDF(t *testing.T) []byte {
+	t.Helper()
+	content := "BT /F2 12 Tf 72 700 Td (Left row one) Tj ET\n" +
+		"BT /F2 12 Tf 340 690 Td (Right row one) Tj ET\n" +
+		"BT /F2 12 Tf 72 660 Td (Left row two) Tj ET\n" +
+		"BT /F2 12 Tf 340 650 Td (Right row two) Tj ET\n" +
+		"BT /F2 12 Tf 72 620 Td (Left row three) Tj ET\n" +
+		"BT /F2 12 Tf 340 610 Td (Right row three) Tj ET\n"
+
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.7\n")
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	var comp bytes.Buffer
+	zw := zlib.NewWriter(&comp)
+	zw.Write([]byte(content))
+	zw.Close()
+
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
+	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F2 6 0 R >> >> /Contents 7 0 R >>`)
+	writeObj(6, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
+	offsets[7] = buf.Len()
+	fmt.Fprintf(&buf, "7 0 obj\n<< /Length %d /Filter /FlateDecode >>\nstream\n", comp.Len())
+	buf.Write(comp.Bytes())
+	buf.WriteString("\nendstream\nendobj\n")
+
+	xref := buf.Len()
+	buf.WriteString("xref\n0 8\n0000000000 65535 f\r\n")
+	for n := 1; n <= 7; n++ {
+		if off, ok := offsets[n]; ok {
+			fmt.Fprintf(&buf, "%010d 00000 n\r\n", off)
+		} else {
+			buf.WriteString("0000000000 65535 f\r\n")
+		}
+	}
+	buf.WriteString("trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
+	return buf.Bytes()
+}
+
+func TestParsePDFTwoColumns(t *testing.T) {
+	doc := parseSourceBytes(t, "两栏.pdf", buildTwoColumnPDF(t))
+	out := Text(doc)
+	// 阅读顺序：左栏三行连续在前，右栏在后。
+	leftOne := strings.Index(out, "Left row one")
+	leftTwo := strings.Index(out, "Left row two")
+	leftThree := strings.Index(out, "Left row three")
+	rightOne := strings.Index(out, "Right row one")
+	rightThree := strings.Index(out, "Right row three")
+	for _, idx := range []int{leftOne, leftTwo, leftThree, rightOne, rightThree} {
+		if idx < 0 {
+			t.Fatalf("文本缺失:\n%s", out)
+		}
+	}
+	if !(leftOne < leftTwo && leftTwo < leftThree && leftThree < rightOne && rightOne < rightThree) {
+		t.Errorf("多栏阅读顺序不符:\n%s", out)
+	}
+}
