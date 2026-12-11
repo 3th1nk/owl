@@ -23,6 +23,16 @@ type Glyph struct {
 	FontRef string  // 字体资源名（如 /F1），供上游查字体
 }
 
+// Seg 为用户空间的一条线段（矢量路径绘制的产物，供表格线框检测）。
+type Seg struct {
+	X0, Y0, X1, Y1 float64
+}
+
+// pathPoint 为路径构造期的用户空间点。
+type pathPoint struct {
+	x, y float64
+}
+
 // FontResolver 依据资源名返回字体（资源字典 → 字体字典 → font.Font）。
 type FontResolver func(resourceName string) *font.Font
 
@@ -30,6 +40,7 @@ type FontResolver func(resourceName string) *font.Font
 type Interpreter struct {
 	fonts FontResolver
 	out   []Glyph
+	paths []Seg
 
 	ctm     [6]float64 // 当前变换矩阵
 	stack   [][6]float64
@@ -41,18 +52,36 @@ type Interpreter struct {
 	tfSize  float64
 	tz      float64 // 水平缩放（百分数）
 	maxOut  int
+
+	path      []pathPoint // 当前路径的点（构造中）
+	pathRect  *[4]float64 // re 构造的矩形（x y w h），非矩形路径为 nil
+	hasStroke bool        // 本路径是否含直线段（区别于单点）
 }
 
 // maxDepth 限制 q/Q 嵌套与 Form XObject 递归。
 const maxDepth = 64
+
+// thinStroke 为填充矩形视作线段的最大厚度（pt），常见表线画法。
+const thinStroke = 3.0
 
 // New 建解释器；初始 CTM 由页面继承（如旋转页的矩阵）传入。
 func New(initialCTM [6]float64, fonts FontResolver, maxGlyphs int) *Interpreter {
 	return &Interpreter{ctm: initialCTM, fonts: fonts, tz: 100, maxOut: maxGlyphs}
 }
 
-// Glyphs 返回解释产物。
+// Glyphs 返回字符事实。
 func (in *Interpreter) Glyphs() []Glyph { return in.out }
+
+// Paths 返回矢量路径的线段集合。
+func (in *Interpreter) Paths() []Seg { return in.paths }
+
+// transform 把路径坐标经 CTM 变换到用户空间。
+func (in *Interpreter) transform(x, y float64) pathPoint {
+	return pathPoint{
+		x: in.ctm[0]*x + in.ctm[2]*y + in.ctm[4],
+		y: in.ctm[1]*x + in.ctm[3]*y + in.ctm[5],
+	}
+}
 
 // Run 解释一段内容流。ops 为操作数缓冲，随算子清空。
 func (in *Interpreter) Run(content []byte, resolve func(syntax.Object) syntax.Object) {
@@ -190,10 +219,98 @@ func (in *Interpreter) apply(op string, operands []syntax.Object, resolve func(s
 				in.showText([]byte(b.String()))
 			}
 		}
+	case "m": // moveto：开启新子路径
+		if m := nums(2); len(m) == 2 {
+			in.endSubpath()
+			pt := in.transform(m[0], m[1])
+			in.path = append(in.path, pt)
+			in.hasStroke = false
+		}
+	case "l": // lineto
+		if m := nums(2); len(m) == 2 && len(in.path) > 0 {
+			in.path = append(in.path, in.transform(m[0], m[1]))
+			in.hasStroke = true
+		}
+	case "c", "v", "y": // 曲线：取终点连线近似（表格线不用曲线）
+		if m := nums(6); len(m) == 6 && len(in.path) > 0 {
+			in.path = append(in.path, in.transform(m[4], m[5]))
+			in.hasStroke = true
+		} else if m := nums(4); op == "v" || op == "y" {
+			if len(in.path) > 0 {
+				in.path = append(in.path, in.transform(m[2], m[3]))
+				in.hasStroke = true
+			}
+		}
+	case "h": // 闭合当前子路径
+		if len(in.path) > 1 {
+			in.path = append(in.path, in.path[0])
+		}
+	case "re": // 矩形：四角作为闭合路径
+		if m := nums(4); len(m) == 4 {
+			in.endSubpath()
+			x, y, w, h := m[0], m[1], m[2], m[3]
+			pts := []pathPoint{
+				in.transform(x, y),
+				in.transform(x+w, y),
+				in.transform(x+w, y+h),
+				in.transform(x, y+h),
+			}
+			in.path = append(in.path, pts...)
+			in.path = append(in.path, pts[0])
+			in.hasStroke = true
+			in.pathRect = &[4]float64{x, y, w, h}
+		}
+	case "S", "s": // 描边（s 先闭合）
+		if op == "s" && len(in.path) > 1 {
+			in.path = append(in.path, in.path[0])
+		}
+		in.emitPath(true, false)
+	case "f", "F", "f*": // 填充：细长矩形视作线段
+		in.emitPath(false, true)
+	case "B", "B*", "b", "b*": // 填充 + 描边
+		if op == "b" && len(in.path) > 1 {
+			in.path = append(in.path, in.path[0])
+		}
+		in.emitPath(true, true)
+	case "n": // 无绘制：丢弃路径
+		in.endSubpath()
 	case "Do":
 		// Form XObject：由上层提供递归（需要在资源层解析），此处跳过。
 	case "BI":
 		// 内联图像由 contentParser 的 parseOperand 之外处理：跳过到 EI。
+	}
+}
+
+// endSubpath 丢弃当前构造中的路径。
+func (in *Interpreter) endSubpath() {
+	in.path = in.path[:0]
+	in.pathRect = nil
+	in.hasStroke = false
+}
+
+// emitPath 输出当前路径的线段并清空。stroke 表示描边类算子（各边
+// 输出），fillRect 表示填充算子对细长矩形放行。
+func (in *Interpreter) emitPath(stroke, fillRect bool) {
+	defer in.endSubpath()
+	if len(in.path) < 2 {
+		return
+	}
+	thinRect := false
+	if !stroke && in.pathRect != nil {
+		// 填充：仅细长矩形（表线画法）产生线段。
+		if in.pathRect[2] <= thinStroke || in.pathRect[3] <= thinStroke {
+			thinRect = true
+		}
+	}
+	if !stroke && !thinRect {
+		return
+	}
+	if len(in.paths) > 200_000 {
+		return
+	}
+	for i := 1; i < len(in.path); i++ {
+		a, b := in.path[i-1], in.path[i]
+		in.paths = append(in.paths, Seg{X0: a.x, Y0: a.y, X1: b.x, Y1: b.y})
 	}
 }
 

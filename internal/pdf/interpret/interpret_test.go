@@ -79,3 +79,44 @@ func TestGraphicsStateStack(t *testing.T) {
 		t.Errorf("变换坐标不符: %v %v", glyphs[0].X, glyphs[1].X)
 	}
 }
+
+func TestPathStrokeCollect(t *testing.T) {
+	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 100)
+	// 直线段描边 + 矩形描边。
+	content := "100 500 m 300 500 l S\n" +
+		"100 400 200 20 re S\n" +
+		"50 50 m 60 60 l n\n" // n 不产生线段
+	in.Run([]byte(content), nil)
+	segs := in.Paths()
+	if len(segs) != 5 { // 1 条直线 + 矩形 4 边
+		t.Fatalf("线段数 = %d, 期望 5", len(segs))
+	}
+	if segs[0].X0 != 100 || segs[0].Y0 != 500 || segs[0].X1 != 300 || segs[0].Y1 != 500 {
+		t.Errorf("直线段不符: %+v", segs[0])
+	}
+	// 细长填充矩形也产生线段。
+	in2 := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 100)
+	in2.Run([]byte("100 200 200 2 re f\n"), nil)
+	if len(in2.Paths()) != 4 {
+		t.Errorf("细长填充矩形应产生 4 边, 得到 %d", len(in2.Paths()))
+	}
+	// 厚填充矩形不产生线段（背景块）。
+	in3 := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 100)
+	in3.Run([]byte("100 200 200 100 re f\n"), nil)
+	if len(in3.Paths()) != 0 {
+		t.Errorf("厚填充矩形不应产生线段, 得到 %d", len(in3.Paths()))
+	}
+}
+
+func TestPathCTMTransform(t *testing.T) {
+	in := New([6]float64{2, 0, 0, 2, 10, 10}, nil, 100)
+	in.Run([]byte("100 100 m 200 100 l S\n"), nil)
+	segs := in.Paths()
+	if len(segs) != 1 {
+		t.Fatalf("线段数 = %d", len(segs))
+	}
+	// CTM 平移缩放：(100,100)→(210,210)、(200,100)→(410,210)。
+	if segs[0].X0 != 210 || segs[0].Y0 != 210 || segs[0].X1 != 410 {
+		t.Errorf("CTM 变换不符: %+v", segs[0])
+	}
+}
