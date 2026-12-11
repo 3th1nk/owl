@@ -19,6 +19,30 @@ type Ref struct {
 	Gen int
 }
 
+// TextString 把 PDF 文本字符串解码为 Go 字符串：FE FF 前缀按
+// UTF-16BE（含代理对），其余按原始字节（PDFDocEncoding 近似）。
+// 注释 /Contents、表单 /V 等文本值使用（freetext_no_appearance 的
+// 阿拉伯文 /Contents 即 UTF-16BE）。
+func TextString(s String) string {
+	if len(s) >= 2 && s[0] == 0xFE && s[1] == 0xFF {
+		var b strings.Builder
+		for i := 2; i+1 < len(s); i += 2 {
+			u := rune(s[i])<<8 | rune(s[i+1])
+			if u >= 0xD800 && u < 0xDC00 && i+3 < len(s) {
+				lo := rune(s[i+2])<<8 | rune(s[i+3])
+				if lo >= 0xDC00 && lo < 0xE000 {
+					b.WriteRune(0x10000 + (u-0xD800)<<10 + (lo - 0xDC00))
+					i += 2
+					continue
+				}
+			}
+			b.WriteRune(u)
+		}
+		return b.String()
+	}
+	return string(s)
+}
+
 // Dict 为字典：名字 → 对象。
 type Dict struct {
 	entries map[string]Object

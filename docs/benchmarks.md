@@ -201,3 +201,23 @@
   G 类可解部分。剩余 23 失败：密码错误 ×12（行为正确）、深度损坏
   F 类 ×10（定界符全面损毁/草案滤镜/2^64 gen 等，优雅失败达标）、
   加密字典不可读 ×1（`<<` 被 fuzz 损毁）。
+
+## 2026-12-11 · 复杂文种/嵌入字体编码第一批（全量文本质量更新）
+
+- **修复五项**：ToUnicode CMap 解析三缺口（utf16Decode 代理对合并
+  ——issue7426 的 bfrange 数组 dst 星光面字符；1 字节 dst；字形名
+  dst）、bfrange 递增型多字节 dst 按宽重编码、**FlateDecode 双路
+  回退**（zlib 失败退裸 deflate，ArabicCIDTrueType/issue7101 流无
+  0x78 头）、解释器字面串转义解码（\ddd 八进制，issue7101）、嵌入
+  CMap 流 OneByteIdentityH（1 字节码宽）+ PDF 文本字符串 FE FF BOM
+  UTF-16BE 解码、空 CMap 不参与覆盖守卫（issue19802）。
+- **12 个低覆盖样本**：均值 2.2%/17.3% → **46.0%/55.5%**；五个大幅
+  转正（issue18032 与 issue7101 **100%**、issue7426 **98.6%**、
+  issue16500 **96.8%**、issue13242 **82.2%**）。
+- **全量基线更新**：打开率 98.0% 不变；双侧有文本子集 406 个，
+  **trigram 80.3% → 86.3%（+6.0pt）、相似度 70.8% → 76.6%（+5.8pt）**。
+  定性更正：12 样本无一例主根因是 RTL 视觉序（RTL 从欠账删除）；
+  剩余低覆盖主因 = 预定义 CMap 数据表缺失（issue2128r/issue16538）、
+  TTF cmap 兜底缺失（complex_ttf_font）、阿拉伯文词序（ArabicCID
+  TrueType 残余）、ObjStm 字体字典（issue18059）——已拆入欠账第 1
+  项第二批。

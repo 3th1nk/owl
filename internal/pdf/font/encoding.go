@@ -125,7 +125,7 @@ func GlyphNameRune(name string) rune {
 		}
 	}
 	if strings.HasPrefix(name, "u") && len(name) >= 5 {
-		if v, err := strconv.ParseUint(name[1:], 16, 32); err == nil && v <= 0x10FFFF {
+		if v, err := strconv.ParseUint(name[1:], 16, 32); err == nil && v <= 0x10FFFF && !(v >= 0xD800 && v <= 0xDFFF) {
 			return rune(v)
 		}
 	}

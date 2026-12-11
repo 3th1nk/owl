@@ -2,6 +2,7 @@ package syntax
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/zlib"
 	"encoding/hex"
 	"io"
@@ -132,8 +133,18 @@ func filterNames(dict *Dict, resolve func(Object) Object) []string {
 	return nil
 }
 
-// flateDecode 解压 zlib 流；损坏时返回已解出的前缀。
+// flateDecode 解压 zlib 流；损坏时返回已解出的前缀。zlib 失败时
+// 回退裸 deflate（非规范生成器漏写 0x78 包装，poppler 同款容错；
+// 全量语料 ArabicCIDTrueType/issue7101 实测——deflate 自终结特性
+// 使 /Length 偏大的尾部垃圾被自然忽略）。
 func flateDecode(raw []byte) []byte {
+	if out := inflateZlib(raw); len(out) > 0 {
+		return out
+	}
+	return inflateRaw(raw)
+}
+
+func inflateZlib(raw []byte) []byte {
 	zr, err := zlib.NewReader(bytes.NewReader(raw))
 	if err != nil {
 		return nil
@@ -141,6 +152,14 @@ func flateDecode(raw []byte) []byte {
 	defer zr.Close()
 	var out bytes.Buffer
 	_, _ = io.Copy(&out, zr) // 截断容错：保留已解出部分
+	return out.Bytes()
+}
+
+func inflateRaw(raw []byte) []byte {
+	fr := flate.NewReader(bytes.NewReader(raw))
+	defer fr.Close()
+	var out bytes.Buffer
+	_, _ = io.Copy(&out, fr)
 	return out.Bytes()
 }
 

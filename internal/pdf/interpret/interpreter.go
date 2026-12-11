@@ -573,12 +573,54 @@ func (p *contentParser) parseOperand() (syntax.Object, bool) {
 		}
 		return syntax.Name(p.src[start:p.pos]), true
 	case '(':
-		start := p.pos
-		depth := 0
+		// 字面串：处理转义（\ddd 八进制、\n\r\t\b\f、\( \) \\、行
+		// 续接）——隐形文本（Tr 3）+ 自定义码表字体的 TJ 串依赖八进
+		// 制转义，不解码会整段输出字面转义文本（issue7101）。
+		depth := 1 // 起始 '(' 已消费
+		var buf []byte
+		p.pos++ // 跳过起始 '('
 		for p.pos < len(p.src) {
 			ch := p.src[p.pos]
 			if ch == '\\' {
-				p.pos += 2
+				p.pos++
+				if p.pos >= len(p.src) {
+					return nil, false
+				}
+				e := p.src[p.pos]
+				switch e {
+				case 'n':
+					buf = append(buf, '\n')
+				case 'r':
+					buf = append(buf, '\r')
+				case 't':
+					buf = append(buf, '\t')
+				case 'b':
+					buf = append(buf, 8)
+				case 'f':
+					buf = append(buf, 0xC)
+				case '(', ')', '\\':
+					buf = append(buf, e)
+				case '\r': // 行续接
+					if p.pos+1 < len(p.src) && p.src[p.pos+1] == '\n' {
+						p.pos++
+					}
+				case '\n':
+					// 行续接
+				default:
+					if e >= '0' && e <= '7' {
+						v := int(e - '0')
+						n := 1
+						for n < 3 && p.pos+1 < len(p.src) && p.src[p.pos+1] >= '0' && p.src[p.pos+1] <= '7' {
+							p.pos++
+							v = v*8 + int(p.src[p.pos]-'0')
+							n++
+						}
+						buf = append(buf, byte(v&0xFF))
+					} else {
+						buf = append(buf, e)
+					}
+				}
+				p.pos++
 				continue
 			}
 			if ch == '(' {
@@ -587,9 +629,10 @@ func (p *contentParser) parseOperand() (syntax.Object, bool) {
 				depth--
 				if depth == 0 {
 					p.pos++
-					return syntax.String(p.src[start+1 : p.pos-1]), true
+					return syntax.String(buf), true
 				}
 			}
+			buf = append(buf, ch)
 			p.pos++
 		}
 		return nil, false

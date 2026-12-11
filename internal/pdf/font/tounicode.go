@@ -13,10 +13,11 @@ type CMap struct {
 }
 
 type cmapRange struct {
-	lo, hi uint16
-	dst    []rune // 逐项列表；为空时按 dstStart 递增
-	dstStr string
-	step   bool
+	lo, hi   uint16
+	dst      []rune // 逐项列表；为空时按 dstStr/dstBytes 递增
+	dstStr   string
+	dstBytes []byte // 递增型 dst 的原始字节（按宽重编码，代理对友好）
+	step     bool
 }
 
 // ParseCMap 解析 ToUnicode CMap 文本（PostScript 语法子集）：
@@ -84,18 +85,27 @@ func parseBFChar(toks []string, i int, m *CMap) int {
 			return i
 		}
 		src, dst := toks[i], toks[i+1]
-		if !strings.HasPrefix(src, "<") || !strings.HasPrefix(dst, "<") {
+		if !strings.HasPrefix(src, "<") {
 			i++
 			continue
 		}
 		code := hexValue(src)
+		var val string
+		switch {
+		case strings.HasPrefix(dst, "<"):
+			val = utf16Decode(hexValue(dst))
+		case strings.HasPrefix(dst, "/"): // 字形名 dst：经 AGL 映射
+			if r := GlyphNameRune(strings.TrimPrefix(dst, "/")); r > 0 {
+				val = string(r)
+			}
+		}
 		if len(src) == 4 { // <XX> 单字节
 			if len(code) >= 1 {
-				m.single[byte(code[0])] = utf16Decode(hexValue(dst))
+				m.single[byte(code[0])] = val
 			}
 		} else if len(code) >= 2 { // <XXXX> 双字节
 			if cid := uint16(code[0])<<8 | uint16(code[1]); len(dst) > 0 {
-				m.double[cid] = utf16Decode(hexValue(dst))
+				m.double[cid] = val
 			}
 		}
 		i += 2
@@ -122,7 +132,7 @@ func parseBFRange(toks []string, i int, m *CMap) int {
 		r := cmapRange{lo: uint16(loV), hi: uint16(hiV)}
 		switch {
 		case strings.HasPrefix(dst, "["):
-			// 逐项列表：[<XXXX> <XXXX> ...]
+			// 逐项列表：[<XXXX> <XXXX> ...]（dst 串可含 UTF-16BE 代理对）
 			i += 3
 			var runes []rune
 			for i < len(toks) && toks[i] != "]" {
@@ -135,9 +145,12 @@ func parseBFRange(toks []string, i int, m *CMap) int {
 			m.ranges = append(m.ranges, r)
 			continue
 		case strings.HasPrefix(dst, "<"):
-			start := hexPair(dst)
-			if start >= 0 {
-				r.dstStr = string(rune(start))
+			b := hexValue(dst)
+			if len(b) == 2 {
+				r.dstStr = string(rune(int(b[0])<<8 | int(b[1])))
+				r.step = true
+			} else if len(b) > 2 {
+				r.dstBytes = b
 				r.step = true
 			}
 		}
@@ -194,6 +207,21 @@ func (m *CMap) lookup(cid uint16) (string, bool) {
 			continue
 		}
 		if r.step {
+			if len(r.dstBytes) > 2 {
+				// 递增型 dst 按原始字节宽重编码（UTF-16BE 代理对/多
+				// rune 步进均正确）：dst 十六进制整数 + 偏移。
+				v := int64(0)
+				for _, x := range r.dstBytes {
+					v = v<<8 | int64(x)
+				}
+				v += int64(cid - r.lo)
+				out := make([]byte, len(r.dstBytes))
+				for i := len(out) - 1; i >= 0; i-- {
+					out[i] = byte(v)
+					v >>= 8
+				}
+				return utf16Decode(out), true
+			}
 			start := []rune(r.dstStr)
 			if len(start) == 1 {
 				return string(start[0] + rune(cid-r.lo)), true
@@ -207,6 +235,12 @@ func (m *CMap) lookup(cid uint16) (string, bool) {
 		return "\uFFFD", true
 	}
 	return "", false
+}
+
+// Empty 判定 CMap 是否不含任何可用映射——空 CMap（损坏或 filter
+// 缺失导致解析全空）不参与覆盖，保住调用方的恒等回退。
+func (m *CMap) Empty() bool {
+	return len(m.single) == 0 && len(m.double) == 0 && len(m.ranges) == 0
 }
 
 // hexValue 把 <XXXX> 词元转为字节序列。
@@ -241,21 +275,26 @@ func hexPair(tok string) int {
 	return int(b[0])<<8 | int(b[1])
 }
 
-// utf16Decode 把 UTF-16BE 字节解码为文本。
+// utf16Decode 把 UTF-16BE 字节解码为文本：代理对合并（星光面字符
+// 经 bfrange 数组 dst 大量出现，issue7426）；单个尾字节按 Latin-1
+// 直映（hexValue 尾半字节补 0 的产物；<20>→空格场景）。
 func utf16Decode(data []byte) string {
-	if len(data) < 2 {
-		return ""
-	}
 	var b strings.Builder
-	for i := 0; i+1 < len(data); i += 2 {
-		b.WriteRune(rune(data[i])<<8 | rune(data[i+1]))
+	for i := 0; i < len(data); i += 2 {
+		if i+1 == len(data) {
+			b.WriteRune(rune(data[i]))
+			break
+		}
+		u := rune(data[i])<<8 | rune(data[i+1])
+		if u >= 0xD800 && u < 0xDC00 && i+3 < len(data) {
+			lo := rune(data[i+2])<<8 | rune(data[i+3])
+			if lo >= 0xDC00 && lo < 0xE000 {
+				b.WriteRune(0x10000 + (u-0xD800)<<10 + (lo - 0xDC00))
+				i += 2
+				continue
+			}
+		}
+		b.WriteRune(u)
 	}
 	return b.String()
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

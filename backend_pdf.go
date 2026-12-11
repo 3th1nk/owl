@@ -349,6 +349,15 @@ func parseFontEncoding(pdf *syntax.Document, fd *syntax.Dict) (string, map[byte]
 	switch enc := v.(type) {
 	case syntax.Name:
 		return string(enc), nil
+	case *syntax.Stream:
+		// Type0 的嵌入 CMap 流：仅认 OneByteIdentityH（1 字节码宽、
+		// 恒等映射，issue13242/font_ascent_descent 的 Calibri 表单字
+		// 体）；其余 CMap 流透传名字交由下游按不支持处理。
+		name := nameOf(enc.Dict.Get("CMapName"))
+		if strings.HasSuffix(name, "OneByteIdentityH") {
+			return name, nil
+		}
+		return "", nil
 	case *syntax.Dict:
 		base := nameOf(enc.Get("BaseEncoding"))
 		var diffs map[byte]rune
@@ -499,7 +508,7 @@ func annotationText(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.Font
 		}
 	}
 	if s, ok := ann.Get("Contents").(syntax.String); ok {
-		return strings.TrimSpace(string(s))
+		return strings.TrimSpace(syntax.TextString(s))
 	}
 	return ""
 }

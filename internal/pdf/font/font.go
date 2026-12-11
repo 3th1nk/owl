@@ -26,6 +26,7 @@ type Font struct {
 	Builtin     *[256]rune    // 嵌入 CFF 字体的内建编码：码位 → Rune，未映射为 0；nil 为无内建表
 	ToUnicode   *CMap         // CID 或字节码 → Unicode，可为 nil
 	Widths      *Widths       // 宽度度量，可为 nil（调用方估值兜底）
+	cidWidth    int           // Type0 码宽（字节）；0 视为 2。嵌入 OneByteIdentityH CMap 时为 1
 }
 
 // GlyphWidth 返回码位（简单字体）或 CID（Type0）的宽度，单位
@@ -71,6 +72,22 @@ func (f *Font) decodeSimple(data []byte) string {
 // decodeCID 按双字节 CID 映射。无 ToUnicode 时以 CID 值恒等作为码点
 // （对齐 poppler 的回退行为，保留字符顺序信息）。
 func (f *Font) decodeCID(data []byte) string {
+	if f.cidWidth == 1 {
+		// 嵌入 OneByteIdentityH CMap：1 字节码 → CID（恒等）。
+		var b strings.Builder
+		for _, c := range data {
+			if f.ToUnicode != nil {
+				b.WriteString(f.ToUnicode.OverrideSingle([]byte{c}, string(rune(c))))
+				continue
+			}
+			if c < 0x20 {
+				b.WriteRune('\uFFFD')
+			} else {
+				b.WriteRune(rune(c))
+			}
+		}
+		return b.String()
+	}
 	if f.ToUnicode != nil {
 		return f.ToUnicode.MapDouble(data)
 	}
@@ -111,7 +128,15 @@ func FromDict(subtype, encoding string, differences map[byte]rune, widths *Width
 		f.Kind = KindType0
 	}
 	if len(cmapData) > 0 {
-		f.ToUnicode = ParseCMap(string(cmapData))
+		cm := ParseCMap(string(cmapData))
+		if !cm.Empty() {
+			f.ToUnicode = cm
+		}
+		// 空 CMap（/Filter 缺失但数据是压缩流等损坏）置 nil：
+		// 参与覆盖会用 FFFD 毒化本会正确的恒等回退（issue19802）。
+	}
+	if f.Kind == KindType0 && strings.HasSuffix(encoding, "OneByteIdentityH") {
+		f.cidWidth = 1
 	}
 	// 简单字体未声明 /Encoding（或 BaseEncoding 缺省）时，嵌入 CFF
 	// 字体的内建编码作为基准表。
