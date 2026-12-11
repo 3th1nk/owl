@@ -176,8 +176,13 @@ func (m *mdParser) linesText(n ast.Node) string {
 
 // inlineText 提取行内内容的纯文本。
 func (m *mdParser) inlineText(n ast.Node) string {
+	return m.inlineTextFor(n, -1)
+}
+
+// inlineTextFor 提取行内文本并把链接/图片挂到指定节点。
+func (m *mdParser) inlineTextFor(n ast.Node, owner NodeID) string {
 	var b strings.Builder
-	m.writeInline(&b, n)
+	m.writeInline(&b, n, owner)
 	return b.String()
 }
 
@@ -189,13 +194,14 @@ func (m *mdParser) inlineWithMedia(n ast.Node, owner NodeID) string {
 			m.addPicture(img, owner)
 			continue
 		}
-		m.writeInline(&b, c)
+		m.writeInline(&b, c, owner)
 	}
 	return b.String()
 }
 
-// writeInline 递归拼接行内节点的文本。
-func (m *mdParser) writeInline(b *strings.Builder, n ast.Node) {
+// writeInline 递归拼接行内节点的文本（owner 为所在块节点，链接
+// 地址记入其属性）。
+func (m *mdParser) writeInline(b *strings.Builder, n ast.Node, owner NodeID) {
 	switch n := n.(type) {
 	case *ast.Text:
 		b.Write(n.Segment.Value(m.src))
@@ -203,15 +209,42 @@ func (m *mdParser) writeInline(b *strings.Builder, n ast.Node) {
 		b.Write(n.Value)
 	case *ast.CodeSpan:
 		for c := n.FirstChild(); c != nil; c = c.NextSibling() {
-			m.writeInline(b, c)
+			m.writeInline(b, c, owner)
 		}
 	case *ast.AutoLink:
 		b.Write(n.Label(m.src))
+		if owner >= 0 {
+			m.recordLink(string(n.Label(m.src)), owner)
+		}
+	case *ast.Link:
+		if owner >= 0 {
+			m.recordLink(string(n.Destination), owner)
+		}
+		for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+			m.writeInline(b, c, owner)
+		}
 	default:
 		for c := n.FirstChild(); c != nil; c = c.NextSibling() {
-			m.writeInline(b, c)
+			m.writeInline(b, c, owner)
 		}
 	}
+}
+
+// recordLink 把链接地址记入所在块的 md.links 属性（对齐 HTML 的
+// html.links 口径）。
+func (m *mdParser) recordLink(href string, owner NodeID) {
+	if href == "" || owner < 0 {
+		return
+	}
+	node := m.doc.Node(owner)
+	if node == nil {
+		return
+	}
+	if node.Attrs == nil {
+		node.Attrs = Attrs{}
+	}
+	existing, _ := node.Attrs["md.links"].([]string)
+	node.Attrs["md.links"] = append(existing, href)
 }
 
 // addPicture 把图片 AST 节点登记为媒体引用并建 picture 子节点。

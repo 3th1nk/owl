@@ -104,3 +104,18 @@ func TestParseMarkdownBlockquoteLifted(t *testing.T) {
 		t.Errorf("引用块应提升为正文: %+v", nodes)
 	}
 }
+
+func TestParseMarkdownLinkAttrs(t *testing.T) {
+	doc := parseSource(t, "links.md", "参考[文档](https://owl.dev/doc)与[仓库](https://github.com/3th1nk/owl)。")
+	nodes := bodyNodes(t, doc)
+	if len(nodes) != 1 || nodes[0].Type != LabelText {
+		t.Fatalf("段落不符: %+v", nodes)
+	}
+	links, _ := nodes[0].Attrs["md.links"].([]string)
+	if len(links) != 2 || links[0] != "https://owl.dev/doc" || links[1] != "https://github.com/3th1nk/owl" {
+		t.Errorf("md.links 不符: %v", nodes[0].Attrs["md.links"])
+	}
+	if nodes[0].Text != "参考文档与仓库。" {
+		t.Errorf("链接文本提取不符: %q", nodes[0].Text)
+	}
+}
