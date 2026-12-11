@@ -230,6 +230,9 @@ func (p *parser) parseObject(allowKeyword bool) (Object, error) {
 // parseNumber 解析整数或实数（容忍前导空白）。
 func (p *parser) parseNumber() (Object, error) {
 	p.skipSpace()
+	if p.pos >= len(p.data) {
+		return nil, errf("意外到达输入末尾")
+	}
 	start := p.pos
 	if p.data[p.pos] == '+' || p.data[p.pos] == '-' {
 		p.pos++

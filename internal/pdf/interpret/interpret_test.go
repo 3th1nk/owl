@@ -166,3 +166,13 @@ func TestFormXObjectRecursion(t *testing.T) {
 		t.Errorf("Form 坐标不符: %v %v, 期望 60 85", form.X, form.Y)
 	}
 }
+
+func TestNilFontResolver(t *testing.T) {
+	// 页资源缺失时 New(nil)：解码走 Latin-1 回退而非调用 nil 函数 panic。
+	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 1000)
+	in.Run([]byte("BT /F1 12 Tf 72 700 Td (Hi) Tj ET"), nil)
+	glyphs := in.Glyphs()
+	if len(glyphs) != 1 || glyphs[0].Text != "Hi" {
+		t.Errorf("nil 字体解析器解码不符: %+v", glyphs)
+	}
+}

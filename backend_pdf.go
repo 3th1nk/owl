@@ -374,7 +374,13 @@ func parseFontEncoding(pdf *syntax.Document, fd *syntax.Dict) (string, map[byte]
 
 // pageGlyphs 解释页内容流（/Contents 为流或流数组），返回字符事实
 // 与矢量线段。字体与 XObject 经页资源解析，Form XObject 递归。
-func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver) ([]interpret.Glyph, []interpret.Seg) {
+// 单页故障隔离：解释期 panic（语料坏内容触发）降级为空页，不炸整份文档。
+func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver) (glyphs []interpret.Glyph, paths []interpret.Seg) {
+	defer func() {
+		if recover() != nil {
+			glyphs, paths = nil, nil
+		}
+	}()
 	var content []byte
 	switch c := pdf.Resolve(pageDict.Get("Contents")).(type) {
 	case *syntax.Stream:
@@ -601,7 +607,13 @@ func parseWArray(pdf *syntax.Document, v syntax.Object) []font.WidthEntry {
 }
 
 // pageGlyphsStream 解释任意 Form XObject 流。
-func pageGlyphsStream(pdf *syntax.Document, stm *syntax.Stream, resources interpret.FontResolver, fallback interpret.FontResolver) ([]interpret.Glyph, []interpret.Seg) {
+func pageGlyphsStream(pdf *syntax.Document, stm *syntax.Stream, resources interpret.FontResolver, fallback interpret.FontResolver) (glyphs []interpret.Glyph, paths []interpret.Seg) {
+	// 同 pageGlyphs：外观流解释的单页故障隔离。
+	defer func() {
+		if recover() != nil {
+			glyphs, paths = nil, nil
+		}
+	}()
 	content := pdf.ReadStreamData(stm)
 	if len(content) == 0 {
 		return nil, nil

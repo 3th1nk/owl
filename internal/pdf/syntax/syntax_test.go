@@ -368,11 +368,46 @@ func TestEncryptedR6Corpus(t *testing.T) {
 	if oerr != nil {
 		t.Fatalf("R6 空密码解密失败: %v", oerr)
 	}
-	if doc.Root() == nil {
+	root := doc.Root()
+	if root == nil {
 		t.Fatal("Root 缺失")
+	}
+	// Pages 藏于 AESV3 加密的 ObjStm（type-2 条目），锁 R6 流解密路径。
+	pages, ok := doc.Resolve(root.Get("Pages")).(*Dict)
+	if !ok {
+		t.Fatalf("Pages 解析失败: %T", doc.Resolve(root.Get("Pages")))
+	}
+	kids, _ := doc.Resolve(pages.Get("Kids")).(Array)
+	if len(kids) == 0 {
+		t.Fatal("无页面")
 	}
 	if _, werr := OpenWithPassword(data, DefaultLimits(), "wrongpw"); werr != ErrWrongPassword {
 		t.Errorf("错误密码应返回 ErrWrongPassword, 得到 %v", werr)
+	}
+}
+
+// TestEncryptedAttachmentCorpus 端到端验证 startxref 值错位的样本
+// （encrypted-attachment.pdf，写入方缺陷：值偏 19 字节）——修复模式
+// 须从字节流回捞 trailer 找回 /Root。样本密码为 "000000"（pdf.js
+// issue #20139 证实），主文档明文、附件流加密。样本在 /tmp，不入库。
+func TestEncryptedAttachmentCorpus(t *testing.T) {
+	data, err := os.ReadFile("/tmp/pdf-corpus/encrypted-attachment.pdf")
+	if err != nil {
+		t.Skip("样本不可用")
+	}
+	if _, werr := OpenWithPassword(data, DefaultLimits(), ""); werr != ErrWrongPassword {
+		t.Errorf("空密码应返回 ErrWrongPassword, 得到 %v", werr)
+	}
+	doc, oerr := OpenWithPassword(data, DefaultLimits(), "000000")
+	if oerr != nil {
+		t.Fatalf("R6 密码解密失败: %v", oerr)
+	}
+	root := doc.Root()
+	if root == nil || nameOf(root.Get("Type")) != "Catalog" {
+		t.Fatalf("回捞后 Root 不符: %v", root)
+	}
+	if _, ok := doc.Resolve(root.Get("Pages")).(*Dict); !ok {
+		t.Fatalf("Pages 解析失败: %T", doc.Resolve(root.Get("Pages")))
 	}
 }
 
@@ -480,5 +515,32 @@ func TestClassicShortEntries(t *testing.T) {
 	}
 	if e := doc.xref[2]; e.free || e.offset != int64(o2) {
 		t.Errorf("条目 2 = %+v, 期望 offset %d", e, o2)
+	}
+}
+
+func TestStartXrefOffsetWrong(t *testing.T) {
+	// startxref 指向错误位置（写入方缺陷，如 encrypted-attachment 偏
+	// 19 字节）：链条走不通时须回捞 trailer 找回 /Root。
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+	o1 := buf.Len()
+	fmt.Fprintf(&buf, "1 0 obj\n<</Type/Pages/Kids[]/Count 0>>\nendobj\n")
+	o2 := buf.Len()
+	fmt.Fprintf(&buf, "2 0 obj\n<</Type/Catalog/Pages 1 0 R>>\nendobj\n")
+	fmt.Fprintf(&buf, "xref\n0 3\n0000000000 65535 f \n%010d 00000 n\r\n%010d 00000 n\r\n", o1, o2)
+	fmt.Fprintf(&buf, "trailer\n<</Size 3/Root 2 0 R>>\n")
+	wrong := buf.Len() + 7 // 故意指向 xref 表内的错误位置
+	fmt.Fprintf(&buf, "startxref\n%d\n%%%%EOF\n", wrong)
+
+	doc, err := Open(buf.Bytes(), DefaultLimits())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	root := doc.Root()
+	if root == nil || nameOf(root.Get("Type")) != "Catalog" {
+		t.Fatalf("回捞后 Root 不符: %v", root)
+	}
+	if _, ok := doc.Resolve(root.Get("Pages")).(*Dict); !ok {
+		t.Fatalf("Pages 解析失败: %T", doc.Resolve(root.Get("Pages")))
 	}
 }

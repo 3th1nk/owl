@@ -119,3 +119,48 @@
 | freetext_no_appearance.pdf | 错误（缺少页树） | 1080/13 字符，0.0%/1.2% | 结构可解析；阿拉伯文内容解码错乱（复杂文种字体编码新欠账，owl 提取远多于 poppler 属提取口径差异，如实记录不追平） |
 | crypt_filters.pdf | 74/0，0.0% | 同 | 无变化（poppler 提取 0） |
 | empty_protected / encrypted-attachment | 错误 | 错误 | 非链断所致，另有原因待查（欠账） |
+
+## 2026-12-11 · 加密容错批
+
+- **修复**：① R6 流/字符串解密空操作（`newEncryptionR6` 未赋值
+  `e.cf` + AESV3 误用 UE 零 IV 形态）——AESV3 改走文件密钥 + 前置
+  IV + PKCS#，empty_protected 的 Pages 从加密 ObjStm 解出；②
+  startxref 值错位样本（encrypted-attachment，写入方缺陷偏 19 字节）
+  —— 修复模式从字节流回捞 trailer（`recoverTrailers`）找回 /Root。
+  期间重构 decryptBytes 引入的 R2–R4 Identity 回归被 testdata 测试
+  当场拦下并修正（见 AGENTS.md 踩坑记录）。
+- **样本事实**：encrypted-attachment 密码为 `000000`（pdf.js issue
+  #20139 证实，非空密码）；其主文档 /StmF /Identity 明文。规范行为
+  变化：空密码现在正确报 `ErrWrongPassword`（此前误报结构损坏）。
+- **均值（无密码口径）**：trigram 59.4%、相似度 62.3%（**24 样本**）。
+  变化：empty_protected 转正（0/0，双侧无文本）；encrypted-attachment
+  仍为错误行但错误语义已正确（缺密码而非结构损坏），带
+  `-password 000000` 时 7/7 字符 100%/100%。旧样本逐行无变化。
+
+## 2026-12-11 · 全量语料基线（容错层，design.md 第十章）
+
+- **语料**：pdf.js `test/pdfs` 全集 1127 个 PDF（master 快照 2026-12-11
+  手动下载 zip 提取；无 git 元数据，内容以 `tools/pdfjs-corpus.sha256`
+  逐文件 SHA-256 固定）。拉取路径：`FULL=1 tools/fetch-corpus.sh`。
+- **命令**：`go run ./cmd/owlcmp -full /tmp/pdf-corpus-full/test/pdfs/`
+  （并发 `-P`，单文件看门狗 `-timeout 30`）。
+- **结果**：
+  - **不崩溃率 96.9%**（owl 解析失败 35/1127），零 panic——批次期间
+    修复两处崩溃（页资源缺失时调用 nil 字体解析器、parseNumber 无
+    EOF 守卫），并落地页面级故障隔离（pageGlyphs recover 降级空页）；
+  - **双侧有文本子集 405 个：trigram 80.5%，相似度 70.8%**；
+  - 仅 owl 有文本 35，仅 poppler 有文本 12，双侧无文本 636
+    （pdf.js 语料多数为渲染夹具，无文本层属预期）。
+- **失败分类（35 个）**：
+  - 密码错误 ×12：样本自身设密（auth-event-ef-open、bug1782186、
+    encrypted-attachment 等，密码在 pdf.js 测试清单/issue 可考），
+    owlcmp 未配逐文件密码，报错行为正确；
+  - 解析超时 ×5（TAMReview、bug1795263、images_1bit_grayscale、
+    perf_transparency_groups、poppler-90-0-fuzzed）：性能/挂死 bug
+    清单，连带发现 owl.Parse 未接入 ctx（G4 缺口，欠账第 1 项）；
+  - 结构断链 ×16（缺少页树 ×6、缺少文档目录 ×8、无页面 ×2，
+    含 4 个 poppler fuzzed 深度损坏样本）：结构恢复欠账清单；
+  - R5 security handler 未支持 ×1（issue21579）；加密字典不可读 ×1
+    （PDFBOX-4352-0）。
+- **后续**：35 个失败清单按类排批次消化（超时 5 个优先——挂死最伤
+  上游使用者）；文本子集一致率随结构修复批次滚动更新。

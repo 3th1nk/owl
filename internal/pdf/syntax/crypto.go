@@ -237,18 +237,24 @@ func (e *encryption) cryptFilterFor(forStream bool) (name, cfm string) {
 	return "", "V2" // 无 CF 字典时按 R2/R3 的 RC4 缺省
 }
 
-// decryptBytes 解密一段对象数据（对象号与代数参与密钥；R6 直接用
-// 32 字节文件密钥的 AES-256-CBC 零 IV，无对象 salt）。
+// decryptBytes 解密一段对象数据：R2–R4 的密钥掺对象号与代数（无
+// /CF 时缺省仍解密，"Identity" 只是 cryptFilterFor 对"无命名 filter"
+// 的表达）；R6（AESV3）直接用 32 字节文件密钥，格式同 AESV2（前置
+// IV + PKCS# 填充）。aes256DecryptNoPadding 的零 IV 无填充形态仅用于
+// UE/OE 解密。
 func (e *encryption) decryptBytes(data []byte, num, gen int, forStream bool) []byte {
 	if e == nil || len(data) == 0 {
 		return data
 	}
 	if e.revision == 6 {
-		// Identity crypt filter（StmF/StrF 为 Identity）不加密。
-		if _, cfm := e.cryptFilterFor(forStream); cfm == "Identity" {
+		_, cfm := e.cryptFilterFor(forStream)
+		if cfm == "Identity" {
 			return data
 		}
-		return aes256DecryptNoPadding(e.fileKey, data)
+		if cfm == "AESV3" {
+			return aesDecrypt(e.fileKey, data)
+		}
+		return data // 未知 CFM：容错直通
 	}
 	_, cfm := e.cryptFilterFor(forStream)
 	key := e.objectKey(num, gen, cfm == "AESV2")
@@ -368,6 +374,7 @@ func newEncryptionR6(encrypt *Dict, password string) (*encryption, error) {
 		stmFilter:   nameOf(encrypt.Get("StmF")),
 		strFilter:   nameOf(encrypt.Get("StrF")),
 	}
+	e.cf, _ = encrypt.Get("CF").(*Dict)
 	if !checkR6UserPassword(password, f) {
 		// owner 路径（Algorithm 8 的 O 版）：先校验 owner 哈希
 		// （hash(pw + O 的 ValidationSalt + U 前 48 字节) == O 前 32 字节），

@@ -82,7 +82,12 @@ const thinStroke = 3.0
 func (in *Interpreter) SetForms(fp FormProvider) { in.forms = fp }
 
 // New 建解释器；初始 CTM 由页面继承（如旋转页的矩阵）传入。
+// fonts 为 nil 时（页资源缺失）替换为恒返回 nil 的解析器——解码走
+// Latin-1 回退，且调用 nil 函数值会 panic。
 func New(initialCTM [6]float64, fonts FontProvider, maxGlyphs int) *Interpreter {
+	if fonts == nil {
+		fonts = func(string) *font.Font { return nil }
+	}
 	return &Interpreter{ctm: initialCTM, fonts: fonts, tz: 100, maxOut: maxGlyphs}
 }
 

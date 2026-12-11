@@ -350,7 +350,7 @@ func TestParsePDFTableDetection(t *testing.T) {
 // TestParsePDFEncryptedSamples 端到端验证标准加密样本（testdata 内，
 // pypdf 生成：空用户密码 + RC4-128 / AES-128 两版）。
 func TestParsePDFEncryptedSamples(t *testing.T) {
-	for _, name := range []string{"testdata/pdf-rc4.pdf", "testdata/pdf-aes.pdf"} {
+	for _, name := range []string{"testdata/pdf/pdf-rc4.pdf", "testdata/pdf/pdf-aes.pdf"} {
 		data, err := os.ReadFile(name)
 		if err != nil {
 			t.Skipf("样本不可用: %v", err)

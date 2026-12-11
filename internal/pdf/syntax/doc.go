@@ -39,11 +39,25 @@ func OpenWithPassword(data []byte, limits Limits, password string) (*Document, e
 	doc := &Document{data: data, xref: map[int]xrefEntry{}, limits: limits, cache: map[int]Object{}}
 
 	// 第一遍：解析（加密时 xref stream 条目可能无效，只取 trailer）。
+	// 链条没走通（startxref 指向错误等）时从字节流回捞 trailer。
 	_ = visitChain(doc, data, limits)
+	walked := doc.trailer != nil
+	if doc.trailer == nil {
+		doc.trailer = recoverTrailers(data)
+	}
 	if doc.trailer != nil && doc.trailer.Has("Encrypt") {
 		encRef := doc.trailer.Get("Encrypt")
 		if ref, isRef := encRef.(Ref); isRef {
 			doc.encDictNum = ref.Num
+		}
+		if doc.Resolve(encRef) == nil {
+			// 加密字典不可解析：链条没走通、对象表不完整，扫描重建。
+			for num, entry := range scanRepair(data, limits) {
+				if _, exists := doc.xref[num]; !exists {
+					doc.xref[num] = entry
+				}
+			}
+			doc.cache = map[int]Object{}
 		}
 		encDict, ok := doc.Resolve(encRef).(*Dict)
 		if !ok {
@@ -61,23 +75,32 @@ func OpenWithPassword(data []byte, limits Limits, password string) (*Document, e
 		}
 		doc.encrypt = enc
 		doc.encDictNum = 0
-		// 第二遍：带密钥完整解析（先入优先规则下需清空重来）。
-		doc.xref = map[int]xrefEntry{}
-		doc.cache = map[int]Object{}
-		doc.trailer = nil
-		_ = visitChain(doc, data, limits)
-		if doc.trailer == nil {
-			doc.trailer = NewDict()
+		if walked {
+			// 第二遍：带密钥完整解析（先入优先规则下需清空重来）。
+			doc.xref = map[int]xrefEntry{}
+			doc.cache = map[int]Object{}
+			doc.trailer = nil
+			_ = visitChain(doc, data, limits)
+			if doc.trailer == nil {
+				doc.trailer = NewDict()
+			}
+		} else {
+			// 链条没走通（修复模式取数）：保留修复的条目与回捞的
+			// trailer，只清缓存让对象带解密状态重读。
+			doc.cache = map[int]Object{}
 		}
 	}
 
 	if doc.trailer == nil {
 		// 两遍都失败且无加密：修复模式。
+		doc.trailer = recoverTrailers(data)
 		doc.xref = scanRepair(data, limits)
 		if len(doc.xref) == 0 {
 			return nil, errf("交叉引用解析失败且修复未找到对象")
 		}
-		doc.trailer = NewDict()
+		if doc.trailer == nil {
+			doc.trailer = NewDict()
+		}
 	}
 
 	// 合并修复（线性化 xref 条目错位容错）：当对象表覆盖不足（/Size

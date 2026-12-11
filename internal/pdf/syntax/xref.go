@@ -182,6 +182,30 @@ func visitOne(doc *Document, data []byte, limits Limits, offset int64) (int64, e
 	return -1, nil
 }
 
+// recoverTrailers 扫描字节流中的 trailer 字典：startxref 指向错误等
+// 场景下从字节流回捞（对齐 pdf.js indexObjects 的 trailer 候选）。
+// 返回最后一个含 /Root 键的候选，无则 nil。
+func recoverTrailers(data []byte) *Dict {
+	var lastWithRoot *Dict
+	for pos := 0; pos < len(data); {
+		idx := bytes.Index(data[pos:], []byte("trailer"))
+		if idx < 0 {
+			break
+		}
+		pos += idx + len("trailer")
+		p := &parser{data: data, pos: pos}
+		p.skipSpace()
+		d, err := p.parseDict()
+		if err != nil {
+			continue
+		}
+		if dict, ok := d.(*Dict); ok && dict.Has("Root") {
+			lastWithRoot = dict
+		}
+	}
+	return lastWithRoot
+}
+
 // peekObjHeader 判断当前位置是否为 "N G obj" 对象头，成功则推进 pos。
 func peekObjHeader(p *parser) (int, int, bool) {
 	save := p.pos

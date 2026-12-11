@@ -11,8 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/3th1nk/owl"
 )
@@ -31,8 +34,12 @@ type result struct {
 
 func main() {
 	pdftotext := flag.String("pdftotext", defaultPdftotext, "pdftotext 可执行文件路径")
+	password := flag.String("password", "", "加密文档的密码（owl 侧）")
+	timeoutSec := flag.Int("timeout", 30, "单文件看门狗超时秒数")
+	parallel := flag.Int("P", runtime.NumCPU(), "并发 worker 数")
+	full := flag.Bool("full", false, "汇总输出（大语料）：总数 / 失败清单 / 文本子集均值 / 最差清单")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owlcmp：owl 与 poppler 的文本提取对拍\n\n用法：owlcmp [-pdftotext 路径] <语料目录>\n")
+		fmt.Fprintf(os.Stderr, "owlcmp：owl 与 poppler 的文本提取对拍\n\n用法：owlcmp [-pdftotext 路径] [-password 密码] [-timeout 秒] [-P 并发] [-full] <语料目录>\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -59,9 +66,36 @@ func main() {
 		os.Exit(1)
 	}
 
-	var results []result
-	for _, name := range names {
-		results = append(results, compareOne(filepath.Join(dir, name), name, *pdftotext))
+	// 并发对拍：文件间独立，结果按下标回填保持输出顺序确定。
+	var results = make([]result, len(names))
+	timeout := time.Duration(*timeoutSec) * time.Second
+	workers := *parallel
+	if workers <= 0 || workers > len(names) {
+		workers = len(names)
+		if workers > 16 {
+			workers = 16
+		}
+	}
+	idx := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range idx {
+				results[i] = compareOne(filepath.Join(dir, names[i]), names[i], *pdftotext, *password, timeout)
+			}
+		}()
+	}
+	for i := range names {
+		idx <- i
+	}
+	close(idx)
+	wg.Wait()
+
+	if *full {
+		printSummary(results)
+		return
 	}
 
 	// 汇总输出。
@@ -84,16 +118,79 @@ func main() {
 	}
 }
 
+// printSummary 输出全量语料的汇总（-full）：分层口径——owl 解析失败
+// 清单（容错层不崩溃率）、双侧均有文本（≥20 字符）子集的一致率均值、
+// 单侧/零文本计数与覆盖最差清单。
+func printSummary(results []result) {
+	const textThreshold = 20
+	var owlErrs, ppErrs, textRows []result
+	owlOnly, ppOnly, bothEmpty := 0, 0, 0
+	for _, r := range results {
+		if r.err != "" {
+			if strings.HasPrefix(r.err, "owl:") {
+				owlErrs = append(owlErrs, r)
+			} else {
+				ppErrs = append(ppErrs, r)
+			}
+			continue
+		}
+		hasOwl, hasPp := r.owlChars >= textThreshold, r.popplerChars >= textThreshold
+		switch {
+		case hasOwl && hasPp:
+			textRows = append(textRows, r)
+		case hasOwl:
+			owlOnly++
+		case hasPp:
+			ppOnly++
+		default:
+			bothEmpty++
+		}
+	}
+
+	fmt.Printf("总文件数 %d\n", len(results))
+	fmt.Printf("owl 解析失败 %d（不崩溃率 %.1f%%）\n", len(owlErrs),
+		float64(len(results)-len(owlErrs))/float64(len(results))*100)
+	for _, r := range owlErrs {
+		fmt.Printf("  %s: %s\n", r.name, strings.TrimPrefix(r.err, "owl: "))
+	}
+	fmt.Printf("poppler 失败 %d\n", len(ppErrs))
+
+	var sum, sumSim float64
+	for _, r := range textRows {
+		sum += r.trigramCoverage
+		sumSim += r.similarity
+	}
+	if len(textRows) > 0 {
+		fmt.Printf("双侧有文本子集 %d：trigram 覆盖 %.1f%%，相似度 %.1f%%\n",
+			len(textRows), sum/float64(len(textRows))*100, sumSim/float64(len(textRows))*100)
+	} else {
+		fmt.Println("双侧有文本子集 0")
+	}
+	fmt.Printf("仅 owl 有文本 %d，仅 poppler 有文本 %d，双侧无文本 %d\n", owlOnly, ppOnly, bothEmpty)
+
+	sort.Slice(textRows, func(i, j int) bool { return textRows[i].trigramCoverage < textRows[j].trigramCoverage })
+	fmt.Println("覆盖最差 20：")
+	for i, r := range textRows {
+		if i >= 20 {
+			break
+		}
+		fmt.Printf("  %-46s %9d %9d %7.1f%% %7.1f%%\n", r.name, r.owlChars, r.popplerChars, r.trigramCoverage*100, r.similarity*100)
+	}
+}
+
 // compareOne 对单个样本执行两侧提取与覆盖率计算。
-func compareOne(path, name, pdftotext string) result {
+func compareOne(path, name, pdftotext, password string, timeout time.Duration) result {
 	r := result{name: name}
 
-	owlText, err := extractOwl(path)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	owlText, err := extractOwl(ctx, path, password, timeout)
 	if err != nil {
 		r.err = "owl: " + err.Error()
 		return r
 	}
-	ppText, err := extractPoppler(path, pdftotext)
+	ppText, err := extractPoppler(ctx, path, pdftotext)
 	if err != nil {
 		r.err = "poppler: " + err.Error()
 		return r
@@ -108,23 +205,47 @@ func compareOne(path, name, pdftotext string) result {
 	return r
 }
 
-// extractOwl 用根包 API 提取文本。
-func extractOwl(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
+// extractOwl 用根包 API 提取文本，带看门狗超时。注意 owl.Parse 目前
+// 不检查 ctx（design.md G4 时间预算未接入后端，见 AGENTS.md 欠账），
+// 超时后解析 goroutine 仍在后台运行——病态文件少量存在时可接受。
+func extractOwl(ctx context.Context, path, password string, timeout time.Duration) (string, error) {
+	type outcome struct {
+		text string
+		err  error
 	}
-	defer f.Close()
-	doc, err := owl.Parse(context.Background(), owl.NewSource(filepath.Base(path), f))
-	if err != nil {
-		return "", err
+	ch := make(chan outcome, 1)
+	go func() {
+		// owl 内部仍有未排查净的 panic 点（语料批已修 nil 解析器与
+		// parseNumber EOF 两处）：单文件兜底转错误行，保证批次跑完。
+		defer func() {
+			if r := recover(); r != nil {
+				ch <- outcome{"", fmt.Errorf("内部 panic: %v", r)}
+			}
+		}()
+		f, err := os.Open(path)
+		if err != nil {
+			ch <- outcome{"", err}
+			return
+		}
+		defer f.Close()
+		doc, err := owl.Parse(ctx, owl.NewSource(filepath.Base(path), f), owl.WithPassword(password))
+		if err != nil {
+			ch <- outcome{"", err}
+			return
+		}
+		ch <- outcome{owl.Text(doc), nil}
+	}()
+	select {
+	case o := <-ch:
+		return o.text, o.err
+	case <-ctx.Done():
+		return "", fmt.Errorf("解析超时（%v；owl 未接入 ctx，goroutine 泄漏容忍）", timeout)
 	}
-	return owl.Text(doc), nil
 }
 
-// extractPoppler 调 pdftotext 提取参照文本。
-func extractPoppler(path, pdftotext string) (string, error) {
-	out, err := exec.Command(pdftotext, "-enc", "UTF-8", path, "-").Output()
+// extractPoppler 调 pdftotext 提取参照文本（ctx 超时杀进程）。
+func extractPoppler(ctx context.Context, path, pdftotext string) (string, error) {
+	out, err := exec.CommandContext(ctx, pdftotext, "-enc", "UTF-8", path, "-").Output()
 	if err != nil {
 		// pdftotext 对损坏文件也可能带部分输出：有输出则容忍。
 		if ee, ok := err.(*exec.ExitError); ok && len(out) > 0 {
