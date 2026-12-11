@@ -324,6 +324,7 @@ func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict) interpret.FontResolv
 		}
 		f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fd))
 		font.AttachPredef(f, encoding, cidOrdering(pdf, fd))
+		attachEncodingCMap(pdf, fd, f)
 		table[key] = f
 	}
 	return func(name string) *font.Font { return table[name] }
@@ -341,6 +342,26 @@ func embeddedFontData(pdf *syntax.Document, fd *syntax.Dict) []byte {
 		return nil
 	}
 	return pdf.ReadStreamData(ff3)
+}
+
+// attachEncodingCMap 解析 Type0 的嵌入 CMap 流为通用解码结构
+//（codespace 最长匹配 + code→CID，PerfSansCMap 的 1+2 字节混合形态）
+// 挂到 f；恒等单宽与 UTF-8 变长形态走码宽标记路径，不重复挂。
+func attachEncodingCMap(pdf *syntax.Document, fd *syntax.Dict, f *font.Font) {
+	if f == nil {
+		return
+	}
+	enc, ok := pdf.Resolve(fd.Get("Encoding")).(*syntax.Stream)
+	if !ok {
+		return
+	}
+	data := string(pdf.ReadStreamData(enc))
+	name := nameOf(enc.Dict.Get("CMapName"))
+	if strings.HasSuffix(name, "OneByteIdentityH") ||
+		font.EncodingCMapIdentity(data) == 1 || font.EncodingCMapUtf8(data) {
+		return
+	}
+	f.SetEncodingCMap(font.ParseEncodingCMap(data))
 }
 
 // cidOrdering 读 Type0 字体 DescendantFonts[0] 的 /CIDSystemInfo
@@ -388,8 +409,12 @@ func parseFontEncoding(pdf *syntax.Document, fd *syntax.Dict) (string, map[byte]
 		if strings.HasSuffix(name, "OneByteIdentityH") {
 			return name, nil
 		}
-		if font.EncodingCMapIdentity(string(pdf.ReadStreamData(enc))) == 1 {
+		data := pdf.ReadStreamData(enc)
+		if font.EncodingCMapIdentity(string(data)) == 1 {
 			return "OneByteIdentityH", nil
+		}
+		if font.EncodingCMapUtf8(string(data)) {
+			return "UniUtf8", nil
 		}
 		return "", nil
 	case *syntax.Dict:
@@ -487,6 +512,7 @@ func formResolver(pdf *syntax.Document, res *syntax.Dict, pageFonts interpret.Fo
 						}
 						f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fdict))
 						font.AttachPredef(f, encoding, cidOrdering(pdf, fdict))
+						attachEncodingCMap(pdf, fdict, f)
 						table[key] = f
 					}
 				}
@@ -627,6 +653,7 @@ func fontsFromResources(pdf *syntax.Document, res *syntax.Dict) interpret.FontRe
 		}
 		f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fd))
 		font.AttachPredef(f, encoding, cidOrdering(pdf, fd))
+		attachEncodingCMap(pdf, fd, f)
 		table[key] = f
 	}
 	return func(name string) *font.Font { return table[name] }

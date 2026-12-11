@@ -6,6 +6,7 @@ package font
 
 import (
 	"strings"
+	"unicode/utf8"
 )
 
 // Kind 为字体类别。
@@ -26,10 +27,20 @@ type Font struct {
 	Builtin     *[256]rune    // 嵌入 CFF 字体的内建编码：码位 → Rune，未映射为 0；nil 为无内建表
 	ToUnicode   *CMap         // CID 或字节码 → Unicode，可为 nil
 	Widths      *Widths       // 宽度度量，可为 nil（调用方估值兜底）
-	cidWidth    int           // Type0 码宽（字节）；0 视为 2。嵌入 OneByteIdentityH CMap 时为 1
+	cidWidth    int           // Type0 码宽（字节）；0 视为 2，1=OneByteIdentityH，-1=UTF-8 变长码（Uni-Utf8 类 CMap）
 
 	predefCode *predefTable // 预定义 /Encoding CMap：code → CID
 	predefUni  *predefTable // Ordering 表：CID → Unicode（无 ToUnicode 时的 9.10.2 二级）
+
+	encCMap *EncodingCMap // 嵌入 Encoding CMap：混合码宽切分 + code→CID（PerfSans 类）
+}
+
+// SetEncodingCMap 挂嵌入 Encoding CMap 的通用解码结构（codespace
+// 最长匹配切分 + code→CID 映射）；仅 backend 解析成功时调用。
+func (f *Font) SetEncodingCMap(cm *EncodingCMap) {
+	if f != nil && cm != nil {
+		f.encCMap = cm
+	}
 }
 
 // GlyphWidth 返回码位（简单字体）或 CID（Type0）的宽度，单位
@@ -112,23 +123,38 @@ func AttachPredef(f *Font, encoding, ordering string) {
 // 按恒等回退——此前 identity 直通正是这些样本的正确解码，不能被
 // predef 路径毒化（全量回归实测）。
 func (f *Font) decodePredefCID(data []byte) string {
-	var b strings.Builder
 	var codes []uint32
+	var mapped []bool
 	if f.predefCode != nil {
 		codes = f.predefCode.decodeCodes(data)
+		mapped = make([]bool, len(codes))
+		for i := range codes {
+			mapped[i] = true
+		}
 	} else {
 		// 仅 Ordering 表（Identity-H + Adobe-XX）：CID 即 2 字节码。
 		for i := 0; i+1 < len(data); i += 2 {
 			codes = append(codes, uint32(data[i])<<8|uint32(data[i+1]))
 		}
 	}
-	for _, code := range codes {
-		cidMapped := false
-		cid := code
-		if f.predefCode != nil {
+	return f.mapCIDsToText(codes, codes, mapped)
+}
+
+// mapCIDsToText CID → Unicode 公共映射：ToUnicode 优先 → Ordering
+// 表 → 回退。回退分两种：有 Unicode 映射源（ToUnicode/Ordering）
+// 而未命中时，编码表命中的真实缺字形输出 FFFD、未命中码按值直通
+//（≥0x20）；两个映射源都没有（Identity Ordering 等）时 CID 恒等
+// 直通——poppler 对无 ToUnicode 的 CID TrueType 实测恒等直通
+//（ThuluthFeatures 的 GID=Unicode 构造字体，PerfSansCMap 同）。
+func (f *Font) mapCIDsToText(cids, codes []uint32, mapped []bool) string {
+	var b strings.Builder
+	for k, code := range codes {
+		cidMapped := mapped != nil && mapped[k]
+		cid := cids[k]
+		if cidMapped && f.predefCode != nil {
+			// predefCode 路径的 codes 即原始码，cid 需经表变换。
 			if v, ok := f.predefCode.codeToCID(code); ok {
 				cid = v
-				cidMapped = true
 			}
 		}
 		if cid <= 0xFFFF && f.ToUnicode != nil {
@@ -149,8 +175,24 @@ func (f *Font) decodePredefCID(data []byte) string {
 				continue
 			}
 		}
+		if f.ToUnicode != nil || f.predefUni != nil {
+			// 有映射源而未命中。
+			if cidMapped {
+				b.WriteRune('\uFFFD')
+			} else if code >= 0x20 {
+				b.WriteRune(rune(code))
+			} else {
+				b.WriteRune('\uFFFD')
+			}
+			continue
+		}
+		// 无任何 Unicode 映射源：CID 恒等直通。
 		if cidMapped {
-			b.WriteRune('\uFFFD')
+			if cid >= 0x20 {
+				b.WriteRune(rune(cid))
+			} else {
+				b.WriteRune('\uFFFD')
+			}
 		} else if code >= 0x20 {
 			b.WriteRune(rune(code))
 		} else {
@@ -163,6 +205,28 @@ func (f *Font) decodePredefCID(data []byte) string {
 // decodeCID 按双字节 CID 映射：预定义 CMap 路径优先，无 ToUnicode
 // 时以 CID 值恒等作为码点（对齐 poppler 的回退行为，保留字符顺序信息）。
 func (f *Font) decodeCID(data []byte) string {
+	if f.encCMap != nil {
+		cids, codes, mapped := f.encCMap.Decode(data)
+		return f.mapCIDsToText(cids, codes, mapped)
+	}
+	if f.cidWidth < 0 {
+		// UTF-8 变长码（Uni-Utf8 类嵌入 CMap）：码流即 UTF-8 字节序
+		// 列，CID=解码后的码位（poppler 同路径）；非法字节 FFFD。置于
+		// predefUni 之前——该形态 Ordering 常带 CNS 等传统值，2 字节
+		// 预定义表对变长码全是错位解码。
+		var b strings.Builder
+		for i := 0; i < len(data); {
+			r, n := utf8.DecodeRune(data[i:])
+			if r == utf8.RuneError && n <= 1 {
+				i++
+				b.WriteRune('\uFFFD')
+				continue
+			}
+			b.WriteRune(r)
+			i += n
+		}
+		return b.String()
+	}
 	if f.predefCode != nil || f.predefUni != nil {
 		return f.decodePredefCID(data)
 	}
@@ -233,6 +297,9 @@ func FromDict(subtype, encoding string, differences map[byte]rune, widths *Width
 	}
 	if f.Kind == KindType0 && strings.HasSuffix(encoding, "OneByteIdentityH") {
 		f.cidWidth = 1
+	}
+	if f.Kind == KindType0 && encoding == "UniUtf8" {
+		f.cidWidth = -1 // 码流即 UTF-8 字节序列（issue18117 的 Uni-Utf8-H）
 	}
 	// 简单字体未声明 /Encoding（或 BaseEncoding 缺省）时，嵌入 CFF
 	// 字体的内建编码作为基准表。
