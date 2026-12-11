@@ -51,6 +51,7 @@ func GroupLines(glyphs []interpret.Glyph, pageNum int, pageWidth, pageHeight flo
 	var lines []Line
 	var cur []interpret.Glyph
 	curY := math.NaN()
+	var prevGlyph *interpret.Glyph
 
 	flush := func() {
 		if len(cur) == 0 {
@@ -63,11 +64,22 @@ func GroupLines(glyphs []interpret.Glyph, pageNum int, pageWidth, pageHeight flo
 		if !math.IsNaN(curY) && math.Abs(g.Y-curY) > tolerance {
 			flush()
 			curY = math.NaN()
+			prevGlyph = nil
 		}
 		if math.IsNaN(curY) {
 			curY = g.Y
 		}
+		// 重叠去重：同字符且位置几乎重合（假粗体/阴影的双字体逐字形
+		// 重绘）丢弃后一个，对齐 poppler TextBlock::coalesce 的
+		// keepSecond 语义（dupMaxPriDelta 0.1 / dupMaxSecDelta 0.2 ×
+		// 字号）。正常重复字符（如 LL）的字距远超阈值不受影响。
+		if prevGlyph != nil && g.Text == prevGlyph.Text &&
+			math.Abs(g.X-prevGlyph.X) < 0.1*g.Size &&
+			math.Abs(g.Y-prevGlyph.Y) < 0.2*g.Size {
+			continue
+		}
 		cur = append(cur, g)
+		prevGlyph = &cur[len(cur)-1]
 	}
 	flush()
 	return lines

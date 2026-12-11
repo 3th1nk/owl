@@ -71,6 +71,12 @@ func (f *Font) decodeSimple(data []byte) string {
 				continue
 			}
 		}
+		// 控制码无字形映射（.notdef/缺字形）：对齐 poppler 不产出。
+		// 有 ToUnicode 时不跳——OverrideSingle 按字节位置对齐回退串，
+		// 跳过会错位。
+		if f.ToUnicode == nil && (c < 0x20 || c == 0x7F) {
+			continue
+		}
 		b.WriteRune(simpleRune(f.Encoding, c))
 	}
 	if f.ToUnicode != nil {

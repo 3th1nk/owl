@@ -16,9 +16,9 @@ func TestSimpleEncodings(t *testing.T) {
 	if got := std.Decode([]byte{0x41, 0xA0, 0x42}); got != "A B" {
 		t.Errorf("Standard 0xA0 = %q, 期望 A B", got)
 	}
-	// 控制字符替换。
-	if got := std.Decode([]byte{0x01}); got != "\uFFFD" {
-		t.Errorf("控制字符 = %q", got)
+	// 控制字符（无 ToUnicode）：对齐 poppler 不产出。
+	if got := std.Decode([]byte{0x01}); got != "" {
+		t.Errorf("控制字符 = %q, 期望空串", got)
 	}
 }
 

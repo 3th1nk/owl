@@ -39,6 +39,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	pageTables := make([][]*assemble.Table, len(pages))
 	consumed := make([]map[int]bool, len(pages))
 	annotTexts := make([][]string, len(pages))
+	var ag []interpret.Glyph
 	for pi, pageDict := range pages {
 		if err := pdf.Context().Err(); err != nil {
 			return err // G4：页间检查点，病态文档按时中止
@@ -47,7 +48,8 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		pageSizes[pi] = Page{Width: w, Height: h}
 		fonts := pageFonts(pdf, pageDict)
 		glyphs, paths := pageGlyphs(pdf, pageDict, fonts)
-		annotTexts[pi] = pageAnnotations(pdf, pageDict, fonts)
+		annotTexts[pi], ag = pageAnnotations(pdf, pageDict, fonts)
+		glyphs = append(glyphs, ag...)
 		lines := assemble.OrderColumns(assemble.GroupLines(glyphs, pi+1, w, h), w)
 		pageTables[pi], consumed[pi] = assemble.DetectTables(paths, lines, w, h)
 		// 表格消耗的行不参与后续分类。
@@ -493,12 +495,13 @@ func formResolver(pdf *syntax.Document, res *syntax.Dict, pageFonts interpret.Fo
 // pageAnnotations 提取页面 /Annots 的注释文本：优先 /AP/N 外观流
 // （渲染实际可见的来源，复用解释器），无外观流时用 /Contents。
 // 外观流无文本产出时回退 /Contents（对齐 poppler 的注释层提取）。
-func pageAnnotations(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver) []string {
+func pageAnnotations(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver) ([]string, []interpret.Glyph) {
 	annots, ok := pdf.Resolve(pageDict.Get("Annots")).(syntax.Array)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	var out []string
+	var annotGlyphs []interpret.Glyph
 	for _, ref := range annots {
 		ann, ok := pdf.Resolve(ref).(*syntax.Dict)
 		if !ok {
@@ -510,12 +513,59 @@ func pageAnnotations(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpre
 		case "Popup", "Link":
 			continue
 		}
+		if glyphs := annotGlyphsCTM(pdf, ann, fonts); len(glyphs) > 0 {
+			// AP 外观流字形（已变换到页面坐标）并入页几何流，按位置
+			// 参与统一聚合与阅读排序（issue16500：独立块前置曾错序）。
+			annotGlyphs = append(annotGlyphs, glyphs...)
+			continue
+		}
 		text := annotationText(pdf, ann, fonts)
 		if strings.TrimSpace(text) != "" {
 			out = append(out, text)
 		}
 	}
-	return out
+	return out, annotGlyphs
+}
+
+// annotGlyphsCTM 提取 AP/N 外观流字形并变换到页面坐标（ISO 32000
+// 12.5.5：BBox 映射到 /Rect，含 Form /Matrix 前乘）。
+func annotGlyphsCTM(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.FontResolver) []interpret.Glyph {
+	ap, ok := pdf.Resolve(ann.Get("AP")).(*syntax.Dict)
+	if !ok {
+		return nil
+	}
+	n, ok := pdf.Resolve(ap.Get("N")).(*syntax.Stream)
+	if !ok || n.Subtype() != "Form" {
+		return nil
+	}
+	resources := annResources(pdf, n)
+	identity := [6]float64{1, 0, 0, 1, 0, 0}
+	ctm := identity
+	rect, ok := pdf.Resolve(ann.Get("Rect")).(syntax.Array)
+	if ok && len(rect) == 4 && n.Dict != nil {
+		if bbox, ok2 := pdf.Resolve(n.Dict.Get("BBox")).(syntax.Array); ok2 && len(bbox) == 4 {
+			r := [4]float64{toFloat(rect[0]), toFloat(rect[1]), toFloat(rect[2]), toFloat(rect[3])}
+			b := [4]float64{toFloat(bbox[0]), toFloat(bbox[1]), toFloat(bbox[2]), toFloat(bbox[3])}
+			if r[2] != r[0] && r[3] != r[1] && b[2] != b[0] && b[3] != b[1] {
+				sx := (r[2] - r[0]) / (b[2] - b[0])
+				sy := (r[3] - r[1]) / (b[3] - b[1])
+				ctm = [6]float64{sx, 0, 0, sy, r[0] - b[0]*sx, r[1] - b[1]*sy}
+			}
+		}
+	}
+	if fm, ok := pdf.Resolve(n.Dict.Get("Matrix")).(syntax.Array); ok && len(fm) == 6 {
+		m := [6]float64{toFloat(fm[0]), toFloat(fm[1]), toFloat(fm[2]), toFloat(fm[3]), toFloat(fm[4]), toFloat(fm[5])}
+		ctm = [6]float64{
+			m[0]*ctm[0] + m[1]*ctm[2],
+			m[0]*ctm[1] + m[1]*ctm[3],
+			m[2]*ctm[0] + m[3]*ctm[2],
+			m[2]*ctm[1] + m[3]*ctm[3],
+			m[4]*ctm[0] + m[5]*ctm[2] + ctm[4],
+			m[4]*ctm[1] + m[5]*ctm[3] + ctm[5],
+		}
+	}
+	glyphs, _ := pageGlyphsStream(pdf, n, resources, fonts, ctm)
+	return glyphs
 }
 
 // annotationText 提取单个注释的文本：/AP/N 外观流优先，/Contents 兜底。
@@ -524,7 +574,7 @@ func annotationText(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.Font
 		n, ok := pdf.Resolve(ap.Get("N")).(*syntax.Stream)
 		if ok && n.Subtype() == "Form" {
 			resources := annResources(pdf, n)
-			glyphs, _ := pageGlyphsStream(pdf, n, resources, fonts)
+			glyphs, _ := pageGlyphsStream(pdf, n, resources, fonts, [6]float64{1, 0, 0, 1, 0, 0})
 			var lines []string
 			for _, g := range glyphs {
 				if strings.TrimSpace(g.Text) != "" {
@@ -652,7 +702,7 @@ func parseWArray(pdf *syntax.Document, v syntax.Object) []font.WidthEntry {
 }
 
 // pageGlyphsStream 解释任意 Form XObject 流。
-func pageGlyphsStream(pdf *syntax.Document, stm *syntax.Stream, resources interpret.FontResolver, fallback interpret.FontResolver) (glyphs []interpret.Glyph, paths []interpret.Seg) {
+func pageGlyphsStream(pdf *syntax.Document, stm *syntax.Stream, resources interpret.FontResolver, fallback interpret.FontResolver, initialCTM [6]float64) (glyphs []interpret.Glyph, paths []interpret.Seg) {
 	// 同 pageGlyphs：外观流解释的单页故障隔离。
 	defer func() {
 		if recover() != nil {

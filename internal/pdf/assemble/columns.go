@@ -16,9 +16,17 @@ const (
 )
 
 // OrderColumns 检测垂直空白带并按栏（左→右）重排行序。
+// 栏内递归子切（页→栏→子栏，深度封顶 2）——三栏/嵌套栏布局受益。
 // 未满足分栏条件时原样返回（单栏假设）。
 func OrderColumns(lines []Line, pageWidth float64) []Line {
-	if len(lines) < minLinesPerCol*2 || pageWidth <= 0 {
+	return orderColumnsRec(lines, pageWidth, 0)
+}
+
+// maxRecursionDepth 页→栏→子栏，封顶三层。
+const maxRecursionDepth = 2
+
+func orderColumnsRec(lines []Line, width float64, depth int) []Line {
+	if depth >= maxRecursionDepth || len(lines) < minLinesPerCol*2 || width <= 0 {
 		return lines
 	}
 	// 行区间按 x0 排序，扫描空白带。
@@ -26,7 +34,7 @@ func OrderColumns(lines []Line, pageWidth float64) []Line {
 	copy(sorted, lines)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].X0 < sorted[j].X0 })
 
-	minGap := pageWidth * columnGapRatio
+	minGap := width * columnGapRatio
 	type band struct{ from, to float64 }
 	var bands []band
 
@@ -71,7 +79,27 @@ func OrderColumns(lines []Line, pageWidth float64) []Line {
 
 	var out []Line
 	for _, col := range cols {
-		out = append(out, col...)
+		// 栏宽足够时递归子切（窄侧栏/页眉碎片不再下钻）。
+		colW := colXExtent(col)
+		if len(col) >= minLinesPerCol*2 && colW > width*columnGapRatio*3 {
+			out = append(out, orderColumnsRec(col, colW, depth+1)...)
+		} else {
+			out = append(out, col...)
+		}
 	}
 	return out
+}
+
+// colXExtent 返回一组行的横向跨度。
+func colXExtent(col []Line) float64 {
+	x0, x1 := col[0].X0, col[0].X1
+	for _, ln := range col[1:] {
+		if ln.X0 < x0 {
+			x0 = ln.X0
+		}
+		if ln.X1 > x1 {
+			x1 = ln.X1
+		}
+	}
+	return x1 - x0
 }
