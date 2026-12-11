@@ -59,13 +59,15 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    附录 D 的标准字符串，SID 0–390），解析逻辑本身按规范另写。
    登记日期：2026-12-11
 6. 预定义 CMap 数据表（数据转换）
-   来源：adobe-type-tools/cmap-resources（GBK-EUC-H、90ms-RKSJ-H、
-   UniGB-UCS2-H、UniJIS-UCS2-H 四个 PostScript CMap）
+   来源：adobe-type-tools/cmap-resources（全部 200 个 PostScript CMap
+   的 code→CID 编码表；Japan1/GB1/CNS1/Korea1 四个 collection 的
+   cid2code.txt 为 CID→Unicode 全表）
    地址：https://github.com/adobe-type-tools/cmap-resources
    许可：BSD 3-Clause（LICENSE.md）；各 CMap 内嵌 Adobe
    "Copyright 1990-2019 Adobe. All rights reserved." 声明与再分发条款
    （版权声明与免责声明须随分发保留）。
-   移植基点：master（2026-12-11，默认分支当日 head）
+   移植基点：master（2026-12-11，默认分支当日 head；cid2code 为
+   2022 修订版）
    用法：tools/gen-cmaps.py 离线解析为范围表，flate 压缩内嵌于
    internal/pdf/font/cmaps.bin（code→CID 与 CID→Unicode 两级，
    运行时经 predef.go 二分查找），供无 ToUnicode 的 CID 字体按

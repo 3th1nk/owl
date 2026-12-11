@@ -3,8 +3,10 @@ package font
 // 预定义 CMap 支持：/Encoding 为预定义 CMap 名（GBK-EUC-H、
 // 90ms-RKSJ-H、UniGB-UCS2-H 等）的 Type0 字体，无 ToUnicode 时按
 // 规范 9.10.2 两级映射提取文本——code →(编码 CMap)→ CID →
-// (Adobe-{Ordering}-UCS2) → Unicode。数据源 adobe-type-tools/
-// cmap-resources（BSD-3-Clause，Adobe 版权声明见 NOTICE），经
+// (Adobe-{Ordering}) → Unicode。数据源 adobe-type-tools/
+// cmap-resources（BSD-3-Clause，Adobe 版权声明见 NOTICE）：编码表
+// 取各 CMap 文件，Ordering 全表取各 collection 的 cid2code.txt
+// （UniXX-UCS2 反转口径废弃——不含 supplement 拉丁区），经
 // tools/gen-cmaps.py 离线转换为 varint 增量压缩表（bcmap 的
 // Brotli+varint 链路不进运行时）。目录常驻，表 blob 按需解析。
 
