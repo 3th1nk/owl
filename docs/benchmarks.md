@@ -423,3 +423,15 @@
   **98.7%/88.6%**。
 - **全量基线更新**：trigram 91.5% → **91.7%**、相似度 81.2% 持平；
   净 +1（106 升 13 降，降者全部为已定性项，零新回退）。
+
+## 2026-12-11 · OOXML curated 档 + SDT 三层穿透
+
+- fetch-ooxml-corpus.sh 两档对齐 fetch-pdf-corpus.sh：缺省 curated
+  15 个（每类 5 个代表样本）+ FULL=1 全量。修 trunk 分支 bug
+  （首版误写 main，从未实跑全量）。
+- **SDT 三层穿透重构**：curated 档现场抓到 Bug54771（tr 直接子级
+  sdt 包裹 tc）——readTable 重构为 collectRows/collectCells/
+  collectCellContent 递归，tbl/tr/tc 三级任意 sdt 包裹均穿透；
+  Bug54771a/b 空输出恢复（'Test'/'Test Subtitle' 等）。
+- curated 15 个定性：11 个有文本、3 个优雅失败（图形/SmartArt
+  欠账/宏表空 sheets）、1 个部分覆盖。
