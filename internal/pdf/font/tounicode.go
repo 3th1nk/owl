@@ -78,7 +78,9 @@ func isDelim(c byte) bool {
 		c == ']' || c == '{' || c == '}' || c == '/'
 }
 
-// parseBFChar 处理 bfchar 段，返回段结束后的词元下标。
+// parseBFChar 处理 bfchar 段，返回段结束后的词元下标。同 src 键的
+// 重复条目后写覆盖——生成器损坏的表（issue6286，src 乱序、dst 全局
+// 递增）中正确条目多在后方，覆盖恰得正确值，与 poppler 实测一致。
 func parseBFChar(toks []string, i int, m *CMap) int {
 	for i+2 < len(toks) {
 		if toks[i] == "endbfchar" {

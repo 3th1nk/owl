@@ -92,14 +92,16 @@ func AttachPredef(f *Font, encoding, ordering string) {
 		return
 	}
 	// UniXX-UCS2/UTF16/UTF32 系：码本身就是 Unicode，恒等直取即正确
-	//（poppler 同行为），不接 code→CID 变换。
+	//（poppler 同行为），code→CID 与 CID→Unicode 两级都不接——CID=码
+	// 点的字体查 Ordering 全表会把 Latin 区 CID 解成 Japan1 表值
+	//（issue6286 的 UniJIS-UCS2-H 未嵌入字体，"Example"→乱码）。
 	if !strings.HasPrefix(encoding, "Uni") {
 		if t := predefCodeTable(encoding); t != nil {
 			f.predefCode = t
 		}
-	}
-	if t := predefUniTable(ordering); t != nil {
-		f.predefUni = t
+		if t := predefUniTable(ordering); t != nil {
+			f.predefUni = t
+		}
 	}
 }
 
