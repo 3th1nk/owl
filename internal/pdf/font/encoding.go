@@ -20,13 +20,15 @@ var standardDiff = map[byte]rune{
 	0x9E: 'ž', 0x9F: 'Ÿ',
 }
 
-// winAnsiDiff 为 WinAnsiEncoding（CP1252）相对 Latin-1 的差异。
+// winAnsiDiff 为 WinAnsiEncoding 相对 Latin-1 的差异。0xAD 按规范
+// 附录 D 为 hyphen（U+002D），与 CP1252 的 soft hyphen（U+00AD）
+// 不同——曾按 CP1252 直通，poppler 输出 '-'。
 var winAnsiDiff = map[byte]rune{
 	0x80: '€', 0x82: '‚', 0x83: 'ƒ', 0x84: '„', 0x85: '…', 0x86: '†',
 	0x87: '‡', 0x88: 'ˆ', 0x89: '‰', 0x8A: 'Š', 0x8B: '‹', 0x8C: 'Œ',
 	0x8E: 'Ž', 0x91: '\'', 0x92: '\'', 0x93: '"', 0x94: '"', 0x95: '•',
 	0x96: '–', 0x97: '—', 0x98: '˜', 0x99: '™', 0x9A: 'š', 0x9B: '›',
-	0x9C: 'œ', 0x9E: 'ž', 0x9F: 'Ÿ',
+	0x9C: 'œ', 0x9E: 'ž', 0x9F: 'Ÿ', 0xAD: '-',
 }
 
 // macRomanDiff 为 MacRomanEncoding（ISO 32000 附录 D.3）0x80-0xFF 段的
