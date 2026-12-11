@@ -85,3 +85,13 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    用法：internal/pdf/font/encoding.go 的 macRomanDiff 表（0x80-0xFF
    段字节→Rune），供 /Encoding /MacRomanEncoding 的简单字体解码。
    登记日期：2026-12-11
+8. POI 测试样本与 OOXML 语料（测试夹具）
+   来源：Apache POI test-data（testdata/ 入库小样本与本地对拍语料，
+   拉取脚本 tools/fetch-ooxml-corpus.sh）
+   地址：https://github.com/apache/poi
+   许可：Apache License 2.0（版权声明随分发保留）。
+   移植基点：main（2026-12-11 当日 head；testdata/ 样本与清单见
+   tools/ooxml-corpus.sha256）
+   用法：testdata/docx|pptx|xlsx 下 7 个小样本为入库回归夹具
+   （datafile_test.go 断言）；全量语料不入库，仅本地对拍。
+   登记日期：2026-12-11

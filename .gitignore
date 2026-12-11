@@ -13,3 +13,7 @@ cmd/owl/owl
 .idea/
 .vscode/
 .zcode/
+
+# OOXML 对拍语料（拉取脚本 tools/fetch-ooxml-corpus.sh，清单见
+# tools/ooxml-corpus.sha256）
+/ooxml-corpus/

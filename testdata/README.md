@@ -8,9 +8,9 @@
 ```
 testdata/
 ├── pdf/        # PDF 回归样本（加密、线性化、损坏等）
-├── docx/       # （规划）DOCX 权威样本
-├── xlsx/       # （规划）
-├── pptx/       # （规划）
+├── docx/       # DOCX 回归样本（Apache POI 小样本，datafile_test.go 断言）
+├── xlsx/       # XLSX 回归样本（同上）
+├── pptx/       # PPTX 回归样本（同上）
 ├── html/       # （规划）正文抽取夹具
 ├── markdown/   # （规划）
 └── csv/ txt/   # （规划）
@@ -19,8 +19,13 @@ testdata/
 ## 样本入库规则（新增权威样本时执行）
 
 1. **许可核对**：只收许可明确允许再分发的样本（ECMA-376 附录样例、
-   CommonMark spec、项目自带 Apache/MIT 夹具等）；来源与许可登记进
-   NOTICE，每个样本记 SHA-256（design.md 第十一章资产登记）。
+   CommonMark spec、Apache POI test-data、项目自带 Apache/MIT 夹具
+   等）；来源与许可登记进 NOTICE，每个样本记 SHA-256（design.md
+   第十一章资产登记）。
+2. **OOXML 全量对拍语料**不入库：Apache POI test-data 三类别
+   （document/slideshow/spreadsheet），经 tools/fetch-ooxml-corpus.sh
+   拉取到本地（.gitignore 已忽略），完整性按 tools/ooxml-corpus.sha256
+   校验——与 pdf.js 语料同一模式。
 2. **最小化**：优先小而专的样本（一个文件只覆盖一类行为），不入
    超大文件；二进制样本压缩收益低，不额外打包。
 3. **命名**：`<来源或场景>-<特征>.<ext>`，如 `pdf-rc4.pdf`、
@@ -35,3 +40,17 @@ testdata/
 - DOCX/XLSX/PPTX：ECMA-376 官方附录样例、OOXML 系列夹具。
 - HTML：mozilla/readability 的测试页（Apache-2.0）。
 - Markdown：CommonMark spec.json 452 例（MIT）。
+
+## 入库样本清单（SHA-256，2026-12-11）
+
+来源：Apache POI test-data（NOTICE 第 8 项）。断言：datafile_test.go。
+
+```
+b5c30080ffe667ef27414302ffd3ccd01ef1c85d4a5a459761b9c82c3421a4e0  docx/poi-55733.docx
+56147fba379742c9b73e98787ff171c7ed37b038e623ed26749dab6b90a009ab  docx/poi-60341.docx
+2d3aedaf149375071e54c10a898c1900b343fb22a7b2db9261a32b1452ed7737  docx/poi-table.docx
+64ef06e6d3869a8eea90ea28ddf35f20ff59578d09d04611343f32aa56ac196e  pptx/poi-49386-null-dates.pptx
+0ce76411a6e2fe3a5b8acf42722b973131a91b93cb5c3118a5a9c481b063e386  pptx/poi-picture-transparency.pptx
+997e89569a755137fe27ada119ab2850ed88b7ec1d2592e613567c3ad562de46  xlsx/poi-59021.xlsx
+dc5ab675789c7a8e4381f6f805879c9d56f4ec184ca38dd5fbd4b1125e388ebb  xlsx/poi-jdbc.xlsx
+```

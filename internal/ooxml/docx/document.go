@@ -252,6 +252,18 @@ func readPPr(ppr *ooxml.TreeNode, para *Para) {
 // readTable 解析表格：行、单元格与合并标记。depth 超限退化为文本。
 func readTable(n *ooxml.TreeNode, rels ooxml.Rels, depth int) *Table {
 	t := &Table{}
+	// tbl 直接子级的 sdt 行穿透（POI Bug66263：SDT row test——sdt
+	// 包裹 tr 或 tr 集合），穿透后行内 tc 还可能再含 sdt。
+	collectRows(t, n, rels, depth)
+	if len(t.Rows) == 0 {
+		return nil
+	}
+	return t
+}
+
+// collectRows 收集容器（tbl 或 sdtContent）内的行；行内的 tc 同样
+// 穿透 sdt（cell 级内容控件）。
+func collectRows(t *Table, n *ooxml.TreeNode, rels ooxml.Rels, depth int) {
 	for _, tr := range n.ChildrenOf("tr") {
 		row := TRow{}
 		for _, tc := range tr.ChildrenOf("tc") {
@@ -276,7 +288,7 @@ func readTable(n *ooxml.TreeNode, rels ooxml.Rels, depth int) *Table {
 					}
 				}
 			}
-			// 单元格内容：段落文本与嵌套表格（拍平为文本）。
+			// 单元格内容：段落文本与嵌套表格（拍平为文本）；sdt 穿透。
 			for _, c := range tc.Children {
 				switch c.Name {
 				case "p":
@@ -294,6 +306,28 @@ func readTable(n *ooxml.TreeNode, rels ooxml.Rels, depth int) *Table {
 							nested = append(nested, tableText(nested_t))
 						}
 					}
+				case "sdt":
+					if content := c.Child("sdtContent"); content != nil {
+						for _, c2 := range content.Children {
+							switch c2.Name {
+							case "p":
+								if b := readPara(c2, rels); b != nil {
+									if text.Len() > 0 {
+										text.WriteString("\n")
+									}
+									text.WriteString(b.Text)
+									cell.Images = append(cell.Images, b.Images...)
+									cell.Links = append(cell.Links, b.Links...)
+								}
+							case "tbl":
+								if depth < 8 {
+									if nested_t := readTable(c2, rels, depth+1); nested_t != nil {
+										nested = append(nested, tableText(nested_t))
+									}
+								}
+							}
+						}
+					}
 				}
 			}
 			cell.Text = text.String()
@@ -307,10 +341,14 @@ func readTable(n *ooxml.TreeNode, rels ooxml.Rels, depth int) *Table {
 		}
 		t.Rows = append(t.Rows, row)
 	}
-	if len(t.Rows) == 0 {
-		return nil
+	// sdt 包裹的行集合：穿透到 sdtContent 继续收集行。
+	for _, c := range n.Children {
+		if c.Name == "sdt" {
+			if content := c.Child("sdtContent"); content != nil {
+				collectRows(t, content, rels, depth)
+			}
+		}
 	}
-	return t
 }
 
 // tableText 把表格拍平为文本（每行一行、单元格以制表符分隔）。
