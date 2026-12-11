@@ -94,6 +94,7 @@ func TestParseDOCXProjection(t *testing.T) {
 	if footer == nil || footer.Text != "第 1 页" {
 		t.Errorf("页脚家具层不符: %+v", footer)
 	}
+	_ = doc
 
 	// 导出：家具层不进 Markdown 投影。
 	md := Markdown(doc)

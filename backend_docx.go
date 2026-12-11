@@ -33,7 +33,23 @@ func parseDOCX(doc *Document, data []byte) error {
 	// 页眉页脚 → 页面家具层。
 	proj.furniture(dx.Headers, "header")
 	proj.furniture(dx.Footers, "footer")
+	// 批注与脚注 → 备注层。
+	proj.notes(dx.Comments, "comment")
+	proj.notes(dx.Footnotes, "footnote")
 	return nil
+}
+
+// notes 投影批注/脚注文本到备注层。
+func (pj *docxProjector) notes(texts []string, kind string) {
+	for _, text := range texts {
+		id := pj.doc.NewNode()
+		n := pj.doc.Node(id)
+		n.Layer = LayerNotes
+		n.Type = LabelText
+		n.Text = text
+		n.Attrs = Attrs{"docx.part": kind}
+		pj.doc.AddChild(pj.doc.Root, id)
+	}
 }
 
 // docxProjector 持有单次 DOCX 投影的上下文。

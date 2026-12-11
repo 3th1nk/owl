@@ -63,9 +63,11 @@ func testPackage(t *testing.T) *ooxml.Package {
 		"_rels/.rels":                  relsXML,
 		"[Content_Types].xml":          `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
 		"word/document.xml":            documentXML,
-		"word/_rels/document.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/><Relationship Id="rH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>`,
+		"word/_rels/document.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/><Relationship Id="rH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rC1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/><Relationship Id="rFn1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/></Relationships>`,
 		"word/styles.xml":              stylesXML,
 		"word/header1.xml":             `<?xml version="1.0"?><hdr xmlns:w="urn:test"><w:p><w:r><w:t>页眉文字</w:t></w:r></w:p></hdr>`,
+		"word/comments.xml":            `<?xml version="1.0"?><comments xmlns:w="urn:test"><w:comment w:id="1"><w:p><w:r><w:t>批注内容</w:t></w:r></w:p></w:comment></comments>`,
+		"word/footnotes.xml":           `<?xml version="1.0"?><footnotes xmlns:w="urn:test"><w:footnote w:type="separator" w:id="-1"><w:p/></w:footnote><w:footnote w:id="1"><w:p><w:r><w:t>脚注文字</w:t></w:r></w:p></w:footnote></footnotes>`,
 	})
 }
 
@@ -134,5 +136,12 @@ func TestReadDocumentBlocks(t *testing.T) {
 	// 页眉文本。
 	if len(dx.Headers) != 1 || dx.Headers[0] != "页眉文字" {
 		t.Errorf("页眉不符: %v", dx.Headers)
+	}
+	// 批注与脚注（separator 已跳过）。
+	if len(dx.Comments) != 1 || dx.Comments[0] != "批注内容" {
+		t.Errorf("批注不符: %v", dx.Comments)
+	}
+	if len(dx.Footnotes) != 1 || dx.Footnotes[0] != "脚注文字" {
+		t.Errorf("脚注不符: %v", dx.Footnotes)
 	}
 }

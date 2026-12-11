@@ -47,9 +47,11 @@ type Block struct {
 
 // Document 为 document.xml 的解析结果。
 type Document struct {
-	Blocks  []Block
-	Headers []string // 页眉文本
-	Footers []string // 页脚文本
+	Blocks    []Block
+	Headers   []string // 页眉文本
+	Footers   []string // 页脚文本
+	Comments  []string // 批注文本
+	Footnotes []string // 脚注文本
 }
 
 // Read 解析 DOCX 主部件：块级元素（w:p/w:tbl，sdt 与 ins 穿透）、
@@ -106,7 +108,41 @@ func Read(p *ooxml.Package) (*Document, *Styles, error) {
 			}
 		}
 	}
+
+	// 批注与脚注：主部件 rels 按 kind 定位部件，建文本表。
+	if rel, ok := rels.First("comments"); ok && !rel.External {
+		if data, err := p.Part(rel.Target); err == nil {
+			doc.Comments = collectNotes(data, "comment")
+		}
+	}
+	if rel, ok := rels.First("footnotes"); ok && !rel.External {
+		if data, err := p.Part(rel.Target); err == nil {
+			doc.Footnotes = collectNotes(data, "footnote")
+		}
+	}
 	return doc, styles, nil
+}
+
+// collectNotes 提取批注/脚注部件的文本（每个 w:comment / w:footnote
+// 一条，跳过 separator/continuationSeparator 类型）。
+func collectNotes(data []byte, elem string) []string {
+	root, _ := ooxml.ParseTree(data)
+	var out []string
+	for _, el := range root.Descendants(elem) {
+		if typ := el.Attr("type"); typ == "separator" || typ == "continuationSeparator" {
+			continue
+		}
+		var paras []string
+		for _, b := range readBlocks(el, ooxml.Rels{}, 0) {
+			if b.Para != nil && strings.TrimSpace(b.Para.Text) != "" {
+				paras = append(paras, b.Para.Text)
+			}
+		}
+		if text := strings.Join(paras, "\n"); text != "" {
+			out = append(out, text)
+		}
+	}
+	return out
 }
 
 // readBlocks 解析块级子元素。depth 用于表格嵌套守卫。
