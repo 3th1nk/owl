@@ -11,9 +11,9 @@ testdata/
 ├── docx/       # DOCX 回归样本（Apache POI 小样本，datafile_test.go 断言）
 ├── xlsx/       # XLSX 回归样本（同上）
 ├── pptx/       # PPTX 回归样本（同上）
-├── html/       # （规划）正文抽取夹具
-├── markdown/   # （规划）
-└── csv/ txt/   # （规划）
+├── html/       # readability 移植同源基准小页（3 页 + expected-metadata）
+├── markdown/   # CommonMark spec 全文（652 示例权威文本）
+└── csv/ txt/   # RFC 4180 与中文段落小样本
 ```
 
 ## 样本入库规则（新增权威样本时执行）
@@ -54,3 +54,17 @@ b5c30080ffe667ef27414302ffd3ccd01ef1c85d4a5a459761b9c82c3421a4e0  docx/poi-55733
 997e89569a755137fe27ada119ab2850ed88b7ec1d2592e613567c3ad562de46  xlsx/poi-59021.xlsx
 dc5ab675789c7a8e4381f6f805879c9d56f4ec184ca38dd5fbd4b1125e388ebb  xlsx/poi-jdbc.xlsx
 ```
+
+### HTML/Markdown/CSV/TXT 入库样本（2026-12-11）
+
+来源：mozilla/readability test-pages（NOTICE 第 9 项，Apache-2.0；
+全量 130 页经 tools/fetch-readability-pages.sh 拉取不入库）与
+commonmark-spec。断言：datafile_test.go 的 TestSampleHTML /
+TestSampleMarkdown / TestSampleCSVAndTxt。
+
+- html/005-unescape-html-entities（221B 实体转义）
+- html/title-en-dash（1.2KB 标题形态）
+- html/style-tags-removal（1.3KB style 清理）
+- markdown/commonmark-spec.txt（206KB 权威规范全文）
+- csv/rfc4180-sample.csv（引号内逗号不切分）
+- txt/sample-zh.txt（中文段落）

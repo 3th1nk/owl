@@ -95,3 +95,15 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    用法：testdata/docx|pptx|xlsx 下 7 个小样本为入库回归夹具
    （datafile_test.go 断言）；全量语料不入库，仅本地对拍。
    登记日期：2026-12-11
+9. readability 正文抽取测试页与 CommonMark spec（测试夹具）
+   来源：mozilla/readability test/test-pages（HTML 正文抽取基准，
+   owl HTML 后端的移植同源源）；commonmark/commonmark-spec 的
+   spec.txt（Markdown 权威规范文本，652 个示例）。
+   地址：https://github.com/mozilla/readability
+         https://github.com/commonmark/commonmark-spec
+   许可：readability 为 Apache-2.0；CommonMark spec 文本为
+   CC-BY-SA 4.0（引用原文作测试夹具，来源随 NOTICE 声明）。
+   移植基点：main（2026-12-11 当日 head）。全量测试页经
+   tools/fetch-readability-pages.sh 拉取（不入库）；testdata/html
+   与 testdata/markdown 下入库 4 个小样本。
+   登记日期：2026-12-11

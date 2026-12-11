@@ -14,9 +14,11 @@ cmd/owl/owl
 .vscode/
 .zcode/
 
-# 对拍语料本地目录（拉取脚本 tools/fetch-pdf-corpus.sh 与
-# tools/fetch-ooxml-corpus.sh；清单见 tools/*.sha256）。两脚本缺省
-# 都拉到 /tmp（不在仓库），以下条目仅防御自定义路径指向仓库内。
+# 对拍语料本地目录（拉取脚本 tools/fetch-pdf-corpus.sh、
+# tools/fetch-ooxml-corpus.sh、tools/fetch-readability-pages.sh；
+# 清单见 tools/*.sha256）。各脚本缺省都拉到 /tmp（不在仓库），
+# 以下条目仅防御自定义路径指向仓库内。
 /pdf-corpus/
 /pdf-corpus-full/
 /ooxml-corpus/
+/readability-pages/
