@@ -1,0 +1,29 @@
+# OmniDocBench 评测 demo 验证配置（2026-12-12 实测通过）。
+# 相对路径以 OmniDocBench 仓库根为工作目录；demo 用例预测取其
+# demo_data/end2end 示例输出。正式评 owl 时把 ground_truth 指向
+# 完整标注 json、prediction 指向 owl 每页一个 .md 的输出目录
+# （文件名 = GT image_path 基名 + .md）。
+# CDM（公式渲染相似度）需要 TeX 环境，此处去掉——owl 评测可先评
+# 文本 / 表格 / 阅读序三个维度。
+end2end_eval:
+  metrics:
+    text_block:
+      metric:
+      - Edit_dist
+    display_formula:
+      metric:
+      - Edit_dist
+    table:
+      metric:
+      - TEDS
+      - Edit_dist
+    reading_order:
+      metric:
+      - Edit_dist
+  dataset:
+    dataset_name: end2end_dataset
+    ground_truth:
+      data_path: ./demo_data/omnidocbench_demo/OmniDocBench_demo.json
+    prediction:
+      data_path: ./demo_data/end2end
+    match_method: quick_match

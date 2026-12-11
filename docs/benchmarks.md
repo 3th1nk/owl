@@ -642,3 +642,27 @@
   不加（Markdown 投影有）。
 - POI 全量基线复跑：545/582 = 93.6% 不变（GC 拦截面通过）；双工具链
   （go1.27.5 / go1.25.0）全量测试绿。
+
+## 2026-12-12 · OmniDocBench 工具链 + 取数批
+
+- **评测器跑通**（P0 出口判据"评测工具链跑通"达成）：评测器 main 为
+  标准 pip 包 `omnidocbench-eval` 1.6.0（Python 3.10–3.12；pyproject
+  钉 lxml 4.9.1 本机编译失败，放宽为轮子版安装）。两档验证：demo
+  18 页端到端出分（demo 预测样例：text Edit 0.336 / table TEDS
+  81.4 / reading_order 0.224）；v1.6 全量标注 json 前 100 页 + owl
+  空预测（text Edit 1.0 / TEDS 0.0——空预测的必然值，证明全格式
+  管线在真实标注上规模化运行）。CDM 公式渲染指标需 TeX，已去掉。
+- **数据集到手**：openxlab SDK（凭据由仓库所有者提供）下载
+  OpenDataLab 的 `/pdfs.zip` 1.27G（1651 个单页 PDF）；PDF 基名与
+  标注 `image_path` 基名 1651/1651 一一对应（zip 内中文名为 GBK
+  编码，需按 GBK 解名）；取数脚本 tools/fetch-omnidocbench.sh 实跑
+  验证（SDK 的 list 处理器漏 import rich.print，脚本内补齐）。
+  ModelScope 镜像有标注 json（42MB，v1.6）与页面图但无 PDF。
+- **关键事实更正（数据实测推翻此前推断）**：1651 页全部无文本层
+  （抽样 poppler pdftotext 24/24 为空；pdfimages 证实每页是单张
+  全覆盖图像，2000×1500 rgb 96dpi）——pdfs.zip 即 images 经
+  image_to_pdf 转出的产物，**OmniDocBench 是端到端（含 OCR）基准，
+  不存在"数字版子集"**。此前把评测器输入格式（Markdown+json，属实）
+  延伸成"数字版 PDF 页无需 OCR 即可评"（未见过数据包的推断）有误，
+  台账三处已更正。**对 owl 的可评性 = S0-b（OCR）之后**；owl 现状
+  全页空预测。owl 预测命名规则：`<GT image_path 基名>.md`。
