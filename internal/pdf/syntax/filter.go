@@ -11,12 +11,14 @@ import (
 
 // decodeFilters 按 /Filter 链解码流数据。支持 FlateDecode、LZWDecode、
 // ASCIIHexDecode、ASCII85Decode 与 RunLengthDecode；DCT 与未知滤镜
-// 原样返回（文本路径可继续容忍）。
+// 原样返回（文本路径可继续容忍）。/Crypt 不做数据变换：解密已在
+// fillStreamData 完成（见 cryptFilterParms），这里只跳过。
 func decodeFilters(raw []byte, dict *Dict, resolve func(Object) Object) []byte {
 	filters := filterNames(dict, resolve)
 	out := raw
 	for _, f := range filters {
 		switch f {
+		case "Crypt":
 		case "FlateDecode", "Fl":
 			out = flateDecode(out)
 		case "ASCIIHexDecode", "AHx":

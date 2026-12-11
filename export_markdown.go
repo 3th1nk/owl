@@ -33,6 +33,12 @@ func exportNode(doc *Document, id NodeID, b *strings.Builder, listCounter map[No
 			b.WriteString("\n" + n.Text + "\n")
 		}
 	case LabelListItem:
+		// 有真实编号标签的项（DOCX 编号还原）优先用它， synthetic 计数
+		// 只用于无标签的有序容器（PDF 路径）。
+		if marker, _ := n.Attrs["docx.marker"].(string); marker != "" {
+			b.WriteString("\n" + marker + " " + n.Text + "\n")
+			break
+		}
 		parent := doc.Node(n.Parent)
 		if parent != nil && parent.Group != nil && parent.Group.Kind == GroupList {
 			if ordered, _ := parent.Attrs["md.ordered"].(bool); ordered {

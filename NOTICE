@@ -48,9 +48,10 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    移植基点：09947505e1f81a1ad7c7be5297ca1de57ae8c405（2026-12-11，默认分支当日 head）
    用法：internal/ooxml/docx/ 与 internal/ooxml/pptx/ 参照其部件发现、
    标题双路判定、文本清洗、表格合并与占位符语义重写为 Go，未复制代码。
-   裁剪：不含修订、公式、编号格式还原、layout/master 占位符兜底
-   继承、图表、动画与 SmartArt（脚注尾注、批注、分组递归与文本框
-   已于后续批次交付；现状见仓库 AGENTS.md 欠账记录）。
+   裁剪：不含修订、公式、layout/master 占位符兜底继承、图表、动画
+   与 SmartArt（脚注尾注、批注、分组递归、文本框与编号格式还原已于
+   后续批次交付，编号语义另见第 10 项；现状见仓库 AGENTS.md 欠账
+   记录）。
    登记日期：2026-12-11
 5. CFF 标准字符串表（数据移植）
    来源：pdf.js（src/core/cff_parser.js 的 CFFStandardStrings，391 项）
@@ -109,3 +110,15 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    tools/fetch-readability-pages.sh 拉取（不入库）；testdata/html
    与 testdata/markdown 下入库 4 个小样本。
    登记日期：2026-12-11
+10. DOCX 编号格式语义（语义移植）
+   来源：docling（docling/backend/msword_backend.py 的编号计数与
+   CJK 计数格式实现：chineseCounting/Thousand/Legal、
+   japaneseCounting、字母与罗马公式、可见编号格式集）
+   地址：https://github.com/docling-project/docling
+   许可：MIT License
+   移植基点：v2.158.0（PyPI，2026-12-12 安装实测）
+   用法：internal/ooxml/docx/numbering.go 的 formatCounter/计数器
+   语义按其实现与 Word 实测行为重写为 Go（ECMA-376 §17.9 为协议
+   依据）；模板替换、startOverride 与深层复位为协议语义另写。
+   裁剪：numStyleLink/styleLink 命名样式映射未做（语料未出现）。
+   登记日期：2026-12-12

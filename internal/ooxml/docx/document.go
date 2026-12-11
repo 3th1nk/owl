@@ -13,6 +13,7 @@ type Para struct {
 	StyleID string // pStyle 引用的样式 ID
 	NumID   int    // 编号定义 ID，-1 表示非列表项
 	Level   int    // 列表层级，缺省 0
+	Marker  string // 编号标签（"1."、"a)"、"1.1."），项目符号/无编号为空
 	Images  []string
 	Links   []string
 }
@@ -45,6 +46,13 @@ type Block struct {
 	Table *Table
 }
 
+// docReader 携带正文读取的编号计数器与样式表。nil 指针合法：页眉页脚、
+// 批注等旁路读取不参与编号计数。
+type docReader struct {
+	num    *Numbering
+	styles *Styles
+}
+
 // Document 为 document.xml 的解析结果。
 type Document struct {
 	Blocks    []Block
@@ -75,7 +83,8 @@ func Read(p *ooxml.Package) (*Document, *Styles, error) {
 	rels := p.RelsOf(main)
 
 	doc := &Document{}
-	doc.Blocks = readBlocks(body, rels, 0)
+	r := &docReader{num: ReadNumbering(p, main), styles: styles}
+	doc.Blocks = readBlocks(body, rels, 0, r)
 
 	// 页眉页脚：收集全部 sectPr 的 headerReference/footerReference，
 	// 按部件路径去重后读取文本。
@@ -133,7 +142,7 @@ func collectNotes(data []byte, elem string) []string {
 			continue
 		}
 		var paras []string
-		for _, b := range readBlocks(el, ooxml.Rels{}, 0) {
+		for _, b := range readBlocks(el, ooxml.Rels{}, 0, nil) {
 			if b.Para != nil && strings.TrimSpace(b.Para.Text) != "" {
 				paras = append(paras, b.Para.Text)
 			}
@@ -146,24 +155,24 @@ func collectNotes(data []byte, elem string) []string {
 }
 
 // readBlocks 解析块级子元素。depth 用于表格嵌套守卫。
-func readBlocks(n *ooxml.TreeNode, rels ooxml.Rels, depth int) []Block {
+func readBlocks(n *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docReader) []Block {
 	var blocks []Block
 	for _, c := range n.Children {
 		switch c.Name {
 		case "p":
-			blocks = append(blocks, paraBlocks(c, rels, depth)...)
+			blocks = append(blocks, paraBlocks(c, rels, depth, r)...)
 		case "tbl":
-			if t := readTable(c, rels, depth); t != nil {
+			if t := readTable(c, rels, depth, r); t != nil {
 				blocks = append(blocks, Block{Table: t})
 			}
 		case "sdt":
 			// 内容控件：穿透到 sdtContent。
 			if content := c.Child("sdtContent"); content != nil {
-				blocks = append(blocks, readBlocks(content, rels, depth)...)
+				blocks = append(blocks, readBlocks(content, rels, depth, r)...)
 			}
 		case "ins":
 			// 修订插入：内容视为正文，穿透。
-			blocks = append(blocks, readBlocks(c, rels, depth)...)
+			blocks = append(blocks, readBlocks(c, rels, depth, r)...)
 		}
 	}
 	return blocks
@@ -172,13 +181,13 @@ func readBlocks(n *ooxml.TreeNode, rels ooxml.Rels, depth int) []Block {
 // paraBlocks 返回段落及其内文本框的块：宿主段落本身，其后紧跟文本框
 // （w:txbxContent）内容的块。文本框段落是独立文本块——并入宿主段落
 // 会把各段文字粘连成一段（POI shapes-with-text.docx）。
-func paraBlocks(n *ooxml.TreeNode, rels ooxml.Rels, depth int) []Block {
+func paraBlocks(n *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docReader) []Block {
 	var blocks []Block
-	if b := readPara(n, rels); b != nil {
+	if b := readPara(n, rels, r); b != nil {
 		blocks = append(blocks, Block{Para: b})
 	}
 	for _, box := range textBoxes(n) {
-		blocks = append(blocks, readBlocks(box, rels, depth)...)
+		blocks = append(blocks, readBlocks(box, rels, depth, r)...)
 	}
 	return blocks
 }
@@ -211,7 +220,7 @@ func textBoxes(n *ooxml.TreeNode) []*ooxml.TreeNode {
 }
 
 // readPara 解析段落：pPr 最小集与行内内容收集。
-func readPara(n *ooxml.TreeNode, rels ooxml.Rels) *Para {
+func readPara(n *ooxml.TreeNode, rels ooxml.Rels, r *docReader) *Para {
 	para := &Para{NumID: -1}
 	var text strings.Builder
 
@@ -261,6 +270,16 @@ func readPara(n *ooxml.TreeNode, rels ooxml.Rels) *Para {
 	walk(n)
 
 	para.Text = text.String()
+	// 直接 numPr 之外沿样式链继承编号（numId 与 ilvl 独立，ilvl 缺省 0），
+	// 再按文档序推进计数器得到标签。
+	if para.NumID < 0 && para.StyleID != "" && r != nil && r.styles != nil {
+		if numID, ilvl := r.styles.StyleNumbering(para.StyleID); numID > 0 {
+			para.NumID, para.Level = numID, ilvl
+		}
+	}
+	if para.NumID > 0 && r != nil {
+		para.Marker = r.num.Marker(para.NumID, para.Level)
+	}
 	return para
 }
 
@@ -291,12 +310,12 @@ func readPPr(ppr *ooxml.TreeNode, para *Para) {
 }
 
 // readTable 解析表格：行、单元格与合并标记。depth 超限退化为文本。
-func readTable(n *ooxml.TreeNode, rels ooxml.Rels, depth int) *Table {
+func readTable(n *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docReader) *Table {
 	t := &Table{}
 	// tbl 内任意层级都可能有 sdt 包裹行或单元格（POI Bug66263
 	// "SDT row test" 与 Bug54771：tbl 级、tr 级、tc 级三种包裹形态），
 	// 统一递归穿透收集。
-	collectRows(t, n, rels, depth)
+	collectRows(t, n, rels, depth, r)
 	if len(t.Rows) == 0 {
 		return nil
 	}
@@ -305,10 +324,10 @@ func readTable(n *ooxml.TreeNode, rels ooxml.Rels, depth int) *Table {
 
 // collectRows 收集容器（tbl 或 sdtContent）内的行；行内 tc 同样
 // 穿透 sdt（任意包裹层级）。
-func collectRows(t *Table, n *ooxml.TreeNode, rels ooxml.Rels, depth int) {
+func collectRows(t *Table, n *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docReader) {
 	for _, tr := range n.ChildrenOf("tr") {
 		row := TRow{}
-		collectCells(&row, tr, rels, depth)
+		collectCells(&row, tr, rels, depth, r)
 		if len(row.Cells) > 0 {
 			t.Rows = append(t.Rows, row)
 		}
@@ -317,7 +336,7 @@ func collectRows(t *Table, n *ooxml.TreeNode, rels ooxml.Rels, depth int) {
 	for _, c := range n.Children {
 		if c.Name == "sdt" {
 			if content := c.Child("sdtContent"); content != nil {
-				collectRows(t, content, rels, depth)
+				collectRows(t, content, rels, depth, r)
 			}
 		}
 	}
@@ -325,7 +344,7 @@ func collectRows(t *Table, n *ooxml.TreeNode, rels ooxml.Rels, depth int) {
 
 // collectCells 收集容器（tr 或 sdtContent）内的单元格；cell 处理含
 // sdt 穿透（tc 直接子级或更深层包裹）。
-func collectCells(row *TRow, n *ooxml.TreeNode, rels ooxml.Rels, depth int) {
+func collectCells(row *TRow, n *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docReader) {
 	for _, tc := range n.ChildrenOf("tc") {
 		cell := TCell{Span: 1}
 		var text strings.Builder
@@ -348,7 +367,7 @@ func collectCells(row *TRow, n *ooxml.TreeNode, rels ooxml.Rels, depth int) {
 				}
 			}
 		}
-		collectCellContent(tc, rels, depth, &text, &cell, &nested)
+		collectCellContent(tc, rels, depth, r, &text, &cell, &nested)
 		cell.Text = text.String()
 		if len(nested) > 0 {
 			if cell.Text != "" {
@@ -362,21 +381,21 @@ func collectCells(row *TRow, n *ooxml.TreeNode, rels ooxml.Rels, depth int) {
 	for _, c := range n.Children {
 		if c.Name == "sdt" {
 			if content := c.Child("sdtContent"); content != nil {
-				collectCells(row, content, rels, depth)
+				collectCells(row, content, rels, depth, r)
 			}
 		}
 	}
 }
 
 // collectCellContent 收集单元格内容：段落、嵌套表格与 sdt 穿透。
-func collectCellContent(tc *ooxml.TreeNode, rels ooxml.Rels, depth int,
+func collectCellContent(tc *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docReader,
 	text *strings.Builder, cell *TCell, nested *[]string) {
 	for _, c := range tc.Children {
 		switch c.Name {
 		case "p":
 			// 宿主段落与格内文本框的段落（见 paraBlocks）逐段以换行分隔；
 			// 文本框内的表格按嵌套表格处理。
-			for _, blk := range paraBlocks(c, rels, depth) {
+			for _, blk := range paraBlocks(c, rels, depth, r) {
 				switch {
 				case blk.Para != nil:
 					if text.Len() > 0 {
@@ -391,13 +410,13 @@ func collectCellContent(tc *ooxml.TreeNode, rels ooxml.Rels, depth int,
 			}
 		case "tbl":
 			if depth < 8 {
-				if nested_t := readTable(c, rels, depth+1); nested_t != nil {
+				if nested_t := readTable(c, rels, depth+1, r); nested_t != nil {
 					*nested = append(*nested, tableText(nested_t))
 				}
 			}
 		case "sdt":
 			if content := c.Child("sdtContent"); content != nil {
-				collectCellContent(content, rels, depth, text, cell, nested)
+				collectCellContent(content, rels, depth, r, text, cell, nested)
 			}
 		}
 	}
@@ -419,7 +438,7 @@ func tableText(t *Table) string {
 // partText 提取页眉页脚部件的段落文本（段落间换行）。
 func partText(data []byte, rels ooxml.Rels) string {
 	root, _ := ooxml.ParseTree(data)
-	blocks := readBlocks(root, rels, 0)
+	blocks := readBlocks(root, rels, 0, nil)
 	var paras []string
 	for _, b := range blocks {
 		if b.Para != nil && strings.TrimSpace(b.Para.Text) != "" {

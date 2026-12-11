@@ -176,9 +176,6 @@ func TestDate1904AndBuiltinFmt(t *testing.T) {
 	if !builtinDateFmt(14) || !builtinDateFmt(47) || builtinDateFmt(13) || builtinDateFmt(49) {
 		t.Error("内置日期编号判定不符")
 	}
-	if !customDateFmt(`yyyy"年"m"月"`) || customDateFmt(`#,##0.00`) || customDateFmt(`0.00%`) {
-		t.Error("自定义格式判定不符")
-	}
 }
 
 // 大量公式单元格的解析正确性（公式缓冲改为 ReadSheet 局部变量后锁定

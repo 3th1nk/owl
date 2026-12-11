@@ -379,6 +379,34 @@ func TestParsePDFEncryptedSamples(t *testing.T) {
 	}
 }
 
+// TestParsePDFCryptFilters 验证 /Crypt 滤镜的流按 /DecodeParms 的
+// /Name 选 crypt filter（样本 pdf.js test/pdfs/crypt_filters.pdf：文档
+// 缺省 StmF 是 AESV2，各 Form XObject 分别用 RC4CF、Identity 后接
+// FlateDecode、以及无参数的缺省 Identity）。此前三者都按 StmF 解密
+// 且滤镜链在 Crypt 处中断，页上的 Form 文本整体缺失。
+func TestParsePDFCryptFilters(t *testing.T) {
+	data, err := os.ReadFile("testdata/pdf/pdf-crypt-filters.pdf")
+	if err != nil {
+		t.Skipf("样本不可用: %v", err)
+	}
+	doc, err := Parse(t.Context(), NewSource("pdf-crypt-filters.pdf", bytes.NewReader(data)))
+	if err != nil {
+		t.Fatalf("解析失败: %v", err)
+	}
+	out := Text(doc)
+	for _, want := range []string{
+		"Content stream: /StmF /StdCF, AESV2",
+		"Form XObject: /Crypt /RC4CF, V2",
+		"Form XObject: /Crypt then /FlateDecode, /Identity",
+		"Form XObject: /Crypt, default /Identity",
+		"Images: /StmF /StdCF and /Crypt /RC4CF",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("输出缺少 %q:\n%s", want, out)
+		}
+	}
+}
+
 // buildFormPDF 构造含 Form XObject 的单页测试 PDF：页内容流引用
 // /Fx1（Form 内画 "in form"，/Resources 自带字体），页直画 "on page"。
 func buildFormPDF(t *testing.T) []byte {

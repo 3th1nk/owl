@@ -120,3 +120,58 @@ func TestDOCXJSONRoundTrip(t *testing.T) {
 		t.Errorf("往返节点数不一致: %d vs %d", len(got.Nodes), len(doc.Nodes))
 	}
 }
+
+// TestDOCXNumbering 编号还原端到端：多级模板标签、编号标题并入文本、
+// Markdown 有序导出用真实标签而非合成计数。
+func TestDOCXNumbering(t *testing.T) {
+	data := buildZipGeneric(t, map[string]string{
+		"_rels/.rels":         `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
+		"[Content_Types].xml": `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"word/document.xml": `<?xml version="1.0"?><w:document xmlns:w="urn:test"><w:body>
+<w:p><w:pPr><w:pStyle w:val="H1"/><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>总则</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>下载</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>校验和</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>签名</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>安装</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>要点</w:t></w:r></w:p>
+</w:body></w:document>`,
+		"word/_rels/document.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rN" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>`,
+		"word/numbering.xml": `<?xml version="1.0"?><w:numbering xmlns:w="urn:test">
+<w:abstractNum w:abstractNumId="0">
+<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2)"/></w:lvl>
+</w:abstractNum>
+<w:abstractNum w:abstractNumId="1">
+<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2."/></w:lvl>
+</w:abstractNum>
+<w:abstractNum w:abstractNumId="2">
+<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/></w:lvl>
+</w:abstractNum>
+<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+<w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>
+</w:numbering>`,
+		"word/styles.xml": `<?xml version="1.0"?><w:styles xmlns:w="urn:test"><w:style w:type="paragraph" w:styleId="H1"><w:name w:val="heading 1"/></w:style></w:styles>`,
+	})
+	doc := parseSourceBytes(t, "编号.docx", data)
+	out := Text(doc)
+	for _, want := range []string{
+		"1. 总则", // 编号标题并入文本
+		"1. 下载",
+		"a) 校验和", // 深层复位后从 start 计数
+		"b) 签名",
+		"2. 安装",
+		"要点", // 项目符号：无标签
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("纯文本缺少 %q:\n%s", want, out)
+		}
+	}
+	md := Markdown(doc)
+	for _, want := range []string{"# 1. 总则", "\n1. 下载\n", "\na) 校验和\n", "\nb) 签名\n", "\n2. 安装\n", "\n- 要点\n"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("Markdown 缺少 %q:\n%s", want, md)
+		}
+	}
+}

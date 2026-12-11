@@ -161,6 +161,12 @@ func buildSheetTable(sh *xlsx.Sheet) *TableData {
 			if c.Formula != "" {
 				oc.Attrs = Attrs{"xlsx.formula": c.Formula}
 			}
+			if c.Raw != "" {
+				if oc.Attrs == nil {
+					oc.Attrs = Attrs{}
+				}
+				oc.Attrs["xlsx.value"] = c.Raw // 显示文本经数字格式缩放或舍入，原始值留档
+			}
 			if c.Hyperlink != "" {
 				if oc.Attrs == nil {
 					oc.Attrs = Attrs{}
@@ -184,7 +190,13 @@ func buildSheetTable(sh *xlsx.Sheet) *TableData {
 	}
 
 	// 先做表头启发式（基于原始数据），再应用合并补位。
-	markHeaderRow(td)
+	var firstRow []xlsx.Cell
+	if len(sh.Rows) > 0 {
+		firstRow = sh.Rows[0].Cells
+	}
+	// 数值与日期按单元格类型判定，不看文本形态：显示文本可能是
+	// "6.2%"、"$1,234.50" 这类按数字格式渲染的结果。
+	markHeaderRowUnless(td, func(j int) bool { return j < len(firstRow) && firstRow[j].IsValue() })
 	applyMerges(td, sh.Merges)
 	return td
 }
@@ -232,15 +244,24 @@ func applyMerges(td *TableData, merges []string) {
 // markHeaderRow 做表头启发式：首行的非空格全部为文本（非数字、日期、
 // 布尔）时，把这些格标记为表头。补齐的空格与较窄的表头行不受影响。
 func markHeaderRow(td *TableData) {
+	markHeaderRowUnless(td, nil)
+}
+
+// markHeaderRowUnless 同 markHeaderRow；isValue 非空时先问它：首行第 j 格
+// 是否为数据值（XLSX 传入单元格类型判定）。
+func markHeaderRowUnless(td *TableData, isValue func(j int) bool) {
 	if td.Rows < 2 || td.Cols == 0 {
 		return
 	}
 	any := false
-	for _, c := range td.Cells[0] {
+	for j, c := range td.Cells[0] {
 		if c.Text == "" {
 			continue
 		}
 		any = true
+		if isValue != nil && isValue(j) {
+			return
+		}
 		if isNumericStr(c.Text) {
 			return
 		}

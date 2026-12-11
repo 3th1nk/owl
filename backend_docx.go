@@ -73,13 +73,21 @@ func (pj *docxProjector) para(p *docx.Para, index int) {
 	}
 
 	// 标题判定：样式大纲级别（0 基）→ IR Level 加一。
+	// 标题判定：样式大纲级别（0 基）→ IR Level 加一。带编号的标题把
+	// 标签并入标题文本（docling 同语义：编号是标题本体的一部分）。
 	if level := pj.styles.OutlineLevel(p.StyleID); level >= 0 {
+		if p.Marker != "" {
+			text = p.Marker + " " + text
+		}
 		pj.heading(text, level+1, index)
 		return
 	}
 	if p.IsListItem() {
-		pj.listItem(text, p.Level, index)
+		pj.listItem(text, p.Level, p.Marker, index)
 		return
+	}
+	if p.Marker != "" {
+		text = p.Marker + " " + text
 	}
 	pj.textBlock(text, p, index)
 }
@@ -101,14 +109,24 @@ func (pj *docxProjector) heading(text string, level, index int) {
 	pj.doc.AddChild(pj.doc.Root, id)
 }
 
-// listItem 投影列表项：连续列表项归入同一容器。
-func (pj *docxProjector) listItem(text string, level, index int) {
+// listItem 投影列表项：连续列表项归入同一容器，有序（真实编号）与
+// 无序（项目符号）性质变化时另起容器——Word 语义下它们是不同列表。
+func (pj *docxProjector) listItem(text string, level int, marker string, index int) {
+	ordered := marker != ""
+	if pj.currentList != 0 {
+		if was, _ := pj.doc.Node(pj.currentList).Attrs["md.ordered"].(bool); was != ordered {
+			pj.currentList = 0
+		}
+	}
 	if pj.currentList == 0 {
 		id := pj.doc.NewNode()
 		g := pj.doc.Node(id)
 		g.Layer = LayerBody
 		g.Type = LabelGroup
 		g.Group = &Group{Kind: GroupList}
+		if ordered {
+			g.Attrs = Attrs{"md.ordered": true}
+		}
 		pj.doc.AddChild(pj.doc.Root, id)
 		pj.currentList = id
 	}
@@ -117,8 +135,14 @@ func (pj *docxProjector) listItem(text string, level, index int) {
 	n.Layer = LayerBody
 	n.Type = LabelListItem
 	n.Text = text
+	if level > 0 || marker != "" {
+		n.Attrs = Attrs{}
+	}
 	if level > 0 {
-		n.Attrs = Attrs{"docx.level": level}
+		n.Attrs["docx.level"] = level
+	}
+	if marker != "" {
+		n.Attrs["docx.marker"] = marker
 	}
 	n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: anchorAt(index)}}}}
 	pj.doc.AddChild(pj.currentList, id)

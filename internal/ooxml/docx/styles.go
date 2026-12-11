@@ -1,7 +1,8 @@
-// Package docx 提供 DOCX（WordprocessingML）的最小读取器：样式大纲级别、
-// 正文块（段落/表格）、文本收集与页眉页脚。移植语义参照
-// craft-libs/craft-docx（MIT OR Apache-2.0），见 NOTICE；不含脚注尾注、
-// 批注、修订、内容控件、公式与编号格式还原（见仓库 AGENTS.md 欠账）。
+// Package docx 提供 DOCX（WordprocessingML）的最小读取器：样式（标题
+// 级别与编号引用）、正文块（段落/表格）、文本收集与页眉页脚。移植语义
+// 参照 craft-libs/craft-docx（MIT OR Apache-2.0），见 NOTICE；不含
+// 修订、公式、SmartArt（编号格式还原、脚注尾注、批注等已交付，现状见
+// 仓库 AGENTS.md 欠账记录）。
 package docx
 
 import (
@@ -11,16 +12,24 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// Styles 为 styles.xml 中标题判定所需信息：styleId → 大纲级别。
-// 级别为 0 基（0 = Heading 1），非标题样式不在表中。
+// Styles 为 styles.xml 中的标题判定与样式编号信息。
 type Styles struct {
 	outline map[string]int
+	defs    map[string]styleDef
+}
+
+// styleDef 为一个段落样式的编号引用与继承链。
+type styleDef struct {
+	basedOn  string
+	numID    int  // 样式 numPr 的编号定义 ID，-1 无
+	ilvl     int  // 样式 numPr 的层级，缺省 0（与 numId 独立继承）
+	hasNumPr bool // 样式自身是否带 numPr（其 ilvl 就近生效）
 }
 
 // ReadStyles 解析 styles.xml。部件定位优先走关系，主部件为默认路径时
-// 回退 word/styles.xml。缺失或损坏返回空表（无标题判定）。
+// 回退 word/styles.xml。缺失或损坏返回空表（无标题与编号判定）。
 func ReadStyles(p *ooxml.Package, mainPart string) *Styles {
-	s := &Styles{outline: map[string]int{}}
+	s := &Styles{outline: map[string]int{}, defs: map[string]styleDef{}}
 	data, err := p.Part("word/styles.xml")
 	if err == nil {
 		s.parse(data)
@@ -52,6 +61,10 @@ func (s *Styles) parse(data []byte) {
 		if id == "" {
 			continue
 		}
+		def := styleDef{numID: -1}
+		if b := st.Child("basedOn"); b != nil {
+			def.basedOn = b.Attr("val")
+		}
 		builtin := st.Attr("customStyle") != "1"
 		level := -1
 
@@ -64,7 +77,21 @@ func (s *Styles) parse(data []byte) {
 					level = v
 				}
 			}
+			if numPr := ppr.Child("numPr"); numPr != nil {
+				def.hasNumPr = true
+				if e := numPr.Child("numId"); e != nil {
+					if v, err := parseInt(e.Attr("val")); err == nil {
+						def.numID = v
+					}
+				}
+				if e := numPr.Child("ilvl"); e != nil {
+					if v, err := parseInt(e.Attr("val")); err == nil && v >= 0 && v <= 8 {
+						def.ilvl = v
+					}
+				}
+			}
 		}
+		s.defs[id] = def
 		if level < 0 && builtin {
 			if nameEl := st.Child("name"); nameEl != nil {
 				level = builtinHeadingLevel(nameEl.Attr("val"))
@@ -88,6 +115,32 @@ func (s *Styles) OutlineLevel(styleID string) int {
 		return v
 	}
 	return -1
+}
+
+// StyleNumbering 解析样式的编号引用：沿 basedOn 链，numId 与 ilvl 独立
+// 继承、各自取链上最近声明（docling 同语义），ilvl 缺省 0。
+// numId <= 0 表示无编号。链成环或超过 16 层时停止。
+func (s *Styles) StyleNumbering(styleID string) (numID, ilvl int) {
+	numID, ilvl = -1, 0
+	seen := map[string]bool{}
+	for id, depth := styleID, 0; id != "" && !seen[id] && depth < 16; depth++ {
+		seen[id] = true
+		def, ok := s.defs[id]
+		if !ok {
+			break
+		}
+		if def.hasNumPr {
+			if def.numID > 0 {
+				return def.numID, ilvl
+			}
+			if def.numID == 0 {
+				return 0, 0 // 样式显式清除编号（numId=0）
+			}
+			ilvl = def.ilvl // 自身 numPr 只带 ilvl 时就近生效
+		}
+		id = def.basedOn
+	}
+	return -1, 0
 }
 
 // builtinHeadingLevel 对齐 craft 的内置样式名匹配：

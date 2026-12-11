@@ -15,6 +15,14 @@ func Text(doc *Document) string {
 		switch n.Type {
 		case LabelTitle, LabelSectionHeader, LabelText, LabelCode, LabelFormula, LabelUnknown, LabelListItem:
 			if n.Text != "" {
+				// 列表项的真实编号标签并入文本（纯文本投影是文档内容
+				// 的线性化，"1.1. 小节" 里的编号属于内容）。
+				if n.Type == LabelListItem {
+					if marker, _ := n.Attrs["docx.marker"].(string); marker != "" {
+						b.WriteString(marker + " " + n.Text + "\n\n")
+						return true
+					}
+				}
 				b.WriteString(n.Text + "\n\n")
 			}
 		case LabelTable:

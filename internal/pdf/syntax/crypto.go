@@ -269,6 +269,70 @@ func (e *encryption) decryptBytes(data []byte, num, gen int, forStream bool) []b
 	}
 }
 
+// cryptFilterParms 处理 /Filter 链里的 /Crypt（PDF 2.0 §7.4.10）：它不是
+// 数据滤镜，而是声明本流用哪个 crypt filter 解密——名字取 /DecodeParms
+// 里与之对位的项的 /Name，缺省 Identity（不加密）。链里没有 /Crypt 时
+// 返回 ok=false，调用方按文档缺省（StmF）解密。
+func cryptFilterParms(dict *Dict, resolve func(Object) Object) (name string, ok bool) {
+	names := filterNames(dict, resolve)
+	index := -1
+	for i, f := range names {
+		if f == "Crypt" {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return "", false
+	}
+	parms := dict.Get("DecodeParms")
+	if resolve != nil {
+		parms = resolve(parms)
+	}
+	if arr, ok := parms.(Array); ok {
+		if index >= len(arr) {
+			return "", true
+		}
+		parms = arr[index]
+		if resolve != nil {
+			parms = resolve(parms)
+		}
+	}
+	if pd, ok := parms.(*Dict); ok && pd != nil {
+		return nameOf(pd.Get("Name")), true
+	}
+	return "", true
+}
+
+// decryptCrypt 解密 /Filter 含 /Crypt 的流，crypt filter 由 name 指定
+// （见 cryptFilterParms）。与文档缺省不同，这里的 Identity（含查无此名
+// 与 CFM /None）是真义的不加密——不能走 decryptBytes 的 R2–R4 缺省路径，
+// 那里的 "Identity" 只表示"无命名 filter"而照常 RC4。加密方法由该 filter
+// 的 CFM 决定；R5/R6 恒为 AES-256 + 文件密钥（对齐 pdf.js resolveCipher：
+// V=5 不看 CFM，有生成器把 CFM 写成 AESV2）。
+func (e *encryption) decryptCrypt(data []byte, num, gen int, name string) []byte {
+	if e == nil || len(data) == 0 {
+		return data
+	}
+	var cfm string
+	if e.cf != nil && name != "" && name != "Identity" {
+		if cfd, ok := e.cf.Get(name).(*Dict); ok {
+			cfm = nameOf(cfd.Get("CFM"))
+		}
+	}
+	switch {
+	case cfm == "" || cfm == "None":
+		return data
+	case e.revision >= 5:
+		return aesDecrypt(e.fileKey, data)
+	}
+	key := e.objectKey(num, gen, cfm == "AESV2")
+	if cfm == "AESV2" {
+		return aesDecrypt(key, data)
+	}
+	return rc4Crypt(key, data)
+}
+
 // rc4Crypt RC4 加解密（对称）。
 func rc4Crypt(key, data []byte) []byte {
 	if len(key) == 0 {

@@ -12,8 +12,10 @@ import (
 )
 
 // resolveCellText 按 t 属性把单元格的值文本解析为可读文本
-// （对齐 craft-xlsx cell() 的类型分派）。
-func resolveCellText(cell Cell, v string, shared []string, styles *Styles) string {
+// （对齐 craft-xlsx cell() 的类型分派）。数值按样式的数字格式渲染
+// （见 format.go）；显示文本经缩放或舍入而偏离原值时，原始数值留在
+// cell.Raw 供调用方无损取值。
+func resolveCellText(cell *Cell, v string, shared []string, styles *Styles) string {
 	v = strings.TrimSpace(v)
 	switch cell.typed {
 	case "s": // sharedStrings 索引
@@ -37,7 +39,7 @@ func resolveCellText(cell Cell, v string, shared []string, styles *Styles) strin
 		return v
 	case "d": // ISO 日期字符串原样
 		return v
-	default: // n：数值，日期格式转日期文本
+	default: // n：数值，按数字格式渲染
 		if v == "" {
 			return ""
 		}
@@ -45,8 +47,12 @@ func resolveCellText(cell Cell, v string, shared []string, styles *Styles) strin
 		if err != nil || math.IsInf(n, 0) || math.IsNaN(n) {
 			return v
 		}
-		if styles != nil && styles.IsDate(cell.Style) {
-			return serialToText(n, styles.Date1904)
+		if styles != nil {
+			text, formatted := styles.valueText(n, cell.Style)
+			if formatted {
+				cell.Raw = v
+			}
+			return text
 		}
 		return formatNumber(n)
 	}
@@ -85,7 +91,8 @@ var (
 	epoch1904Jan1  = time.Date(1904, 1, 1, 0, 0, 0, 0, time.UTC)
 )
 
-// serialToText 把 Excel 日期序列号转为文本，含时间时带 ISO 时间部分。
+// serialToText 把 Excel 日期序列号转为文本，含时间时带 ISO 时间部分
+// （时刻按秒四舍五入，与 Excel 的显示一致）。
 func serialToText(serial float64, date1904 bool) string {
 	if serial < 0 || serial > 2958465 { // 9999-12-31 之外不换算
 		return formatNumber(serial)
@@ -110,49 +117,38 @@ func serialToText(serial float64, date1904 bool) string {
 	}
 	t = t.AddDate(0, 0, days)
 	if frac > 0 {
-		t = t.Add(time.Duration(frac * float64(24*time.Hour)))
-	}
-	if frac > 0 {
+		t = t.Add(time.Duration(math.Round(frac*86400)) * time.Second)
 		return t.Format("2006-01-02 15:04:05")
 	}
 	return t.Format("2006-01-02")
 }
 
-// 内置日期/时间格式编号（ECMA-376 §18.8.30）。
+// 内置日期/时间格式编号（ECMA-376 §18.8.30）：14–22 为通用日期时间，
+// 27–36 与 50–58 为东亚日历变体（归类见 format.go 的 builtinDateKind）。
 func builtinDateFmt(id uint64) bool {
 	switch {
 	case id >= 14 && id <= 22:
 		return true
-	case id >= 27 && id <= 36: // 东亚日历日期
+	case id >= 27 && id <= 36:
 		return true
-	case id >= 45 && id <= 47: // 时间
+	case id >= 45 && id <= 47:
 		return true
-	case id >= 50 && id <= 58: // 东亚日历变体
+	case id >= 50 && id <= 58:
 		return true
 	}
 	return false
 }
 
-// customDateFmt 粗判自定义格式串是否为日期/时间：剔除方括号段
-// （如 [Red]、[h]）与反斜杠转义后，含 y/m/d/h/s 字母即视为日期。
-// m 的月分歧按"含即日期"处理，属已知简化。
-func customDateFmt(code string) bool {
-	code = bracketRe.ReplaceAllString(code, "")
-	code = strings.ReplaceAll(code, "\\", "")
-	return strings.ContainsAny(code, "ymdhsYMDHS")
-}
-
-var bracketRe = regexp.MustCompile(`\[[^\]]*\]`)
-
-// Styles 为 styles.xml 中日期判定所需的最小信息。
+// Styles 为 styles.xml 中数值渲染所需的信息：cellXfs 各样式的数字格式。
 type Styles struct {
 	Date1904 bool // 由 workbook 传入
 	numFmts  map[uint64]string
-	xfFmtIDs []uint64 // cellXfs 各 xf 的 numFmtId
+	xfFmtIDs []uint64                // cellXfs 各 xf 的 numFmtId
+	formats  map[uint64]*excelFormat // numFmtId → 解析结果；nil 为 General/文本/不支持（输出原始数值）
 }
 
-// ParseStyles 解析 styles.xml；部件缺失或损坏时返回空表（无日期判定）。
-// 只有 cellXfs 段的 xf 对应单元格样式索引，cellStyleXfs 段不计。
+// ParseStyles 解析 styles.xml；部件缺失或损坏时返回空表（数值不做格式
+// 渲染）。只有 cellXfs 段的 xf 对应单元格样式索引，cellStyleXfs 段不计。
 func ParseStyles(data []byte, date1904 bool) *Styles {
 	s := &Styles{Date1904: date1904, numFmts: map[uint64]string{}}
 	if data == nil {
@@ -190,22 +186,82 @@ func ParseStyles(data []byte, date1904 bool) *Styles {
 		}
 		return nil
 	})
+	// 各样式的格式码在解析后一次性求值，读取工作表时不再改动 Styles。
+	s.formats = map[uint64]*excelFormat{}
+	for _, id := range s.xfFmtIDs {
+		if _, ok := s.formats[id]; !ok {
+			s.formats[id] = s.parseFormatID(id)
+		}
+	}
 	return s
 }
 
-// IsDate 判断单元格样式索引是否为日期/时间格式。
-func (s *Styles) IsDate(styleIdx int) bool {
+// valueText 按单元格样式的数字格式渲染数值。渲染范围对齐 docling 的
+// 保守口径（其 Excel 后端有意"只还原百分比与货币，其余保持原值"）：
+// 百分比与货币是显示变换（×100、加符号），不渲染会丢失文档语义；普通
+// 数字格式（0.00、千分位、科学计数等）输出原值——显示式会舍入丢精度，
+// docling 对这些同样不动。日期时间始终 ISO（换表示法无损，见 format.go
+// 的 renderDate）。formatted 为 false 表示输出与原值一一对应，Raw 不写。
+func (s *Styles) valueText(v float64, styleIdx int) (text string, formatted bool) {
 	if styleIdx < 0 || styleIdx >= len(s.xfFmtIDs) {
-		return false
+		return formatNumber(v), false
 	}
-	id := s.xfFmtIDs[styleIdx]
-	if builtinDateFmt(id) {
-		return true
+	f := s.formats[s.xfFmtIDs[styleIdx]]
+	if f == nil {
+		return formatNumber(v), false
 	}
-	if code, ok := s.numFmts[id]; ok {
-		return customDateFmt(code)
+	idx, ok := f.pick(v)
+	if !ok {
+		return formatNumber(v), false
+	}
+	sec := f.sections[idx]
+	if sec.kind == secDate {
+		return sec.render(v, idx == 0, s.Date1904), false
+	}
+	if sec.pct == 0 && !hasCurrencyMark(sec) {
+		return formatNumber(v), false
+	}
+	return sec.render(v, idx == 0, s.Date1904), true
+}
+
+// hasCurrencyMark 判断数值段是否带货币记号：$、€ 等货币符号字面量
+// （[$€-407] 标记解析时已转为字面量）。
+func hasCurrencyMark(sec *section) bool {
+	for _, t := range sec.tokens {
+		if t.kind == 'L' && strings.ContainsAny(t.text, currencyChars) {
+			return true
+		}
 	}
 	return false
+}
+
+// currencyChars 为常见货币符号（Unicode Sc 类的高频子集，覆盖语料中的
+// 全部实际用法）。
+const currencyChars = "$¢£¤¥€₹₽₩₫₱₴₸ƒ￥￡＄"
+
+// parseFormatID 取编号对应的格式码并解析：自定义 numFmt 的定义优先于
+// 内置编号。
+func (s *Styles) parseFormatID(id uint64) *excelFormat {
+	if code, ok := s.numFmts[id]; ok {
+		return parseFormat(code)
+	}
+	if code, ok := builtinFormatCodes[id]; ok {
+		return parseFormat(code)
+	}
+	if !builtinDateFmt(id) {
+		return nil
+	}
+	// 无通用码的内置日期编号（东亚日历变体）：只归类，不解析记号。
+	date := dateFlags{hasDate: true}
+	switch builtinDateKind(id) {
+	case 1:
+		date = dateFlags{hasTime: true}
+	case 2:
+		date = dateFlags{hasDate: true, hasTime: true}
+	case 3:
+		date = dateFlags{hasElapsed: true}
+	}
+	return &excelFormat{sections: []*section{{kind: secDate, date: date}}}
 }
 
 // attrVal 取元素属性值（按 Local 名匹配），缺失返回空串。

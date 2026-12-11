@@ -158,3 +158,83 @@ func TestXLSXJSONRoundTrip(t *testing.T) {
 		t.Errorf("往返节点数不一致: %d vs %d", len(got.Nodes), len(doc.Nodes))
 	}
 }
+
+// TestXLSXNumberFormats 数值按样式的数字格式渲染（显示文本口径），被
+// 缩放或舍入的原始值留在 Attrs["xlsx.value"]；日期时间仍为 ISO；首行
+// 即数据时不因 "6.2%" 这类显示文本被误判为表头。
+func TestXLSXNumberFormats(t *testing.T) {
+	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+	doc := parseSourceBytes(t, "预算.xlsx", zipEntries(t, map[string]string{
+		"_rels/.rels":                `<?xml version="1.0"?><Relationships xmlns="` + ns + `"><Relationship Id="r1" Type="` + ns + `/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+		"[Content_Types].xml":        `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"xl/workbook.xml":            `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="S" sheetId="1" r:id="rS1" xmlns:r="` + ns + `"/></sheets></workbook>`,
+		"xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships xmlns="` + ns + `"><Relationship Id="rS1" Type="` + ns + `/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+		"xl/styles.xml": `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts><numFmt numFmtId="164" formatCode="0.0%"/><numFmt numFmtId="165" formatCode="&quot;$&quot;#,##0.00"/></numFmts><cellXfs>` +
+			`<xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="2"/><xf numFmtId="22"/><xf numFmtId="20"/></cellXfs></styleSheet>`,
+		"xl/worksheets/sheet1.xml": `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>` +
+			`<row r="1"><c r="A1" s="1"><v>0.0617</v></c><c r="B1" s="2"><v>1234.5</v></c><c r="C1"><v>7</v></c></row>` +
+			`<row r="2"><c r="A2" s="3"><v>12.344</v></c><c r="B2" s="4"><v>45292.520833333</v></c><c r="C2" s="5"><v>0.5625</v></c><c r="D2"><v>2.5</v></c></row>` +
+			`</sheetData></worksheet>`,
+	}))
+
+	var table *TableData
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable {
+			table = n.Table
+			return false
+		}
+		return true
+	})
+	if table == nil || table.Rows != 2 {
+		t.Fatalf("表格不符: %+v", table)
+	}
+	wantText := [][]string{
+		{"6.2%", "$1,234.50", "7"},
+		{"12.344", "2024-01-01 12:30:00", "13:30:00", "2.5"},
+	}
+	wantRaw := [][]string{
+		{"0.0617", "1234.5", ""},
+		{"", "", "", ""},
+	}
+	for r := range wantText {
+		for c := range wantText[r] {
+			cell := table.Cells[r][c]
+			if cell.Text != wantText[r][c] {
+				t.Errorf("单元格(%d,%d) = %q, 期望 %q", r, c, cell.Text, wantText[r][c])
+			}
+			var raw string
+			if cell.Attrs != nil {
+				raw, _ = cell.Attrs["xlsx.value"].(string)
+			}
+			if raw != wantRaw[r][c] {
+				t.Errorf("单元格(%d,%d) xlsx.value = %q, 期望 %q", r, c, raw, wantRaw[r][c])
+			}
+			if cell.Header {
+				t.Errorf("首行即数据，单元格(%d,%d) 不应标为表头", r, c)
+			}
+		}
+	}
+	if out := Text(doc); !strings.Contains(out, "6.2%") || !strings.Contains(out, "$1,234.50") {
+		t.Errorf("纯文本导出缺少格式化数值:\n%s", out)
+	}
+}
+
+// zipEntries 把部件名到内容的映射打包成 zip 字节流。
+func zipEntries(t *testing.T, entries map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range entries {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip.Create: %v", err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip.Close: %v", err)
+	}
+	return buf.Bytes()
+}

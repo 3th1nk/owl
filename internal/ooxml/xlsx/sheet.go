@@ -13,12 +13,14 @@ import (
 // maxCells 为单个工作表的单元格总数上限，防资源耗尽。
 const maxCells = 4 << 20
 
-// Cell 为单元格的解析结果。Text 为值的人类可读文本：
-// 数值为整型或十进制、日期为 ISO、布尔为 true/false、错误原样。
+// Cell 为单元格的解析结果。Text 为值的人类可读文本：数值按样式的数字
+// 格式渲染（General 为原始数值）、日期时间为 ISO、布尔为 true/false、
+// 错误原样。
 type Cell struct {
 	Col     int // 列号，1-based；r 属性缺失时按顺序推断
 	Row     int // 行号，1-based
 	Text    string
+	Raw     string // 数值的原始值文本；仅当显示文本经格式缩放或舍入而偏离原值时非空
 	Style   int    // s 属性的样式索引，无样式为 0
 	Formula string // 公式原文，无公式为空
 
@@ -30,6 +32,16 @@ type Cell struct {
 	// "found bad pointer in Go heap"（POI 的三个带公式的表格在 go1.27
 	// 下稳定崩溃）。公式缓冲用 ReadSheet 的局部变量，vet 拦不住这类问题。
 	typed string // c 的 t 属性
+}
+
+// IsValue 判断单元格是否为数值、日期或布尔值（文本、公式文本结果与
+// 错误值返回 false）。
+func (c Cell) IsValue() bool {
+	switch c.typed {
+	case "", "n", "b", "d":
+		return true
+	}
+	return false
 }
 
 // Sheet 为单个工作表的解析结果。按记录顺序存放，稀疏行不补齐。
@@ -69,7 +81,7 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 			}
 		}
 		cell.Row = row.Index
-		cell.Text = resolveCellText(cell, text.String(), shared, styles)
+		cell.Text = resolveCellText(&cell, text.String(), shared, styles)
 		cell.Formula = strings.TrimSpace(formulaBuf.String())
 		row.Cells = append(row.Cells, cell)
 		cellCount++

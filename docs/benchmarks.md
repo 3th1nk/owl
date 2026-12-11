@@ -574,3 +574,71 @@
   列表符号与合并单元格去重的开关，或 owl 侧提供同口径投影）；HTML
   的正文级保真度仍只有标题命中率与正文非空率（语料的
   expected-metadata.json 不含期望正文）。
+
+## 2026-12-12 · 三缺口收口批：PDF /Crypt、XLSX 数值格式、DOCX 编号
+
+上一节定性出的三个真实缺口本批全部修复（提交 `444613d` / `1b4c40a` /
+`3836f5a`）。
+
+### PDF /Crypt 滤镜（444613d）
+
+- `crypt_filters.pdf` 77 → **202 字符**，四处 Form XObject 全部解出；
+  docling-parse 为 156——它自己漏了 `/Crypt` 无 `/DecodeParms`（缺省
+  Identity）那一路，owl 反超。精选档该样本从 0% 到 **100%/100%**。
+- 机制：`/Filter` 含 `/Crypt` 的流不再套用文档缺省 StmF，按
+  `/DecodeParms` 对位项的 `/Name` 选 crypt filter（缺省 Identity 即真
+  不加密，PDF 2.0 §7.4.10，pdf.js parser.js 同款）；`decodeFilters`
+  跳过 `/Crypt` 不再中断滤镜链（其后的 FlateDecode 照常执行）。
+- 全量 1127 PDF 前后输出逐字节 diff：仅该样本变化，零其他回归。
+- 样本入库 `testdata/pdf/pdf-crypt-filters.pdf`（SHA-256 与语料清单
+  一致）并加端到端断言。
+- **新欠账**（排查中发现，不在本批范围）：issue19484_1/2.pdf（R=4、
+  V=4、`/Length 40` 的短密钥 RC4）owl 报密码错误；pdf.js #19484 证实
+  Acrobat 会把短密钥补零到 16 字节（PR #19555），owl 按 `/Length` 派生
+  后 /U 校验仍不过（原因未查明）。poppler/qpdf/docling-parse 同样打不
+  开，此前台账将其计入"密码错误（行为正确）"不准确，已更正。
+
+### XLSX 数值格式（1b4c40a）
+
+- 新增 `internal/ooxml/xlsx/format.go`：Excel 数字格式码解析与渲染
+  （分段、数位占位、恒 3 位千分位分组、% 缩放、千位缩放逗号、货币
+  字面量与 `[$…-…]` 标记、科学计数、15 位有效数字的十进制舍入）。
+- **渲染范围对齐 docling 保守口径**：仅百分比与货币参与显示变换（不
+  渲染会丢语义），普通数字格式（`0.00`、`#,##0`、科学计数）输出原值
+  不丢精度——docling 的 Excel 后端有意如此（"leave custom formats as
+  str(value)"）；日期时间始终 ISO（换表示法无损）。被缩放/舍入偏离的
+  原值留在 `Cell.Raw`（IR 侧 `xlsx.value`）。
+- 附带修正：纯时间格式不再带 1900-01-01 前缀（`13:30:00` 而非
+  `1900-01-01 13:30:00`）；计时格式 `[h]:mm:ss` 输出总时长（26.5 小时
+  是 `26:30:00`，此前输出错误日期）；时刻按秒四舍五入（54071 的
+  `23:59:58` → `23:59:59`，与 docling/Excel 一致）。
+- POI 语料对拍（318 样本）：均值 84.0%/83.0%/84.2% →
+  **84.9%/83.8%/85.1%**，提升 27 个（AverageTaxRates +56.9、
+  bug66215/49928 +50、table-sample +18.9、simple-monthly-budget
+  +21.2），回归 4 个小样本（bug70146 货币标记细节、123233_charts
+  图表小文件）。剩余日期显示式（`1-Feb-11`）维持 ISO 口径不追。
+- **Excel 期望值校验**（POI NumberFormatTests / NumberFormatApproxTests
+  的"Result (expected)"列，即 Excel 显示结果）：可比对 362 条中 321 条
+  一致；余差为 `?` 占位对齐空格的有意去除（owl 不产排版空格）与分数类
+  不支持（回退原值）。
+
+### DOCX 编号（3836f5a）
+
+- 新增 `internal/ooxml/docx/numbering.go`：numbering.xml 解析与按
+  (numId, ilvl) 计数（start、lvlOverride/startOverride、深层复位、
+  `%N` 模板替换），计数格式全集对齐 docling 可见集（含 CJK 计数四式、
+  全角、天干/地支/带圈数字）；样式链编号（basedOn + 样式 numPr，
+  numId/ilvl 独立就近继承，numId=0 显式清除）；编号标题与正文段落的
+  标签并入文本；有序/无序性质变化时另起列表容器（Word 语义）。
+- 对拍（POI document 语料 111 样本，同口径 HEAD 前后）：提升 4 个
+  **零回归**——Numbering.docx 52.0 → **77.4**（相似度 60.3 → 84.4）、
+  ComplexNumberedLists 78.8 → **96.9**（82.3 → 98.0）、
+  NumberingWOverrides 63.8 → **69.0**（63.3 → 83.3）、65099 → 100。
+  均值 80.7%/82.0%/91.2% → 81.1%/82.0%/91.8%（此口径与上表的
+  98.3%/99.0% 子集不同，不可直接对比）。
+- **已知口径差异**：docling 对纯十进制模板（lvlText=`%1`）补尾点
+  （`1.`），owl 按 Word 字面模板输出 `1`（NumberingWOverrides 的余差
+  即此）；docling 纯文本导出给无序列表加 `- ` 前缀，owl 的纯文本投影
+  不加（Markdown 投影有）。
+- POI 全量基线复跑：545/582 = 93.6% 不变（GC 拦截面通过）；双工具链
+  （go1.27.5 / go1.25.0）全量测试绿。

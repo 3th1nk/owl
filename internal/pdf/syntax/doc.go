@@ -440,8 +440,15 @@ func (d *Document) fillStreamData(stm *Stream, num, gen int) {
 	}
 	raw := d.data[stm.dataOffset : stm.dataOffset+length]
 	// 先解密（密文 → 明文 → 滤镜），xref stream 与元数据流同样参与。
+	// /Filter 含 /Crypt 的流不走文档缺省的 StmF，按其 /DecodeParms 的
+	// /Name 选 crypt filter（缺省 Identity）。
 	if d.encrypt != nil {
-		if raw = d.encrypt.decryptBytes(raw, num, gen, true); raw == nil {
+		if name, ok := cryptFilterParms(stm.Dict, d.Resolve); ok {
+			raw = d.encrypt.decryptCrypt(raw, num, gen, name)
+		} else {
+			raw = d.encrypt.decryptBytes(raw, num, gen, true)
+		}
+		if raw == nil {
 			return
 		}
 	}
