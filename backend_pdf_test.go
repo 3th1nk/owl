@@ -500,3 +500,21 @@ func TestParsePDFTwoColumns(t *testing.T) {
 		t.Errorf("多栏阅读顺序不符:\n%s", out)
 	}
 }
+
+func TestParsePDFCFFBuiltinEncoding(t *testing.T) {
+	// issue10175（pdf.js 语料）：简单字体嵌入 Type1C 且无 /Encoding，
+	// 须以 CFF 内建编码解码。样本不入库，缺语料时跳过。
+	data, err := os.ReadFile("/tmp/pdf-corpus/issue10175.pdf")
+	if err != nil {
+		t.Skip("样本不可用")
+	}
+	doc := parseSourceBytes(t, "issue10175.pdf", data)
+	out := Text(doc)
+	// 字形名经 CFF Encoding/charset 解出后，标题与正文词与 poppler
+	// 输出一致；修复前这些词按 StandardEncoding 猜测全部乱码。
+	for _, want := range []string{"Exstream", "Dialogue", "Version 6.1.001"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("CFF 内建编码解码缺少 %q:\n%s", want, out)
+		}
+	}
+}

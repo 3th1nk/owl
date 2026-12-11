@@ -316,9 +316,23 @@ func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict) interpret.FontResolv
 		if tu, ok := pdf.Resolve(fd.Get("ToUnicode")).(*syntax.Stream); ok {
 			cmapData = pdf.ReadStreamData(tu)
 		}
-		table[key] = font.FromDict(subtype, encoding, differences, widths, cmapData)
+		table[key] = font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fd))
 	}
 	return func(name string) *font.Font { return table[name] }
+}
+
+// embeddedFontData 读嵌入的 CFF 字体程序（/FontDescriptor/FontFile3，
+// 仅认 /Subtype /Type1C），供内建编码解析；无嵌入或非 Type1C 返回 nil。
+func embeddedFontData(pdf *syntax.Document, fd *syntax.Dict) []byte {
+	desc, ok := pdf.Resolve(fd.Get("FontDescriptor")).(*syntax.Dict)
+	if !ok {
+		return nil
+	}
+	ff3, ok := pdf.Resolve(desc.Get("FontFile3")).(*syntax.Stream)
+	if !ok || ff3.Subtype() != "Type1C" {
+		return nil
+	}
+	return pdf.ReadStreamData(ff3)
 }
 
 // parseFontWidths 解析字体宽度度量：简单字体走 /Widths+/FirstChar
@@ -417,7 +431,7 @@ func formResolver(pdf *syntax.Document, res *syntax.Dict, pageFonts interpret.Fo
 						if tu, ok := pdf.Resolve(fdict.Get("ToUnicode")).(*syntax.Stream); ok {
 							cmapData = pdf.ReadStreamData(tu)
 						}
-						table[key] = font.FromDict(subtype, encoding, differences, widths, cmapData)
+						table[key] = font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fdict))
 					}
 				}
 				localFonts = func(n string) *font.Font { return table[n] }
@@ -507,7 +521,7 @@ func fontsFromResources(pdf *syntax.Document, res *syntax.Dict) interpret.FontRe
 		if tu, ok := pdf.Resolve(fd.Get("ToUnicode")).(*syntax.Stream); ok {
 			cmapData = pdf.ReadStreamData(tu)
 		}
-		table[key] = font.FromDict(subtype, encoding, differences, widths, cmapData)
+		table[key] = font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fd))
 	}
 	return func(name string) *font.Font { return table[name] }
 }

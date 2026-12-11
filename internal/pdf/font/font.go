@@ -23,6 +23,7 @@ type Font struct {
 	Kind        Kind
 	Encoding    string        // 简单字体的 /Encoding：""（内置）、"StandardEncoding"、"WinAnsiEncoding"
 	Differences map[byte]rune // /Differences 差异编码的字节 → Rune 映射，可为 nil
+	Builtin     *[256]rune    // 嵌入 CFF 字体的内建编码：码位 → Rune，未映射为 0；nil 为无内建表
 	ToUnicode   *CMap         // CID 或字节码 → Unicode，可为 nil
 	Widths      *Widths       // 宽度度量，可为 nil（调用方估值兜底）
 }
@@ -45,12 +46,19 @@ func (f *Font) Decode(data []byte) string {
 }
 
 // decodeSimple 按单字节编码映射（/Differences 优先），再走 ToUnicode 覆盖。
+// 未声明 BaseEncoding 时以嵌入 CFF 字体的内建编码为基准（ISO 32000 9.6.6）。
 func (f *Font) decodeSimple(data []byte) string {
 	var b strings.Builder
 	for _, c := range data {
 		if r, ok := f.Differences[c]; ok {
 			b.WriteRune(r)
 			continue
+		}
+		if f.Builtin != nil {
+			if r := f.Builtin[c]; r != 0 {
+				b.WriteRune(r)
+				continue
+			}
 		}
 		b.WriteRune(simpleRune(f.Encoding, c))
 	}
@@ -95,14 +103,20 @@ type DictGetter interface {
 
 // FromDict 依据字体字典字段构造。cmapData 为 ToUnicode CMap 的文本
 // 内容（由调用方读取流后传入）；differences 为 /Encoding 字典的
-// /Differences 差异映射（由调用方解析，可为 nil）。
-func FromDict(subtype, encoding string, differences map[byte]rune, widths *Widths, cmapData []byte) *Font {
+// /Differences 差异映射（由调用方解析，可为 nil）；embedded 为嵌入
+// 字体程序流数据（/FontFile3，仅 Type1C 参与，可为 nil）。
+func FromDict(subtype, encoding string, differences map[byte]rune, widths *Widths, cmapData []byte, embedded []byte) *Font {
 	f := &Font{Encoding: encoding, Differences: differences, Widths: widths}
 	if subtype == "Type0" {
 		f.Kind = KindType0
 	}
 	if len(cmapData) > 0 {
 		f.ToUnicode = ParseCMap(string(cmapData))
+	}
+	// 简单字体未声明 /Encoding（或 BaseEncoding 缺省）时，嵌入 CFF
+	// 字体的内建编码作为基准表。
+	if f.Kind == KindSimple && encoding == "" && len(embedded) > 0 {
+		f.Builtin = cffBuiltinEncoding(embedded)
 	}
 	return f
 }

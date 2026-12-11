@@ -150,3 +150,156 @@ func TestWidthsCIDFormats(t *testing.T) {
 		t.Errorf("缺省 /DW = %v", got)
 	}
 }
+
+// cffIndex 组装一个 CFF INDEX 结构（offSize=1，条目须 ≤255 字节）。
+func cffIndex(entries [][]byte) []byte {
+	if len(entries) == 0 {
+		return []byte{0, 0}
+	}
+	out := []byte{byte(len(entries) >> 8), byte(len(entries)), 1}
+	pos := 1
+	out = append(out, 1) // 首偏移恒为 1（INDEX 有 count+1 个偏移）
+	for _, e := range entries {
+		pos += len(e)
+		out = append(out, byte(pos))
+	}
+	for _, e := range entries {
+		out = append(out, e...)
+	}
+	return out
+}
+
+// buildCFF 组装最小 CFF 字体数据：头部 + Name/Top DICT/String/GSubr/
+// CharStrings 五段 + 可选 charset 与 Encoding 数据。Top DICT 偏移用
+// 32 位操作数（29 + 4 字节）写入；charsetData/encodingData 为 nil 时
+// 对应偏移写 0（预定义）。
+func buildCFF(charsetData, encodingData []byte, nGlyphs int, strs []string) []byte {
+	name := cffIndex([][]byte{[]byte("Test")})
+	stringEntries := make([][]byte, len(strs))
+	for i, s := range strs {
+		stringEntries[i] = []byte(s)
+	}
+	stringIndex := cffIndex(stringEntries)
+	charEntries := make([][]byte, nGlyphs)
+	for i := range charEntries {
+		charEntries[i] = []byte{0x0e} // endchar
+	}
+	charstrings := cffIndex(charEntries)
+
+	// 布局偏移：header(4) + name + topDICT(23) + stringIndex + gsubr(2)。
+	csOff := 4 + len(name) + 23 + len(stringIndex) + 2
+	charsetOff := csOff + len(charstrings)
+	encOff := charsetOff + len(charsetData)
+	if charsetData == nil {
+		charsetOff = 0
+	}
+	if encodingData == nil {
+		encOff = 0
+	}
+	var dict []byte
+	for _, e := range []struct {
+		val int
+		op  byte
+	}{{charsetOff, 15}, {encOff, 16}, {csOff, 17}} {
+		dict = append(dict, 29, byte(e.val>>24), byte(e.val>>16), byte(e.val>>8), byte(e.val), e.op)
+	}
+	topIndex := append([]byte{0, 1, 1, 1, byte(len(dict) + 1)}, dict...)
+
+	out := []byte{1, 0, 4, 1}
+	out = append(out, name...)
+	out = append(out, topIndex...)
+	out = append(out, stringIndex...)
+	out = append(out, 0, 0) // GSubr INDEX：空
+	out = append(out, charstrings...)
+	out = append(out, charsetData...)
+	out = append(out, encodingData...)
+	return out
+}
+
+func TestCFFBuiltinEncodingFormat0(t *testing.T) {
+	// charset format 0（无 count 字节，SID 数 = nGlyphs-1）：
+	// GID1..3 → SID 391（String INDEX）/34（'A'）/1（空格）；
+	// Encoding format 0：码位表项按 GID 顺序。
+	charset := []byte{0, 0x01, 0x87, 0, 34, 0, 1}
+	encoding := []byte{0, 3, 0xf1, 0x41, 0x20}
+	f := FromDict("Type1", "", nil, nil, nil, buildCFF(charset, encoding, 3, []string{"uni0123"}))
+	if f.Builtin == nil {
+		t.Fatal("内建编码表未生成")
+	}
+	if got := f.Decode([]byte{0xf1, 0x41, 0x20}); got != "\u0123A " {
+		t.Errorf("CFF 内建编码解码 = %q, 期望 %q", got, "\u0123A ")
+	}
+}
+
+func TestCFFEncodingFormat1Supplement(t *testing.T) {
+	// charset format 1：(34,3) → GID1..4 = 'A'.. 'D'；
+	// Encoding format 1（0x80 位带 supplemental）：range 65-68 → GID1..4，
+	// supplemental 直接给 SID：0xF1→34（'A'）、0xF2→35（'B'）。
+	charset := []byte{1, 1, 0, 34, 3}
+	encoding := []byte{0x81, 1, 65, 3, 2, 0xf1, 0, 34, 0xf2, 0, 35}
+	f := FromDict("Type1", "", nil, nil, nil, buildCFF(charset, encoding, 4, nil))
+	if got := f.Decode([]byte{65, 66, 67, 68, 0xf1, 0xf2}); got != "ABCDAB" {
+		t.Errorf("format 1 + supplemental 解码 = %q, 期望 ABCDAB", got)
+	}
+}
+
+func TestCFFCharsetFormat2(t *testing.T) {
+	// charset format 2：(1, 0x0001)(34, 0) → GID1..3 = 空格/!/A。
+	charset := []byte{2, 2, 0, 1, 0, 1, 0, 34, 0, 0}
+	encoding := []byte{0, 3, 0xf1, 0xf2, 0xf3}
+	f := FromDict("Type1", "", nil, nil, nil, buildCFF(charset, encoding, 4, nil))
+	if got := f.Decode([]byte{0xf1, 0xf2, 0xf3}); got != " !A" {
+		t.Errorf("charset format 2 解码 = %q, 期望 \" !A\"", got)
+	}
+}
+
+func TestCFFFallbacks(t *testing.T) {
+	// 预定义编码回退：Encoding 偏移 0（Standard，与内置表一致）。
+	if got := cffBuiltinEncoding(buildCFF(nil, nil, 1, nil)); got != nil {
+		t.Errorf("Encoding 偏移 0 应回退 nil")
+	}
+	// Expert Encoding 与预定义 Expert charset 未实现，放弃。
+	data := buildCFF([]byte{0, 1, 0, 34}, []byte{0, 1, 0x41}, 1, nil)
+	if composeCFFEncoding(data, 1, []int{0, 34}, nil) != nil {
+		t.Errorf("Expert Encoding 应返回 nil")
+	}
+	if _, ok := parseCFFCharset(data, 1, 4); ok {
+		t.Errorf("预定义 Expert charset 应失败")
+	}
+	if _, ok := parseCFFCharset(data, 2, 4); ok {
+		t.Errorf("预定义 ExpertSubset charset 应失败")
+	}
+	// 坏数据容错：非 CFF 与截断输入。
+	if got := cffBuiltinEncoding([]byte("not a cff at all")); got != nil {
+		t.Errorf("垃圾输入应返回 nil")
+	}
+	if got := cffBuiltinEncoding(data[:8]); got != nil {
+		t.Errorf("截断输入应返回 nil")
+	}
+	// 接线条件：Type0 与已声明 BaseEncoding 不启用内建表。
+	if f := FromDict("Type0", "", nil, nil, nil, data); f.Builtin != nil {
+		t.Errorf("Type0 不应启用内建表")
+	}
+	if f := FromDict("Type1", "WinAnsiEncoding", nil, nil, nil, data); f.Builtin != nil {
+		t.Errorf("已声明 BaseEncoding 不应启用内建表")
+	}
+}
+
+func TestDecodeWithBuiltinPriority(t *testing.T) {
+	// 优先级链：Differences > 内建编码，ToUnicode 覆盖仍最末。
+	charset := []byte{0, 0, 34, 0, 35}
+	encoding := []byte{0, 2, 0x41, 0x42}
+	diffs := map[byte]rune{0x42: 'X'}
+	cmapData := []byte(`/CIDInit /ProcSet findresource begin
+3 begin
+1 begin
+beginbfchar
+<41> <005A>
+endbfchar
+end
+end`)
+	f := FromDict("Type1", "", diffs, nil, cmapData, buildCFF(charset, encoding, 2, nil))
+	if got := f.Decode([]byte{0x41, 0x42}); got != "ZX" {
+		t.Errorf("优先级链解码 = %q, 期望 ZX（ToUnicode 覆盖 /Differences）", got)
+	}
+}

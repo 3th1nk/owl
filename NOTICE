@@ -43,3 +43,10 @@ This product includes software developed as part of the owl project
    裁剪：不含脚注尾注、批注、修订、公式、layout/master 占位符兜底
    继承、图表、动画与 SmartArt（见仓库 AGENTS.md 欠账记录）。
    登记日期：2026-12-11
+5. CFF 标准字符串表（数据移植）
+   来源：pdf.js（src/core/cff_parser.js 的 CFFStandardStrings，391 项）
+   地址：https://github.com/mozilla/pdf.js
+   许可：Apache License, Version 2.0
+   用法：internal/pdf/font/cff_stdstrings.go 为其 Go 数据表（CFF 规范
+   附录 D 的标准字符串，SID 0–390），解析逻辑本身按规范另写。
+   登记日期：2026-12-11

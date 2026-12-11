@@ -19,7 +19,7 @@ func testFont(name string) *font.Font {
 			{First: 0x4142, Last: 0x4142, Single: 500},
 			{First: 0x4243, Last: 0x4243, Single: 600},
 		})
-		return font.FromDict("Type0", "", nil, widths, []byte(testCMap))
+		return font.FromDict("Type0", "", nil, widths, []byte(testCMap), nil)
 	}
 	return nil
 }

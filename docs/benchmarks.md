@@ -66,7 +66,7 @@
 | freetexts.pdf | 0.0% | 100.0% | 同上 |
 | annotation-link-text-popup.pdf | 78.9% | 78.9% | owl 提取更全（36>21） |
 | complex_ttf_font.pdf | 0.0% | 26.2% | CID 回退行为对齐（内容本身不可恢复） |
-| issue10175.pdf | 7.3% | 7.3% | 定性：坏 CFF 字体不可恢复，owl 输出更接近真实文本；CFF 内建编码解析记欠账 |
+| issue10175.pdf | 7.3% | 7.3% | 定性当时有误，见下方 CFF 批次的更正 |
 
 ## 2026-12-11 · 编辑距离精确相似度基线
 
@@ -76,3 +76,28 @@
 - 观察相似度高于覆盖的样本（annotation-freetext 52.0% vs trigram 100%
   反之亦然）：两个指标互补——trigram 捕捉字符序列局部重合，编辑距离
   捕捉整体结构；后续以相似度为主口径、trigram 为辅助。
+
+## 2026-12-11 · CFF 内建编码批次
+
+- **修复**：嵌入 Type1C（CFF）字体且无 /Encoding 声明时，解析 CFF
+  内建编码作为基准表（Encoding → charset → glyph 名 → Rune），
+  优先级链：/Differences → CFF 内建（无 BaseEncoding 时）→ 内置
+  Standard/WinAnsi → ToUnicode 覆盖。自定义 Encoding format 0/1 与
+  supplemental、charset format 0/1/2、预定义 ISOAdobe 恒等已支持；
+  Expert Encoding 与预定义 Expert/ExpertSubset charset 未实现（欠账）。
+- **issue10175.pdf 更正与定性**：上批"坏 CFF 字体不可恢复，owl 输出
+  更接近真实文本"有误。实测 poppler 输出的同样是错位文本（此前
+  7.3% 是两边各错各的巧合低覆盖）；该样本字体的字形轮廓损坏只影响
+  渲染，Encoding/charset 表本身可正常解析，文本层"错位"源于字体
+  声明 charset=ISOAdobe 恒等而真实字形序是压缩子集序（字体自身
+  违例），规范忠实的解码即当前输出，与 poppler 逐字一致。
+- **均值**：trigram 覆盖 **63.2%**（59.1% → 63.2%，+4.1pt），编辑
+  距离相似度 **63.3%**（59.8% → 63.3%，+3.5pt）。其余样本逐一核对
+  无回归（chrome-text-selection 79.4%、freetexts 96.8% 等与本批前
+  worktree 对照完全相同，为更早批次的漂移，非本批引入）。
+
+| 样本 | 修复前 | 修复后 | 变化 |
+|---|---|---|---|
+| issue10175.pdf | 7.3% / 92.7%* | **93.8%** / **92.7%** | 字符数与 poppler 完全一致（1173 = 1173） |
+
+\* 92.7% 为编辑距离相似度列（该批新增），此前的 7.3% 仅 trigram。
