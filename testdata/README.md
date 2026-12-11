@@ -2,7 +2,7 @@
 
 回归样本按**格式分子目录**，不混放。根包测试直接以 `testdata/<格式>/...`
 相对路径引用；语料类大文件（pdf.js 全集等）不入库，放本地临时目录
-（位置由 tools/fetch-corpus.sh 的环境变量决定），完整性以清单固定
+（位置由 tools/fetch-pdf-corpus.sh 的环境变量决定），完整性以清单固定
 （tools/pdfjs-corpus.sha256，基线见 docs/benchmarks.md）。
 
 ```

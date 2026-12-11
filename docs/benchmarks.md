@@ -5,7 +5,7 @@
 
 ## 2026-12-11 · S0-a 首版基线
 
-- **语料**：pdf.js `test/pdfs` 22 个文本型样本（名单见 `tools/fetch-corpus.sh`，
+- **语料**：pdf.js `test/pdfs` 22 个文本型样本（名单见 `tools/fetch-pdf-corpus.sh`，
   拉取自仓库 master 当日版本）
 - **命令**：`go run ./cmd/owlcmp /tmp/pdf-corpus/`
 - **指标**：trigram 覆盖率 = 参照（poppler）侧字符三元组在 owl 侧
@@ -141,7 +141,7 @@
 
 - **语料**：pdf.js `test/pdfs` 全集 1127 个 PDF（master 快照 2026-12-11
   手动下载 zip 提取；无 git 元数据，内容以 `tools/pdfjs-corpus.sha256`
-  逐文件 SHA-256 固定）。拉取路径：`FULL=1 tools/fetch-corpus.sh`。
+  逐文件 SHA-256 固定）。拉取路径：`FULL=1 tools/fetch-pdf-corpus.sh`。
 - **命令**：`go run ./cmd/owlcmp -full /tmp/pdf-corpus-full/test/pdfs/`
   （并发 `-P`，单文件看门狗 `-timeout 30`）。
 - **结果**：
