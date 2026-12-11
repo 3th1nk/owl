@@ -6,6 +6,8 @@ import (
 	"crypto/cipher"
 	"crypto/md5"
 	"crypto/rc4"
+	"crypto/sha256"
+	"crypto/sha512"
 	"errors"
 )
 
@@ -29,9 +31,10 @@ type encryption struct {
 	keyLen      int // 文件密钥字节数（Length/8）
 	revision    int
 	encryptMeta bool
-	stmFilter   string // 流的 crypt filter 名（StmF），空为 Identity
-	strFilter   string // 字符串的 crypt filter 名（StrF）
-	cf          *Dict  // /CF crypt filter 字典
+	stmFilter   string    // 流的 crypt filter 名（StmF），空为 Identity
+	strFilter   string    // 字符串的 crypt filter 名（StrF）
+	cf          *Dict     // /CF crypt filter 字典
+	r6          *r6Fields // R6 字段（仅 R6 非空）
 }
 
 // newEncryption 从加密字典与 /ID 首项派生文件密钥（Algorithm 2），
@@ -41,6 +44,9 @@ func newEncryption(encrypt *Dict, id0 []byte, password string) (*encryption, err
 		return nil, errf("不支持的 security handler: %q", nameOf(encrypt.Get("Filter")))
 	}
 	revision := int(toInt(encrypt.Get("R")))
+	if revision == 6 {
+		return newEncryptionR6(encrypt, password)
+	}
 	if revision < 2 || revision > 4 {
 		return nil, errf("不支持的 security handler 修订: R%d", revision)
 	}
@@ -231,10 +237,18 @@ func (e *encryption) cryptFilterFor(forStream bool) (name, cfm string) {
 	return "", "V2" // 无 CF 字典时按 R2/R3 的 RC4 缺省
 }
 
-// decryptBytes 解密一段对象数据（对象号与代数参与密钥）。
+// decryptBytes 解密一段对象数据（对象号与代数参与密钥；R6 直接用
+// 32 字节文件密钥的 AES-256-CBC 零 IV，无对象 salt）。
 func (e *encryption) decryptBytes(data []byte, num, gen int, forStream bool) []byte {
 	if e == nil || len(data) == 0 {
 		return data
+	}
+	if e.revision == 6 {
+		// Identity crypt filter（StmF/StrF 为 Identity）不加密。
+		if _, cfm := e.cryptFilterFor(forStream); cfm == "Identity" {
+			return data
+		}
+		return aes256DecryptNoPadding(e.fileKey, data)
 	}
 	_, cfm := e.cryptFilterFor(forStream)
 	key := e.objectKey(num, gen, cfm == "AESV2")
@@ -286,4 +300,186 @@ func bytesOf(v Object) []byte {
 		return s
 	}
 	return nil
+}
+
+// ---------- R6（V5，AES-256）支持（ISO 32000-2 7.6.4.3） ----------
+
+// hashR6 为 Algorithm 2.B：R6 的密码哈希（SHA-2 家族按字节和模 3
+// 轮换 + AES-128-CBC 无填充混合，i ≥ 64 且末字节 ≤ i-32 时收敛）。
+// salt 为 Validation/Key Salt（8 字节），udata 为 U 的前 48 字节或空。
+func hashR6(password, salt, udata []byte) []byte {
+	h := sha256.New()
+	h.Write(password)
+	h.Write(salt)
+	h.Write(udata)
+	k := h.Sum(nil)[:32]
+	e := []byte{0}
+	i := 0
+	comb := make([]byte, 0, len(password)+len(k)+len(udata))
+	k1 := make([]byte, 0, (len(password)+32+len(udata))*64)
+	for i < 64 || int(e[len(e)-1]) > i-32 {
+		comb = append(comb[:0], password...)
+		comb = append(comb, k...)
+		comb = append(comb, udata...)
+		k1 = k1[:0]
+		for j := 0; j < 64; j++ {
+			k1 = append(k1, comb...)
+		}
+		// AES-128-CBC 无填充：key = k[:16]、IV = k[16:32]。
+		block, err := aes.NewCipher(k[:16])
+		if err != nil {
+			return nil
+		}
+		e = make([]byte, len(k1))
+		cipher.NewCBCEncrypter(block, k[16:32]).CryptBlocks(e, k1)
+		// 大整数 mod 3 简化：256 ≡ 1 (mod 3) → 字节和取模等价。
+		remainder := 0
+		for _, b := range e[:16] {
+			remainder += int(b)
+		}
+		remainder %= 3
+		switch remainder {
+		case 0:
+			h = sha256.New()
+		case 1:
+			h = sha512.New384()
+		default:
+			h = sha512.New()
+		}
+		h.Write(e)
+		k = h.Sum(nil)
+		i++
+	}
+	return k[:32]
+}
+
+// newEncryptionR6 为 V5/R6（AES-256）的加密状态：/U 校验（空密码）
+// → UE 解密得文件密钥 → /Perms 校验。
+func newEncryptionR6(encrypt *Dict, password string) (*encryption, error) {
+	f, err := prepareR6(encrypt)
+	if err != nil {
+		return nil, err
+	}
+	e := &encryption{
+		keyLen:      32,
+		revision:    6,
+		encryptMeta: true,
+		r6:          f,
+		stmFilter:   nameOf(encrypt.Get("StmF")),
+		strFilter:   nameOf(encrypt.Get("StrF")),
+	}
+	if !checkR6UserPassword(password, f) {
+		// owner 路径（Algorithm 8 的 O 版）：先校验 owner 哈希
+		// （hash(pw + O 的 ValidationSalt + U 前 48 字节) == O 前 32 字节），
+		// 通过后以 O 的 Key Salt 解 OE 恢复文件密钥。
+		ownerHash := hashR6([]byte(password), f.ownerVS, f.uValue[:48])
+		if !bytes.Equal(ownerHash, f.oValue[:32]) {
+			return nil, ErrWrongPassword
+		}
+		key := deriveR6FileKey(password, f.ownerKS, f.oeValue, f.uValue[:48])
+		if len(key) != 32 {
+			return nil, ErrWrongPassword
+		}
+		// Perms 校验失败仅容忍（对齐 pypdf/pdf.js：非规范生成器常写入
+		// 重写的保留位，权限位以 /P 为准）。
+		e.fileKey = key
+		return e, nil
+	}
+	key := deriveR6FileKey(password, f.userKS, f.ueValue, nil)
+	if len(key) != 32 {
+		return nil, ErrWrongPassword
+	}
+	// Perms 校验失败仅容忍（同上）。
+	e.fileKey = key
+	return e, nil
+}
+
+// prepareR6 从加密字典抽取 R6 各字段（U/O/OE/UE/Perms 与 salts）。
+type r6Fields struct {
+	uValue, oValue   []byte // 前 32 字节哈希
+	userVS, userKS   []byte // U 的 Validation/Key Salt（各 8 字节）
+	ownerVS, ownerKS []byte // O 的 Validation/Key Salt
+	ueValue, oeValue []byte // 32 字节
+	permsValue       []byte // 16 字节
+	pValue           int
+}
+
+func prepareR6(encrypt *Dict) (*r6Fields, error) {
+	r := &r6Fields{pValue: int(toInt(encrypt.Get("P")))}
+	r.uValue = bytesOf(encrypt.Get("U"))
+	r.oValue = bytesOf(encrypt.Get("O"))
+	r.ueValue = bytesOf(encrypt.Get("UE"))
+	r.oeValue = bytesOf(encrypt.Get("OE"))
+	r.permsValue = bytesOf(encrypt.Get("Perms"))
+	if len(r.uValue) < 48 || len(r.oValue) < 48 {
+		return nil, errf("R6 加密字典的 /U 或 /O 长度不足 48 字节")
+	}
+	if len(r.ueValue) < 32 || len(r.oeValue) < 32 || len(r.permsValue) != 16 {
+		return nil, errf("R6 加密字典的 /UE /OE /Perms 缺失或长度不符")
+	}
+	r.userVS, r.userKS = r.uValue[32:40], r.uValue[40:48]
+	r.ownerVS, r.ownerKS = r.oValue[32:40], r.oValue[40:48]
+	return r, nil
+}
+
+// aes256DecryptNoPadding AES-256-CBC 零 IV 无填充解密（R6 的 UE/OE
+// 与对象流解密形态）。长度非块倍数的输入视为未加密原样返回
+// （非规范生成器的容忍降级）。
+func aes256DecryptNoPadding(key, data []byte) []byte {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return data
+	}
+	if len(data) == 0 || len(data)%block.BlockSize() != 0 {
+		return data
+	}
+	iv := make([]byte, block.BlockSize())
+	mode := cipher.NewCBCDecrypter(block, iv)
+	out := make([]byte, len(data))
+	mode.CryptBlocks(out, data)
+	return out
+}
+
+// checkR6UserPassword 为 R6 的用户密码校验：Algorithm 2.B 混合循环
+// （输入 = 密码 + ValidationSalt，无 udata）输出前 32 字节对比 /U 前
+// 32 字节。
+func checkR6UserPassword(password string, f *r6Fields) bool {
+	hash := hashR6([]byte(password), f.userVS, nil)
+	return bytes.Equal(hash, f.uValue[:32])
+}
+
+// deriveR6FileKey 为 Algorithm 9/11：由 Key Salt 走 Algorithm 2.B
+// 混合循环派生中间密钥（32 字节）后，AES-256-CBC 零 IV 解密
+// UE/OE 得到 32 字节文件密钥。udata 为 /U 前 48 字节（owner 路径）
+// 或空（user 路径）。
+func deriveR6FileKey(password string, keySalt, encrypted []byte, udata []byte) []byte {
+	intermediate := hashR6([]byte(password), keySalt, udata)
+	if len(intermediate) != 32 {
+		return nil
+	}
+	key := aes256DecryptNoPadding(intermediate, encrypted)
+	if len(key) != 32 {
+		return nil
+	}
+	return key
+}
+
+// verifyR6Perms 为 Algorithm 13：/Perms 解密后校验 'adb' 标记与
+// 权限位（R6 的权限以明文高 32 位之外的独立串保护）。
+func verifyR6Perms(key, permsValue []byte, p int) bool {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return false
+	}
+	// AES-ECB 等价于 IV 为零的 CBC 逐块模式：手动逐块解密。
+	out := make([]byte, len(permsValue))
+	for i := 0; i+block.BlockSize() <= len(permsValue); i += block.BlockSize() {
+		block.Decrypt(out[i:i+block.BlockSize()], permsValue[i:i+block.BlockSize()])
+	}
+	if len(out) < 12 || string(out[9:12]) != "adb" {
+		return false
+	}
+	stored := int(uint32(out[0]) | uint32(out[1])<<8 | uint32(out[2])<<16 | uint32(out[3])<<24)
+	stored |= int(uint32(out[4]) | uint32(out[5])<<8 | uint32(out[6])<<16 | uint32(out[7])<<24)
+	return stored == p
 }

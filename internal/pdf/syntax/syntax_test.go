@@ -356,3 +356,22 @@ func TestLZWDecode(t *testing.T) {
 		t.Errorf("ASCII85 = %q, 期望 Hell", got)
 	}
 }
+
+// TestEncryptedR6Corpus 端到端验证 R6（AES-256）样本
+// （empty_protected.pdf，空密码，pdf.js 语料）。样本在 /tmp，不入库。
+func TestEncryptedR6Corpus(t *testing.T) {
+	data, err := os.ReadFile("/tmp/pdf-corpus/empty_protected.pdf")
+	if err != nil {
+		t.Skip("样本不可用")
+	}
+	doc, oerr := OpenWithPassword(data, DefaultLimits(), "")
+	if oerr != nil {
+		t.Fatalf("R6 空密码解密失败: %v", oerr)
+	}
+	if doc.Root() == nil {
+		t.Fatal("Root 缺失")
+	}
+	if _, werr := OpenWithPassword(data, DefaultLimits(), "wrongpw"); werr != ErrWrongPassword {
+		t.Errorf("错误密码应返回 ErrWrongPassword, 得到 %v", werr)
+	}
+}
