@@ -444,7 +444,10 @@ func (in *Interpreter) showText(data []byte) {
 			return r
 		}, string(data))
 	}
-	if strings.TrimSpace(text) == "" {
+	// 纯空白段（空格字形独立成 TJ 段是排版常态，即词间分隔）照常
+	// 产出字形：丢弃会让词粘连（arial_unicode_en_cidfont 的 <0001>
+	// 空格段），poppler 亦保留。仅空解码结果跳过。
+	if text == "" {
 		in.advanceText(data)
 		return
 	}
