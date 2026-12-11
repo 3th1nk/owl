@@ -304,3 +304,24 @@
 - **批次教训**：变量遮蔽（内层 `ok :=` 覆盖外层判断致分支永不
   生效）+ nil interface 断言（`Resolve()` 返回 nil 时直接
   `.(syntax.Array)` panic）——attachTrueType 首版两处皆中。
+
+## 2026-12-11 · 嵌入 CMap 通用解码批（UTF-8 变长码 + 混合码宽 + FFFD 消除）
+
+- **修复**：① **Uni-Utf8 类变长码**（issue18117 的 Uni-Utf8-H）：
+  codespace 覆盖 UTF-8 全编码空间、码流即 UTF-8 字节序列——按
+  UTF-8 直接解码（置于 predefUni 之前，Ordering=CNS 的 2 字节
+  预定义表对变长码全是错位）。owl 解出全部 CJK 扩展字，poppler
+  因损坏 bfchar 丢弃 4 字节序列（owl 更正确）。② **混合码宽嵌入
+  CMap**（PerfSansCMap：1 字节 ASCII 段 + 2 字节 0x80xx 段非恒等
+  映射）：EncodingCMap 结构按 codespace 最长匹配切分 + cidrange
+  映射；回退语义重构 mapCIDsToText——无 Unicode 映射源时 CID 恒
+  等直通（对齐 poppler 对 Identity Ordering 的行为）。③ **FFFD
+  消除**：MapDouble 对 ToUnicode 未覆盖的 CID 不产出（poppler 同
+  跳过；issue5874 的 owl 曾输出 128 个 FFFD 噪声）。
+- **样本**：perf_text_cmap_mixed 0.6% → **98.7%/68.6%**、
+  issue18117 0.0% → **82.2%/82.1%**、issue5874 0.9% →
+  **48.2%/44.8%**（剩余差距为 poppler 的行内 bidi 控制符粒度，
+  欠账）、issue2931 0% → 66.7%/90.9%。
+- **全量基线更新**：打开率 98.0% 不变；双侧有文本子集 406 个，
+  **trigram 90.1% → 90.7%、相似度 80.1% → 80.6%**。逐样本净
+  +11（75 升 7 降，降者为前批已定性项，零新回退）。
