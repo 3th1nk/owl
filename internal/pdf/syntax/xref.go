@@ -48,7 +48,7 @@ func findStartXref(data []byte) (int64, error) {
 
 // visitChain 从 startxref 开始沿 /Prev 链解析交叉引用。
 // 新段先入表（后写入者不覆盖先写入者），实现增量更新的最新值优先。
-func visitChain(data []byte, limits Limits, table map[int]xrefEntry, trailer **Dict) error {
+func visitChain(doc *Document, data []byte, limits Limits) error {
 	offset, err := findStartXref(data)
 	if err != nil {
 		return err
@@ -60,9 +60,9 @@ func visitChain(data []byte, limits Limits, table map[int]xrefEntry, trailer **D
 			return nil
 		}
 		visited[offset] = true
-		next, err := visitOne(data, limits, offset, table, trailer)
+		next, err := visitOne(doc, data, limits, offset)
 		if err != nil {
-			if *trailer == nil {
+			if doc.trailer == nil {
 				return err
 			}
 			return nil // 已有可用 trailer，链条损坏到此为止
@@ -75,22 +75,21 @@ func visitChain(data []byte, limits Limits, table map[int]xrefEntry, trailer **D
 }
 
 // visitOne 解析单个 xref 段（经典表或 xref stream），返回 /Prev 偏移（-1 为无）。
-func visitOne(data []byte, limits Limits, offset int64, table map[int]xrefEntry, trailer **Dict) (int64, error) {
+func visitOne(doc *Document, data []byte, limits Limits, offset int64) (int64, error) {
 	p := &parser{data: data, pos: int(offset)}
 	p.skipSpace()
 
 	// xref stream：对象头 + 字典 + stream。
 	save := p.pos
 	if n, gen, ok := peekObjHeader(p); ok {
-		var t *Dict
-		if err := parseXrefStreamBody(data, p, n, gen, limits, table, &t); err != nil {
+		if err := parseXrefStreamBody(doc, data, p, n, gen, limits); err != nil {
 			p.pos = save
 			return -1, err
 		}
-		if *trailer == nil {
-			*trailer = t
+		if doc.trailer == nil {
+			doc.trailer = NewDict()
 		}
-		if prev, ok := t.Get("Prev").(Int); ok {
+		if prev, ok := doc.trailer.Get("Prev").(Int); ok {
 			return int64(prev), nil
 		}
 		return -1, nil
@@ -117,6 +116,7 @@ func visitOne(data []byte, limits Limits, offset int64, table map[int]xrefEntry,
 			subTrailer = t.(*Dict)
 			continue
 		}
+		_ = doc
 		// 子段头两个数字。
 		save := p.pos
 		firstV, err1 := p.parseNumber()
@@ -143,19 +143,19 @@ func visitOne(data []byte, limits Limits, offset int64, table map[int]xrefEntry,
 			p.pos += 20
 			num := first + i
 			if num >= 0 && num < limits.MaxObjects {
-				if _, exists := table[num]; !exists {
-					table[num] = entry
+				if _, exists := doc.xref[num]; !exists {
+					doc.xref[num] = entry
 				}
 			}
 		}
 	}
-	if *trailer == nil {
-		*trailer = subTrailer
+	if doc.trailer == nil {
+		doc.trailer = subTrailer
 	}
 	if subTrailer != nil {
 		// 混合引用：/XRefStm 指向的 xref stream 并入表。
 		if stm, ok := subTrailer.Get("XRefStm").(Int); ok && int64(stm) != offset {
-			_, _ = visitOne(data, limits, int64(stm), table, trailer)
+			_, _ = visitOne(doc, data, limits, int64(stm))
 		}
 		if prev, ok := subTrailer.Get("Prev").(Int); ok {
 			return int64(prev), nil
@@ -202,7 +202,7 @@ func peekObjHeader(p *parser) (int, int, bool) {
 
 // parseXrefStreamBody 解析 xref stream 对象：字典即 trailer，流数据按
 // /W 列宽与 /Index 子段展开为条目。
-func parseXrefStreamBody(data []byte, p *parser, num, gen int, limits Limits, table map[int]xrefEntry, trailer **Dict) error {
+func parseXrefStreamBody(doc *Document, data []byte, p *parser, num, gen int, limits Limits) error {
 	dictV, err := p.parseDict()
 	if err != nil {
 		return err
@@ -216,8 +216,8 @@ func parseXrefStreamBody(data []byte, p *parser, num, gen int, limits Limits, ta
 
 	raw := decodeFilters(readRawStreamAt(data, dict, int64(p.pos), limits), dict, nil)
 	if raw == nil {
-		if *trailer == nil {
-			*trailer = dict
+		if doc.trailer == nil {
+			doc.trailer = dict
 		}
 		return nil // 流读不出时至少保留 trailer
 	}
@@ -292,15 +292,15 @@ func parseXrefStreamBody(data []byte, p *parser, num, gen int, limits Limits, ta
 			}
 			num := sp.first + i
 			if num >= 0 && num < limits.MaxObjects {
-				if _, exists := table[num]; !exists {
-					table[num] = e
+				if _, exists := doc.xref[num]; !exists {
+					doc.xref[num] = e
 				}
 			}
 		}
 	}
 
-	if *trailer == nil {
-		*trailer = dict
+	if doc.trailer == nil {
+		doc.trailer = dict
 	}
 	return nil
 }

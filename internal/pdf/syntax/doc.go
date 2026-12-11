@@ -3,51 +3,81 @@ package syntax
 import (
 	"bytes"
 	"errors"
-	"fmt"
 )
 
-// ErrEncrypted 表示 PDF 带加密字典，当前实现不支持。
-var ErrEncrypted = errors.New("pdf: 加密文件暂不支持")
+// ErrEncrypted 表示加密文件未提供密码。
+var ErrEncrypted = errors.New("pdf: 加密文件需要密码")
 
 // Document 为打开的 PDF 文档。
 type Document struct {
-	data    []byte
-	xref    map[int]xrefEntry
-	trailer *Dict
-	limits  Limits
-	cache   map[int]Object
-	read    int64
+	data       []byte
+	xref       map[int]xrefEntry
+	trailer    *Dict
+	limits     Limits
+	cache      map[int]Object
+	read       int64
+	encrypt    *encryption
+	encDictNum int // 加密字典对象号（解密时跳过）
 }
 
-// Open 解析 PDF 字节流：定位 startxref、装载交叉引用链（含增量更新
-// 与混合引用），失败时进入修复模式。带加密字典的文件返回 ErrEncrypted。
+// Open 解析 PDF 字节流（空密码；加密文件返回 ErrEncrypted 时可改用
+// OpenWithPassword）。
 func Open(data []byte, limits Limits) (*Document, error) {
-	head := data
-	if len(head) > 1024 {
-		head = head[:1024]
+	doc, err := OpenWithPassword(data, limits, "")
+	if errors.Is(err, ErrWrongPassword) {
+		return nil, ErrEncrypted
 	}
-	if len(data) < 8 || !bytes.Contains(head, []byte("%PDF-")) {
-		return nil, errf("缺少 %%PDF 头")
-	}
-	doc := &Document{
-		data:   data,
-		xref:   map[int]xrefEntry{},
-		limits: limits,
-		cache:  map[int]Object{},
-	}
-	if err := visitChain(data, limits, doc.xref, &doc.trailer); err != nil {
-		// 修复模式：扫描重建对象表。
-		doc.xref = scanRepair(data, limits)
-		if len(doc.xref) == 0 {
-			return nil, fmt.Errorf("pdf: 交叉引用解析失败且修复未找到对象: %w", err)
+	return doc, err
+}
+
+// OpenWithPassword 解析 PDF：按标准 security handler R2–R4 派生密钥
+// 并解密流与字符串。密码错误返回 ErrWrongPassword。
+// 两遍解析：第一遍仅为拿到 trailer 与加密字典（加密文档的 xref
+// stream 条目数据无密钥时无法展开），建立加密状态后第二遍带密钥
+// 完整解析。
+func OpenWithPassword(data []byte, limits Limits, password string) (*Document, error) {
+	doc := &Document{data: data, xref: map[int]xrefEntry{}, limits: limits, cache: map[int]Object{}}
+
+	// 第一遍：解析（加密时 xref stream 条目可能无效，只取 trailer）。
+	_ = visitChain(doc, data, limits)
+	if doc.trailer != nil && doc.trailer.Has("Encrypt") {
+		encRef := doc.trailer.Get("Encrypt")
+		if ref, isRef := encRef.(Ref); isRef {
+			doc.encDictNum = ref.Num
+		}
+		encDict, ok := doc.Resolve(encRef).(*Dict)
+		if !ok {
+			return nil, errf("加密字典不可读")
+		}
+		var id0 []byte
+		if ids, ok := doc.Resolve(doc.trailer.Get("ID")).(Array); ok && len(ids) > 0 {
+			if s, ok := ids[0].(String); ok {
+				id0 = s
+			}
+		}
+		enc, cerr := newEncryption(encDict, id0, password)
+		if cerr != nil {
+			return nil, cerr
+		}
+		doc.encrypt = enc
+		doc.encDictNum = 0
+		// 第二遍：带密钥完整解析（先入优先规则下需清空重来）。
+		doc.xref = map[int]xrefEntry{}
+		doc.cache = map[int]Object{}
+		doc.trailer = nil
+		_ = visitChain(doc, data, limits)
+		if doc.trailer == nil {
+			doc.trailer = NewDict()
 		}
 	}
+
 	if doc.trailer == nil {
-		// 修复模式补一个空 trailer。
+		// 两遍都失败且无加密：修复模式。
+		doc.xref = scanRepair(data, limits)
+		if len(doc.xref) == 0 {
+			return nil, errf("交叉引用解析失败且修复未找到对象")
+		}
 		doc.trailer = NewDict()
-	}
-	if doc.trailer.Has("Encrypt") || doc.trailer.Has("__encrypt__") {
-		return nil, ErrEncrypted
 	}
 	return doc, nil
 }
@@ -73,8 +103,6 @@ func (d *Document) resolveDepth(v Object, depth int) Object {
 	switch t := v.(type) {
 	case Ref:
 		return d.resolveDepth(d.objectByNum(t.Num), depth+1)
-	case *Dict:
-		return v
 	case Array:
 		out := make(Array, len(t))
 		for i, item := range t {
@@ -105,7 +133,8 @@ func (d *Document) objectByNum(num int) Object {
 	return obj
 }
 
-// objectAtOffset 解析 "N G obj <object> endobj"。
+// objectAtOffset 解析 "N G obj <object> endobj"，流对象读取数据，
+// 字符串按 StrF 解密（加密字典自身跳过）。
 func (d *Document) objectAtOffset(offset, expectNum int) Object {
 	if offset < 0 || offset >= len(d.data) {
 		return nil
@@ -121,18 +150,19 @@ func (d *Document) objectAtOffset(offset, expectNum int) Object {
 		return nil
 	}
 	p.skipSpace()
-	// 流对象：stream 关键词后读取数据。
 	if kw := p.parseKeyword(); kw == "stream" {
 		p.skipEOL()
 		dict, _ := obj.(*Dict)
 		stm := &Stream{Dict: dict, dataOffset: int64(p.pos)}
-		d.fillStreamData(stm)
+		d.fillStreamData(stm, expectNum, 0)
 		return stm
 	}
+	// 字符串解密（对象流内的对象不经过此路径）。
+	obj = d.decryptStrings(obj, expectNum, 0)
 	return obj
 }
 
-// objectInStream 从对象流读取内嵌对象。
+// objectInStream 从对象流读取内嵌对象（对象流内的字符串不加密）。
 func (d *Document) objectInStream(objstmNum, index int) Object {
 	stmObj := d.objectByNum(objstmNum)
 	stm, ok := stmObj.(*Stream)
@@ -145,7 +175,6 @@ func (d *Document) objectInStream(objstmNum, index int) Object {
 	if index >= count {
 		return nil
 	}
-	// 对象流头部：count 个 "objnum offset" 对。
 	p := &parser{data: stm.Data}
 	var offset int64
 	for i := 0; i <= index; i++ {
@@ -170,8 +199,8 @@ func (d *Document) objectInStream(objstmNum, index int) Object {
 	return obj
 }
 
-// fillStreamData 读取并解码流数据（Length 允许间接引用）。
-func (d *Document) fillStreamData(stm *Stream) {
+// fillStreamData 读取、解密并解码流数据（Length 允许间接引用）。
+func (d *Document) fillStreamData(stm *Stream, num, gen int) {
 	if stm == nil || stm.Dict == nil || stm.dataOffset < 0 {
 		return
 	}
@@ -189,7 +218,6 @@ func (d *Document) fillStreamData(stm *Stream) {
 			return
 		}
 		end := stm.dataOffset + int64(idx)
-		// 去掉尾随 EOL。
 		for end > stm.dataOffset && (d.data[end-1] == '\r' || d.data[end-1] == '\n') {
 			end--
 		}
@@ -199,8 +227,40 @@ func (d *Document) fillStreamData(stm *Stream) {
 		return
 	}
 	raw := d.data[stm.dataOffset : stm.dataOffset+length]
+	// 先解密（密文 → 明文 → 滤镜），xref stream 与元数据流同样参与。
+	if d.encrypt != nil {
+		if raw = d.encrypt.decryptBytes(raw, num, gen, true); raw == nil {
+			return
+		}
+	}
 	stm.Data = decodeFilters(raw, stm.Dict, func(v Object) Object { return d.Resolve(v) })
 	d.read += int64(len(stm.Data))
+}
+
+// decryptStrings 递归解密对象树中的字符串（StrF crypt filter）。
+// 加密字典对象自身跳过（/O /U 为密文原值）。
+func (d *Document) decryptStrings(v Object, num, gen int) Object {
+	if d.encrypt == nil || num == d.encDictNum {
+		return v
+	}
+	switch t := v.(type) {
+	case String:
+		if dec := d.encrypt.decryptBytes(t, num, gen, false); dec != nil {
+			return String(dec)
+		}
+		return v
+	case *Dict:
+		for _, key := range t.Keys() {
+			t.Set(key, d.decryptStrings(t.Get(key), num, gen))
+		}
+		return v
+	case Array:
+		for i, item := range t {
+			t[i] = d.decryptStrings(item, num, gen)
+		}
+		return v
+	}
+	return v
 }
 
 // DictNum 按对象号取字典。
@@ -211,27 +271,13 @@ func (d *Document) DictNum(num int) *Dict {
 	return nil
 }
 
-// ReadStreamData 导出流读取供页内容收集使用。
+// ReadStreamData 返回流的解码数据（惰性触发填充）。
 func (d *Document) ReadStreamData(stm *Stream) []byte {
 	if stm == nil {
 		return nil
 	}
 	if stm.Data == nil && stm.dataOffset >= 0 {
-		d.fillStreamData(stm)
+		d.fillStreamData(stm, 0, 0)
 	}
 	return stm.Data
-}
-
-// TrailerGet 返回 trailer 字典键值（诊断辅助，测试用）。
-func (d *Document) TrailerGet(name string) Object {
-	return d.trailer.Get(name)
-}
-
-// XrefCount 返回交叉引用条目数（诊断辅助，测试用）。
-func (d *Document) XrefCount() int { return len(d.xref) }
-
-// HasEntry 判断对象号是否在交叉引用表中（诊断辅助，测试用）。
-func (d *Document) HasEntry(num int) bool {
-	_, ok := d.xref[num]
-	return ok
 }

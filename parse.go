@@ -7,6 +7,9 @@ import (
 	"github.com/3th1nk/owl/internal/detect"
 )
 
+// parseOptions 为各后端共享的解析选项（与 options 同构）。
+type parseOptions = options
+
 // Parse 读入并解析一份文档，返回统一 IR。格式由探测自动确定；
 // 已识别但尚无后端的格式返回 ErrUnsupported。
 func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) {
@@ -41,7 +44,7 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	case FormatPPTX:
 		err = parsePPTX(doc, data)
 	case FormatPDF:
-		err = parsePDF(doc, data)
+		err = parsePDF(doc, data, o)
 	case FormatMarkdown:
 		err = parseMarkdown(doc, data)
 	case FormatHTML:

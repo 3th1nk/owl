@@ -14,8 +14,8 @@ import (
 // parsePDF 把 PDF 的文本层投影为 IR：页树展开为页面事实，内容流
 // 解释为字符事实并聚合成行，再经结构装配区分页眉页脚、标题层级
 // 与列表。扫描件 OCR、表格线框与多栏阅读顺序属后续批次。
-func parsePDF(doc *Document, data []byte) error {
-	pdf, err := syntax.Open(data, syntax.DefaultLimits())
+func parsePDF(doc *Document, data []byte, opts parseOptions) error {
+	pdf, err := syntax.OpenWithPassword(data, syntax.DefaultLimits(), opts.password)
 	if err != nil {
 		return err
 	}

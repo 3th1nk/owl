@@ -135,13 +135,10 @@ func tiffPredictor(data []byte, colors, bpc, columns int) []byte {
 		}
 		pred := byte(0)
 		for i := base; i < end; i++ {
-			pred = byte(data[i] + pred)
-			// 每行从 0 开始累加；跨颜色分量重置由 colors 决定（简化：
-			// 全行连续累加在 Colors=1 的 xref 场景与规范一致）。
 			if (i-base)%colors == 0 {
 				pred = data[i]
 			} else {
-				pred = pred
+				pred = byte(data[i] + pred)
 			}
 			out[i] = pred
 		}

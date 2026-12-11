@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -343,5 +344,36 @@ func TestParsePDFTableDetection(t *testing.T) {
 	md := Markdown(doc)
 	if !strings.Contains(md, "| Name Value |") {
 		t.Errorf("Markdown 缺少表格:\n%s", md)
+	}
+}
+
+// TestParsePDFEncryptedSamples 端到端验证标准加密样本（testdata 内，
+// pypdf 生成：空用户密码 + RC4-128 / AES-128 两版）。
+func TestParsePDFEncryptedSamples(t *testing.T) {
+	for _, name := range []string{"testdata/pdf-rc4.pdf", "testdata/pdf-aes.pdf"} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Skipf("样本不可用: %v", err)
+		}
+		// 无密码：标准样本空用户密码应直接成功。
+		doc, err := Parse(t.Context(), NewSource(name, bytes.NewReader(data)))
+		if err != nil {
+			t.Errorf("%s: 空密码解析失败: %v", name, err)
+			continue
+		}
+		if len(doc.Pages) != 1 {
+			t.Errorf("%s: 页数 = %d, 期望 1", name, len(doc.Pages))
+		}
+		out := Text(doc)
+		if !strings.Contains(out, "FreeText") {
+			t.Errorf("%s: 解密文本缺失: %q", name, out)
+		}
+		// JSON 往返保持。
+		data2, err := MarshalJSON(doc)
+		if err != nil {
+			t.Errorf("%s: MarshalJSON: %v", name, err)
+		} else if _, err := UnmarshalJSON(data2); err != nil {
+			t.Errorf("%s: JSON 往返失败: %v", name, err)
+		}
 	}
 }

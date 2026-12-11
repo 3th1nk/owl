@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"compress/zlib"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 )
 
@@ -223,14 +225,39 @@ func TestRepairMode(t *testing.T) {
 }
 
 func TestEncryptDetection(t *testing.T) {
+	// /Encrypt 悬空（字典对象不存在）：返回错误（类型不限，属损坏文件）。
+	var broken bytes.Buffer
+	broken.WriteString("%PDF-1.7\n")
+	xref := broken.Len()
+	broken.WriteString("xref\n0 1\n0000000000 65535 f\r\n")
+	broken.WriteString("trailer\n<< /Size 1 /Encrypt 9 0 R /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&broken, "%d\n%%%%EOF\n", xref)
+	if _, err := Open(broken.Bytes(), DefaultLimits()); err == nil {
+		t.Error("悬空加密字典应返回错误")
+	}
+
+	// 完整加密字典（R2 假 O/U）：空密码返回 ErrEncrypted。
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.7\n")
-	xref := buf.Len()
-	buf.WriteString("xref\n0 1\n0000000000 65535 f\r\n")
-	buf.WriteString("trailer\n<< /Size 1 /Encrypt 9 0 R /Root 1 0 R >>\nstartxref\n")
+	off := buf.Len()
+	buf.WriteString("9 0 obj\n<< /Filter /Standard /V 2 /R 2 /P -1 /O <")
+	buf.WriteString(strings.Repeat("41", 32))
+	buf.WriteString("> /U <")
+	buf.WriteString(strings.Repeat("42", 32))
+	buf.WriteString("> >>\nendobj\n")
+	xref = buf.Len()
+	buf.WriteString("xref\n0 10\n0000000000 65535 f\r\n")
+	for i := 1; i <= 8; i++ {
+		buf.WriteString("0000000000 65535 f\r\n")
+	}
+	fmt.Fprintf(&buf, "%010d 00000 n\r\n", off)
+	buf.WriteString("trailer\n<< /Size 10 /Encrypt 9 0 R /Root 1 0 R /ID [<6964313233343> <6964313233343>] >>\nstartxref\n")
 	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
 	if _, err := Open(buf.Bytes(), DefaultLimits()); err != ErrEncrypted {
-		t.Errorf("加密文件应返回 ErrEncrypted, 得到 %v", err)
+		t.Errorf("加密文件（空密码）应返回 ErrEncrypted, 得到 %v", err)
+	}
+	if _, err := OpenWithPassword(buf.Bytes(), DefaultLimits(), "wrongpw"); err != ErrWrongPassword {
+		t.Errorf("错误密码应返回 ErrWrongPassword, 得到 %v", err)
 	}
 }
 
@@ -251,4 +278,46 @@ func TestFilters(t *testing.T) {
 	if got := decodeFilters(comp.Bytes(), dict2, nil); string(got) != "flate 内容" {
 		t.Errorf("Flate = %q", got)
 	}
+}
+
+// TestEncryptedRealCorpus 端到端验证真实加密样本（crypt_filters.pdf，
+// 空密码，流 AESV2 + 字符串 RC4-128 双路径）。样本在 /tmp，不入库。
+func TestEncryptedRealCorpus(t *testing.T) {
+	data, err := os.ReadFile("/tmp/pdf-corpus/crypt_filters.pdf")
+	if err != nil {
+		t.Skip("样本不可用")
+	}
+	// 空密码：Open 应直接成功（空密码是加密 PDF 的常见形态）。
+	doc, oerr := OpenWithPassword(data, DefaultLimits(), "")
+	if oerr != nil {
+		t.Fatalf("空密码解密失败: %v", oerr)
+	}
+	root := doc.Root()
+	if root == nil || nameOf(root.Get("Type")) != "Catalog" {
+		t.Fatalf("解密后 Root 不符: %v", root)
+	}
+	// 页对象 → /Annots → widget 的 /T 与 /V 为加密字符串（RC4-128）。
+	pagesDict, ok := doc.Resolve(root.Get("Pages")).(*Dict)
+	if !ok {
+		t.Fatal("页树缺失")
+	}
+	kids, _ := doc.Resolve(pagesDict.Get("Kids")).(Array)
+	if len(kids) == 0 {
+		t.Fatal("无页面")
+	}
+	pageDict, _ := doc.Resolve(kids[0]).(*Dict)
+	annots, ok := doc.Resolve(pageDict.Get("Annots")).(Array)
+	if !ok || len(annots) == 0 {
+		t.Fatal("注释数组缺失")
+	}
+	ann, ok := doc.Resolve(annots[0]).(*Dict)
+	if !ok {
+		t.Fatal("注释对象不可读")
+	}
+	// 标题字符串解密后应为可读 ASCII（样本已知值 "Foo"，见 pdf.js 测试）。
+	title := string(bytesOf(ann.Get("T")))
+	if title == "" || strings.ContainsRune(title, '\uFFFD') {
+		t.Errorf("标题解密不符: %q", title)
+	}
+	t.Logf("widget 标题=%q 值=%q", title, string(bytesOf(ann.Get("V"))))
 }
