@@ -23,6 +23,10 @@ type Glyph struct {
 	X1      float64 // 该段终点 x（按宽度度量推进，原点左下）
 	Size    float64 // 字号（Tf 值，未含缩放）
 	FontRef string  // 字体资源名（如 /F1），供上游查字体
+	// Logical 为 true 表示整段文本由单个码位的 ToUnicode dst 贡献
+	// 多字符（连字字形 dst，规范规定逻辑序）——RTL 行反转时该段
+	// 字符不再反转。
+	Logical bool
 }
 
 // FontProvider 返回资源名对应的字体（含宽度度量）。
@@ -434,8 +438,9 @@ func (in *Interpreter) showText(data []byte) {
 	startTm := in.tm
 
 	text := ""
+	logical := false
 	if f := in.fonts(in.tf); f != nil {
-		text = f.Decode(data)
+		text, logical = f.DecodeEx(data)
 	} else {
 		text = strings.Map(func(r rune) rune {
 			if r < 0x20 {
@@ -456,7 +461,7 @@ func (in *Interpreter) showText(data []byte) {
 	endX := in.ctm[0]*endTm[4] + in.ctm[2]*endTm[5] + in.ctm[4]
 
 	size := in.currentSize()
-	in.out = append(in.out, Glyph{Text: text, X: startX, Y: startY, X1: endX, Size: size, FontRef: in.tf})
+	in.out = append(in.out, Glyph{Text: text, X: startX, Y: startY, X1: endX, Size: size, FontRef: in.tf, Logical: logical})
 }
 
 // advanceText 按宽度度量推进文本矩阵，返回本次前进的用户空间水平量。

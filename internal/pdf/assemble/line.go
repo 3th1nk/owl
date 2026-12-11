@@ -88,10 +88,34 @@ func GroupLines(glyphs []interpret.Glyph, pageNum int, pageWidth, pageHeight flo
 // buildLine 由一行内的字符事实构造行事实。
 func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64) Line {
 	sort.SliceStable(cur, func(i, j int) bool { return cur[i].X < cur[j].X })
+
+	// RTL 行按 glyph 级重构逻辑序：块序反转、glyph 文本保持原样——
+	// ToUnicode dst（单连字字形映射双码位）是规范规定的逻辑序，
+	// 字符级反转会把 dst 颠倒（lam-alef 连字实测：poppler 字符级
+	// 反转输出 0623 0644，规范序为 0644 0623）。
+	rtl := lineIsRTL(cur)
+	if rtl {
+		cur = reverseRuns(cur)
+	}
+
 	var text strings.Builder
+	if rtl {
+		text.WriteRune('\u202B')
+	}
 	x0, x1 := math.MaxFloat64, -math.MaxFloat64
 	size := 0.0
 	prev := cur[0]
+	ltrOpen := false
+	openLTR := func(on bool) {
+		if on && !ltrOpen {
+			text.WriteRune('\u202A')
+			ltrOpen = true
+		} else if !on && ltrOpen {
+			text.WriteRune('\u202C')
+			ltrOpen = false
+		}
+	}
+	prevLTR := false
 	for i, g := range cur {
 		if i > 0 {
 			// 间距判定用精确终点：上一段的 X1 与本段 X 的间隙超过
@@ -103,6 +127,11 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 			if gap > prev.Size*0.3 {
 				text.WriteString(" ")
 			}
+		}
+		if rtl {
+			ltr := glyphIsLTR(g, prevLTR)
+			openLTR(ltr)
+			prevLTR = ltr
 		}
 		text.WriteString(g.Text)
 		x0 = math.Min(x0, g.X)
@@ -116,15 +145,12 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 		}
 		prev = g
 	}
-	lineText := text.String()
-	// RTL 行：X 升序读出的字符序恰为逻辑序逆序。按 poppler 的输出
-	// 形式重构逻辑序：行首 U+202B、行尾 U+202C，行内连续 LTR 子 run
-	//（数字/拉丁及紧随的中性符）用 U+202A/U+202C 嵌入包裹。
-	if isRTLText(lineText) {
-		lineText = bidiLine(lineText)
+	if rtl {
+		openLTR(false)
+		text.WriteRune('\u202C')
 	}
 	return Line{
-		Text:       lineText,
+		Text:       text.String(),
 		X0:         x0,
 		X1:         x1,
 		Y:          cur[0].Y,
@@ -135,85 +161,128 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 	}
 }
 
-// isRTLText 判定行文本是否 RTL 主导：**强方向字符**（希伯来/阿拉伯
-// 区与呈现形区）过半即 RTL——数字/拉丁为弱方向不计入分母，混合行
-//（如 עובד:00123 数字占多数）仍按 poppler 判 RTL（issue12705 曾因
-// 数字计入分母而失判不反转）。
-func isRTLText(s string) bool {
+// glyphIsLTR 判定 glyph 的方向：Text 内首个强方向字符决定；全中性
+// （标点/空格）随前一段方向。
+func glyphIsLTR(g interpret.Glyph, prevLTR bool) bool {
+	for _, r := range g.Text {
+		if isLTRChar(r) {
+			return true
+		}
+		if isRTLStrong(r) {
+			return false
+		}
+	}
+	return prevLTR
+}
+
+// lineIsRTL 判定 glyph 序列是否 RTL 主导：强方向字符过半。
+func lineIsRTL(cur []interpret.Glyph) bool {
 	total, rtl := 0, 0
-	for _, r := range s {
-		if (r >= 0x0590 && r <= 0x08FF) || (r >= 0xFB50 && r <= 0xFDFF) || (r >= 0xFE70 && r <= 0xFEFF) {
-			rtl++
-			total++
-		} else if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') {
-			total++
+	for _, g := range cur {
+		for _, r := range g.Text {
+			if isRTLStrong(r) {
+				rtl++
+				total++
+			} else if isLTRChar(r) {
+				total++
+			}
 		}
 	}
 	return total > 0 && rtl*2 > total
 }
 
-// isLTRChar 判定 LTR 子 run 的成员：数字与拉丁字母（弱/LTR 方向）。
-func isLTRChar(r rune) bool {
-	return (r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z')
+// isRTLStrong 判定强方向字符（希伯来/阿拉伯基本区与呈现形区）。
+func isRTLStrong(r rune) bool {
+	return (r >= 0x0590 && r <= 0x08FF) || (r >= 0xFB50 && r <= 0xFDFF) || (r >= 0xFE70 && r <= 0xFEFF)
 }
 
-// isNeutralChar 判定中性字符（空格/标点）：方向随邻接 run。
-func isNeutralChar(r rune) bool {
-	return !isLTRChar(r) &&
-		!((r >= 0x0590 && r <= 0x08FF) || (r >= 0xFB50 && r <= 0xFDFF) || (r >= 0xFE70 && r <= 0xFEFF))
-}
-
-// bidiLine 把视觉序（X 升序）行文本重构为 poppler 式逻辑序输出：
-// 按字符方向切 run（RTL 强方向 / LTR 数字拉丁 / 中性随邻），段序列
-// 从右往左读（视觉序反转），RTL 段反转字符、LTR 段保序并包
-// U+202A/U+202C；行首 U+202B 行尾 U+202C。中性段归属视觉右邻段
-//（reversed 后置于段后）。
-func bidiLine(visual string) string {
-	// 切段：[方向, 文本]；中性段并入前一段（视觉左邻），行首中性并入后一段。
-	type seg struct {
-		ltr bool
-		buf []rune
-	}
-	var segs []seg
-	for _, r := range visual {
-		dirLTR := isLTRChar(r)
-		neutral := isNeutralChar(r)
-		if neutral && len(segs) > 0 {
-			segs[len(segs)-1].buf = append(segs[len(segs)-1].buf, r)
+// splitGlyphsByDir 把多字符 glyph 按字符方向预切成单方向子 glyph
+//（整行单 TJ 串的情形：字符级 run 边界在 glyph 内部）；Logical 段
+//（dst 逻辑序）整体保持不切。子段共享原 glyph 几何（段内无词界）。
+func splitGlyphsByDir(cur []interpret.Glyph) []interpret.Glyph {
+	out := make([]interpret.Glyph, 0, len(cur))
+	for _, g := range cur {
+		if g.Logical || len([]rune(g.Text)) <= 1 {
+			out = append(out, g)
 			continue
 		}
-		if len(segs) > 0 && segs[len(segs)-1].ltr == dirLTR && !neutral {
-			segs[len(segs)-1].buf = append(segs[len(segs)-1].buf, r)
-			continue
-		}
-		segs = append(segs, seg{ltr: dirLTR, buf: []rune{r}})
-	}
-	// 段序列反转（RTL 主行从右往左读）；RTL 段段内反转、LTR 段保序。
-	var b strings.Builder
-	b.WriteRune('\u202B')
-	ltrOpen := false
-	for i := len(segs) - 1; i >= 0; i-- {
-		s := segs[i]
-		text := string(s.buf)
-		if s.ltr {
-			if !ltrOpen {
-				b.WriteRune('\u202A')
-				ltrOpen = true
+		// 仅方向混合（LTR 与强 RTL 并存）才拆：纯 RTL+中性段（呈现
+		// 形连写等）整段保持——Basmala 类样本整段反转才是正确行为，
+		// 拆分会让元音符号脱离宿主字母。
+		hasLTR, hasRTL := false, false
+		for _, r := range g.Text {
+			if isLTRChar(r) {
+				hasLTR = true
+			} else if isRTLStrong(r) {
+				hasRTL = true
 			}
-			b.WriteString(text)
+		}
+		if !hasLTR || !hasRTL {
+			out = append(out, g)
+			continue
+		}
+		type seg struct {
+			ltr bool
+			buf []rune
+		}
+		var segs []seg
+		for _, r := range g.Text {
+			ltr := isLTRChar(r)
+			strongRTL := isRTLStrong(r)
+			if len(segs) > 0 && (segs[len(segs)-1].ltr == ltr || (!ltr && !strongRTL)) {
+				segs[len(segs)-1].buf = append(segs[len(segs)-1].buf, r)
+				continue
+			}
+			segs = append(segs, seg{ltr: ltr, buf: []rune{r}})
+		}
+		for _, s := range segs {
+			ng := g
+			ng.Text = string(s.buf)
+			ng.Logical = false
+			out = append(out, ng)
+		}
+	}
+	return out
+}
+
+// reverseRuns 把 X 升序 glyph 序列按方向切 run 后重构逻辑序：
+// run 序列反转（RTL 主行从右往左读）；RTL run 内 glyph 顺序反转，
+// 且非 Logical 的多字符 glyph 段内字符反转（解码直出的视觉序字节
+// 串）；Logical（单码位 dst 逻辑序）与 LTR run 内文本保持。
+// 中性 glyph 随前一个 run。
+func reverseRuns(cur []interpret.Glyph) []interpret.Glyph {
+	cur = splitGlyphsByDir(cur)
+	type run struct {
+		ltr   bool
+		items []interpret.Glyph
+	}
+	var runs []run
+	prevLTR := false
+	for _, g := range cur {
+		ltr := glyphIsLTR(g, prevLTR)
+		if len(runs) > 0 && runs[len(runs)-1].ltr == ltr {
+			runs[len(runs)-1].items = append(runs[len(runs)-1].items, g)
 		} else {
-			if ltrOpen {
-				b.WriteRune('\u202C')
-				ltrOpen = false
-			}
-			b.WriteString(reverseString(text))
+			runs = append(runs, run{ltr: ltr, items: []interpret.Glyph{g}})
 		}
+		prevLTR = ltr
 	}
-	if ltrOpen {
-		b.WriteRune('\u202C')
+	out := make([]interpret.Glyph, 0, len(cur))
+	for i := len(runs) - 1; i >= 0; i-- {
+		items := runs[i].items
+		if !runs[i].ltr {
+			for a, b := 0, len(items)-1; a < b; a, b = a+1, b-1 {
+				items[a], items[b] = items[b], items[a]
+			}
+			for k := range items {
+				if !items[k].Logical && len([]rune(items[k].Text)) > 1 {
+					items[k].Text = reverseString(items[k].Text)
+				}
+			}
+		}
+		out = append(out, items...)
 	}
-	b.WriteRune('\u202C')
-	return b.String()
+	return out
 }
 
 // reverseString 按 rune 反转字符串。
@@ -223,6 +292,11 @@ func reverseString(s string) string {
 		r[i], r[j] = r[j], r[i]
 	}
 	return string(r)
+}
+
+// isLTRChar 判定 LTR 子 run 的成员：数字与拉丁字母（弱/LTR 方向）。
+func isLTRChar(r rune) bool {
+	return (r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z')
 }
 
 // estimateWidth 估算字符事实的横向宽度：无字宽度量时按字号 × 字符

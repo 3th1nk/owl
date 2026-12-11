@@ -76,8 +76,17 @@ func min2(a, b int) int {
 
 // Decode 把编码字节串转为 Unicode 文本。
 func (f *Font) Decode(data []byte) string {
+	t, _ := f.DecodeEx(data)
+	return t
+}
+
+// DecodeEx 解码并报告文本序：logical 为 true 表示整段由单个码位的
+// ToUnicode dst 贡献多字符（如连字字形的 dst，ISO 32000 9.10.3 规定
+// 为逻辑序）——行装配的 RTL 反转不得再反转段内字符；false 为视觉
+// 序字节串（逐码直出），RTL 行需段内反转。
+func (f *Font) DecodeEx(data []byte) (string, bool) {
 	if f == nil {
-		return string(data)
+		return string(data), false
 	}
 	if f.Kind == KindType0 {
 		return f.decodeCID(data)
@@ -87,7 +96,7 @@ func (f *Font) Decode(data []byte) string {
 
 // decodeSimple 按单字节编码映射（/Differences 优先），再走 ToUnicode 覆盖。
 // 未声明 BaseEncoding 时以嵌入 CFF 字体的内建编码为基准（ISO 32000 9.6.6）。
-func (f *Font) decodeSimple(data []byte) string {
+func (f *Font) decodeSimple(data []byte) (string, bool) {
 	var b strings.Builder
 	for _, c := range data {
 		if r, ok := f.Differences[c]; ok {
@@ -114,9 +123,9 @@ func (f *Font) decodeSimple(data []byte) string {
 		b.WriteRune(simpleRune(f.Encoding, c))
 	}
 	if f.ToUnicode != nil {
-		return f.ToUnicode.OverrideSingle(data, b.String())
+		return f.ToUnicode.OverrideSingle(data, b.String()), false
 	}
-	return b.String()
+	return b.String(), false
 }
 
 // AttachPredef 按 /Encoding 名与 DescendantFont 的 CIDSystemInfo
@@ -145,7 +154,7 @@ func AttachPredef(f *Font, encoding, ordering string) {
 // 未命中（UniXX-UCS2-H 等码即 Unicode 的字体，或 Ordering=Identity）
 // 按恒等回退——此前 identity 直通正是这些样本的正确解码，不能被
 // predef 路径毒化（全量回归实测）。
-func (f *Font) decodePredefCID(data []byte) string {
+func (f *Font) decodePredefCID(data []byte) (string, bool) {
 	var codes []uint32
 	var mapped []bool
 	if f.predefCode != nil {
@@ -160,7 +169,7 @@ func (f *Font) decodePredefCID(data []byte) string {
 			codes = append(codes, uint32(data[i])<<8|uint32(data[i+1]))
 		}
 	}
-	return f.mapCIDsToText(codes, codes, mapped)
+	return f.mapCIDsToText(codes, codes, mapped), false
 }
 
 // mapCIDsToText CID → Unicode 公共映射：ToUnicode 优先 → Ordering
@@ -227,10 +236,10 @@ func (f *Font) mapCIDsToText(cids, codes []uint32, mapped []bool) string {
 
 // decodeCID 按双字节 CID 映射：预定义 CMap 路径优先，无 ToUnicode
 // 时以 CID 值恒等作为码点（对齐 poppler 的回退行为，保留字符顺序信息）。
-func (f *Font) decodeCID(data []byte) string {
+func (f *Font) decodeCID(data []byte) (string, bool) {
 	if f.encCMap != nil {
 		cids, codes, mapped := f.encCMap.Decode(data)
-		return f.mapCIDsToText(cids, codes, mapped)
+		return f.mapCIDsToText(cids, codes, mapped), false
 	}
 	if f.cidWidth < 0 {
 		// UTF-8 变长码（Uni-Utf8 类嵌入 CMap）：码流即 UTF-8 字节序
@@ -248,7 +257,7 @@ func (f *Font) decodeCID(data []byte) string {
 			b.WriteRune(r)
 			i += n
 		}
-		return b.String()
+		return b.String(), false
 	}
 	if f.predefCode != nil || f.predefUni != nil {
 		return f.decodePredefCID(data)
@@ -267,10 +276,10 @@ func (f *Font) decodeCID(data []byte) string {
 				b.WriteRune(rune(c))
 			}
 		}
-		return b.String()
+		return b.String(), false
 	}
 	if f.ToUnicode != nil {
-		return f.ToUnicode.MapDouble(data)
+		return f.ToUnicode.DecodeDouble(data)
 	}
 	var b strings.Builder
 	for i := 0; i+1 < len(data); i += 2 {
@@ -279,7 +288,7 @@ func (f *Font) decodeCID(data []byte) string {
 		// 与参照错位 420 字符）。
 		b.WriteRune(rune(data[i])<<8 | rune(data[i+1]))
 	}
-	return b.String()
+	return b.String(), false
 }
 
 // simpleRune 按编码表返回单字节的 Rune。

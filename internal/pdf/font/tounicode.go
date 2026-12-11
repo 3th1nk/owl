@@ -166,6 +166,19 @@ func parseBFRange(toks []string, i int, m *CMap) int {
 // 出——poppler 对 ToUnicode miss 同样跳过（issue5874：owl 的 FFFD
 // 是纯噪声字符，poppler 侧不存在）。
 func (m *CMap) MapDouble(data []byte) string {
+	s, _ := m.DecodeDouble(data)
+	return s
+}
+
+// DecodeDouble 同 MapDouble 并报告逻辑序标记。**定性（2026-12-11，
+// 暂不启用）**：单 CID 多字符 dst（lam-alef 连字等）规范上为逻辑
+// 序（ISO 32000 9.10.3），直出不再反转可修复 poppler 系的连字颠
+// 倒（构造 PDF 实测 poppler 输出 0623 0644、规范序 0644 0623；
+// PDFBox/Docling 直出正确）；但视觉序 dst 的生成器真实存在
+//（basmala 类呈现形连写，poppler 反转后才与参照一致），直出会
+// 掉 4 个样本分。dst 序无法静态判定，跟随 poppler 口径（恒
+// false），双模式判定留待后续。
+func (m *CMap) DecodeDouble(data []byte) (string, bool) {
 	var b strings.Builder
 	for i := 0; i+1 < len(data); i += 2 {
 		cid := uint16(data[i])<<8 | uint16(data[i+1])
@@ -173,7 +186,7 @@ func (m *CMap) MapDouble(data []byte) string {
 			b.WriteString(s)
 		}
 	}
-	return b.String()
+	return b.String(), false
 }
 
 // OverrideSingle 用单字节 CMap 覆盖内置编码的解码结果：
