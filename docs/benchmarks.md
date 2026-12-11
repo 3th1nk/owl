@@ -375,3 +375,25 @@
   **trigram 90.8% → 91.5%、相似度 80.7% → 81.2%**。逐样本净
   +25（105 升 9 降；降含 Thuluth 相似度交换与 type3_space_gap
   净改善项）。
+
+## 2026-12-11 · lam-alef 连字定性 + RTL glyph 级重构（基线持平 91.5%/81.2%）
+
+- **用户质询的验证**："Poppler/MuPDF/PDFium/pdf.js 四家 lam-alef
+  连字顺序颠倒、PDFBox/Docling 正确"——构造 PDF 实测**poppler 确
+  实颠倒**：连字单字形（单 CID，ToUnicode dst=<0644 0623> 逻辑序）
+  poppler 输出 0623 0644；双码逻辑序写入同样颠倒。机制：poppler
+  对 RTL 行统一做字符级反转，把规范规定为逻辑序的 dst 二次反转
+  （ISO 32000 9.10.3）。pdf.js 的 bidi.js 为 UBA 反转实现（机制
+  吻合）；MuPDF/PDFium 未实证（机制同类推断）；PDFBox/Docling 的
+  dst 直出行为与规范一致。
+- **owl 改进**：行反转改 glyph 级（块序反转、glyph 文本保持）+
+  方向混合预切（整行单 TJ 串的拆分）+ DecodeEx 的 Logical 标记
+  链路（Glyph.Logical）。**连字单字形 dst owl 输出 0644 0623
+  规范序（超越 poppler）**。
+- **定性（Logical 暂不启用）**：dst 的序无法静态判定——规范形
+  态（逻辑序 dst）外，视觉序 dst 的生成器真实存在（Basmala 类
+  呈现形连写，poppler 反转后才与参照一致），直出会掉 4 个呈现
+  形样本分。DecodeDouble 的 Logical 恒 false 跟随 poppler 口径，
+  双模式（dst 序判定）留待后续设计。
+- **全量基线**：91.5%/81.2% 持平（ArabicCIDTrueType 100% 保持、
+  issue12705 57.1% 保持、lam-alef_lig 构造样本规范序输出）。
