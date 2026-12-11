@@ -464,11 +464,15 @@ func (in *Interpreter) advanceText(data []byte) float64 {
 	f := in.fonts(in.tf)
 	th := in.tz / 100
 	var total float64
+	ws := 1.0 / 1000
+	if f != nil {
+		ws = f.AdvanceScale()
+	}
 	if f != nil && f.Kind == font.KindType0 {
 		for i := 0; i+1 < len(data); i += 2 {
 			cid := int(data[i])<<8 | int(data[i+1])
 			w := f.GlyphWidth(cid)
-			total += (w/1000)*in.tfSize + in.tc
+			total += w*ws*in.tfSize + in.tc
 		}
 	} else {
 		for _, c := range data {
@@ -476,7 +480,7 @@ func (in *Interpreter) advanceText(data []byte) float64 {
 			if f != nil {
 				w = f.GlyphWidth(int(c))
 			}
-			total += (w/1000)*in.tfSize + in.tc
+			total += w*ws*in.tfSize + in.tc
 			if c == 32 {
 				total += in.tw
 			}

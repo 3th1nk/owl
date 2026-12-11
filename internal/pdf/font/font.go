@@ -33,6 +33,24 @@ type Font struct {
 	predefUni  *predefTable // Ordering 表：CID → Unicode（无 ToUnicode 时的 9.10.2 二级）
 
 	encCMap *EncodingCMap // 嵌入 Encoding CMap：混合码宽切分 + code→CID（PerfSans 类）
+
+	advanceScale float64 // 宽度→文本空间系数；0 = 缺省 1/1000（Type3 为 FontMatrix[0]）
+}
+
+// SetAdvanceScale 设置宽度换算系数（Type 3 的 Widths 为 glyph 空间
+// 单位，须乘 FontMatrix[0]；普通字体千分位语义不用调）。
+func (f *Font) SetAdvanceScale(s float64) {
+	if f != nil && s > 0 {
+		f.advanceScale = s
+	}
+}
+
+// AdvanceScale 返回宽度→文本空间系数（0 视为千分位缺省）。
+func (f *Font) AdvanceScale() float64 {
+	if f == nil || f.advanceScale == 0 {
+		return 1.0 / 1000
+	}
+	return f.advanceScale
 }
 
 // SetEncodingCMap 挂嵌入 Encoding CMap 的通用解码结构（codespace
@@ -73,7 +91,12 @@ func (f *Font) decodeSimple(data []byte) string {
 	var b strings.Builder
 	for _, c := range data {
 		if r, ok := f.Differences[c]; ok {
-			b.WriteRune(r)
+			// /Differences 显式 /.notdef（GlyphNameRune 得 0）不产出
+			//——poppler 对 .notdef 无字形同样跳过（french_diacritics
+			// 的宽间距 Type3 曾输出 NUL 串）。
+			if r != 0 {
+				b.WriteRune(r)
+			}
 			continue
 		}
 		if f.Builtin != nil {

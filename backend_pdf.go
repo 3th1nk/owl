@@ -325,6 +325,7 @@ func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict) interpret.FontResolv
 		f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fd))
 		font.AttachPredef(f, encoding, cidOrdering(pdf, fd))
 		attachEncodingCMap(pdf, fd, f)
+		attachType3Matrix(pdf, fd, f)
 		table[key] = f
 	}
 	return func(name string) *font.Font { return table[name] }
@@ -364,6 +365,19 @@ func attachEncodingCMap(pdf *syntax.Document, fd *syntax.Dict, f *font.Font) {
 	f.SetEncodingCMap(font.ParseEncodingCMap(data))
 }
 
+// attachType3Matrix 对 Type 3 字体读 /FontMatrix[0] 设宽度换算系数
+//——Widths 为 glyph 空间单位，文本推进 = Widths × FontMatrix[0] ×
+// 字号（french_diacritics：曾按千分位算推进，字符位置全乱致误补
+// 词间空格）。
+func attachType3Matrix(pdf *syntax.Document, fd *syntax.Dict, f *font.Font) {
+	if f == nil || nameOf(fd.Get("Subtype")) != "Type3" {
+		return
+	}
+	if arr, ok := pdf.Resolve(fd.Get("FontMatrix")).(syntax.Array); ok && len(arr) >= 1 {
+		f.SetAdvanceScale(toFloat(arr[0]))
+	}
+}
+
 // cidOrdering 读 Type0 字体 DescendantFonts[0] 的 /CIDSystemInfo
 // /Ordering（如 Adobe-GB1 → "GB1"）；缺失返回空串。
 func cidOrdering(pdf *syntax.Document, fd *syntax.Dict) string {
@@ -389,8 +403,6 @@ func cidOrdering(pdf *syntax.Document, fd *syntax.Dict) string {
 	return ""
 }
 
-// parseFontWidths 解析字体宽度度量：简单字体走 /Widths+/FirstChar
-// 与 /FontDescriptor /MissingWidth；Type0 走 DescendantFonts[0] 的
 // parseFontEncoding 解析 /Encoding：名字直接返回；字典时取
 // /BaseEncoding 名并解析 /Differences 数组（锚点 + glyph 名序列）
 // 为字节 → Rune 映射。
@@ -513,6 +525,7 @@ func formResolver(pdf *syntax.Document, res *syntax.Dict, pageFonts interpret.Fo
 						f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fdict))
 						font.AttachPredef(f, encoding, cidOrdering(pdf, fdict))
 						attachEncodingCMap(pdf, fdict, f)
+						attachType3Matrix(pdf, fdict, f)
 						table[key] = f
 					}
 				}
@@ -654,6 +667,7 @@ func fontsFromResources(pdf *syntax.Document, res *syntax.Dict) interpret.FontRe
 		f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fd))
 		font.AttachPredef(f, encoding, cidOrdering(pdf, fd))
 		attachEncodingCMap(pdf, fd, f)
+		attachType3Matrix(pdf, fd, f)
 		table[key] = f
 	}
 	return func(name string) *font.Font { return table[name] }
@@ -685,6 +699,17 @@ func parseFontWidths(pdf *syntax.Document, fd *syntax.Dict, subtype string) *fon
 	if arr, ok := pdf.Resolve(fd.Get("Widths")).(syntax.Array); ok {
 		for _, item := range arr {
 			widths = append(widths, toFloat(item))
+		}
+	}
+	if subtype == "Type3" {
+		// Type 3 的真实宽度在 CharProc 首个 d0/d1（owl 不执行字形流），
+		// /Widths 的 0 值条目按缺省宽处理——按 0 推进会让 X1 不动、
+		// 行装配把后续 TJ 间距误判为词界补空格（french_diacritics
+		// 每字母间多一个空格）。
+		for i := range widths {
+			if widths[i] == 0 {
+				widths[i] = 500
+			}
 		}
 	}
 	missing := 0.0
