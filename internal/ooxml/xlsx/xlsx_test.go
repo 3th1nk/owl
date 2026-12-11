@@ -3,6 +3,9 @@ package xlsx
 import (
 	"archive/zip"
 	"bytes"
+	"fmt"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/3th1nk/owl/internal/ooxml"
@@ -175,6 +178,63 @@ func TestDate1904AndBuiltinFmt(t *testing.T) {
 	}
 	if !customDateFmt(`yyyy"年"m"月"`) || customDateFmt(`#,##0.00`) || customDateFmt(`0.00%`) {
 		t.Error("自定义格式判定不符")
+	}
+}
+
+// 大量公式单元格的解析正确性（公式缓冲改为 ReadSheet 局部变量后锁定
+// Formula/Text/列号）。
+//
+// 背景：Cell 曾按值内嵌 strings.Builder（公式缓冲），cell 整体拷入行切片
+// 后，副本带着指向栈上原变量的自指针进堆；GC 收缩 goroutine 栈后旧栈
+// 被释放，这些指针即成坏指针，下一轮 GC 标记 fatal error（不可恢复）。POI
+// 的 51710 / StructuredRefs-lots-with-lookups / dataValidationTableRange 在
+// go1.27 的 CLI 进程里稳定崩溃。**本测试复现不了那个崩溃**（已验证：压
+// GC 阈值、GOGC=1、关闭内联、禁优化均不触发——它依赖栈增长与 GC 收缩的
+// 相对时机，进程内测试摸不到）；真正的拦截面是经真实 CLI 跑语料的
+// tools/ooxml-baseline.py，vet 的 copylocks 对此不报。
+func TestReadSheetManyFormulaCells(t *testing.T) {
+	const rows, cols = 400, 24
+	var sheet strings.Builder
+	sheet.WriteString(`<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`)
+	for r := 1; r <= rows; r++ {
+		fmt.Fprintf(&sheet, `<row r="%d">`, r)
+		for c := 0; c < cols; c++ {
+			fmt.Fprintf(&sheet, `<c r="%c%d"><f>SUM(A%d:B%d)</f><v>%d</v></c>`, 'A'+c, r, r, r, r*(c+1))
+		}
+		sheet.WriteString(`</row>`)
+	}
+	sheet.WriteString(`</sheetData></worksheet>`)
+
+	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+	p, err := ooxml.Open(buildXlsx(t, map[string]string{
+		"_rels/.rels":                `<?xml version="1.0"?><Relationships xmlns="` + ns + `"><Relationship Id="r1" Type="` + ns + `/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+		"[Content_Types].xml":        `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"xl/workbook.xml":            `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="S" sheetId="1" r:id="rS1" xmlns:r="` + ns + `"/></sheets></workbook>`,
+		"xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships xmlns="` + ns + `"><Relationship Id="rS1" Type="` + ns + `/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+		"xl/worksheets/sheet1.xml":   sheet.String(),
+	}), ooxml.DefaultLimits())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	wb, err := Read(p)
+	if err != nil {
+		t.Fatalf("Read workbook: %v", err)
+	}
+
+	sh, err := ReadSheet(p, wb.Sheets[0], nil, nil)
+	if err != nil {
+		t.Fatalf("ReadSheet: %v", err)
+	}
+	if len(sh.Rows) != rows {
+		t.Fatalf("行数 = %d, 期望 %d", len(sh.Rows), rows)
+	}
+	first := sh.Rows[0].Cells[0]
+	if first.Col != 1 || first.Formula != "SUM(A1:B1)" || first.Text != "1" {
+		t.Errorf("首格不符: %+v", first)
+	}
+	last := sh.Rows[rows-1].Cells[cols-1]
+	if last.Col != cols || last.Formula != fmt.Sprintf("SUM(A%d:B%d)", rows, rows) || last.Text != strconv.Itoa(rows*cols) {
+		t.Errorf("末格不符: %+v", last)
 	}
 }
 

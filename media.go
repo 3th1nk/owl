@@ -61,8 +61,8 @@ func mimeByExt(name string) string {
 }
 
 // storeMedia 把媒体字节写入 ResourceStore 并回填 m 的 Ref 与元数据
-//（Name/MIME/Size/SHA256）。store 为 nil 或写入失败时保持原 Ref
-//（包内路径或外部 URL）。ref 为包内路径时以基名作为 Name。
+// （Name/MIME/Size/SHA256）。store 为 nil 或写入失败时保持原 Ref
+// （包内路径或外部 URL）。ref 为包内路径时以基名作为 Name。
 func storeMedia(ctx context.Context, store ResourceStore, m *Media, ref string, data []byte) {
 	if store == nil || len(data) == 0 {
 		return

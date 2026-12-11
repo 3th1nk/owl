@@ -27,8 +27,9 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    移植基点：bcb55ec00888fca2041090ab6b7d7c0bba914e06（2026-12-11，默认分支当日 head）
    用法：internal/pdf/ 参照其模块拆分（syntax/font/interpret）与容错
    语义（截断容忍、对象缺失跳过）按 ISO 32000 重写为 Go，未复制代码。
-   裁剪：不含加密、LZW/RunLength/CCITT/DCT/JBIG2/JPX 滤镜、字宽
-   度量、Type3 字形（见仓库 AGENTS.md 欠账记录）。
+   裁剪：不含 CCITT/JBIG2/JPX 图像滤镜（文本路径不需要；加密、LZW/
+   RunLength 滤镜、字宽度量与 Type3 字体支持已于后续批次交付，现状
+   见仓库 AGENTS.md 欠账记录）。
    登记日期：2026-12-11
 2. OPC 容器与 XLSX 读取器（语义移植）
    来源：craft-libs（crates/opc、crates/xlsx、crates/sheet）
@@ -37,8 +38,8 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    移植基点：09947505e1f81a1ad7c7be5297ca1de57ae8c405（2026-12-11，默认分支当日 head）
    用法：internal/ooxml/ 与 internal/ooxml/xlsx/ 参照其解析路径、
    关系回退次序、Limits 语义与单元格类型分派重写为 Go，未复制代码。
-   裁剪：不含样式字体、批注、超链接、独立表格部件与 xlsb（见
-   仓库 AGENTS.md 欠账记录）。
+   裁剪：不含单元格字体样式、独立表格部件与 xlsb（批注与超链接已于
+   后续批次交付；现状见仓库 AGENTS.md 欠账记录）。
    登记日期：2026-12-11
 3. DOCX 与 PPTX 读取器（语义移植）
    来源：craft-libs（crates/docx、crates/pptx、crates/wordmodel、craft-drawingml 文本层）
@@ -47,8 +48,9 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    移植基点：09947505e1f81a1ad7c7be5297ca1de57ae8c405（2026-12-11，默认分支当日 head）
    用法：internal/ooxml/docx/ 与 internal/ooxml/pptx/ 参照其部件发现、
    标题双路判定、文本清洗、表格合并与占位符语义重写为 Go，未复制代码。
-   裁剪：不含脚注尾注、批注、修订、公式、layout/master 占位符兜底
-   继承、图表、动画与 SmartArt（见仓库 AGENTS.md 欠账记录）。
+   裁剪：不含修订、公式、编号格式还原、layout/master 占位符兜底
+   继承、图表、动画与 SmartArt（脚注尾注、批注、分组递归与文本框
+   已于后续批次交付；现状见仓库 AGENTS.md 欠账记录）。
    登记日期：2026-12-11
 5. CFF 标准字符串表（数据移植）
    来源：pdf.js（src/core/cff_parser.js 的 CFFStandardStrings，391 项）

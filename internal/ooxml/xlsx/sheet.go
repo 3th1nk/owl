@@ -24,8 +24,12 @@ type Cell struct {
 
 	Hyperlink string // 超链接 URL（来自 /hyperlinks），无链接为空
 
-	typed      string // c 的 t 属性
-	formulaBuf strings.Builder
+	// 不要在本结构体内嵌 strings.Builder：Cell 会被整体拷入行切片，而
+	// Builder 首次写入后不得拷贝——其自指针 addr 指向原变量，逃逸分析
+	// 看不见它，原变量留在栈上、副本带着指向栈的指针进堆，GC 即报
+	// "found bad pointer in Go heap"（POI 的三个带公式的表格在 go1.27
+	// 下稳定崩溃）。公式缓冲用 ReadSheet 的局部变量，vet 拦不住这类问题。
+	typed string // c 的 t 属性
 }
 
 // Sheet 为单个工作表的解析结果。按记录顺序存放，稀疏行不补齐。
@@ -51,7 +55,8 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 	sh := &Sheet{Name: entry.Name}
 	var row Row
 	var cell Cell
-	var text strings.Builder // 当前 v 或 is 的文本
+	var text strings.Builder       // 当前 v 或 is 的文本
+	var formulaBuf strings.Builder // 当前 f 的文本（见 Cell 的说明：不能内嵌）
 	depthV, depthF, depthIS := 0, 0, 0
 	cellCount := 0
 
@@ -65,11 +70,12 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 		}
 		cell.Row = row.Index
 		cell.Text = resolveCellText(cell, text.String(), shared, styles)
-		cell.Formula = strings.TrimSpace(cell.formulaBuf.String())
+		cell.Formula = strings.TrimSpace(formulaBuf.String())
 		row.Cells = append(row.Cells, cell)
 		cellCount++
-		cell = Cell{typed: ""}
+		cell = Cell{}
 		text.Reset()
+		formulaBuf.Reset()
 		depthV, depthF, depthIS = 0, 0, 0
 	}
 	finishRow := func() {
@@ -126,7 +132,7 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 		case xml.CharData:
 			switch {
 			case depthF > 0:
-				cell.formulaBuf.Write(t)
+				formulaBuf.Write(t)
 			case depthV > 0 || depthIS > 0:
 				text.Write(t)
 			}

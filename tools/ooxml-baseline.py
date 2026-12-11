@@ -70,4 +70,6 @@ def main(roots):
             print(f"  {name}: {err}")
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    # 传参数列表：main 按根目录逐个遍历，传单个字符串会被逐字符当成路径
+    # （首字符 "/" 即从根目录 rglob 全盘）。
+    main(sys.argv[1:])

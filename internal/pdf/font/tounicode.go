@@ -175,7 +175,7 @@ func (m *CMap) MapDouble(data []byte) string {
 // 序（ISO 32000 9.10.3），直出不再反转可修复 poppler 系的连字颠
 // 倒（构造 PDF 实测 poppler 输出 0623 0644、规范序 0644 0623；
 // PDFBox/Docling 直出正确）；但视觉序 dst 的生成器真实存在
-//（basmala 类呈现形连写，poppler 反转后才与参照一致），直出会
+// （basmala 类呈现形连写，poppler 反转后才与参照一致），直出会
 // 掉 4 个样本分。dst 序无法静态判定，跟随 poppler 口径（恒
 // false），双模式判定留待后续。
 func (m *CMap) DecodeDouble(data []byte, logicalEnabled bool) (string, bool) {

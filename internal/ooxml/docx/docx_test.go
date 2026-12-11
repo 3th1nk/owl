@@ -3,6 +3,7 @@ package docx
 import (
 	"archive/zip"
 	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/3th1nk/owl/internal/ooxml"
@@ -143,5 +144,46 @@ func TestReadDocumentBlocks(t *testing.T) {
 	}
 	if len(dx.Footnotes) != 1 || dx.Footnotes[0] != "脚注文字" {
 		t.Errorf("脚注不符: %v", dx.Footnotes)
+	}
+}
+
+// 文本框（w:txbxContent）的段落是独立文本块，不并入宿主段落（并入会
+// 把各段文字粘连，POI shapes-with-text.docx）；mc:AlternateContent 的
+// Choice 与 Fallback 是同一文本框的两种载体，只收一份；只有 w:drawing
+// 而无 Fallback 的文本框同样要收到；格内文本框并入单元格文本。
+func TestTextBoxParagraphs(t *testing.T) {
+	const body = `<?xml version="1.0"?><w:document xmlns:w="urn:test"><w:body>
+<w:p><w:r><w:t>宿主段落</w:t></w:r><w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:txbx><w:txbxContent>
+<w:p><w:r><w:t>文本框一</w:t></w:r></w:p><w:p><w:r><w:t>文本框二</w:t></w:r></w:p>
+</w:txbxContent></wps:txbx></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox><w:txbxContent>
+<w:p><w:r><w:t>文本框一</w:t></w:r></w:p><w:p><w:r><w:t>文本框二</w:t></w:r></w:p>
+</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>
+<w:p><w:r><w:drawing><wps:txbx><w:txbxContent><w:p><w:r><w:t>仅 drawing 的文本框</w:t></w:r></w:p></w:txbxContent></wps:txbx></w:drawing></w:r></w:p>
+<w:tbl><w:tr><w:tc><w:p><w:r><w:t>格内</w:t></w:r><w:pict><v:textbox><w:txbxContent><w:p><w:r><w:t>格内文本框</w:t></w:r></w:p></w:txbxContent></v:textbox></w:pict></w:r></w:p></w:tc></w:tr></w:tbl>
+</w:body></w:document>`
+	dx, _, err := Read(buildDocx(t, map[string]string{
+		"_rels/.rels":       relsXML,
+		"word/document.xml": body,
+	}))
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	var texts []string
+	var cell string
+	for _, b := range dx.Blocks {
+		switch {
+		case b.Para != nil:
+			texts = append(texts, b.Para.Text)
+		case b.Table != nil:
+			cell = b.Table.Rows[0].Cells[0].Text
+		}
+	}
+	// 第三个宿主段落自身无文字，是空块（与仅含图片的段落同，后端跳过）。
+	want := []string{"宿主段落", "文本框一", "文本框二", "", "仅 drawing 的文本框"}
+	if strings.Join(texts, "|") != strings.Join(want, "|") {
+		t.Errorf("段落块 = %q, 期望 %q", texts, want)
+	}
+	if cell != "格内\n格内文本框" {
+		t.Errorf("格内文本框 = %q, 期望宿主段落与文本框段落换行分隔", cell)
 	}
 }

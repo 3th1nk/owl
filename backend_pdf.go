@@ -13,8 +13,8 @@ import (
 )
 
 // parsePDF 把 PDF 的文本层投影为 IR：页树展开为页面事实，内容流
-// 解释为字符事实并聚合成行，再经结构装配区分页眉页脚、标题层级
-// 与列表。扫描件 OCR、表格线框与多栏阅读顺序属后续批次。
+// 解释为字符事实并聚合成行，按栏排出阅读顺序，再经结构装配区分
+// 页眉页脚、标题层级、列表与线框表格。扫描件 OCR 属后续批次。
 func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions) error {
 	pdf, err := syntax.OpenWithContext(ctx, data, syntax.DefaultLimits(), opts.password)
 	if err != nil {
@@ -333,7 +333,7 @@ func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions) i
 }
 
 // embeddedFontData 读嵌入的字体程序供内建编码解析：/FontFile3
-//（仅 /Subtype /Type1C，CFF）与 /FontFile（Type 1 裸 PS/PFB，
+// （仅 /Subtype /Type1C，CFF）与 /FontFile（Type 1 裸 PS/PFB，
 // issue6231_1）；无嵌入或形态不符返回 nil。
 func embeddedFontData(pdf *syntax.Document, fd *syntax.Dict) []byte {
 	desc, ok := pdf.Resolve(fd.Get("FontDescriptor")).(*syntax.Dict)
@@ -351,7 +351,7 @@ func embeddedFontData(pdf *syntax.Document, fd *syntax.Dict) []byte {
 }
 
 // attachEncodingCMap 解析 Type0 的嵌入 CMap 流为通用解码结构
-//（codespace 最长匹配 + code→CID，PerfSansCMap 的 1+2 字节混合形态）
+// （codespace 最长匹配 + code→CID，PerfSansCMap 的 1+2 字节混合形态）
 // 挂到 f；恒等单宽与 UTF-8 变长形态走码宽标记路径，不重复挂。
 func attachEncodingCMap(pdf *syntax.Document, fd *syntax.Dict, f *font.Font) {
 	if f == nil {
@@ -371,7 +371,7 @@ func attachEncodingCMap(pdf *syntax.Document, fd *syntax.Dict, f *font.Font) {
 }
 
 // attachType3Matrix 对 Type 3 字体读 /FontMatrix[0] 设宽度换算系数
-//——Widths 为 glyph 空间单位，文本推进 = Widths × FontMatrix[0] ×
+// ——Widths 为 glyph 空间单位，文本推进 = Widths × FontMatrix[0] ×
 // 字号（french_diacritics：曾按千分位算推进，字符位置全乱致误补
 // 词间空格）。
 func attachType3Matrix(pdf *syntax.Document, fd *syntax.Dict, f *font.Font) {

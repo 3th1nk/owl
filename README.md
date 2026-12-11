@@ -9,11 +9,17 @@
 - 纯 Go、单二进制：`CGO_ENABLED=0`，无外部进程与服务依赖。
 - 一个 import 即用全部内置格式，自动探测并分发。
 - 统一 IR：导出、检索、分块等下游只需写一份代码。
-- 全部接口接受 `context`，可取消、有资源上限。
+- `Parse` 接受 `context`：PDF 路径响应取消；输入带资源上限（解析嵌套深度、内容流操作数数量、OOXML 条目与部件体积、XLSX 输出总量）。
 
 ## 状态
 
-开发中。P1 轻格式全部交付（HTML、DOCX、XLSX、PPTX、TXT、CSV、Markdown）；PDF 数字版文本路径已可用（S0-a 最小闭环，标题推断、表格装配与 OCR 属 P2/P4 后续），见 [docs/design.md](docs/design.md)。
+开发中，尚未发布。
+
+- 轻格式已可用：HTML（Readability 正文抽取）、DOCX、XLSX、PPTX、TXT、CSV、Markdown。
+- PDF 数字版文本路径已可用：加密（R2–R6）、容错解析、字体编码、标题推断、列表、线框表格与多栏阅读顺序。
+- 未做：扫描件渲染与 OCR、Tagged PDF 结构树、DOCX 修订/公式/编号格式还原、PPTX 图表与 SmartArt。
+
+对拍基线见 [docs/benchmarks.md](docs/benchmarks.md)，设计与里程碑见 [docs/design.md](docs/design.md)。
 
 ## 安装
 

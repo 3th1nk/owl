@@ -19,6 +19,12 @@ jobs:
       - name: Vet
         run: go vet ./...
       - name: Format check
-        run: test -z "$(gofmt -l .)"
+        run: |
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then
+            echo "以下文件未经 gofmt 格式化："
+            echo "$out"
+            exit 1
+          fi
       - name: Test
         run: go test -count=1 ./...

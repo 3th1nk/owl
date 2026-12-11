@@ -24,8 +24,8 @@ var padBytes = []byte{
 // saltConst 为 AESV2 对象密钥派生的追加常量（"sAlT"）。
 var saltConst = []byte{0x73, 0x41, 0x6C, 0x54}
 
-// encryption 为标准 security handler（/Filter /Standard）R2–R4 的
-// 解密状态。AES-256（V5/R6）不支持，见仓库 AGENTS.md 欠账。
+// encryption 为标准 security handler（/Filter /Standard）R2–R6 的
+// 解密状态（R2–R4 为 RC4/AESV2，R5/R6 为 AES-256，后者另见 r6Fields）。
 type encryption struct {
 	fileKey     []byte
 	keyLen      int // 文件密钥字节数（Length/8）

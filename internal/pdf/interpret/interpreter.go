@@ -2,8 +2,8 @@
 // 文本矩阵与显示算子（Tj/TJ/'/"），输出字符事实
 // （Unicode、页内坐标、字号）。格式语义按 ISO 32000 第 9 章，
 // 容错参照 hayro-interpret（Apache-2.0，见 NOTICE）；图形绘制类
-// 算子只消费操作数不产生输出，Type3 字形程序暂不支持
-// （见仓库 AGENTS.md 欠账）。
+// 算子只消费操作数不产生输出；不执行 Type3 字形程序（CharProc），
+// Type3 的推进量按 /Widths × FontMatrix[0] 换算。
 package interpret
 
 import (

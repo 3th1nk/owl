@@ -10,7 +10,7 @@ import "bytes"
 
 // type1BuiltinEncoding 解析 Type 1 明文段的 /Encoding，返回码位 →
 // Rune（未映射为 0）。/Encoding 引用 StandardEncoding 时返回 nil
-//（调用方的 Standard 缺省即正确）。解析失败返回 nil。
+// （调用方的 Standard 缺省即正确）。解析失败返回 nil。
 func type1BuiltinEncoding(data []byte) *[256]rune {
 	end := bytes.Index(data, []byte("eexec"))
 	if end < 0 {

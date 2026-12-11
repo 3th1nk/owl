@@ -108,7 +108,7 @@ func atoiTok(t string) int {
 }
 
 // EncodingCMapUtf8 判定嵌入 Encoding CMap 是否 UTF-8 变长码
-//（Uni-Utf8 类：codespace 覆盖 1/2/3/4 字节段，段宽与首字节 UTF-8
+// （Uni-Utf8 类：codespace 覆盖 1/2/3/4 字节段，段宽与首字节 UTF-8
 // 前缀一致）。码流即 UTF-8 字节序列，CID=解码后码位（issue18117）。
 func EncodingCMapUtf8(data string) bool {
 	toks := tokenize(data)

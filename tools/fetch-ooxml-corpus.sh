@@ -3,8 +3,8 @@
 # （Apache-2.0，业界标准测试语料），存放到
 # ${OOXML_CORPUS:-/tmp/ooxml-corpus}/poi/<类别>/。
 # 语料不入库（.gitignore 已忽略），完整性以 tools/ooxml-corpus.sha256
-# 校验（sh tools/fetch-ooxml-corpus.sh --verify，清单拉取后按
-# --verify 模式同款命令生成）。
+# 校验：sh tools/fetch-ooxml-corpus.sh --verify（清单路径相对语料根
+# 目录；重生成命令见清单头部注释）。
 # 语料基点：apache/poi test-data@trunk（POI 默认分支为 trunk，
 # 2026-12-11 当日 head；此前误写 main 曾致 404）。
 #
@@ -13,15 +13,20 @@
 #   直拉，与 fetch-pdf-corpus.sh 缺省档同构）；
 #   FULL=1：三类别全量（document/slideshow/spreadsheet，trees 枚举
 #   + 12 路并行逐文件）；
-#   --verify 只按清单校验本地文件（在仓库根执行）。
+#   --verify 只按清单校验本地文件，失败列出并返回非零。
 set -e
 DEST="${OOXML_CORPUS:-/tmp/ooxml-corpus}/poi"
-SHA_LIST="$(dirname "$0")/ooxml-corpus.sha256"
+# 清单路径解析为绝对路径：校验时要切到语料根目录，相对路径会失效。
+SHA_LIST="$(cd "$(dirname "$0")" && pwd)/ooxml-corpus.sha256"
 BRANCH=trunk
 
 if [ "${1:-}" = "--verify" ]; then
-  (cd "$(dirname "$SHA_LIST")/.." && shasum -a 256 -c "$(basename "$SHA_LIST")")
-  exit 0
+  status=0
+  out="$(cd "$DEST" && shasum -a 256 -c "$SHA_LIST")" || status=$?
+  # 全部通过时 grep -v 选不出行返回 1，不能让 set -e 误判为失败。
+  printf '%s\n' "$out" | grep -v ': OK$' || true
+  echo "校验通过 $(printf '%s\n' "$out" | grep -c ': OK$') 个文件，目录 $DEST"
+  exit "$status"
 fi
 
 # curated 名单：15 个（每类 5 个），覆盖常见生成器形态与特性

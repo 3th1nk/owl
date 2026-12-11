@@ -473,3 +473,104 @@
 - **XLSX 输出总量守卫**：maxSheetTextChars 64M 字符，超限按行
   裁剪——poc-shared-strings.xlsx DoS（单 1MB 字符串 ×1.2 万引用）
   输出 12.6GB → 66MB。正常样本输出无损（回归全绿）。
+
+## 2026-12-12 · 出口判据核验批：docling / docling-parse 双参照首跑
+
+- **背景**：design.md 第十三章的出口判据此前未按原文验证（P0
+  「OmniDocBench 工具链跑通」、P1「与 docling 对应后端在对照集上
+  一致」、P2「OmniDocBench 数字版子集对齐 docling-parse」），实际
+  口径是 poppler 对拍与解析成功率。本批接入 docling 2.158.0 与
+  docling-parse 7.29.1（PyPI 可达）作第二参照；OmniDocBench 的源
+  PDF 不在 GitHub 仓库（见 tools/omnidocbench/README.md），仍待取数。
+- **工具**：`owlcmp -refdir <参照目录> -ext <扩展名>` 读预生成的
+  参照文本，输出新增反向覆盖列（owl 的 trigram 被参照覆盖的
+  比例）；`tools/docling-ref.py <pdf|doc>` 生成参照——pdf 模式取
+  docling-parse 的阅读序文本行（丢弃不可见渲染模式的行，与
+  owl.Text 排除 LayerInvisible 同口径），doc 模式取 docling 轻格式
+  后端的纯文本导出（Markdown 表格还原为制表符分隔行）。pdf 模式
+  逐文件子进程隔离：docling-parse 在 issue19800.pdf 上原生段错误
+  （SIGSEGV），不隔离会拖垮整批。
+- **owl vs docling-parse**（pdf.js 全量 1127）：双侧有文本子集 400
+  个，trigram 覆盖 **88.3%**、反向覆盖 86.3%、相似度 76.5%（对
+  poppler：406 个 91.7%/81.2%）。**打开率 owl 更高**：owl 失败 23
+  个（98.0%），docling-parse 失败 32 个（97.2%）——owl 的失败集是
+  docling-parse 失败集的真子集，另有 9 个 owl 能开而对方不能
+  （Pages-tree-refs、bug1011159、bug1811668_reduced、issue16091、
+  issue18986、issue19800、issue4573、issue9418、boundingBox_invalid）。
+  docling-parse 的 32 个失败：密码 ×13、结构损坏/加载失败 ×17、
+  原生崩溃 ×1、页尺寸缺失 ×1。精选档 24 个：67.5%/66.9%/67.7%。
+- **精选档对 poppler 复测**：24 样本实测 **68.1%/70.3%**（反向覆盖
+  66.2%），全量 23 失败/406 样本 91.7%/81.2% 逐项复现。台账此前
+  沿用的精选档 62.0%/65.7% 是文本质量第三批的旧值；失败分类实测为
+  密码错误 ×13、结构类 ×9、加密字典不可读 ×1（bug1250079 现已能
+  解析）。
+- **owl vs docling 轻格式后端**（P1；POI test-data 582 个 +
+  readability 127 页 + Markdown/CSV/TXT 小样本各 1）：
+
+  | 格式 | 双侧有文本 | trigram 覆盖 | 反向覆盖 | 相似度 | docling 自身转换失败 |
+  |---|---|---|---|---|---|
+  | DOCX | 73/127 | 98.3% | 99.0% | 95.5% | 16 |
+  | PPTX | 47/93 | 96.3% | 96.6% | 82.8% | 11 |
+  | XLSX/XLSM | 223/362 | 94.0% | 93.0% | 82.8% | 30 |
+  | HTML | 125/127 | 87.4% | 98.0% | 75.2% | 0 |
+  | Markdown | 1 | 99.8% | 98.9% | 97.9% | 0 |
+  | CSV | 1 | 100% | 100% | 100% | 0 |
+  | TXT | 1 | 100% | 100% | 100% | 0 |
+
+  同一批 POI 语料上 owl 解析失败 37 个（全部为 zip 已损坏样本；本条
+  数字是 XLSX GC 致命错误修复后的值，见下方「修复」），docling 转换
+  失败 57 个。DOCX 一行是文本框修复后的数字（修复前
+  98.1%/98.9%/95.5%）。
+- **定性**（最差清单逐类解剖）：
+  - **真实缺口**：① DOCX 编号格式还原——最差三个样本全是编号列表
+    （Numbering.docx 52.0%、NumberingWOverrides 63.8%、
+    ComplexNumberedLists 78.8%），docling 还原 `1.`/`a.`/`i.`/`1.1.`
+    等标签，owl 只输出条目文字；② XLSX 数值格式——docling 按单元
+    格格式渲染（`6.2%`、`1-Feb-11`），owl 输出原始值（0.0617）与
+    ISO 日期；③ PDF crypt_filters.pdf：两个 Form XObject 内的文本行
+    未解出（74/156 字符），docling-parse 可读全。
+  - **口径差异（非缺陷）**：列表符号（docling 纯文本加 `- `）、
+    合并单元格（docling 逐格重复文本，owl 首格 + 空白格）、PPTX
+    备注（owl 计入，docling 不计）与 layout/master 占位文本（docling
+    计入，owl 定性不做）、HTML（owl 的 Readability 只取正文，是
+    docling 全页转换的子集——反向覆盖 98.0%）。
+  - **docling-parse 为错方**：对它零重合的样本里 owl 与 poppler
+    一致而它乱码，如 issue8697（owl/poppler："What Operating
+    Systems Do"；docling-parse："Ωηατ Οπερατινγ Σψστεµσ ∆ο"）、
+    issue14821（"text1 text2…" 对 "瑥硴㌵ 瑥硴㌶…"）、
+    perf_text_type3_vector（对 poppler 99.7%）。字体解码正确性仍以
+    poppler 为准，docling-parse 用于打开率与内容有无的第二意见。
+  - **非缺口**：bug886717（对 docling-parse 24.8%）是目录点线的空白
+    表示不同（owl `.......`，poppler/docling `. . . . .`）；
+    complex_ttf_font 三家皆乱码。
+- **修复**：
+  - DOCX 文本框段落独立成块（`8b80338`）——此前文本框各段粘连成
+    一段，且只有 `w:drawing` 而无 `mc:Fallback` 的文档文本框文字整体
+    丢失。
+  - **XLSX 的 GC 致命错误**（`c62625d`）：`Cell` 按值内嵌
+    `strings.Builder` 作公式缓冲，`cell` 用完被整体 append 进行切片。
+    Builder.Write 用 noescape 技巧写入自指针 `addr=&cell`，逃逸分析
+    看不见它，`cell` 留在 goroutine 栈上；副本进堆后带着指向栈的
+    指针。GC 收缩栈并释放旧栈后，这些指针指向已回收的内存，下一轮
+    GC 标记即 `fatal error: found bad pointer in Go heap`（recover
+    兜不住）。改为 ReadSheet 的局部 Builder 后消除。
+- **OOXML 成功率更正**：上一节"543/581 = 93.5%，38 个失败全部为
+  fuzzer/crash/truncated 恶意损坏样本——正常样本零失败"**不准确**。
+  其中有 3 个正常样本因上述 GC 致命错误在 CLI 进程里退出（退出码 2）：
+  51710.xlsx、StructuredRefs-lots-with-lookups.xlsx、
+  dataValidationTableRange.xlsx（go1.27.5 下 5/5 稳定复现；go1.25.0
+  只崩第一个）。漏检原因有两层：对拍工具 owlcmp 是进程内调用没有
+  撞上；唯一能撞上的 tools/ooxml-baseline.py 入口传参有误
+  （`main(sys.argv[1])` 逐字符遍历路径，首字符 `/` 即从根目录扫
+  全盘），从未跑到统计阶段（`2330467` 修复）。修复后实测
+  **545/582 = 93.6%**（ok 476 / empty 69 / fail 37），37 个失败全部
+  是 zip 已损坏（36 个 fuzzer/crash 命名 + truncated62886.docx、
+  deep-data.xlsx）。readability 标题命中复测 115/124 = 92.7%，不变。
+- **该崩溃的拦截面**：进程内测试复现不了（压 GC 阈值、GOGC=1、
+  关闭内联、禁优化均不触发——它依赖栈增长与 GC 收缩的相对时机），
+  `go vet` 的 copylocks 也不报；能拦住的只有经真实 CLI 跑语料的
+  `tools/ooxml-baseline.py`。
+- **未做**：口径对齐后的"净一致率"未计算（需给 docling 导出加去
+  列表符号与合并单元格去重的开关，或 owl 侧提供同口径投影）；HTML
+  的正文级保真度仍只有标题命中率与正文非空率（语料的
+  expected-metadata.json 不含期望正文）。

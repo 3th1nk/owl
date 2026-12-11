@@ -53,7 +53,7 @@ func parseHTML(doc *Document, data []byte) error {
 // htmlTitle 按 readability.js 的 metadata title 优先级链选标题。
 // meta 的 name/property 归一化（lowercase、去空格、点转冒号）并按
 // 空格拆多值匹配；<title> 元素 fallback 时应用层级分隔符截断
-//（_getArticleTitle 的主截断段）。
+// （_getArticleTitle 的主截断段）。
 func htmlTitle(root *xhtml.Node) string {
 	// readability.js 的两条匹配规则（原文照搬语义）：
 	// property 形态正则全局匹配取首命中；name 形态全串锚定。

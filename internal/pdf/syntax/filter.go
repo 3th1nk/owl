@@ -9,8 +9,9 @@ import (
 	"strings"
 )
 
-// decodeFilters 按 /Filter 链解码流数据。支持 FlateDecode 与
-// ASCIIHexDecode；其余滤镜原样返回（文本路径可继续容忍）。
+// decodeFilters 按 /Filter 链解码流数据。支持 FlateDecode、LZWDecode、
+// ASCIIHexDecode、ASCII85Decode 与 RunLengthDecode；DCT 与未知滤镜
+// 原样返回（文本路径可继续容忍）。
 func decodeFilters(raw []byte, dict *Dict, resolve func(Object) Object) []byte {
 	filters := filterNames(dict, resolve)
 	out := raw

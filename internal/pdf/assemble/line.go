@@ -197,8 +197,8 @@ func isRTLStrong(r rune) bool {
 }
 
 // splitGlyphsByDir 把多字符 glyph 按字符方向预切成单方向子 glyph
-//（整行单 TJ 串的情形：字符级 run 边界在 glyph 内部）；Logical 段
-//（dst 逻辑序）整体保持不切。子段共享原 glyph 几何（段内无词界）。
+// （整行单 TJ 串的情形：字符级 run 边界在 glyph 内部）；Logical 段
+// （dst 逻辑序）整体保持不切。子段共享原 glyph 几何（段内无词界）。
 func splitGlyphsByDir(cur []interpret.Glyph) []interpret.Glyph {
 	out := make([]interpret.Glyph, 0, len(cur))
 	for _, g := range cur {

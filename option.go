@@ -7,8 +7,8 @@ type Option func(*options)
 // 符串）在 PDF 生成器中存在两种约定，无法静态判定。
 type options struct {
 	ocr        OCR
-	password   string         // 加密文档的密码
-	rtlDstMode string         // RTL 连字 dst 序："visual"（缺省）|"logical"；空串同缺省
+	password   string        // 加密文档的密码
+	rtlDstMode string        // RTL 连字 dst 序："visual"（缺省）|"logical"；空串同缺省
 	store      ResourceStore // 媒体二进制外置存储；nil 时 Media.Ref 保持包内路径
 }
 

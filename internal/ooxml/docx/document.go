@@ -151,9 +151,7 @@ func readBlocks(n *ooxml.TreeNode, rels ooxml.Rels, depth int) []Block {
 	for _, c := range n.Children {
 		switch c.Name {
 		case "p":
-			if b := readPara(c, rels); b != nil {
-				blocks = append(blocks, Block{Para: b})
-			}
+			blocks = append(blocks, paraBlocks(c, rels, depth)...)
 		case "tbl":
 			if t := readTable(c, rels, depth); t != nil {
 				blocks = append(blocks, Block{Table: t})
@@ -169,6 +167,47 @@ func readBlocks(n *ooxml.TreeNode, rels ooxml.Rels, depth int) []Block {
 		}
 	}
 	return blocks
+}
+
+// paraBlocks 返回段落及其内文本框的块：宿主段落本身，其后紧跟文本框
+// （w:txbxContent）内容的块。文本框段落是独立文本块——并入宿主段落
+// 会把各段文字粘连成一段（POI shapes-with-text.docx）。
+func paraBlocks(n *ooxml.TreeNode, rels ooxml.Rels, depth int) []Block {
+	var blocks []Block
+	if b := readPara(n, rels); b != nil {
+		blocks = append(blocks, Block{Para: b})
+	}
+	for _, box := range textBoxes(n) {
+		blocks = append(blocks, readBlocks(box, rels, depth)...)
+	}
+	return blocks
+}
+
+// textBoxes 收集段内全部文本框（w:txbxContent），w:drawing（wps）与
+// w:pict（VML）两种载体都收。mc:AlternateContent 的 Choice 与 Fallback
+// 是同一文本框的两种载体，有 Choice 只走 Choice，防止同一段文字收两遍。
+func textBoxes(n *ooxml.TreeNode) []*ooxml.TreeNode {
+	var out []*ooxml.TreeNode
+	var walk func(*ooxml.TreeNode)
+	walk = func(el *ooxml.TreeNode) {
+		for _, c := range el.Children {
+			switch c.Name {
+			case "txbxContent":
+				// 不再下钻：嵌套文本框由其段落的 paraBlocks 递归收集。
+				out = append(out, c)
+			case "AlternateContent":
+				if alt := c.Child("Choice"); alt != nil {
+					walk(alt)
+				} else if alt := c.Child("Fallback"); alt != nil {
+					walk(alt)
+				}
+			default:
+				walk(c)
+			}
+		}
+	}
+	walk(n)
+	return out
 }
 
 // readPara 解析段落：pPr 最小集与行内内容收集。
@@ -201,6 +240,8 @@ func readPara(n *ooxml.TreeNode, rels ooxml.Rels) *Para {
 				}
 			}
 			return
+		case "txbxContent":
+			return // 文本框内容由 paraBlocks 作为独立块收集
 		case "hyperlink":
 			if id := el.Attr("id"); id != "" {
 				if rel, ok := rels.ByID(id); ok && !rel.External {
@@ -333,13 +374,20 @@ func collectCellContent(tc *ooxml.TreeNode, rels ooxml.Rels, depth int,
 	for _, c := range tc.Children {
 		switch c.Name {
 		case "p":
-			if b := readPara(c, rels); b != nil {
-				if text.Len() > 0 {
-					text.WriteString("\n")
+			// 宿主段落与格内文本框的段落（见 paraBlocks）逐段以换行分隔；
+			// 文本框内的表格按嵌套表格处理。
+			for _, blk := range paraBlocks(c, rels, depth) {
+				switch {
+				case blk.Para != nil:
+					if text.Len() > 0 {
+						text.WriteString("\n")
+					}
+					text.WriteString(blk.Para.Text)
+					cell.Images = append(cell.Images, blk.Para.Images...)
+					cell.Links = append(cell.Links, blk.Para.Links...)
+				case blk.Table != nil && depth < 8:
+					*nested = append(*nested, tableText(blk.Table))
 				}
-				text.WriteString(b.Text)
-				cell.Images = append(cell.Images, b.Images...)
-				cell.Links = append(cell.Links, b.Links...)
 			}
 		case "tbl":
 			if depth < 8 {

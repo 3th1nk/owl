@@ -176,9 +176,9 @@ func (f *Font) decodePredefCID(data []byte) (string, bool) {
 // mapCIDsToText CID → Unicode 公共映射：ToUnicode 优先 → Ordering
 // 表 → 回退。回退分两种：有 Unicode 映射源（ToUnicode/Ordering）
 // 而未命中时，编码表命中的真实缺字形输出 FFFD、未命中码按值直通
-//（≥0x20）；两个映射源都没有（Identity Ordering 等）时 CID 恒等
+// （≥0x20）；两个映射源都没有（Identity Ordering 等）时 CID 恒等
 // 直通——poppler 对无 ToUnicode 的 CID TrueType 实测恒等直通
-//（ThuluthFeatures 的 GID=Unicode 构造字体，PerfSansCMap 同）。
+// （ThuluthFeatures 的 GID=Unicode 构造字体，PerfSansCMap 同）。
 func (f *Font) mapCIDsToText(cids, codes []uint32, mapped []bool) string {
 	var b strings.Builder
 	for k, code := range codes {

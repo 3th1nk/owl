@@ -1,13 +1,17 @@
-// owlcmp 对拍命令：以 poppler 的 pdftotext 输出为参照，量化 owl
-// 文本提取的字符级召回（trigram 覆盖率，O(n) 近似相似度）。
-// 用法：owlcmp [-pdftotext 路径] <语料目录>
-// 基线记录见 docs/benchmarks.md；编辑距离精确对拍为后续批次。
+// owlcmp 对拍命令：以参照文本量化 owl 文本提取的字符级召回（trigram
+// 覆盖率：正向 = 参照的 trigram 被 owl 覆盖，反向 = owl 的 trigram 被
+// 参照覆盖）与编辑距离相似度。
+// 用法：owlcmp [-pdftotext 路径 | -refdir 目录] [-ext 扩展名列表] <语料目录>
+// 参照缺省为 poppler 的 pdftotext；-refdir 改读预生成的外部参照文本
+// （tools/docling-ref.py 产出：docling-parse / docling 后端）。
+// 基线记录见 docs/benchmarks.md。
 package main
 
 import (
 	"context"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,22 +28,25 @@ import (
 const defaultPdftotext = "/opt/homebrew/bin/pdftotext"
 
 type result struct {
-	name            string
+	name            string // 相对语料目录的路径（-refdir 模式下参照按此对应）
 	owlChars        int
-	popplerChars    int
+	refChars        int // 参照侧字符数（poppler 或 -refdir 指定的外部参照）
 	trigramCoverage float64
+	reverseCoverage float64 // owl 的 trigram 被参照覆盖的比例
 	similarity      float64 // 编辑距离相似度：1 - dist/max(len)
 	err             string
 }
 
 func main() {
 	pdftotext := flag.String("pdftotext", defaultPdftotext, "pdftotext 可执行文件路径")
+	refdir := flag.String("refdir", "", "外部参照文本目录：替代 pdftotext，按语料相对路径读 <文件名去扩展名>.txt（tools/docling-ref.py 产出）")
+	exts := flag.String("ext", ".pdf", "参与对拍的扩展名，逗号分隔")
 	password := flag.String("password", "", "加密文档的密码（owl 侧）")
 	timeoutSec := flag.Int("timeout", 30, "单文件看门狗超时秒数")
 	parallel := flag.Int("P", runtime.NumCPU(), "并发 worker 数")
 	full := flag.Bool("full", false, "汇总输出（大语料）：总数 / 失败清单 / 文本子集均值 / 最差清单")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owlcmp：owl 与 poppler 的文本提取对拍\n\n用法：owlcmp [-pdftotext 路径] [-password 密码] [-timeout 秒] [-P 并发] [-full] <语料目录>\n")
+		fmt.Fprintf(os.Stderr, "owlcmp：owl 文本提取与参照文本的对拍\n\n用法：owlcmp [-pdftotext 路径 | -refdir 目录] [-ext 扩展名列表] [-password 密码] [-timeout 秒] [-P 并发] [-full] <语料目录>\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -49,20 +56,34 @@ func main() {
 	}
 	dir := flag.Arg(0)
 
-	entries, err := os.ReadDir(dir)
+	extSet := map[string]bool{}
+	for _, e := range strings.Split(*exts, ",") {
+		if e = strings.ToLower(strings.TrimSpace(e)); e != "" {
+			extSet["."+strings.TrimPrefix(e, ".")] = true
+		}
+	}
+	// 递归枚举：语料可带子目录（-refdir 的参照路径按相对路径对应）。
+	var names []string
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && extSet[strings.ToLower(filepath.Ext(d.Name()))] {
+			rel, err := filepath.Rel(dir, p)
+			if err != nil {
+				return err
+			}
+			names = append(names, filepath.ToSlash(rel))
+		}
+		return nil
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "owlcmp: 读取语料目录失败: %v\n", err)
 		os.Exit(1)
 	}
-	var names []string
-	for _, e := range entries {
-		if strings.HasSuffix(strings.ToLower(e.Name()), ".pdf") {
-			names = append(names, e.Name())
-		}
-	}
 	sort.Strings(names)
 	if len(names) == 0 {
-		fmt.Fprintln(os.Stderr, "owlcmp: 语料目录中没有 PDF")
+		fmt.Fprintf(os.Stderr, "owlcmp: 语料目录中没有匹配 -ext %s 的文件\n", *exts)
 		os.Exit(1)
 	}
 
@@ -83,7 +104,7 @@ func main() {
 		go func() {
 			defer wg.Done()
 			for i := range idx {
-				results[i] = compareOne(filepath.Join(dir, names[i]), names[i], *pdftotext, *password, timeout)
+				results[i] = compareOne(filepath.Join(dir, filepath.FromSlash(names[i])), names[i], *pdftotext, *refdir, *password, timeout)
 			}
 		}()
 	}
@@ -99,22 +120,23 @@ func main() {
 	}
 
 	// 汇总输出。
-	fmt.Printf("%-46s %9s %9s %8s %8s\n", "样本", "owl字符", "pp字符", "覆盖", "相似")
-	var sum, sumSim float64
+	fmt.Printf("%-46s %9s %9s %8s %8s %8s\n", "样本", "owl字符", "ref字符", "覆盖", "反向", "相似")
+	var sum, sumRev, sumSim float64
 	var n int
 	for _, r := range results {
 		if r.err != "" {
 			fmt.Printf("%-46s 错误: %s\n", r.name, r.err)
 			continue
 		}
-		fmt.Printf("%-46s %9d %9d %7.1f%% %7.1f%%\n", r.name, r.owlChars, r.popplerChars, r.trigramCoverage*100, r.similarity*100)
+		fmt.Printf("%-46s %9d %9d %7.1f%% %7.1f%% %7.1f%%\n", r.name, r.owlChars, r.refChars, r.trigramCoverage*100, r.reverseCoverage*100, r.similarity*100)
 		sum += r.trigramCoverage
+		sumRev += r.reverseCoverage
 		sumSim += r.similarity
 		n++
 	}
 	if n > 0 {
-		fmt.Printf("\n均值：trigram 覆盖 %.1f%%，编辑距离相似度 %.1f%%（%d 个样本）\n",
-			sum/float64(n)*100, sumSim/float64(n)*100, n)
+		fmt.Printf("\n均值：trigram 覆盖 %.1f%%，反向覆盖 %.1f%%，编辑距离相似度 %.1f%%（%d 个样本）\n",
+			sum/float64(n)*100, sumRev/float64(n)*100, sumSim/float64(n)*100, n)
 	}
 }
 
@@ -123,25 +145,25 @@ func main() {
 // 单侧/零文本计数与覆盖最差清单。
 func printSummary(results []result) {
 	const textThreshold = 20
-	var owlErrs, ppErrs, textRows []result
-	owlOnly, ppOnly, bothEmpty := 0, 0, 0
+	var owlErrs, refErrs, textRows []result
+	owlOnly, refOnly, bothEmpty := 0, 0, 0
 	for _, r := range results {
 		if r.err != "" {
 			if strings.HasPrefix(r.err, "owl:") {
 				owlErrs = append(owlErrs, r)
 			} else {
-				ppErrs = append(ppErrs, r)
+				refErrs = append(refErrs, r)
 			}
 			continue
 		}
-		hasOwl, hasPp := r.owlChars >= textThreshold, r.popplerChars >= textThreshold
+		hasOwl, hasRef := r.owlChars >= textThreshold, r.refChars >= textThreshold
 		switch {
-		case hasOwl && hasPp:
+		case hasOwl && hasRef:
 			textRows = append(textRows, r)
 		case hasOwl:
 			owlOnly++
-		case hasPp:
-			ppOnly++
+		case hasRef:
+			refOnly++
 		default:
 			bothEmpty++
 		}
@@ -153,20 +175,24 @@ func printSummary(results []result) {
 	for _, r := range owlErrs {
 		fmt.Printf("  %s: %s\n", r.name, strings.TrimPrefix(r.err, "owl: "))
 	}
-	fmt.Printf("poppler 失败 %d\n", len(ppErrs))
+	fmt.Printf("参照失败 %d\n", len(refErrs))
+	for _, r := range refErrs {
+		fmt.Printf("  %s: %s\n", r.name, strings.TrimPrefix(strings.TrimPrefix(r.err, "poppler: "), "参照: "))
+	}
 
-	var sum, sumSim float64
+	var sum, sumRev, sumSim float64
 	for _, r := range textRows {
 		sum += r.trigramCoverage
+		sumRev += r.reverseCoverage
 		sumSim += r.similarity
 	}
 	if len(textRows) > 0 {
-		fmt.Printf("双侧有文本子集 %d：trigram 覆盖 %.1f%%，相似度 %.1f%%\n",
-			len(textRows), sum/float64(len(textRows))*100, sumSim/float64(len(textRows))*100)
+		fmt.Printf("双侧有文本子集 %d：trigram 覆盖 %.1f%%，反向覆盖 %.1f%%，相似度 %.1f%%\n",
+			len(textRows), sum/float64(len(textRows))*100, sumRev/float64(len(textRows))*100, sumSim/float64(len(textRows))*100)
 	} else {
 		fmt.Println("双侧有文本子集 0")
 	}
-	fmt.Printf("仅 owl 有文本 %d，仅 poppler 有文本 %d，双侧无文本 %d\n", owlOnly, ppOnly, bothEmpty)
+	fmt.Printf("仅 owl 有文本 %d，仅参照有文本 %d，双侧无文本 %d\n", owlOnly, refOnly, bothEmpty)
 
 	sort.Slice(textRows, func(i, j int) bool { return textRows[i].trigramCoverage < textRows[j].trigramCoverage })
 	fmt.Println("覆盖最差 20：")
@@ -174,13 +200,14 @@ func printSummary(results []result) {
 		if i >= 20 {
 			break
 		}
-		fmt.Printf("  %-46s %9d %9d %7.1f%% %7.1f%%\n", r.name, r.owlChars, r.popplerChars, r.trigramCoverage*100, r.similarity*100)
+		fmt.Printf("  %-46s %9d %9d %7.1f%% %7.1f%% %7.1f%%\n", r.name, r.owlChars, r.refChars, r.trigramCoverage*100, r.reverseCoverage*100, r.similarity*100)
 	}
 }
 
-// compareOne 对单个样本执行两侧提取与覆盖率计算。
-func compareOne(path, name, pdftotext, password string, timeout time.Duration) result {
-	r := result{name: name}
+// compareOne 对单个样本执行两侧提取与覆盖率计算。refdir 非空时参照
+// 文本取自 <refdir>/<rel 去扩展名>.txt，否则调 pdftotext。
+func compareOne(path, rel, pdftotext, refdir, password string, timeout time.Duration) result {
+	r := result{name: rel}
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -190,24 +217,28 @@ func compareOne(path, name, pdftotext, password string, timeout time.Duration) r
 		r.err = "owl: " + err.Error()
 		return r
 	}
-	ppText, err := extractPoppler(ctx, path, pdftotext)
+	refText, err := extractReference(ctx, path, rel, pdftotext, refdir)
 	if err != nil {
 		r.err = "poppler: " + err.Error()
+		if refdir != "" {
+			r.err = "参照: " + err.Error()
+		}
 		return r
 	}
 
 	nOwl := normalize(owlText)
-	nPp := normalize(ppText)
+	nRef := normalize(refText)
 	r.owlChars = len([]rune(nOwl))
-	r.popplerChars = len([]rune(nPp))
-	r.trigramCoverage = coverage(nPp, nOwl)
-	r.similarity = similarity(nPp, nOwl)
+	r.refChars = len([]rune(nRef))
+	r.trigramCoverage = coverage(nRef, nOwl)
+	r.reverseCoverage = coverage(nOwl, nRef)
+	r.similarity = similarity(nRef, nOwl)
 	return r
 }
 
-// extractOwl 用根包 API 提取文本，带看门狗超时。注意 owl.Parse 目前
-// 不检查 ctx（design.md G4 时间预算未接入后端，见 AGENTS.md 欠账），
-// 超时后解析 goroutine 仍在后台运行——病态文件少量存在时可接受。
+// extractOwl 用根包 API 提取文本，带看门狗超时。PDF 路径检查 ctx（取消
+// 即返回错误并保留已收集字形）；轻格式后端不检查，超时后解析 goroutine
+// 继续运行至结束——轻格式解析为线性时间，可接受。
 func extractOwl(ctx context.Context, path, password string, timeout time.Duration) (string, error) {
 	type outcome struct {
 		text string
@@ -239,12 +270,21 @@ func extractOwl(ctx context.Context, path, password string, timeout time.Duratio
 	case o := <-ch:
 		return o.text, o.err
 	case <-ctx.Done():
-		return "", fmt.Errorf("解析超时（%v；owl 未接入 ctx，goroutine 泄漏容忍）", timeout)
+		return "", fmt.Errorf("解析超时（%v；后端不检查 ctx 时 goroutine 继续运行至结束）", timeout)
 	}
 }
 
-// extractPoppler 调 pdftotext 提取参照文本（ctx 超时杀进程）。
-func extractPoppler(ctx context.Context, path, pdftotext string) (string, error) {
+// extractReference 取参照文本：refdir 非空时读预生成文件（缺失即参照
+// 失败），否则调 pdftotext（ctx 超时杀进程）。
+func extractReference(ctx context.Context, path, rel, pdftotext, refdir string) (string, error) {
+	if refdir != "" {
+		refPath := filepath.Join(refdir, strings.TrimSuffix(rel, filepath.Ext(rel))+".txt")
+		data, err := os.ReadFile(refPath)
+		if err != nil {
+			return "", fmt.Errorf("参照文本缺失: %w", err)
+		}
+		return string(data), nil
+	}
 	out, err := exec.CommandContext(ctx, pdftotext, "-enc", "UTF-8", path, "-").Output()
 	if err != nil {
 		// pdftotext 对损坏文件也可能带部分输出：有输出则容忍。

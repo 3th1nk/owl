@@ -2,8 +2,9 @@
 
 回归样本按**格式分子目录**，不混放。根包测试直接以 `testdata/<格式>/...`
 相对路径引用；语料类大文件（pdf.js 全集等）不入库，放本地临时目录
-（位置由 tools/fetch-pdf-corpus.sh 的环境变量决定），完整性以清单固定
-（tools/pdfjs-corpus.sha256，基线见 docs/benchmarks.md）。
+（位置由 tools/fetch-pdf-corpus.sh、fetch-ooxml-corpus.sh、
+fetch-readability-pages.sh 的环境变量决定，缺省在 /tmp），完整性以
+清单固定（tools/*.sha256，基线见 docs/benchmarks.md）。
 
 ```
 testdata/
@@ -26,11 +27,11 @@ testdata/
    （document/slideshow/spreadsheet），经 tools/fetch-ooxml-corpus.sh
    拉取到本地（.gitignore 已忽略），完整性按 tools/ooxml-corpus.sha256
    校验——与 pdf.js 语料同一模式。
-2. **最小化**：优先小而专的样本（一个文件只覆盖一类行为），不入
+3. **最小化**：优先小而专的样本（一个文件只覆盖一类行为），不入
    超大文件；二进制样本压缩收益低，不额外打包。
-3. **命名**：`<来源或场景>-<特征>.<ext>`，如 `pdf-rc4.pdf`、
+4. **命名**：`<来源或场景>-<特征>.<ext>`，如 `pdf-rc4.pdf`、
    `ecma376-styles.docx`；同一来源的系列样本共用来源前缀。
-4. **测试锁定**：样本入库时同批加测试断言（至少解析成功 + 关键
+5. **测试锁定**：样本入库时同批加测试断言（至少解析成功 + 关键
    内容），防止样本只占目录不被使用。
 
 ## 候选权威来源（待各格式批次落地时逐项核对）
