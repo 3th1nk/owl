@@ -11,15 +11,16 @@ var ErrEncrypted = errors.New("pdf: 加密文件需要密码")
 
 // Document 为打开的 PDF 文档。
 type Document struct {
-	data       []byte
-	xref       map[int]xrefEntry
-	trailer    *Dict
-	limits     Limits
-	cache      map[int]Object
-	read       int64
-	encrypt    *encryption
-	encDictNum int             // 加密字典对象号（解密时跳过）
-	ctx        context.Context // 时间预算（G4）；nil 视为永不取消
+	data        []byte
+	xref        map[int]xrefEntry
+	trailer     *Dict
+	limits      Limits
+	cache       map[int]Object
+	read        int64
+	encrypt     *encryption
+	encDictNum  int                 // 加密字典对象号（解密时跳过）
+	ctx         context.Context     // 时间预算（G4）；nil 视为永不取消
+	objstmPairs map[int]map[int]int // ObjStm pair 表缓存：objstm 号 → 内嵌对象号 → 流内偏移
 }
 
 // Context 返回打开期注入的时间预算（G4）；由内容流解释器的检查点
@@ -78,6 +79,25 @@ func OpenWithContext(ctx context.Context, data []byte, limits Limits, password s
 		if !ok {
 			return nil, errf("加密字典不可读")
 		}
+		// /CF 允许间接引用（spec 合法，如 /CF 7 0 R → /StdCF 8 0 R）：
+		// 就地解一层 crypt filter 字典供 cryptFilterFor 查表。
+		if cf := encDict.Get("CF"); cf != nil {
+			if _, isDict := cf.(*Dict); !isDict {
+				if r, ok2 := doc.Resolve(cf).(*Dict); ok2 {
+					encDict.Set("CF", r)
+					cf = r
+				}
+			}
+			if cfDict, isDict := cf.(*Dict); isDict {
+				for _, k := range cfDict.Keys() {
+					if _, isDict := cfDict.Get(k).(*Dict); !isDict {
+						if r, ok2 := doc.Resolve(cfDict.Get(k)).(*Dict); ok2 {
+							cfDict.Set(k, r)
+						}
+					}
+				}
+			}
+		}
 		var id0 []byte
 		if ids, ok := doc.Resolve(doc.trailer.Get("ID")).(Array); ok && len(ids) > 0 {
 			if s, ok := ids[0].(String); ok {
@@ -118,18 +138,29 @@ func OpenWithContext(ctx context.Context, data []byte, limits Limits, password s
 		}
 	}
 
-	// 合并修复（线性化 xref 条目错位容错）：当对象表覆盖不足（/Size
-	// 的 90% 以下）或文档目录不可达时，用扫描重建的条目只补缺失、
-	// 不覆盖已有；清空缓存让修复后的条目重新解析。
+	// 合并修复（线性化条目错位与条目损坏容错）：当对象表覆盖不足
+	// （/Size 的 90% 以下）或 Root→Pages 链不可达时，用扫描重建的
+	// 条目补缺失；既有条目在其 offset 试解析失败（对象头缺失或号不
+	// 符）且候选完整可解析时覆盖——对齐 pdf.js issue13783 的试解析
+	// 覆盖语义，type-2（对象流条目）不受影响。清空缓存让修复后的
+	// 条目重新解析。
 	expected := 0
 	if sizeV, ok := doc.trailer.Get("Size").(Int); ok {
 		expected = int(sizeV)
 	}
-	if expected > 0 && len(doc.xref)*10 < expected*9 || doc.Root() == nil {
+	if expected > 0 && len(doc.xref)*10 < expected*9 || !pagesReachable(doc) {
 		repair := scanRepair(data, limits)
 		merged := 0
 		for num, entry := range repair {
-			if _, exists := doc.xref[num]; !exists {
+			cur, exists := doc.xref[num]
+			if !exists {
+				doc.xref[num] = entry
+				merged++
+			} else if !cur.inObjStm && trialObject(data, entry.offset, num) &&
+				(cur.free || !trialOffset(data, cur.offset, num) || entry.offset > cur.offset) {
+				// 候选完整可解析才覆盖（pdf.js issue13783）；物理序更靠
+				// 后的副本是增量更新的新写入，既有条目可解析但内容错误
+				//（如条目落进另一对象）时同样让位（PDFBOX-4352-0）。
 				doc.xref[num] = entry
 				merged++
 			}
@@ -137,8 +168,95 @@ func OpenWithContext(ctx context.Context, data []byte, limits Limits, password s
 		if merged > 0 {
 			doc.cache = map[int]Object{}
 		}
+		// 兜底（pdf.js issue18986 同款）：回捞与合并修复后文档目录
+		// 仍不可用（缺失或 Root 指向非 Catalog）时，扫描对象找
+		// /Type/Catalog 或含 /Pages 的字典，合成仅含 /Root 的 trailer。
+		if !pagesReachable(doc) {
+			if rootNum, ok := scanForRoot(data, limits, repair); ok {
+				doc.trailer = NewDict()
+				doc.trailer.Set("Root", Ref{Num: rootNum})
+				doc.cache = map[int]Object{}
+			}
+		}
+		// 兜底：Root→Pages 仍不可达时，对象流自身的 pair 表是其内
+		// 对象的权威目录——用重载的表覆盖损坏/缺失的 type-2 条目
+		//（bug1978317：条目指错对象；issue22370：/Index 覆盖缺口）。
+		if !pagesReachable(doc) {
+			if n := doc.reloadObjstmTables(); n > 0 {
+				doc.cache = map[int]Object{}
+			}
+		}
 	}
 	return doc, nil
+}
+
+// pagesReachable 判定 Root→Pages 引用链可解（对齐 pdf.js parse 的
+// 恢复触发语义：root instanceof Dict && root.get("Pages") instanceof Dict）。
+func pagesReachable(doc *Document) bool {
+	root := doc.Root()
+	if root == nil {
+		return false
+	}
+	_, ok := doc.Resolve(root.Get("Pages")).(*Dict)
+	return ok
+}
+
+// reloadObjstmTables 用对象流自身的 pair 表重建其内对象的 type-2
+// 条目（恢复模式下 ObjStm 表是权威，覆盖任何既有条目）。返回重载
+// 条目数。注意只解字典判 /Type/ObjStm 后才读流——经 objectByNum
+// 会把每个大内容流也解码一遍（65564 条目文档实测 30s+ 超时）。
+func (d *Document) reloadObjstmTables() int {
+	fixed := 0
+	for num, entry := range d.xref {
+		if entry.inObjStm || entry.free ||
+			entry.offset < 0 || entry.offset >= int64(len(d.data)) {
+			continue
+		}
+		p := &parser{data: d.data, pos: int(entry.offset)}
+		p.skipSpace()
+		if n, _, ok := peekObjHeader(p); !ok || n != num {
+			continue
+		}
+		p.skipSpace()
+		dictV, err := p.parseDict()
+		if err != nil {
+			continue
+		}
+		dict, ok := dictV.(*Dict)
+		if !ok || nameOf(dict.Get("Type")) != "ObjStm" {
+			continue
+		}
+		p.skipSpace()
+		if kw := p.parseKeyword(); kw != "stream" {
+			continue
+		}
+		p.skipEOL()
+		stm := &Stream{Dict: dict, dataOffset: int64(p.pos)}
+		d.fillStreamData(stm, num, 0)
+		if stm.Data == nil {
+			continue
+		}
+		n, _ := dict.Get("N").(Int)
+		pp := &parser{data: stm.Data}
+		for i := 0; i < int(n); i++ {
+			pp.skipSpace()
+			objnumV, err := pp.parseNumber()
+			if err != nil {
+				break
+			}
+			pp.skipSpace()
+			if _, err = pp.parseNumber(); err != nil {
+				break
+			}
+			objnum, ok := objnumV.(Int)
+			if !ok {
+				continue
+			}
+			d.xref[int(objnum)] = xrefEntry{inObjStm: true, objstm: num, index: i}
+			fixed++
+		}
+	}
+	return fixed
 }
 
 // Root 返回文档目录（trailer /Root）。
@@ -232,6 +350,8 @@ func (d *Document) objectAtOffset(offset, expectNum int) Object {
 }
 
 // objectInStream 从对象流读取内嵌对象（对象流内的字符串不加密）。
+// pair 表按 ObjStm 惰性解析一次并缓存——O(index) 重复扫描在高号
+// 对象多次解析时是平方级累积（bug1978317 实测 26s → 毫秒级）。
 // objstmDepth 防环：type-2 条目指向的对象号自身也是 type-2 时递归
 // 展开无界（crash 风险），合法文件深度为 1。
 func (d *Document) objectInStream(objstmNum, index, objstmDepth int) Object {
@@ -244,33 +364,51 @@ func (d *Document) objectInStream(objstmNum, index, objstmDepth int) Object {
 		return nil
 	}
 	n, _ := stm.Dict.Get("N").(Int)
-	first, _ := stm.Dict.Get("First").(Int)
-	count := int(n)
-	if index >= count {
+	if index >= int(n) {
 		return nil
 	}
-	p := &parser{data: stm.Data}
-	var offset int64
-	for i := 0; i <= index; i++ {
-		p.skipSpace()
-		if _, err := p.parseNumber(); err != nil {
-			return nil
-		}
-		p.skipSpace()
-		v, err := p.parseNumber()
-		if err != nil {
-			return nil
-		}
-		if i == index {
-			offset = int64(v.(Int))
-		}
+	offset, ok := d.objstmPairTable(objstmNum, stm)[index]
+	if !ok {
+		return nil
 	}
+	first, _ := stm.Dict.Get("First").(Int)
 	inner := &parser{data: stm.Data, pos: int(first) + int(offset)}
 	obj, err := inner.parseObject(false)
 	if err != nil {
 		return nil
 	}
 	return obj
+}
+
+// objstmPairTable 解析 ObjStm 头部 pair 表，按**位置序号**存流内偏移
+// （type-2 条目的 index 是位置，不是对象号），按流缓存。表坏时返回
+// 已解析部分。
+func (d *Document) objstmPairTable(objstmNum int, stm *Stream) map[int]int {
+	if d.objstmPairs == nil {
+		d.objstmPairs = map[int]map[int]int{}
+	}
+	if t, ok := d.objstmPairs[objstmNum]; ok {
+		return t
+	}
+	n, _ := stm.Dict.Get("N").(Int)
+	p := &parser{data: stm.Data}
+	t := make(map[int]int, int(n))
+	for i := 0; i < int(n); i++ {
+		p.skipSpace()
+		if _, err := p.parseNumber(); err != nil { // 对象号（仅消费）
+			break
+		}
+		p.skipSpace()
+		offV, err := p.parseNumber()
+		if err != nil {
+			break
+		}
+		if off, ok := offV.(Int); ok {
+			t[i] = int(off)
+		}
+	}
+	d.objstmPairs[objstmNum] = t
+	return t
 }
 
 // fillStreamData 读取、解密并解码流数据（Length 允许间接引用）。

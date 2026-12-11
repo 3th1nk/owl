@@ -2,6 +2,7 @@ package syntax
 
 import (
 	"bytes"
+	"sort"
 )
 
 // xrefEntry 为交叉引用条目。
@@ -185,6 +186,65 @@ func visitOne(doc *Document, data []byte, limits Limits, offset int64) (int64, e
 		}
 	}
 	return -1, nil
+}
+
+// trialOffset 校验偏移处是否为 "num gen obj" 对象头（合并修复的
+// 覆盖判据：既有条目指向的对象头缺失或号不符时才用扫描条目覆盖）。
+func trialOffset(data []byte, offset int64, num int) bool {
+	if offset < 0 || offset >= int64(len(data)) {
+		return false
+	}
+	p := &parser{data: data, pos: int(offset)}
+	p.skipSpace()
+	n, _, ok := peekObjHeader(p)
+	return ok && n == num
+}
+
+// trialObject 完整试解析：对象头匹配且 body 可解析（对齐 pdf.js
+// issue13783 的覆盖前提——候选副本须解析通过才准覆盖既有条目）。
+func trialObject(data []byte, offset int64, num int) bool {
+	if !trialOffset(data, offset, num) {
+		return false
+	}
+	p := &parser{data: data, pos: int(offset)}
+	_, _, _ = peekObjHeader(p)
+	_, err := p.parseObject(false)
+	return err == nil
+}
+
+// scanForRoot 在扫描重建的候选偏移中找文档目录：/Type/Catalog 或含
+// /Pages 的字典（trailer 全损时的兜底，pdf.js issue18986 同款）。
+// 按对象号升序探测保证确定性。
+func scanForRoot(data []byte, limits Limits, repair map[int]xrefEntry) (int, bool) {
+	nums := make([]int, 0, len(repair))
+	for num := range repair {
+		nums = append(nums, num)
+	}
+	sort.Ints(nums)
+	fallback := 0
+	for _, num := range nums {
+		p := &parser{data: data, pos: int(repair[num].offset)}
+		p.skipSpace()
+		n, _, ok := peekObjHeader(p)
+		if !ok || n != num {
+			continue
+		}
+		obj, err := p.parseObject(false)
+		if err != nil {
+			continue
+		}
+		dict, ok := obj.(*Dict)
+		if !ok {
+			continue
+		}
+		if nameOf(dict.Get("Type")) == "Catalog" {
+			return num, true
+		}
+		if dict.Get("Pages") != nil && fallback == 0 {
+			fallback = num // 含 /Pages 但非 Catalog：次优先
+		}
+	}
+	return fallback, fallback > 0
 }
 
 // recoverTrailers 扫描字节流中的 trailer 字典：startxref 指向错误等
@@ -403,6 +463,8 @@ func scanRepair(data []byte, limits Limits) map[int]xrefEntry {
 		}
 		pp := &parser{data: data, pos: start}
 		if n, _, ok := peekObjHeader(pp); ok && n > 0 && n < limits.MaxObjects {
+			// 首现优先：坏副本常是后写入的（fuzz 样本实测），合并修复
+			// 阶段会以"完整试解析通过"为准决定是否覆盖。
 			if _, exists := table[n]; !exists {
 				table[n] = xrefEntry{offset: int64(start)}
 			}

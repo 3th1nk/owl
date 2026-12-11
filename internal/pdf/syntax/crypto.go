@@ -44,8 +44,11 @@ func newEncryption(encrypt *Dict, id0 []byte, password string) (*encryption, err
 		return nil, errf("不支持的 security handler: %q", nameOf(encrypt.Get("Filter")))
 	}
 	revision := int(toInt(encrypt.Get("R")))
-	if revision == 6 {
-		return newEncryptionR6(encrypt, password)
+	if revision == 5 || revision == 6 {
+		// R5（Acrobat X 过渡版，已废弃）与 R6 唯一算法差异是密码
+		// 哈希为单轮 SHA-256；盐布局、UE/OE 与流/字符串解密完全
+		// 相同（对齐 pypdf AlgV5 / pdf.js PDF17，2026-12-11 核实）。
+		return newEncryptionAES256(encrypt, password, revision)
 	}
 	if revision < 2 || revision > 4 {
 		return nil, errf("不支持的 security handler 修订: R%d", revision)
@@ -246,7 +249,7 @@ func (e *encryption) decryptBytes(data []byte, num, gen int, forStream bool) []b
 	if e == nil || len(data) == 0 {
 		return data
 	}
-	if e.revision == 6 {
+	if e.revision >= 5 {
 		_, cfm := e.cryptFilterFor(forStream)
 		if cfm == "Identity" {
 			return data
@@ -314,6 +317,16 @@ func bytesOf(v Object) []byte {
 // 轮换 + AES-128-CBC 无填充混合，i ≥ 64 且末字节 ≤ i-32 时收敛）。
 // salt 为 Validation/Key Salt（8 字节），udata 为 U 的前 48 字节或空。
 func hashR6(password, salt, udata []byte) []byte {
+	return hashAES256(6, password, salt, udata)
+}
+
+// hashAES256 为 V5 密码哈希：R5 = 单轮 SHA-256(password+salt+udata)
+// 截 32 字节（Acrobat X 过渡版）；R6 = 完整 Algorithm 2.B。
+func hashAES256(rev int, password, salt, udata []byte) []byte {
+	if rev < 6 {
+		sum := sha256.Sum256(append(append(append([]byte{}, password...), salt...), udata...))
+		return sum[:32]
+	}
 	h := sha256.New()
 	h.Write(password)
 	h.Write(salt)
@@ -359,31 +372,31 @@ func hashR6(password, salt, udata []byte) []byte {
 	return k[:32]
 }
 
-// newEncryptionR6 为 V5/R6（AES-256）的加密状态：/U 校验（空密码）
+// newEncryptionAES256 为 V5/R5+R6（AES-256）的加密状态：/U 校验
 // → UE 解密得文件密钥 → /Perms 校验。
-func newEncryptionR6(encrypt *Dict, password string) (*encryption, error) {
+func newEncryptionAES256(encrypt *Dict, password string, revision int) (*encryption, error) {
 	f, err := prepareR6(encrypt)
 	if err != nil {
 		return nil, err
 	}
 	e := &encryption{
 		keyLen:      32,
-		revision:    6,
+		revision:    revision,
 		encryptMeta: true,
 		r6:          f,
 		stmFilter:   nameOf(encrypt.Get("StmF")),
 		strFilter:   nameOf(encrypt.Get("StrF")),
 	}
 	e.cf, _ = encrypt.Get("CF").(*Dict)
-	if !checkR6UserPassword(password, f) {
+	if !checkR6UserPassword(password, f, revision) {
 		// owner 路径（Algorithm 8 的 O 版）：先校验 owner 哈希
 		// （hash(pw + O 的 ValidationSalt + U 前 48 字节) == O 前 32 字节），
 		// 通过后以 O 的 Key Salt 解 OE 恢复文件密钥。
-		ownerHash := hashR6([]byte(password), f.ownerVS, f.uValue[:48])
+		ownerHash := hashAES256(revision, []byte(password), f.ownerVS, f.uValue[:48])
 		if !bytes.Equal(ownerHash, f.oValue[:32]) {
 			return nil, ErrWrongPassword
 		}
-		key := deriveR6FileKey(password, f.ownerKS, f.oeValue, f.uValue[:48])
+		key := deriveR6FileKey(password, f.ownerKS, f.oeValue, f.uValue[:48], revision)
 		if len(key) != 32 {
 			return nil, ErrWrongPassword
 		}
@@ -392,7 +405,7 @@ func newEncryptionR6(encrypt *Dict, password string) (*encryption, error) {
 		e.fileKey = key
 		return e, nil
 	}
-	key := deriveR6FileKey(password, f.userKS, f.ueValue, nil)
+	key := deriveR6FileKey(password, f.userKS, f.ueValue, nil, revision)
 	if len(key) != 32 {
 		return nil, ErrWrongPassword
 	}
@@ -447,20 +460,18 @@ func aes256DecryptNoPadding(key, data []byte) []byte {
 	return out
 }
 
-// checkR6UserPassword 为 R6 的用户密码校验：Algorithm 2.B 混合循环
-// （输入 = 密码 + ValidationSalt，无 udata）输出前 32 字节对比 /U 前
-// 32 字节。
-func checkR6UserPassword(password string, f *r6Fields) bool {
-	hash := hashR6([]byte(password), f.userVS, nil)
+// checkR6UserPassword 为 V5 的用户密码校验（输入 = 密码 +
+// ValidationSalt，无 udata）输出前 32 字节对比 /U 前 32 字节。
+func checkR6UserPassword(password string, f *r6Fields, revision int) bool {
+	hash := hashAES256(revision, []byte(password), f.userVS, nil)
 	return bytes.Equal(hash, f.uValue[:32])
 }
 
-// deriveR6FileKey 为 Algorithm 9/11：由 Key Salt 走 Algorithm 2.B
-// 混合循环派生中间密钥（32 字节）后，AES-256-CBC 零 IV 解密
-// UE/OE 得到 32 字节文件密钥。udata 为 /U 前 48 字节（owner 路径）
-// 或空（user 路径）。
-func deriveR6FileKey(password string, keySalt, encrypted []byte, udata []byte) []byte {
-	intermediate := hashR6([]byte(password), keySalt, udata)
+// deriveR6FileKey 为 Algorithm 9/11：由 Key Salt 走 V5 哈希派生中间
+// 密钥（32 字节）后，AES-256-CBC 零 IV 解密 UE/OE 得到 32 字节文件
+// 密钥。udata 为 /U 前 48 字节（owner 路径）或空（user 路径）。
+func deriveR6FileKey(password string, keySalt, encrypted []byte, udata []byte, revision int) []byte {
+	intermediate := hashAES256(revision, []byte(password), keySalt, udata)
 	if len(intermediate) != 32 {
 		return nil
 	}

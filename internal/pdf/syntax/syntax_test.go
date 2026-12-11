@@ -3,6 +3,7 @@ package syntax
 import (
 	"bytes"
 	"compress/zlib"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"strings"
@@ -550,5 +551,126 @@ func TestParseObjectDeepNesting(t *testing.T) {
 	p := &parser{data: []byte(strings.Repeat("[", 300) + strings.Repeat("]", 300))}
 	if _, err := p.parseObject(false); err == nil {
 		t.Fatal("深嵌套应报错")
+	}
+}
+
+func TestMergeRepairOverwritesBrokenEntry(t *testing.T) {
+	// 条目损坏（Pages 条目 offset 指向错误位置）但对象实体完好：
+	// 合并修复以"候选完整可解析"覆盖坏条目，Root→Pages 恢复。
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+	o1 := buf.Len()
+	fmt.Fprintf(&buf, "1 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n")
+	o2 := buf.Len()
+	fmt.Fprintf(&buf, "2 0 obj\n<</Type/Catalog/Pages 1 0 R>>\nendobj\n")
+	o3 := buf.Len()
+	fmt.Fprintf(&buf, "3 0 obj\n<</Type/Page/Parent 1 0 R>>\nendobj\n")
+	xrefPos := buf.Len()
+	fmt.Fprintf(&buf, "xref\n0 4\n0000000000 65535 f \n")
+	fmt.Fprintf(&buf, "%010d 00000 n\r\n", o1+3) // 故意错 3 字节
+	fmt.Fprintf(&buf, "%010d 00000 n\r\n", o2)
+	fmt.Fprintf(&buf, "%010d 00000 n\r\n", o3)
+	fmt.Fprintf(&buf, "trailer\n<</Size 4/Root 2 0 R>>\nstartxref\n%d\n%%%%EOF\n", xrefPos)
+
+	doc, err := Open(buf.Bytes(), DefaultLimits())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	pages, ok := doc.Resolve(doc.Root().Get("Pages")).(*Dict)
+	if !ok {
+		t.Fatalf("坏条目未被扫描覆盖修复: %T", doc.Resolve(doc.Root().Get("Pages")))
+	}
+	if nameOf(pages.Get("Type")) != "Pages" {
+		t.Errorf("Pages /Type = %v", pages.Get("Type"))
+	}
+}
+
+func TestScanForRootFallback(t *testing.T) {
+	// trailer 无 /Root（全损）：扫描对象按 /Type/Catalog 兜底合成 trailer。
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+	buf.WriteString("1 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n")
+	buf.WriteString("2 0 obj\n<</Type/Catalog/Pages 1 0 R>>\nendobj\n")
+	buf.WriteString("3 0 obj\n<</Type/Page/Parent 1 0 R>>\nendobj\n")
+	xrefPos := buf.Len()
+	fmt.Fprintf(&buf, "xref\n0 4\n0000000000 65535 f \n%010d 00000 n\r\n%010d 00000 n\r\n%010d 00000 n\r\n", 9, 62, 111)
+	fmt.Fprintf(&buf, "trailer\n<</Size 4>>\nstartxref\n%d\n%%%%EOF\n", xrefPos)
+
+	doc, err := Open(buf.Bytes(), DefaultLimits())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if nameOf(doc.Root().Get("Type")) != "Catalog" {
+		t.Fatalf("扫描兜底未找回 Catalog: %v", doc.Root().Get("Type"))
+	}
+}
+
+func TestObjstmTableReload(t *testing.T) {
+	// type-2 条目缺失（xref 只覆盖部分对象），Pages 藏在 ObjStm：
+	// 恢复路径用 ObjStm 自身 pair 表重建条目。构造经 xref stream
+	// 展开，复用 buildXrefStreamPDF 组合 ObjStm 对象。
+	data := buildObjstmPDF(t)
+	doc, err := Open(data, DefaultLimits())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if nameOf(doc.Root().Get("Type")) != "Catalog" {
+		t.Fatalf("Root 不符: %v", doc.Root().Get("Type"))
+	}
+	pages, ok := doc.Resolve(doc.Root().Get("Pages")).(*Dict)
+	if !ok || nameOf(pages.Get("Type")) != "Pages" {
+		t.Fatalf("ObjStm 表重载未恢复 Pages: %T", doc.Resolve(doc.Root().Get("Pages")))
+	}
+}
+
+// buildObjstmPDF 构造 Catalog 明文 + Pages 藏于 ObjStm、startxref
+// 失效且 trailer 无 /Root 的样本（issue22370/bug1978317 复合形态）。
+func buildObjstmPDF(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	obj := func(num int, body string) {
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	obj(1, "<</Type/Catalog/Pages 2 0 R>>")
+	// ObjStm（对象 5）：pair 表 "2 0"（对象 2、流内偏移 0），First 指
+	// 向第一个内嵌对象。
+	stm := "2 0\n<</Type/Pages/Kids[]/Count 0>>"
+	fmt.Fprintf(&buf, "5 0 obj\n<</Type/ObjStm/N 1/First 4/Length %d>>\nstream\n", len(stm))
+	buf.WriteString(stm)
+	buf.WriteString("\nendstream\nendobj\n")
+	fmt.Fprintf(&buf, "trailer\n<</Size 6>>\n")
+	return buf.Bytes()
+}
+
+func TestHashAES256R5(t *testing.T) {
+	// R5 = 单轮 SHA-256(password+salt+udata) 截 32 字节（pypdf AlgV5 /
+	// qpdf / pdf.js PDF17 三源一致，2026-12-11 核实）。
+	pw, salt := []byte("pässwört"), []byte{1, 2, 3, 4, 5, 6, 7, 8}
+	sum := sha256.Sum256(append(append(append([]byte{}, pw...), salt...), []byte("ud")...))
+	if got := hashAES256(5, pw, salt, []byte("ud")); string(got) != string(sum[:32]) {
+		t.Errorf("R5 哈希 = %x, 期望 %x", got, sum[:32])
+	}
+	// R6 走完整 Algorithm 2.B（与 R5 结果必然不同）。
+	if string(hashAES256(6, pw, salt, []byte("ud"))) == string(hashAES256(5, pw, salt, []byte("ud"))) {
+		t.Error("R6 哈希不应等于 R5 单轮")
+	}
+}
+
+// TestEncryptedR5Corpus 端到端验证 R5（Acrobat X 过渡版 AES-256）样本
+// （issue21579.pdf，密码见 pdf.js test_manifest）。样本在 /tmp，不入库。
+func TestEncryptedR5Corpus(t *testing.T) {
+	data, err := os.ReadFile("/tmp/pdf-corpus-full/test/pdfs/issue21579.pdf")
+	if err != nil {
+		t.Skip("样本不可用")
+	}
+	doc, oerr := OpenWithPassword(data, DefaultLimits(), "pässwört")
+	if oerr != nil {
+		t.Fatalf("R5 密码解密失败: %v", oerr)
+	}
+	if nameOf(doc.Root().Get("Type")) != "Catalog" {
+		t.Fatalf("Root 不符: %v", doc.Root().Get("Type"))
+	}
+	if _, werr := OpenWithPassword(data, DefaultLimits(), ""); werr != ErrWrongPassword {
+		t.Errorf("空密码应返回 ErrWrongPassword, 得到 %v", werr)
 	}
 }
