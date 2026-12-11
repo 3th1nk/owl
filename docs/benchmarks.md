@@ -461,3 +461,15 @@
   CLI，12 并发被构建锁串行化，75 分钟未完）；预编译二进制 +
   shell xargs 跑 582 个文件 <1 分钟。ooxml-baseline.py 已改为
   调用 owl-bench 预编译二进制。
+
+## 2026-12-11 · readability title 优先级链 + XLSX 输出守卫（91.7% 持平）
+
+- **HTML 文档标题按 readability.js 优先级链选择**（`1d76bd4`）：
+  property 正则全局匹配取首命中（004 空格分隔多值）、name 全串
+  锚定、优先级链 jsonld → dc:title → dcterm → og → weibo → meta
+  title → twitter → parsely → <title> 带层级分隔符截断。readability
+  同源基准 title 命中 **92.7%**（115/124；85.5% → 92.7%，剩余
+  9 miss 为 _getArticleTitle 后段细节如 h1 对齐）。
+- **XLSX 输出总量守卫**：maxSheetTextChars 64M 字符，超限按行
+  裁剪——poc-shared-strings.xlsx DoS（单 1MB 字符串 ×1.2 万引用）
+  输出 12.6GB → 66MB。正常样本输出无损（回归全绿）。

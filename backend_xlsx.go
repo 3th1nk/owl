@@ -9,6 +9,12 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml/xlsx"
 )
 
+// maxSheetTextChars 为文档级输出字符总量守卫：共享字符串的单值
+// 放大（poc-shared-strings.xlsx：单 1MB 字符串被 1.2 万单元格引用，
+// 输出 12.6GB）会合法但荒谬地撑爆内存与下游。超限后剩余表格降级
+// 为占位节点（文档仍可解析出前面内容）。
+const maxSheetTextChars = 64 << 20 // 64M 字符（约 128MB UTF-16）
+
 // parseXLSX 把工作簿投影为 IR：每个工作表一个容器节点，其下挂表格节点。
 // 合并单元格转为左上格跨度；首行全为文本时标记表头。
 func parseXLSX(doc *Document, data []byte) error {
@@ -23,11 +29,22 @@ func parseXLSX(doc *Document, data []byte) error {
 	shared := xlsx.SharedStrings(pkg)
 	styles := xlsx.ParseStyles(mustPart(pkg, "xl/styles.xml"), wb.Date1904)
 
+	chars := 0
 	for _, entry := range wb.Sheets {
 		sh, err := xlsx.ReadSheet(pkg, entry, shared, styles)
 		if err != nil {
 			// 单表失败不拖垮整簿：跳过并记录。
 			continue
+		}
+		// 输出总量守卫：累计字符超限的表格截断（保留首行表头样貌）。
+		if cut := truncateSheet(sh, maxSheetTextChars-chars); cut {
+			chars = maxSheetTextChars
+		} else {
+			for _, row := range sh.Rows {
+				for _, c := range row.Cells {
+					chars += len(c.Text)
+				}
+			}
 		}
 		groupID := doc.NewNode()
 		group := doc.Node(groupID)
@@ -79,6 +96,38 @@ func parseXLSX(doc *Document, data []byte) error {
 		}
 	}
 	return nil
+}
+
+// truncateSheet 把表格截断到 maxChars 字符以内（按行裁剪，保留尽量
+// 多的完整行）；发生截断返回 true。
+func truncateSheet(sh *xlsx.Sheet, maxChars int) bool {
+	if maxChars < 0 {
+		maxChars = 0
+	}
+	used := 0
+	for _, row := range sh.Rows {
+		for _, c := range row.Cells {
+			used += len(c.Text)
+		}
+	}
+	if used <= maxChars {
+		return false
+	}
+	kept := 0
+	cut := 0
+	for i, row := range sh.Rows {
+		rowUsed := 0
+		for _, c := range row.Cells {
+			rowUsed += len(c.Text)
+		}
+		if kept+rowUsed > maxChars {
+			sh.Rows = sh.Rows[:i]
+			cut = 1
+			break
+		}
+		kept += rowUsed
+	}
+	return cut == 1
 }
 
 // commentsPartName 定位 sheet 关联的批注部件（sheet 的 rels 中
