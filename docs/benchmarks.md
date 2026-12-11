@@ -67,3 +67,12 @@
 | annotation-link-text-popup.pdf | 78.9% | 78.9% | owl 提取更全（36>21） |
 | complex_ttf_font.pdf | 0.0% | 26.2% | CID 回退行为对齐（内容本身不可恢复） |
 | issue10175.pdf | 7.3% | 7.3% | 定性：坏 CFF 字体不可恢复，owl 输出更接近真实文本；CFF 内建编码解析记欠账 |
+
+## 2026-12-11 · 编辑距离精确相似度基线
+
+- **指标升级**：owlcmp 新增编辑距离相似度列（`1 - dist/max(len)`，
+  两行滚动数组 Levenshtein，归一化文本截断 50k 字符）；trigram 列保留。
+- **均值**：trigram 覆盖 59.1%，编辑距离相似度 **59.8%**（21 样本）。
+- 观察相似度高于覆盖的样本（annotation-freetext 52.0% vs trigram 100%
+  反之亦然）：两个指标互补——trigram 捕捉字符序列局部重合，编辑距离
+  捕捉整体结构；后续以相似度为主口径、trigram 为辅助。
