@@ -255,3 +255,93 @@ func TestParsePDFAssembly(t *testing.T) {
 		t.Errorf("列表导出不符:\n%s", md)
 	}
 }
+
+// buildTablePDF 构造含 2×2 线框表格的单页测试 PDF：
+// 表线用细长填充矩形画（常见表线画法），表格内外各有文本。
+func buildTablePDF(t *testing.T) []byte {
+	t.Helper()
+
+	// 表格：x 72–400、y 600–680（2 行 2 列）。
+	// 水平线：y=600 与 y=680 两条（72 宽、2 厚）；垂直线：x=72 与 x=400。
+	var paths strings.Builder
+	paths.WriteString("72 600 328 2 re f\n") // 底边
+	paths.WriteString("72 678 328 2 re f\n") // 顶边
+	paths.WriteString("72 600 2 80 re f\n")  // 左边
+	paths.WriteString("398 600 2 80 re f\n") // 右边
+	paths.WriteString("72 638 328 2 re f\n") // 中横线
+	paths.WriteString("234 600 2 80 re f\n") // 中竖线
+	// 表格文本。
+	paths.WriteString("BT /F2 12 Tf 100 650 Td (Name Value) Tj ET\n")
+	paths.WriteString("BT /F2 12 Tf 100 610 Td (alpha beta) Tj ET\n")
+	// 表格外正文。
+	paths.WriteString("BT /F2 12 Tf 72 500 Td (Body paragraph outside the table area) Tj ET\n")
+	content := paths.String()
+
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.7\n")
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	var comp bytes.Buffer
+	zw := zlib.NewWriter(&comp)
+	zw.Write([]byte(content))
+	zw.Close()
+
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
+	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F2 6 0 R >> >> /Contents 7 0 R >>`)
+	writeObj(6, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
+	offsets[7] = buf.Len()
+	fmt.Fprintf(&buf, "7 0 obj\n<< /Length %d /Filter /FlateDecode >>\nstream\n", comp.Len())
+	buf.Write(comp.Bytes())
+	buf.WriteString("\nendstream\nendobj\n")
+
+	xref := buf.Len()
+	buf.WriteString("xref\n0 8\n0000000000 65535 f\r\n")
+	for n := 1; n <= 7; n++ {
+		if off, ok := offsets[n]; ok {
+			fmt.Fprintf(&buf, "%010d 00000 n\r\n", off)
+		} else {
+			buf.WriteString("0000000000 65535 f\r\n")
+		}
+	}
+	buf.WriteString("trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
+	return buf.Bytes()
+}
+
+func TestParsePDFTableDetection(t *testing.T) {
+	doc := parseSourceBytes(t, "表格.pdf", buildTablePDF(t))
+
+	var table *TableData
+	bodyOutside := false
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable {
+			table = n.Table
+		}
+		if n.Type == LabelText && n.Layer == LayerBody && strings.Contains(n.Text, "Body paragraph") {
+			bodyOutside = true
+		}
+		return true
+	})
+	if table == nil {
+		t.Fatal("表格未检测到")
+	}
+	if table.Rows != 2 || table.Cols != 2 {
+		t.Fatalf("网格规模 = %dx%d, 期望 2x2", table.Rows, table.Cols)
+	}
+	// 行序：顶行在前。文本 (100,650) 落上格左、(100,610) 落下格左。
+	if table.Cells[0][0].Text != "Name Value" || table.Cells[1][0].Text != "alpha beta" {
+		t.Errorf("单元格文本不符: %+v", table.Cells)
+	}
+	if !bodyOutside {
+		t.Error("表格外正文应正常投影")
+	}
+	// Markdown 导出含管道表格。
+	md := Markdown(doc)
+	if !strings.Contains(md, "| Name Value |") {
+		t.Errorf("Markdown 缺少表格:\n%s", md)
+	}
+}

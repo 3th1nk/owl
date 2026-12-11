@@ -32,25 +32,39 @@ func parsePDF(doc *Document, data []byte) error {
 		return fmt.Errorf("pdf: 无页面")
 	}
 
-	// 第一遍：逐页解释内容流并聚合行事实。
+	// 第一遍：逐页解释内容流，聚合行事实并检测线框表格。
 	var allLines [][]assemble.Line
 	pageSizes := make([]Page, len(pages))
+	pageTables := make([][]*assemble.Table, len(pages))
+	consumed := make([]map[int]bool, len(pages))
 	for pi, pageDict := range pages {
 		w, h := pageBox(pdf, pageDict)
 		pageSizes[pi] = Page{Width: w, Height: h}
 		fonts := pageFonts(pdf, pageDict)
-		glyphs := pageGlyphs(pdf, pageDict, fonts)
-		allLines = append(allLines, assemble.GroupLines(glyphs, pi+1, w, h))
+		glyphs, paths := pageGlyphs(pdf, pageDict, fonts)
+		lines := assemble.GroupLines(glyphs, pi+1, w, h)
+		pageTables[pi], consumed[pi] = assemble.DetectTables(paths, lines, w, h)
+		// 表格消耗的行不参与后续分类。
+		var rest []assemble.Line
+		for i, ln := range lines {
+			if !consumed[pi][i] {
+				rest = append(rest, ln)
+			}
+		}
+		allLines = append(allLines, rest)
 	}
 	doc.Pages = pageSizes
 
-	// 第二遍：全文档装配分类后投影。
+	// 第二遍：全文档装配分类后投影（表格先于分类行）。
 	classified := assemble.Classify(allLines)
 	proj := &pdfProjector{doc: doc, sizes: pageSizes}
 	for pi, lines := range classified {
 		proj.pageNum = pi + 1
 		proj.lineNum = 0
 		proj.list = 0 // 列表容器按页断开
+		for _, tb := range pageTables[pi] {
+			proj.table(tb)
+		}
 		for _, cl := range lines {
 			proj.lineNum++
 			switch {
@@ -146,6 +160,36 @@ func (p *pdfProjector) listItem(cl assemble.ClassifiedLine) {
 	}
 	n.Prov = p.prov(cl.Line)
 	p.doc.AddChild(p.list, id)
+}
+
+// table 投影线框表格：网格文本经坐标翻转到左上原点顺序填充。
+func (p *pdfProjector) table(tb *assemble.Table) {
+	td := &TableData{Rows: len(tb.Cells), Cols: 0}
+	for r, row := range tb.Cells {
+		if len(row) > td.Cols {
+			td.Cols = len(row)
+		}
+		td.Cells = append(td.Cells, make([]Cell, len(row)))
+		for c, text := range row {
+			td.Cells[r][c] = Cell{Text: strings.ReplaceAll(text, "\n", " ")}
+		}
+	}
+	id := p.doc.NewNode()
+	n := p.doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelTable
+	n.Table = td
+	page := p.sizes[p.pageNum-1]
+	n.Prov = []Provenance{{
+		Page: p.pageNum,
+		BBox: &Rect{
+			X0: tb.X0,
+			Y0: page.Height - tb.Y1,
+			X1: tb.X1,
+			Y1: page.Height - tb.Y0,
+		},
+	}}
+	p.doc.AddChild(p.doc.Root, id)
 }
 
 // body 投影正文行。
@@ -257,8 +301,9 @@ func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict) interpret.FontResolv
 	return func(name string) *font.Font { return table[name] }
 }
 
-// pageGlyphs 解释页内容流（/Contents 为流或流数组）。
-func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver) []interpret.Glyph {
+// pageGlyphs 解释页内容流（/Contents 为流或流数组），返回字符事实
+// 与矢量线段。
+func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver) ([]interpret.Glyph, []interpret.Seg) {
 	var content []byte
 	switch c := pdf.Resolve(pageDict.Get("Contents")).(type) {
 	case *syntax.Stream:
@@ -271,9 +316,9 @@ func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.Fon
 		}
 	}
 	if len(content) == 0 {
-		return nil
+		return nil, nil
 	}
 	in := interpret.New([6]float64{1, 0, 0, 1, 0, 0}, fonts, 200_000)
 	in.Run(content, pdf.Resolve)
-	return in.Glyphs()
+	return in.Glyphs(), in.Paths()
 }
