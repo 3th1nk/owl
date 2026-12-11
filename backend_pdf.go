@@ -381,10 +381,15 @@ func parseFontEncoding(pdf *syntax.Document, fd *syntax.Dict) (string, map[byte]
 	case *syntax.Stream:
 		// Type0 的嵌入 CMap 流：仅认 OneByteIdentityH（1 字节码宽、
 		// 恒等映射，issue13242/font_ascent_descent 的 Calibri 表单字
-		// 体）；其余 CMap 流透传名字交由下游按不支持处理。
+		// 体）；其余 CMap 流读内容判定——codespace 单一宽度且
+		// code→CID 恒等线性（Prince 类生成器的 1 字节码 Type0，
+		// CMapName 任意，bug1019475_1）时同样按 1 字节码宽解码。
 		name := nameOf(enc.Dict.Get("CMapName"))
 		if strings.HasSuffix(name, "OneByteIdentityH") {
 			return name, nil
+		}
+		if font.EncodingCMapIdentity(string(pdf.ReadStreamData(enc))) == 1 {
+			return "OneByteIdentityH", nil
 		}
 		return "", nil
 	case *syntax.Dict:
