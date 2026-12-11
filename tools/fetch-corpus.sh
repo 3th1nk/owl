@@ -2,6 +2,8 @@
 # 拉取 S0-a 对拍语料：pdf.js test/pdfs 的 20 个文本型样本（2026-12-11 名单，
 # 文件名与 SHA 以拉取当日的仓库 master 为准），存放到 /tmp/pdf-corpus/。
 # 语料不入库；对拍基线记录见 docs/benchmarks.md。
+# 语料基点：mozilla/pdf.js@361b4734bd74b343241a034195da6857265b1e13
+# （2026-12-11 当日 master head；文件级 SHA-256 固定为欠账）。
 set -e
 DEST="${PDF_CORPUS:-/tmp/pdf-corpus}"
 mkdir -p "$DEST"

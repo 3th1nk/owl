@@ -7,11 +7,15 @@ This product includes software developed as part of the owl project
 =======================================================================
 
 组件登记（design.md 第十一章：凡移植的代码逐项登记来源与许可）。
+每个移植项同时登记移植基点（上游默认分支 commit 与日期），作为日后
+核对上游修复是否波及本库的快照锚点；上游更新不自动同步（见
+design.md 风险登记 #9），以自有测试与对拍语料为准。
 
 1. Readability 正文抽取算法
    来源：mozilla/readability，Readability.js
    地址：https://github.com/mozilla/readability
    许可：Apache License, Version 2.0（文件头 Copyright (c) 2010 Arc90）
+   移植基点：ab4027a8b37669745016869a37a504727992b2ba（2026-12-11，默认分支当日 head）
    用法：internal/html/ 包为其 Go 移植（x/net/html DOM 适配）。
    裁剪：未移植 isProbablyReaderable、JSON-LD、meta/byline 提取、
    懒加载图片处理与序列化输出。
@@ -20,6 +24,7 @@ This product includes software developed as part of the owl project
    来源：hayro（hayro-syntax、hayro-interpret、hayro-font）
    地址：https://github.com/LaurenzV/hayro
    许可：Apache License, Version 2.0
+   移植基点：bcb55ec00888fca2041090ab6b7d7c0bba914e06（2026-12-11，默认分支当日 head）
    用法：internal/pdf/ 参照其模块拆分（syntax/font/interpret）与容错
    语义（截断容忍、对象缺失跳过）按 ISO 32000 重写为 Go，未复制代码。
    裁剪：不含加密、LZW/RunLength/CCITT/DCT/JBIG2/JPX 滤镜、字宽
@@ -29,6 +34,7 @@ This product includes software developed as part of the owl project
    来源：craft-libs（crates/opc、crates/xlsx、crates/sheet）
    地址：https://github.com/storytold/craft-libs
    许可：MIT OR Apache-2.0
+   移植基点：09947505e1f81a1ad7c7be5297ca1de57ae8c405（2026-12-11，默认分支当日 head）
    用法：internal/ooxml/ 与 internal/ooxml/xlsx/ 参照其解析路径、
    关系回退次序、Limits 语义与单元格类型分派重写为 Go，未复制代码。
    裁剪：不含样式字体、批注、超链接、独立表格部件与 xlsb（见
@@ -38,6 +44,7 @@ This product includes software developed as part of the owl project
    来源：craft-libs（crates/docx、crates/pptx、crates/wordmodel、craft-drawingml 文本层）
    地址：https://github.com/storytold/craft-libs
    许可：MIT OR Apache-2.0
+   移植基点：09947505e1f81a1ad7c7be5297ca1de57ae8c405（2026-12-11，默认分支当日 head）
    用法：internal/ooxml/docx/ 与 internal/ooxml/pptx/ 参照其部件发现、
    标题双路判定、文本清洗、表格合并与占位符语义重写为 Go，未复制代码。
    裁剪：不含脚注尾注、批注、修订、公式、layout/master 占位符兜底
@@ -47,6 +54,7 @@ This product includes software developed as part of the owl project
    来源：pdf.js（src/core/cff_parser.js 的 CFFStandardStrings，391 项）
    地址：https://github.com/mozilla/pdf.js
    许可：Apache License, Version 2.0
+   移植基点：361b4734bd74b343241a034195da6857265b1e13（2026-12-11，默认分支当日 head）
    用法：internal/pdf/font/cff_stdstrings.go 为其 Go 数据表（CFF 规范
    附录 D 的标准字符串，SID 0–390），解析逻辑本身按规范另写。
    登记日期：2026-12-11
