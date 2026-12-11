@@ -281,3 +281,26 @@
   "ToUnicode miss 不回退 Ordering"（issue5010 证伪，poppler 有
   Ordering 回退）与"bfchar 非升序跳条目"（误杀 5960 条，poppler
   实际全录+后写覆盖），均已回滚。
+
+## 2026-12-11 · TrueType 字体映射批（1 字节码 Type0 + MacRoman）
+
+- **修复**：① **Type0 嵌入 CMap 流码宽判定**——Prince 类生成器用
+  1 字节码的 Type0（codespace <00> <XX>、cidrange 恒等线性，
+  CMapName 任意），此前仅按 CMapName 后缀认 OneByteIdentityH，
+  其余流透传不支持 → 双字节切码全 miss。新增
+  EncodingCMapIdentity 读流内容判定（codespace 单宽 + 恒等线性）。
+  ② **MacRomanEncoding 表**——simpleRune 新档，0x80-0xFF 全表
+  （AGL 数据，NOTICE 第 7 项）。
+- **定案（不代码）**：**poppler 对无 ToUnicode 的 CID TrueType 一律
+  恒等直通**（Ordering=Identity 无 CID→Unicode 表）——
+  ThuluthFeatures 内容流 CID 即 Unicode 值原样输出（0x3b0→ΰ），
+  其字体为"GID=Unicode hack"构造，cmap 反查（含 Mac/Symbol 平台
+  code 直通）反而偏离 poppler 与正确性，实现后撤销。
+- **样本**：bug1019475_1 2.5% → **99.1%/98.6%**（Prince 1 字节码
+  + MacRoman 字面串）。
+- **全量基线更新**：打开率 98.0% 不变；双侧有文本子集 406 个，
+  **trigram 89.8% → 90.1%、相似度 79.8% → 80.1%**。逐样本净提升
+  +4（64 升 7 降，降者为上批已定性项）。
+- **批次教训**：变量遮蔽（内层 `ok :=` 覆盖外层判断致分支永不
+  生效）+ nil interface 断言（`Resolve()` 返回 nil 时直接
+  `.(syntax.Array)` panic）——attachTrueType 首版两处皆中。
