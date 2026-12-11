@@ -4,6 +4,7 @@
 coverage.txt
 
 # 构建产物
+/owl
 /dist/
 cmd/owl/owl
 
