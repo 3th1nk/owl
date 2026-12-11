@@ -2,13 +2,14 @@ package owl
 
 import "strings"
 
-// Text 把文档投影为纯文本：标题、正文、代码各占一段，表格行内以制表符分隔。
-// 页面家具、隐藏文本与备注层不输出。
+// Text 把文档投影为纯文本：标题、正文、代码、注释各占一段，表格行内
+// 以制表符分隔。页面家具与隐藏文本不输出（注释是文档的真实内容，
+// 计入纯文本投影；Markdown 演示投影仍排除）。
 func Text(doc *Document) string {
 	var b strings.Builder
 	Walk(doc, func(n *Node) bool {
 		switch n.Layer {
-		case LayerFurniture, LayerBackground, LayerInvisible, LayerNotes:
+		case LayerFurniture, LayerBackground, LayerInvisible:
 			return false
 		}
 		switch n.Type {

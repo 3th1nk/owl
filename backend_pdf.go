@@ -37,11 +37,13 @@ func parsePDF(doc *Document, data []byte) error {
 	pageSizes := make([]Page, len(pages))
 	pageTables := make([][]*assemble.Table, len(pages))
 	consumed := make([]map[int]bool, len(pages))
+	annotTexts := make([][]string, len(pages))
 	for pi, pageDict := range pages {
 		w, h := pageBox(pdf, pageDict)
 		pageSizes[pi] = Page{Width: w, Height: h}
 		fonts := pageFonts(pdf, pageDict)
 		glyphs, paths := pageGlyphs(pdf, pageDict, fonts)
+		annotTexts[pi] = pageAnnotations(pdf, pageDict, fonts)
 		lines := assemble.GroupLines(glyphs, pi+1, w, h)
 		pageTables[pi], consumed[pi] = assemble.DetectTables(paths, lines, w, h)
 		// 表格消耗的行不参与后续分类。
@@ -58,6 +60,11 @@ func parsePDF(doc *Document, data []byte) error {
 	// 第二遍：全文档装配分类后投影（表格先于分类行）。
 	classified := assemble.Classify(allLines)
 	proj := &pdfProjector{doc: doc, sizes: pageSizes}
+	for pi := range pages {
+		for _, text := range annotTexts[pi] {
+			proj.annotation(text, pi+1)
+		}
+	}
 	for pi, lines := range classified {
 		proj.pageNum = pi + 1
 		proj.lineNum = 0
@@ -120,6 +127,18 @@ func (p *pdfProjector) furniture(text, part string, ln assemble.Line) {
 	n.Text = text
 	n.Attrs = Attrs{"pdf.part": part}
 	n.Prov = p.prov(ln)
+	p.doc.AddChild(p.doc.Root, id)
+}
+
+// annotation 投影注释文本到备注层。
+func (p *pdfProjector) annotation(text string, pageNum int) {
+	id := p.doc.NewNode()
+	n := p.doc.Node(id)
+	n.Layer = LayerNotes
+	n.Type = LabelText
+	n.Text = text
+	n.Attrs = Attrs{"pdf.part": "annotation"}
+	n.Prov = []Provenance{{Page: pageNum}}
 	p.doc.AddChild(p.doc.Root, id)
 }
 
@@ -352,6 +371,105 @@ func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.Fon
 	}
 	if len(content) == 0 {
 		return nil, nil
+	}
+	in := interpret.New([6]float64{1, 0, 0, 1, 0, 0}, fonts, 200_000)
+	in.Run(content, pdf.Resolve)
+	return in.Glyphs(), in.Paths()
+}
+
+// pageAnnotations 提取页面 /Annots 的注释文本：优先 /AP/N 外观流
+// （渲染实际可见的来源，复用解释器），无外观流时用 /Contents。
+// 外观流无文本产出时回退 /Contents（对齐 poppler 的注释层提取）。
+func pageAnnotations(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver) []string {
+	annots, ok := pdf.Resolve(pageDict.Get("Annots")).(syntax.Array)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, ref := range annots {
+		ann, ok := pdf.Resolve(ref).(*syntax.Dict)
+		if !ok {
+			continue
+		}
+		subtype := nameOf(ann.Get("Subtype"))
+		// 弹出式与链接类注释无自身文本。
+		switch subtype {
+		case "Popup", "Link":
+			continue
+		}
+		text := annotationText(pdf, ann, fonts)
+		if strings.TrimSpace(text) != "" {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+// annotationText 提取单个注释的文本：/AP/N 外观流优先，/Contents 兜底。
+func annotationText(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.FontResolver) string {
+	if ap, ok := pdf.Resolve(ann.Get("AP")).(*syntax.Dict); ok {
+		n, ok := pdf.Resolve(ap.Get("N")).(*syntax.Stream)
+		if ok && n.Subtype() == "Form" {
+			resources := annResources(pdf, n)
+			glyphs, _ := pageGlyphsStream(pdf, n, resources, fonts)
+			var lines []string
+			for _, g := range glyphs {
+				if strings.TrimSpace(g.Text) != "" {
+					lines = append(lines, g.Text)
+				}
+			}
+			if len(lines) > 0 {
+				return strings.Join(lines, "\n")
+			}
+		}
+	}
+	if s, ok := ann.Get("Contents").(syntax.String); ok {
+		return strings.TrimSpace(string(s))
+	}
+	return ""
+}
+
+// annResources 解析外观流的字体资源：优先流自身 /Resources，
+// 缺失时继承页面的。
+func annResources(pdf *syntax.Document, stm *syntax.Stream) interpret.FontResolver {
+	if res, ok := pdf.Resolve(stm.Dict.Get("Resources")).(*syntax.Dict); ok {
+		return fontsFromResources(pdf, res)
+	}
+	return nil
+}
+
+// fontsFromResources 由资源字典构造字体表。
+func fontsFromResources(pdf *syntax.Document, res *syntax.Dict) interpret.FontResolver {
+	fontDicts, ok := pdf.Resolve(res.Get("Font")).(*syntax.Dict)
+	if !ok {
+		return nil
+	}
+	table := map[string]*font.Font{}
+	for _, key := range fontDicts.Keys() {
+		fd, ok := pdf.Resolve(fontDicts.Get(key)).(*syntax.Dict)
+		if !ok {
+			continue
+		}
+		subtype := nameOf(fd.Get("Subtype"))
+		encoding, differences := parseFontEncoding(pdf, fd)
+		var cmapData []byte
+		if tu, ok := pdf.Resolve(fd.Get("ToUnicode")).(*syntax.Stream); ok {
+			cmapData = pdf.ReadStreamData(tu)
+		}
+		table[key] = font.FromDict(subtype, encoding, differences, cmapData)
+	}
+	return func(name string) *font.Font { return table[name] }
+}
+
+// pageGlyphsStream 解释任意 Form XObject 流。
+func pageGlyphsStream(pdf *syntax.Document, stm *syntax.Stream, resources interpret.FontResolver, fallback interpret.FontResolver) ([]interpret.Glyph, []interpret.Seg) {
+	content := pdf.ReadStreamData(stm)
+	if len(content) == 0 {
+		return nil, nil
+	}
+	fonts := resources
+	if fonts == nil {
+		fonts = fallback
 	}
 	in := interpret.New([6]float64{1, 0, 0, 1, 0, 0}, fonts, 200_000)
 	in.Run(content, pdf.Resolve)

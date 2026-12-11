@@ -50,3 +50,20 @@
 4. 已修复：xref stream 的 /Predictor 12（PNG Up）解码缺失——本批
    补齐 PNG/TIFF 预测器后，annotation 系列 7 个样本的"缺少文档
    目录"错误清零。
+
+## 2026-12-11 · 基线短板修复后
+
+- **修复**：/Encoding 间接引用解引用与 /Differences 差异编码（glyph 名
+  → Rune）、ToUnicode 单字节 bfrange 参与简单字体覆盖、Type0 无
+  ToUnicode 的 CID 码点回退、/Annots 注释层文本提取（外观流优先）
+  并计入纯文本投影（Markdown 仍排除）。
+- **均值：59.3%**（48.0% → 59.3%，+11.3pt）
+
+| 样本 | 修复前 | 修复后 | 变化 |
+|---|---|---|---|
+| annotation-freetext.pdf | 52.2% | 100.0% | 注释提取生效 |
+| annotation-text-widget.pdf | 23.8% | 98.9% | widget 外观流文本 |
+| freetexts.pdf | 0.0% | 100.0% | 同上 |
+| annotation-link-text-popup.pdf | 78.9% | 78.9% | owl 提取更全（36>21） |
+| complex_ttf_font.pdf | 0.0% | 26.2% | CID 回退行为对齐（内容本身不可恢复） |
+| issue10175.pdf | 7.3% | 7.3% | 定性：坏 CFF 字体不可恢复，owl 输出更接近真实文本；CFF 内建编码解析记欠账 |
