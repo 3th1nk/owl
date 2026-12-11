@@ -73,3 +73,15 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    运行时经 predef.go 二分查找），供无 ToUnicode 的 CID 字体按
    ISO 32000 9.10.2 提取文本。
    登记日期：2026-12-11
+7. Adobe Glyph List（AGL）与 MacRoman 编码表（数据转换）
+   来源：Adobe Glyph List（glyph 名→Unicode，AGL 授权条款随 Adobe
+   分发声明）；MacRomanEncoding 字节序取自 ISO 32000 附录 D.3，经
+   Mozilla pdf.js（src/core/encodings.js 数组序、src/core/glyphlist.js
+   的 AGL 数据载体，Apache-2.0）核对。
+   地址：https://github.com/mozilla/pdf.js
+   许可：AGL 数据为 Adobe 版权声明条款；pdf.js 为 Apache-2.0
+   （版权声明随分发保留）。
+   移植基点：pdf.js master（2026-12-11，默认分支当日 head）
+   用法：internal/pdf/font/encoding.go 的 macRomanDiff 表（0x80-0xFF
+   段字节→Rune），供 /Encoding /MacRomanEncoding 的简单字体解码。
+   登记日期：2026-12-11
