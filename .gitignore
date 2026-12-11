@@ -22,3 +22,6 @@ cmd/owl/owl
 /pdf-corpus-full/
 /ooxml-corpus/
 /readability-pages/
+
+# 基准评测的预编译二进制
+/owl-bench

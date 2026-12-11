@@ -435,3 +435,29 @@
   Bug54771a/b 空输出恢复（'Test'/'Test Subtitle' 等）。
 - curated 15 个定性：11 个有文本、3 个优雅失败（图形/SmartArt
   欠账/宏表空 sheets）、1 个部分覆盖。
+
+## 2026-12-11 · 非 PDF 基线首跑（OOXML 成功率 + readability title）
+
+- **语料**：POI test-data 全量 582 个（document 127/slideshow 93/
+  spreadsheet 362，拉取脚本 tools/fetch-ooxml-corpus.sh FULL=1）
+  + readability test-pages 127 页（拉取脚本
+  tools/fetch-readability-pages.sh）。评测脚本
+  tools/ooxml-baseline.py 与 tools/readability-baseline.py。
+- **OOXML 基线**：解析成功率（含合法空文档）**543/581 = 93.5%**
+  （document 99+15+13、slideshow 63+20+10、spreadsheet 312+34+15，
+  输出字符量合计 680 万）。38 个失败**全部**为 fuzzer/crash/
+  truncated 恶意损坏样本——**正常样本零失败**。
+- **readability 基线**：title 对照 **106/124 = 85.5%**（首跑
+  17.1% → 修复 HTML 后端不输出 <title> 的缺口后跳升；剩余 18
+  miss 为 Dublin Core 等元数据变体页，后续对齐 readability 的
+  多源 title 选择逻辑）。正文抽取非空率 124/127（3 页为空文档
+  变体）。
+- **定性（DoS 防护欠账）**：poc-shared-strings.xlsx——sharedStrings
+  单个 1MB 字符串被 1.2 万单元格引用，owl 输出 12.6GB（引用次数
+  × 字符串长度的合法放大）。需 XLSX 投影加输出总量守卫（类似
+  PDF 病态解析批的 maxOperands），欠账登记。基线统计已剔除该
+  样本。
+- **工程教训**：基准评测勿用 go run 逐文件调用（每次重新链接
+  CLI，12 并发被构建锁串行化，75 分钟未完）；预编译二进制 +
+  shell xargs 跑 582 个文件 <1 分钟。ooxml-baseline.py 已改为
+  调用 owl-bench 预编译二进制。

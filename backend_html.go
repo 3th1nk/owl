@@ -30,6 +30,31 @@ func parseHTML(doc *Document, data []byte) error {
 	}
 	doc.Node(doc.Root).Attrs = Attrs{"html.mode": h.mode}
 
+	// <title> 输出为文档标题节点（readability 的 metadata.title 同源；
+	// 此前不输出，readability 同源基准的 title 对照仅 17.1%）。
+	if titles := htmlextract.CollectByTag(parsed, "title"); len(titles) > 0 {
+		var txt strings.Builder
+		var collect func(*xhtml.Node)
+		collect = func(n *xhtml.Node) {
+			if n.Type == xhtml.TextNode {
+				txt.WriteString(n.Data)
+			}
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				collect(c)
+			}
+		}
+		collect(titles[0])
+		if s := strings.TrimSpace(txt.String()); s != "" {
+			id := doc.NewNode()
+			n := doc.Node(id)
+			n.Layer = LayerBody
+			n.Type = LabelTitle
+			n.Level = 1
+			n.Text = s
+			doc.AddChild(doc.Root, id)
+		}
+	}
+
 	h.block(content, doc.Root)
 	return nil
 }
