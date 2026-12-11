@@ -19,6 +19,13 @@ func decodeFilters(raw []byte, dict *Dict, resolve func(Object) Object) []byte {
 			out = flateDecode(out)
 		case "ASCIIHexDecode", "AHx":
 			out = asciiHexDecode(out)
+		case "ASCII85Decode", "A85":
+			out = ascii85Decode(out)
+		case "RunLengthDecode", "RL":
+			out = runLengthDecode(out)
+		case "DCTDecode", "DCT":
+			// JPEG 数据：文本路径不解码像素，原样保留供渲染层使用。
+			return out
 		default:
 			// 未知滤镜：返回当前结果，消费方按内容自行降级。
 			return out
@@ -26,6 +33,82 @@ func decodeFilters(raw []byte, dict *Dict, resolve func(Object) Object) []byte {
 	}
 	// 预测器作用于滤镜链之后（/DecodeParms）。
 	return applyPredictor(out, dict, resolve)
+}
+
+// ascii85Decode 解码 ASCII85（'~>' 结束、'z' 简写零组）。
+func ascii85Decode(raw []byte) []byte {
+	var out []byte
+	group := make([]byte, 0, 5)
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		switch {
+		case c == '~': // 结束标记
+			if len(group) > 0 {
+				out = append(out, finalizeA85(group)...)
+			}
+			return out
+		case c == 'z' && len(group) == 0: // 四个零字节
+			out = append(out, 0, 0, 0, 0)
+		case c >= '!' && c <= 'u':
+			group = append(group, c-'!')
+			if len(group) == 5 {
+				v := uint32(0)
+				for _, d := range group {
+					v = v*85 + uint32(d)
+				}
+				out = append(out, byte(v>>24), byte(v>>16), byte(v>>8), byte(v))
+				group = group[:0]
+			}
+		}
+	}
+	if len(group) > 0 {
+		out = append(out, finalizeA85(group)...)
+	}
+	return out
+}
+
+// finalizeA85 处理尾部不完整的组（补 'u' 后取前 n-1 字节）。
+func finalizeA85(group []byte) []byte {
+	n := len(group)
+	if n == 1 {
+		return nil
+	}
+	padded := append(append([]byte{}, group...), make([]byte, 5-n)...)
+	v := uint32(0)
+	for _, d := range padded {
+		v = v*85 + uint32(d)
+	}
+	return []byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}[:n-1]
+}
+
+// runLengthDecode 解码 RunLength（257 长度值：0–127 字面、129–255 重复、
+// 128 EOD）。
+func runLengthDecode(raw []byte) []byte {
+	var out []byte
+	for i := 0; i < len(raw); {
+		l := int(raw[i])
+		i++
+		switch {
+		case l < 128:
+			if i+l > len(raw) {
+				return out
+			}
+			out = append(out, raw[i:i+l]...)
+			i += l
+		case l == 128:
+			return out // EOD
+		default:
+			if i >= len(raw) {
+				return out
+			}
+			count := 257 - l
+			for j := 0; j < count; j++ {
+				out = append(out, raw[i])
+			}
+			i++
+		}
+	}
+	return out
 }
 
 // filterNames 取 /Filter 为单一名字或数组的情况，按应用顺序。

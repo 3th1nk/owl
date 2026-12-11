@@ -1,5 +1,5 @@
 // owl 命令行工具：解析文档并导出文本、Markdown 或 JSON。
-// 用法：owl [-format text|md|json] [-o 输出文件] <输入文件>
+// 用法：owl [-format text|md|json] [-password 密码] [-o 输出文件] <输入文件>
 package main
 
 import (
@@ -15,8 +15,9 @@ import (
 func main() {
 	format := flag.String("format", "text", "导出格式：text | md | json")
 	out := flag.String("o", "", "输出文件（缺省为标准输出）")
+	password := flag.String("password", "", "加密文档的密码")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owl：纯 Go 通用文档解析库的命令行工具\n\n用法：owl [-format text|md|json] [-o 输出文件] <输入文件>\n\n格式：\n  text  纯文本投影（缺省）\n  md    Markdown 投影\n  json  IR 序列化\n")
+		fmt.Fprintf(os.Stderr, "owl：纯 Go 通用文档解析库的命令行工具\n\n用法：owl [-format text|md|json] [-password 密码] [-o 输出文件] <输入文件>\n\n格式：\n  text  纯文本投影（缺省）\n  md    Markdown 投影\n  json  IR 序列化\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -34,7 +35,7 @@ func main() {
 	}
 	defer f.Close()
 
-	doc, err := owl.Parse(context.Background(), owl.NewSource(input, f))
+	doc, err := owl.Parse(context.Background(), owl.NewSource(input, f), owl.WithPassword(*password))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "owl: 解析失败: %v\n", err)
 		os.Exit(1)
