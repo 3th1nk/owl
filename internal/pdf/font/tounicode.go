@@ -162,15 +162,15 @@ func parseBFRange(toks []string, i int, m *CMap) int {
 	return i
 }
 
-// MapDouble 按双字节码点映射（CID → Unicode）。
+// MapDouble 按双字节码点映射（CID → Unicode）。表未覆盖的 CID 不产
+// 出——poppler 对 ToUnicode miss 同样跳过（issue5874：owl 的 FFFD
+// 是纯噪声字符，poppler 侧不存在）。
 func (m *CMap) MapDouble(data []byte) string {
 	var b strings.Builder
 	for i := 0; i+1 < len(data); i += 2 {
 		cid := uint16(data[i])<<8 | uint16(data[i+1])
 		if s, ok := m.lookup(cid); ok {
 			b.WriteString(s)
-		} else {
-			b.WriteRune('\uFFFD')
 		}
 	}
 	return b.String()
