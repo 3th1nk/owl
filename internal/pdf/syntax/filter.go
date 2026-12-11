@@ -24,7 +24,8 @@ func decodeFilters(raw []byte, dict *Dict, resolve func(Object) Object) []byte {
 			return out
 		}
 	}
-	return out
+	// 预测器作用于滤镜链之后（/DecodeParms）。
+	return applyPredictor(out, dict, resolve)
 }
 
 // filterNames 取 /Filter 为单一名字或数组的情况，按应用顺序。
@@ -80,4 +81,159 @@ func asciiHexDecode(raw []byte) []byte {
 		return nil
 	}
 	return out
+}
+
+// applyPredictor 按 /DecodeParms 的 Predictor 字段对解压后的数据做
+// 差分还原。支持 Predictor 2（TIFF）与 10–15（PNG 子集）。
+func applyPredictor(data []byte, dict *Dict, resolve func(Object) Object) []byte {
+	predictor := 1
+	colors, bpc, columns := 1, 8, 1
+	v := dict.Get("DecodeParms")
+	if resolve != nil {
+		v = resolve(v)
+	}
+	switch parms := v.(type) {
+	case *Dict:
+		predictor = int(toInt(parms.Get("Predictor")))
+		colors = intOrDefault(parms.Get("Colors"), 1)
+		bpc = intOrDefault(parms.Get("BitsPerComponent"), 8)
+		columns = intOrDefault(parms.Get("Columns"), 1)
+	case Array:
+		if len(parms) > 0 {
+			if p0, ok := parms[0].(*Dict); ok && p0 != nil {
+				predictor = int(toInt(p0.Get("Predictor")))
+				colors = intOrDefault(p0.Get("Colors"), 1)
+				bpc = intOrDefault(p0.Get("BitsPerComponent"), 8)
+				columns = intOrDefault(p0.Get("Columns"), 1)
+			}
+		}
+	}
+	if predictor <= 1 || data == nil {
+		return data
+	}
+	switch {
+	case predictor == 2:
+		return tiffPredictor(data, colors, bpc, columns)
+	case predictor >= 10 && predictor <= 15:
+		return pngPredictor(data, colors, bpc, columns)
+	}
+	return data
+}
+
+// tiffPredictor 实现 Predictor 2（逐样本字节累加，BitsPerComponent=8）。
+func tiffPredictor(data []byte, colors, bpc, columns int) []byte {
+	if bpc != 8 {
+		return data // 非字节对齐的 TIFF 预测不支持，原样返回
+	}
+	out := make([]byte, len(data))
+	rowLen := columns * colors
+	for row := 0; row*rowLen < len(data); row++ {
+		base := row * rowLen
+		end := base + rowLen
+		if end > len(data) {
+			end = len(data)
+		}
+		pred := byte(0)
+		for i := base; i < end; i++ {
+			pred = byte(data[i] + pred)
+			// 每行从 0 开始累加；跨颜色分量重置由 colors 决定（简化：
+			// 全行连续累加在 Colors=1 的 xref 场景与规范一致）。
+			if (i-base)%colors == 0 {
+				pred = data[i]
+			} else {
+				pred = pred
+			}
+			out[i] = pred
+		}
+	}
+	return out
+}
+
+// pngPredictor 实现 Predictor 10–15（PNG 过滤，每行首字节为过滤类型）。
+func pngPredictor(data []byte, colors, bpc, columns int) []byte {
+	if bpc != 8 {
+		return data
+	}
+	rowLen := columns * colors
+	if rowLen == 0 {
+		return nil
+	}
+	rows := len(data) / (rowLen + 1)
+	if rows == 0 {
+		return nil
+	}
+	out := make([]byte, rows*rowLen)
+	prev := make([]byte, rowLen)
+	for r := 0; r < rows; r++ {
+		base := r * (rowLen + 1)
+		ft := data[base]
+		row := data[base+1 : base+1+rowLen]
+		cur := out[r*rowLen : (r+1)*rowLen]
+		for i := 0; i < rowLen; i++ {
+			left := byte(0)
+			if i >= colors {
+				left = cur[i-colors]
+			}
+			up := prev[i]
+			ul := byte(0)
+			if i >= colors {
+				ul = prev[i-colors]
+			}
+			switch ft {
+			case 0: // None
+				cur[i] = row[i]
+			case 1: // Sub
+				cur[i] = row[i] + left
+			case 2: // Up
+				cur[i] = row[i] + up
+			case 3: // Average
+				cur[i] = row[i] + byte((int(left)+int(up))/2)
+			case 4: // Paeth
+				cur[i] = row[i] + paeth(left, up, ul)
+			default:
+				cur[i] = row[i]
+			}
+		}
+		copy(prev, cur)
+	}
+	return out
+}
+
+// paeth 计算 PNG Paeth 预测值。
+func paeth(a, b, c byte) byte {
+	p := int(a) + int(b) - int(c)
+	pa, pb, pc := abs(p-int(a)), abs(p-int(b)), abs(p-int(c))
+	if pa <= pb && pa <= pc {
+		return a
+	}
+	if pb <= pc {
+		return b
+	}
+	return c
+}
+
+func abs(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// toInt 宽容取整数。
+func toInt(v Object) int64 {
+	switch t := v.(type) {
+	case Int:
+		return int64(t)
+	case Real:
+		return int64(t)
+	}
+	return 0
+}
+
+// intOrDefault 取整数属性，缺失返回缺省。
+func intOrDefault(v Object, def int) int {
+	if n := toInt(v); n != 0 {
+		return int(n)
+	}
+	return def
 }

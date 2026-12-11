@@ -17,11 +17,11 @@ type Table struct {
 
 // 检测参数（保守值）。
 const (
-	axisTolerance = 1.0  // 水平/垂直判定容差（pt）
-	mergeGap      = 5.0  // 共线段合并的最大间隙（pt）
-	sameLineTol   = 3.0  // 同线判定容差（薄矩形画线产生相距线厚的双线）
-	minCell       = 5.0   // 单元格最小边长（pt）
-	maxRowsCols   = 200   // 行列数上限
+	axisTolerance = 1.0 // 水平/垂直判定容差（pt）
+	mergeGap      = 5.0 // 共线段合并的最大间隙（pt）
+	sameLineTol   = 3.0 // 同线判定容差（薄矩形画线产生相距线厚的双线）
+	minCell       = 5.0 // 单元格最小边长（pt）
+	maxRowsCols   = 200 // 行列数上限
 )
 
 // DetectTables 从矢量线段中检测线框表格，并把落入单元格的文本行
@@ -94,8 +94,8 @@ func rulingLines(segs []interpret.Seg, pageWidth, pageHeight float64) (hLines, v
 
 // span 为共线合并后的跨距。
 type span struct {
-	pos       float64 // 共线坐标（水平线的 y / 垂直线的 x）
-	from, to  float64 // 跨距范围
+	pos      float64 // 共线坐标（水平线的 y / 垂直线的 x）
+	from, to float64 // 跨距范围
 }
 
 // centers 提取跨距的中心坐标并排序。

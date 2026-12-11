@@ -221,3 +221,17 @@ func (d *Document) ReadStreamData(stm *Stream) []byte {
 	}
 	return stm.Data
 }
+
+// TrailerGet 返回 trailer 字典键值（诊断辅助，测试用）。
+func (d *Document) TrailerGet(name string) Object {
+	return d.trailer.Get(name)
+}
+
+// XrefCount 返回交叉引用条目数（诊断辅助，测试用）。
+func (d *Document) XrefCount() int { return len(d.xref) }
+
+// HasEntry 判断对象号是否在交叉引用表中（诊断辅助，测试用）。
+func (d *Document) HasEntry(num int) bool {
+	_, ok := d.xref[num]
+	return ok
+}
