@@ -2,7 +2,6 @@ package syntax
 
 import (
 	"bytes"
-	"strconv"
 )
 
 // xrefEntry 为交叉引用条目。
@@ -79,17 +78,16 @@ func visitOne(doc *Document, data []byte, limits Limits, offset int64) (int64, e
 	p := &parser{data: data, pos: int(offset)}
 	p.skipSpace()
 
-	// xref stream：对象头 + 字典 + stream。
+	// xref stream：对象头 + 字典 + stream。/Prev 从当前段字典读——
+	// 全局 trailer 只保留首段（最新段），读它会让第二段起自环断链。
 	save := p.pos
 	if n, gen, ok := peekObjHeader(p); ok {
-		if err := parseXrefStreamBody(doc, data, p, n, gen, limits); err != nil {
+		tr, err := parseXrefStreamBody(doc, data, p, n, gen, limits)
+		if err != nil {
 			p.pos = save
 			return -1, err
 		}
-		if doc.trailer == nil {
-			doc.trailer = NewDict()
-		}
-		if prev, ok := doc.trailer.Get("Prev").(Int); ok {
+		if prev, ok := tr.Get("Prev").(Int); ok {
 			return int64(prev), nil
 		}
 		return -1, nil
@@ -134,17 +132,37 @@ func visitOne(doc *Document, data []byte, limits Limits, offset int64) (int64, e
 		if count < 0 || count > limits.MaxObjects {
 			return -1, errf("xref 子段数量异常: %d", count)
 		}
+		// 条目按 token 解析（对齐 pdf.js），不定宽 20 字节——线性化
+		// 首页表允许短条目，定宽窗口会整体错位。
 		for i := 0; i < count; i++ {
+			offV, err := p.parseNumber()
+			if err != nil {
+				return -1, errf("xref 条目偏移无效: %v", err)
+			}
+			off, ok := offV.(Int)
+			if !ok {
+				return -1, errf("xref 条目偏移非整数")
+			}
+			genV, err := p.parseNumber()
+			if err != nil {
+				return -1, errf("xref 条目代际无效: %v", err)
+			}
+			if _, ok := genV.(Int); !ok {
+				return -1, errf("xref 条目代际非整数")
+			}
 			p.skipSpace()
-			if p.pos+20 > len(p.data) {
+			if p.pos >= len(p.data) {
 				return -1, errf("xref 条目截断")
 			}
-			entry := parseClassicEntry(string(p.data[p.pos : p.pos+20]))
-			p.pos += 20
+			typ := p.data[p.pos]
+			p.pos++
+			if typ != 'n' && typ != 'f' {
+				return -1, errf("xref 条目类型无效: %q", string(typ))
+			}
 			num := first + i
 			if num >= 0 && num < limits.MaxObjects {
 				if _, exists := doc.xref[num]; !exists {
-					doc.xref[num] = entry
+					doc.xref[num] = xrefEntry{offset: int64(off), free: typ == 'f'}
 				}
 			}
 		}
@@ -162,20 +180,6 @@ func visitOne(doc *Document, data []byte, limits Limits, offset int64) (int64, e
 		}
 	}
 	return -1, nil
-}
-
-// parseClassicEntry 解析 20 字节经典条目 "nnnnnnnnnn ggggg n/f"。
-func parseClassicEntry(text string) xrefEntry {
-	e := xrefEntry{}
-	fields := bytes.Fields([]byte(text))
-	if len(fields) >= 3 {
-		off, _ := strconv.ParseInt(string(fields[0]), 10, 64)
-		e.offset = off
-		if len(fields[2]) > 0 && fields[2][0] == 'f' {
-			e.free = true
-		}
-	}
-	return e
 }
 
 // peekObjHeader 判断当前位置是否为 "N G obj" 对象头，成功则推进 pos。
@@ -202,15 +206,15 @@ func peekObjHeader(p *parser) (int, int, bool) {
 
 // parseXrefStreamBody 解析 xref stream 对象：字典即 trailer，流数据按
 // /W 列宽与 /Index 子段展开为条目。
-func parseXrefStreamBody(doc *Document, data []byte, p *parser, num, gen int, limits Limits) error {
+func parseXrefStreamBody(doc *Document, data []byte, p *parser, num, gen int, limits Limits) (*Dict, error) {
 	dictV, err := p.parseDict()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	dict := dictV.(*Dict)
 	p.skipSpace()
 	if kw := p.parseKeyword(); kw != "stream" {
-		return errf("xref stream 缺少 stream 数据")
+		return nil, errf("xref stream 缺少 stream 数据")
 	}
 	p.skipEOL()
 
@@ -219,7 +223,7 @@ func parseXrefStreamBody(doc *Document, data []byte, p *parser, num, gen int, li
 		if doc.trailer == nil {
 			doc.trailer = dict
 		}
-		return nil // 流读不出时至少保留 trailer
+		return dict, nil // 流读不出时至少保留 trailer
 	}
 
 	var widths []int
@@ -302,7 +306,7 @@ func parseXrefStreamBody(doc *Document, data []byte, p *parser, num, gen int, li
 	if doc.trailer == nil {
 		doc.trailer = dict
 	}
-	return nil
+	return dict, nil
 }
 
 // readRawStreamAt 从 offset 起读取流原始字节：/Length（直接值优先），

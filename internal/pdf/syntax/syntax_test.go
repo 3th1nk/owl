@@ -297,11 +297,9 @@ func TestEncryptedRealCorpus(t *testing.T) {
 		t.Fatalf("解密后 Root 不符: %v", root)
 	}
 	// 页对象 → /Annots → widget 的 /T 与 /V 为加密字符串（RC4-128）。
-	pagesV := doc.Resolve(root.Get("Pages"))
-	t.Logf("Pages resolved=%T（线性化条目错位容错为欠账，此处验证不崩溃）", pagesV)
-	pagesDict, ok := pagesV.(*Dict)
+	pagesDict, ok := doc.Resolve(root.Get("Pages")).(*Dict)
 	if !ok {
-		t.Skip("线性化条目错位样本需要专项容错（AGENTS.md 欠账）")
+		t.Fatalf("Pages 解析失败: %T", doc.Resolve(root.Get("Pages")))
 	}
 	kids, _ := doc.Resolve(pagesDict.Get("Kids")).(Array)
 	if len(kids) == 0 {
@@ -316,7 +314,7 @@ func TestEncryptedRealCorpus(t *testing.T) {
 	if !ok {
 		t.Fatal("注释对象不可读")
 	}
-	// 标题字符串解密后应为可读 ASCII（样本已知值 "Foo"，见 pdf.js 测试）。
+	// 标题字符串解密后应为可读 ASCII（实测解出 "field"/"Field value: …"）。
 	title := string(bytesOf(ann.Get("T")))
 	if title == "" || strings.ContainsRune(title, '\uFFFD') {
 		t.Errorf("标题解密不符: %q", title)
@@ -379,7 +377,8 @@ func TestEncryptedR6Corpus(t *testing.T) {
 }
 
 // TestLinearizedCorpus 端到端验证线性化样本（annotation-text-widget.pdf，
-// xref 条目与 /Index 错位，合并修复模式补全页树）。样本在 /tmp，不入库。
+// 线性化原文件 + 增量更新共三段 xref stream，/Prev 链须完整遍历）。
+// 样本在 /tmp，不入库。
 func TestLinearizedCorpus(t *testing.T) {
 	data, err := os.ReadFile("/tmp/pdf-corpus/annotation-text-widget.pdf")
 	if err != nil {
@@ -393,15 +392,93 @@ func TestLinearizedCorpus(t *testing.T) {
 	if root == nil {
 		t.Fatal("Root 缺失")
 	}
-	pagesV := doc.Resolve(root.Get("Pages"))
-	t.Logf("Pages resolved=%T（线性化条目错位容错为欠账，此处验证不崩溃）", pagesV)
-	pagesDict, ok := pagesV.(*Dict)
+	pagesDict, ok := doc.Resolve(root.Get("Pages")).(*Dict)
 	if !ok {
-		t.Skip("线性化条目错位样本需要专项容错（AGENTS.md 欠账）")
+		t.Fatalf("Pages 解析失败: %T", doc.Resolve(root.Get("Pages")))
 	}
 	kids, ok := doc.Resolve(pagesDict.Get("Kids")).(Array)
 	if !ok || len(kids) == 0 {
 		t.Fatal("无页面")
 	}
 
+}
+
+func TestXrefStreamPrevChain(t *testing.T) {
+	// 三段 xref stream 链：C（最新，持 Root）→ B → A（最旧，持 Pages
+	// 对象）。第二段的 /Prev 须来自其自身字典而非全局 trailer，否则
+	// 链在 B 处自环、A 永不访问、Pages 解析不出。
+	var buf bytes.Buffer
+	mark := func() int { return buf.Len() }
+	obj := func(num int, body string) {
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	// 条目：W[1 2 1]（type + 2 字节偏移 + 1 字节占位）。
+	entries := func(target int) []byte {
+		return []byte{1, byte(target >> 8), byte(target), 0}
+	}
+	xrefStream := func(num int, extra string, data []byte) int {
+		o := mark()
+		fmt.Fprintf(&buf, "%d 0 obj\n<</Type/XRef/Size 4/W[1 2 1]%s/Length %d>>\nstream\n", num, extra, len(data))
+		buf.Write(data)
+		buf.WriteString("\nendstream\nendobj\n")
+		return o
+	}
+
+	o1 := mark()
+	obj(1, "<</Type/Pages/Kids[2 0 R]/Count 1>>")
+	o2 := mark()
+	obj(2, "<</Type/Page/Parent 1 0 R>>")
+	o3 := mark()
+	obj(3, "<</Type/Catalog/Pages 1 0 R>>")
+	a := xrefStream(10, fmt.Sprintf("/Index[1 1]/Root 3 0 R"), entries(o1))
+	b := xrefStream(11, fmt.Sprintf("/Index[2 1]/Prev %d", a), entries(o2))
+	c := xrefStream(12, fmt.Sprintf("/Index[3 1]/Root 3 0 R/Prev %d", b), entries(o3))
+	fmt.Fprintf(&buf, "startxref\n%d\n%%%%EOF\n", c)
+
+	doc, err := Open(buf.Bytes(), DefaultLimits())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	root := doc.Root()
+	if root == nil {
+		t.Fatal("Root 缺失")
+	}
+	pages, ok := doc.Resolve(root.Get("Pages")).(*Dict)
+	if !ok {
+		t.Fatalf("Pages 未解析（三段链 /Prev 断裂）: %T", doc.Resolve(root.Get("Pages")))
+	}
+	if nameOf(pages.Get("Type")) != "Pages" {
+		t.Errorf("Pages /Type = %v", pages.Get("Type"))
+	}
+}
+
+func TestClassicShortEntries(t *testing.T) {
+	// 经典表混入短条目（线性化截断条目 / MuPDF 注释的"19 字节条目"
+	// 场景）：token 化解析不得因条目短于 20 字节而窗口错位。
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+	o1 := buf.Len()
+	fmt.Fprintf(&buf, "1 0 obj\n<</Type/Pages/Kids[]/Count 0>>\nendobj\n")
+	o2 := buf.Len()
+	fmt.Fprintf(&buf, "2 0 obj\n<</Type/Catalog/Pages 1 0 R>>\nendobj\n")
+	xrefPos := buf.Len()
+	fmt.Fprintf(&buf, "xref\n0 3\n")
+	fmt.Fprintf(&buf, "0000000000 65535 f \n") // 标准 20 字节自由条目
+	fmt.Fprintf(&buf, "%d 0 n\n", o1)          // 短条目
+	fmt.Fprintf(&buf, "%d 00000 n\n", o2)      // 短条目
+	fmt.Fprintf(&buf, "trailer\n<</Size 3/Root 2 0 R>>\nstartxref\n%d\n%%%%EOF\n", xrefPos)
+
+	doc, err := Open(buf.Bytes(), DefaultLimits())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if e := doc.xref[0]; !e.free {
+		t.Errorf("条目 0 应为 free: %+v", e)
+	}
+	if e := doc.xref[1]; e.free || e.offset != int64(o1) {
+		t.Errorf("条目 1 = %+v, 期望 offset %d", e, o1)
+	}
+	if e := doc.xref[2]; e.free || e.offset != int64(o2) {
+		t.Errorf("条目 2 = %+v, 期望 offset %d", e, o2)
+	}
 }
