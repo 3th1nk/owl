@@ -117,11 +117,11 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 		prev = g
 	}
 	lineText := text.String()
-	// RTL 行：X 升序读出的字符序恰为逻辑序逆序——反转整行并加
-	// U+202B/U+202C 包裹，对齐 poppler 的 bidi 输出。仅当行内映射
-	// 字符主体落在阿拉伯/希伯来区才触发。
+	// RTL 行：X 升序读出的字符序恰为逻辑序逆序。按 poppler 的输出
+	// 形式重构逻辑序：行首 U+202B、行尾 U+202C，行内连续 LTR 子 run
+	//（数字/拉丁及紧随的中性符）用 U+202A/U+202C 嵌入包裹。
 	if isRTLText(lineText) {
-		lineText = "\u202B" + reverseString(lineText) + "\u202C"
+		lineText = bidiLine(lineText)
 	}
 	return Line{
 		Text:       lineText,
@@ -135,20 +135,85 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 	}
 }
 
-// isRTLText 判定行文本是否 RTL 主导：非空白 rune 中过半落在希伯来/
-// 阿拉伯基本区与呈现形区。
+// isRTLText 判定行文本是否 RTL 主导：**强方向字符**（希伯来/阿拉伯
+// 区与呈现形区）过半即 RTL——数字/拉丁为弱方向不计入分母，混合行
+//（如 עובד:00123 数字占多数）仍按 poppler 判 RTL（issue12705 曾因
+// 数字计入分母而失判不反转）。
 func isRTLText(s string) bool {
 	total, rtl := 0, 0
 	for _, r := range s {
-		if r == ' ' || r == '\t' {
-			continue
-		}
-		total++
 		if (r >= 0x0590 && r <= 0x08FF) || (r >= 0xFB50 && r <= 0xFDFF) || (r >= 0xFE70 && r <= 0xFEFF) {
 			rtl++
+			total++
+		} else if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') {
+			total++
 		}
 	}
 	return total > 0 && rtl*2 > total
+}
+
+// isLTRChar 判定 LTR 子 run 的成员：数字与拉丁字母（弱/LTR 方向）。
+func isLTRChar(r rune) bool {
+	return (r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z')
+}
+
+// isNeutralChar 判定中性字符（空格/标点）：方向随邻接 run。
+func isNeutralChar(r rune) bool {
+	return !isLTRChar(r) &&
+		!((r >= 0x0590 && r <= 0x08FF) || (r >= 0xFB50 && r <= 0xFDFF) || (r >= 0xFE70 && r <= 0xFEFF))
+}
+
+// bidiLine 把视觉序（X 升序）行文本重构为 poppler 式逻辑序输出：
+// 按字符方向切 run（RTL 强方向 / LTR 数字拉丁 / 中性随邻），段序列
+// 从右往左读（视觉序反转），RTL 段反转字符、LTR 段保序并包
+// U+202A/U+202C；行首 U+202B 行尾 U+202C。中性段归属视觉右邻段
+//（reversed 后置于段后）。
+func bidiLine(visual string) string {
+	// 切段：[方向, 文本]；中性段并入前一段（视觉左邻），行首中性并入后一段。
+	type seg struct {
+		ltr bool
+		buf []rune
+	}
+	var segs []seg
+	for _, r := range visual {
+		dirLTR := isLTRChar(r)
+		neutral := isNeutralChar(r)
+		if neutral && len(segs) > 0 {
+			segs[len(segs)-1].buf = append(segs[len(segs)-1].buf, r)
+			continue
+		}
+		if len(segs) > 0 && segs[len(segs)-1].ltr == dirLTR && !neutral {
+			segs[len(segs)-1].buf = append(segs[len(segs)-1].buf, r)
+			continue
+		}
+		segs = append(segs, seg{ltr: dirLTR, buf: []rune{r}})
+	}
+	// 段序列反转（RTL 主行从右往左读）；RTL 段段内反转、LTR 段保序。
+	var b strings.Builder
+	b.WriteRune('\u202B')
+	ltrOpen := false
+	for i := len(segs) - 1; i >= 0; i-- {
+		s := segs[i]
+		text := string(s.buf)
+		if s.ltr {
+			if !ltrOpen {
+				b.WriteRune('\u202A')
+				ltrOpen = true
+			}
+			b.WriteString(text)
+		} else {
+			if ltrOpen {
+				b.WriteRune('\u202C')
+				ltrOpen = false
+			}
+			b.WriteString(reverseString(text))
+		}
+	}
+	if ltrOpen {
+		b.WriteRune('\u202C')
+	}
+	b.WriteRune('\u202C')
+	return b.String()
 }
 
 // reverseString 按 rune 反转字符串。

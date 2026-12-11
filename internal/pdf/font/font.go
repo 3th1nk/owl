@@ -274,11 +274,10 @@ func (f *Font) decodeCID(data []byte) string {
 	}
 	var b strings.Builder
 	for i := 0; i+1 < len(data); i += 2 {
-		cid := rune(data[i])<<8 | rune(data[i+1])
-		if cid < 0x20 {
-			cid = 0xFFFD
-		}
-		b.WriteRune(cid)
+		// 恒等直通含低码点：poppler 对无 ToUnicode 的 CID 字体控制字
+		// 节也原样输出（ThuluthFeatures 的 \x03，此前 owl 输出 FFFD
+		// 与参照错位 420 字符）。
+		b.WriteRune(rune(data[i])<<8 | rune(data[i+1]))
 	}
 	return b.String()
 }

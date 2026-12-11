@@ -63,9 +63,10 @@ endbfchar`)
 	if got := f.Decode([]byte{0x4E, 0x2D, 0x65, 0x87}); got != "中文" {
 		t.Errorf("Type0 解码 = %q, 期望 中文", got)
 	}
-	// 无 ToUnicode 占位。
+	// 无 ToUnicode：CID 恒等直通（含低码点，对齐 poppler——
+	// ThuluthFeatures 的控制字节原样输出）。
 	f2 := &Font{Kind: KindType0}
-	if got := f2.Decode([]byte{0, 1, 0, 2}); got != "\uFFFD\uFFFD" {
+	if got := f2.Decode([]byte{0, 1, 0, 2}); got != "\u0001\u0002" {
 		t.Errorf("无 CMap = %q", got)
 	}
 }
@@ -107,12 +108,12 @@ endbfrange`)
 }
 
 func TestCIDFallbackIdentity(t *testing.T) {
-	// Type0 无 ToUnicode：CID 码点恒等（对齐 poppler），控制码占位。
+	// Type0 无 ToUnicode：CID 码点恒等直通（对齐 poppler，控制字
+	// 节也原样输出）。
 	f := &Font{Kind: KindType0}
 	got := f.Decode([]byte{0x03, 0x3D, 0x00, 0x03})
-	// 0x033D 是有效码点，0x0003 是控制码占位 FFFD。
-	if got != "\u033D\uFFFD" {
-		t.Errorf("CID 回退 = %q, 期望 U+033D + 占位", got)
+	if got != "\u033D\u0003" {
+		t.Errorf("CID 回退 = %q, 期望 U+033D + U+0003", got)
 	}
 }
 
