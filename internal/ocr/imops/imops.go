@@ -22,7 +22,9 @@ func (im *Image) Set(x, y int, r, g, b uint8) {
 }
 
 // ResizeF32 把图像缩放到 (dw, dh),返回 HWC float32(RGB 序,0–255)。
-// 双线性、半像素中心、边缘 clamp(语义对应 cv2.resize INTER_LINEAR)。
+// 双线性、半像素中心、边缘 clamp,输出取整(语义对应 cv2.resize INTER_LINEAR
+// 的 uint8 输出;不取整会在归一化域留 ±0.5/255 的残差,经模型放大改变 det
+// 概率图的边缘像素)。
 func ResizeF32(im *Image, dw, dh int) []float32 {
 	out := make([]float32, dw*dh*3)
 	sx := float64(im.W) / float64(dw)
@@ -41,6 +43,7 @@ func ResizeF32(im *Image, dw, dh int) []float32 {
 			y1 = im.H - 1
 		}
 		wy := fy - float64(y0)
+		wy0 := 1 - wy
 		for x := 0; x < dw; x++ {
 			fx := (float64(x)+0.5)*sx - 0.5
 			if fx < 0 {
@@ -54,31 +57,29 @@ func ResizeF32(im *Image, dw, dh int) []float32 {
 			if x1 > im.W-1 {
 				x1 = im.W - 1
 			}
-			wx := fx - float64(x0)
+			t := fx - float64(x0)
+			wx := t
+			wx0 := 1 - t
 			o := (y*dw + x) * 3
 			for ch := 0; ch < 3; ch++ {
 				p00 := float64(im.RGB[(y0*im.W+x0)*3+ch])
 				p01 := float64(im.RGB[(y0*im.W+x1)*3+ch])
 				p10 := float64(im.RGB[(y1*im.W+x0)*3+ch])
 				p11 := float64(im.RGB[(y1*im.W+x1)*3+ch])
-				out[o+ch] = float32(
-					p00*(1-wx)*(1-wy) + p01*wx*(1-wy) +
-						p10*(1-wx)*wy + p11*wx*wy)
+				out[o+ch] = float32(math.Round(
+					p00*wx0*wy0 + p01*wx*wy0 +
+						p10*wx0*wy + p11*wx*wy))
 			}
 		}
 	}
 	return out
 }
 
-// cubic 权重(OpenCV 的 a=-0.75)。
+// cubic 权重(OpenCV 的 a=-0.75)。采样点 = ix+t(t∈[0,1)),四邻域
+// ix-1/ix/ix+1/ix+2 的距离分别为 t+1/t/1-t/2-t,权重下标与之一一对应。
 func cubicW(t float64) [4]float64 {
 	t = math.Abs(t)
-	var w [4]float64
-	w[0] = poly7(t + 2)
-	w[1] = poly7(t + 1)
-	w[2] = poly7(t)
-	w[3] = poly7(t - 1)
-	return w
+	return [4]float64{poly7(t + 1), poly7(t), poly7(1 - t), poly7(2 - t)}
 }
 
 func poly7(x float64) float64 {
