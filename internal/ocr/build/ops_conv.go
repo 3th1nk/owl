@@ -331,14 +331,18 @@ func attrStr(n *onnx.Node, name string) string {
 //
 // convW 在 reshape 成 (N·H, W, C) 的"每行独立样本"上做 1D 深度卷积，触发 SIMD 核。
 func (b *builder) dwConv(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
-	if s := attrInts(n, "strides"); len(s) == 2 && (s[0] != 1 || s[1] != 1) {
-		return nil, errUnsupportedDW
-	}
 	if d := attrInts(n, "dilations"); len(d) == 2 && (d[0] != 1 || d[1] != 1) {
 		return nil, errUnsupportedDW
 	}
 	dims := x.Shape().Dimensions
 	bn, h, w, c := dims[0], dims[1], dims[2], dims[3]
+	stride := 1
+	if s := attrInts(n, "strides"); len(s) == 2 {
+		stride = int(s[0])
+	}
+	if stride != 1 {
+		return nil, errUnsupportedDW
+	}
 	kt := b.m.Graph.Initializer(n.Inputs[1])
 	if kt == nil || kt.DataType != onnx.Float || len(kt.Dims) != 4 {
 		return nil, fmt.Errorf("dwConv 核 %s 异常", n.Inputs[1])
@@ -351,8 +355,8 @@ func (b *builder) dwConv(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	if p := attrInts(n, "pads"); len(p) == 4 {
 		phB, pwB, phA, pwA = int(p[0]), int(p[1]), int(p[2]), int(p[3])
 	}
-	outH := h + phB + phA - kh + 1
-	outW := w + pwB + pwA - kw + 1
+	outH := (h+phB+phA-kh)/stride + 1
+	outW := (w+pwB+pwA-kw)/stride + 1
 	if outH <= 0 || outW <= 0 {
 		return nil, fmt.Errorf("dwConv 输出尺寸非法: %dx%d", outH, outW)
 	}
