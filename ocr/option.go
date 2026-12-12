@@ -1,0 +1,166 @@
+// Package ocr 提供纯 Go 的 OCR 引擎(PP-OCRv6 small 三件套,gomlx 推理),
+// 是本库唯一的公开子包:依赖重,仅在业务方需要处理扫描件时引入。
+//
+// 设计方案见 docs/design.md 第八章。引擎构造与参数遵循 O8:函数式选项与根包
+// owl.With* 同风格,缺省值取 PaddleOCR 官方缺省,非法值在 New 时返回错误。
+package ocr
+
+// Options 为引擎选项的内部载体。
+type Options struct {
+	ModelDir string
+
+	TextlineOrientation bool
+
+	DetLimitSideLen  int
+	DetLimitType     string // "min" | "max"
+	DetMaxSideLimit  int
+	DetThresh        float64
+	DetBoxThresh     float64
+	DetUnclipRatio   float64
+	DetMaxCandidates int
+	DetDilate        bool
+	DetMean          [3]float64
+	DetStd           [3]float64
+
+	RecScoreThresh float64
+	RecBatchSize   int
+	ClsBatchSize   int
+
+	Threads int
+}
+
+func defaultOptions() Options {
+	return Options{
+		TextlineOrientation: true,
+		DetLimitSideLen:     64,
+		DetLimitType:        "min",
+		DetMaxSideLimit:     4000,
+		DetThresh:           0.3,
+		DetBoxThresh:        0.6,
+		DetUnclipRatio:      1.5,
+		DetMaxCandidates:    3000,
+		DetMean:             [3]float64{0.485, 0.456, 0.406},
+		DetStd:              [3]float64{0.229, 0.224, 0.225},
+		RecScoreThresh:      0.0,
+		RecBatchSize:        6,
+		ClsBatchSize:        6,
+	}
+}
+
+// Option 为引擎构造选项。
+type Option func(*Options)
+
+// WithModelDir 指定外部模型目录(含 det.onnx/rec.onnx/cls.onnx/dict.txt)。
+func WithModelDir(dir string) Option {
+	return func(o *Options) { o.ModelDir = dir }
+}
+
+// WithTextlineOrientation 开关文本行方向分类(官方 use_textline_orientation)。
+func WithTextlineOrientation(v bool) Option {
+	return func(o *Options) { o.TextlineOrientation = v }
+}
+
+// WithDetLimitSideLen 设置检测缩放的基准边(官方 text_det_limit_side_len)。
+func WithDetLimitSideLen(n int) Option {
+	return func(o *Options) { o.DetLimitSideLen = n }
+}
+
+// WithDetLimitType 设置检测缩放基准类型:min 或 max(官方 text_det_limit_type)。
+func WithDetLimitType(t string) Option {
+	return func(o *Options) { o.DetLimitType = t }
+}
+
+// WithDetMaxSideLimit 设置缩放后长边上限(PaddleX 模块级 max_side_limit)。
+func WithDetMaxSideLimit(n int) Option {
+	return func(o *Options) { o.DetMaxSideLimit = n }
+}
+
+// WithDetThresh 设置二值化阈值(官方 text_det_thresh)。
+func WithDetThresh(v float64) Option {
+	return func(o *Options) { o.DetThresh = v }
+}
+
+// WithDetBoxThresh 设置框内均值过滤阈值(官方 text_det_box_thresh)。
+func WithDetBoxThresh(v float64) Option {
+	return func(o *Options) { o.DetBoxThresh = v }
+}
+
+// WithDetUnclipRatio 设置外扩比例(官方 text_det_unclip_ratio)。
+func WithDetUnclipRatio(v float64) Option {
+	return func(o *Options) { o.DetUnclipRatio = v }
+}
+
+// WithDetMaxCandidates 设置候选轮廓上限(模型级配置)。
+func WithDetMaxCandidates(n int) Option {
+	return func(o *Options) { o.DetMaxCandidates = n }
+}
+
+// WithDetDilate 开关二值图膨胀(官方 dilated,缺省 false)。
+func WithDetDilate(v bool) Option {
+	return func(o *Options) { o.DetDilate = v }
+}
+
+// WithDetNormalize 覆盖检测归一化均值与方差(RGB 序,官方 NormalizeImage)。
+func WithDetNormalize(mean, std [3]float64) Option {
+	return func(o *Options) { o.DetMean, o.DetStd = mean, std }
+}
+
+// WithRecScoreThresh 设置识别分数过滤阈值(官方 text_rec_score_thresh)。
+func WithRecScoreThresh(v float64) Option {
+	return func(o *Options) { o.RecScoreThresh = v }
+}
+
+// WithRecBatchSize 设置识别批大小(官方 text_recognition_batch_size)。
+func WithRecBatchSize(n int) Option {
+	return func(o *Options) { o.RecBatchSize = n }
+}
+
+// WithClsBatchSize 设置方向分类批大小(官方 textline_orientation_batch_size)。
+func WithClsBatchSize(n int) Option {
+	return func(o *Options) { o.ClsBatchSize = n }
+}
+
+// WithThreads 限制推理线程数(官方 cpu_threads;0 表示不限,按物理核数)。
+func WithThreads(n int) Option {
+	return func(o *Options) { o.Threads = n }
+}
+
+func (o *Options) validate() error {
+	if o.ModelDir == "" {
+		return errModelDirRequired
+	}
+	if o.DetLimitSideLen <= 0 {
+		return errInvalid("DetLimitSideLen 必须为正")
+	}
+	if o.DetLimitType != "min" && o.DetLimitType != "max" {
+		return errInvalid(`DetLimitType 只接受 "min" 或 "max"`)
+	}
+	if o.DetMaxSideLimit <= 0 {
+		return errInvalid("DetMaxSideLimit 必须为正")
+	}
+	if o.DetThresh <= 0 || o.DetThresh >= 1 {
+		return errInvalid("DetThresh 须在 (0,1) 内")
+	}
+	if o.DetBoxThresh <= 0 || o.DetBoxThresh >= 1 {
+		return errInvalid("DetBoxThresh 须在 (0,1) 内")
+	}
+	if o.DetUnclipRatio <= 0 {
+		return errInvalid("DetUnclipRatio 必须为正")
+	}
+	if o.DetMaxCandidates <= 0 {
+		return errInvalid("DetMaxCandidates 必须为正")
+	}
+	if o.RecScoreThresh < 0 || o.RecScoreThresh >= 1 {
+		return errInvalid("RecScoreThresh 须在 [0,1) 内")
+	}
+	if o.RecBatchSize <= 0 {
+		return errInvalid("RecBatchSize 必须为正")
+	}
+	if o.ClsBatchSize <= 0 {
+		return errInvalid("ClsBatchSize 必须为正")
+	}
+	if o.Threads < 0 {
+		return errInvalid("Threads 不能为负")
+	}
+	return nil
+}

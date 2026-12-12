@@ -1,0 +1,289 @@
+package ocr
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+
+	"github.com/gomlx/compute"
+	"github.com/gomlx/compute/gobackend"
+	"github.com/gomlx/gomlx/core/tensors"
+
+	"github.com/3th1nk/owl/internal/ocr/build"
+	"github.com/3th1nk/owl/internal/ocr/imops"
+	"github.com/3th1nk/owl/internal/ocr/onnx"
+	"github.com/3th1nk/owl/internal/ocr/pipeline"
+)
+
+var (
+	errModelDirRequired = errors.New("ocr: 需要模型目录(WithModelDir,含 det.onnx/rec.onnx/cls.onnx/dict.txt)")
+	errInvalid          = func(msg string) error { return fmt.Errorf("ocr: %s", msg) }
+)
+
+// Line 为一行识别结果(坐标为原图像素)。
+type Line struct {
+	Poly  [4][2]float64
+	Text  string
+	Score float64
+}
+
+// Engine 为 PP-OCRv6 small 三件套推理引擎。
+type Engine struct {
+	opts  Options
+	chars []string
+
+	backend compute.Backend
+
+	mu       sync.Mutex
+	detCache map[[2]int]*build.Compiled
+	recCache map[int]*build.Compiled
+	clsExec  *build.Compiled
+}
+
+// New 按选项构造引擎并加载模型,校验非法值返回错误。
+func New(opts ...Option) (*Engine, error) {
+	o := defaultOptions()
+	for _, f := range opts {
+		f(&o)
+	}
+	if err := o.validate(); err != nil {
+		return nil, err
+	}
+	e := &Engine{
+		opts:     o,
+		detCache: map[[2]int]*build.Compiled{},
+		recCache: map[int]*build.Compiled{},
+	}
+	var cfg string
+	if o.Threads > 0 {
+		cfg = fmt.Sprintf("parallelism=%d", o.Threads)
+	}
+	b, err := gobackendNew(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("ocr: 推理后端: %w", err)
+	}
+	e.backend = b
+	// 字典:blank + 字典行 + 空格(CTCLabelDecode 的字符表组织)
+	dict, err := loadDict(o.ModelDir + "/dict.txt")
+	if err != nil {
+		return nil, err
+	}
+	e.chars = append([]string{"blank"}, dict...)
+	e.chars = append(e.chars, " ")
+	// cls 固定 80×160,预编译
+	cls, err := e.compileFile(o.ModelDir+"/cls.onnx", o.ClsBatchSize, []int{o.ClsBatchSize, 3, pipeline.CLS_H, pipeline.CLS_W})
+	if err != nil {
+		return nil, fmt.Errorf("ocr: cls 模型: %w", err)
+	}
+	e.clsExec = cls
+	return e, nil
+}
+
+// Recognize 识别一张图,返回排序后的文本行。
+func (e *Engine) Recognize(im *imops.Image) ([]Line, error) {
+	// ---- 检测 ----
+	in, err := pipeline.DetPreprocess(im)
+	if err != nil {
+		return nil, err
+	}
+	det, err := e.detExec([2]int{in.W, in.H})
+	if err != nil {
+		return nil, err
+	}
+	inT := tensors.FromFlatDataAndDimensions(in.Data, 1, in.H, in.W, 3)
+	out := det.MustRun(inT)
+	prob, err := flatF32(out)
+	if err != nil {
+		return nil, err
+	}
+	post := pipeline.DetParams{
+		Thresh:    e.opts.DetThresh,
+		BoxThresh: e.opts.DetBoxThresh,
+		Unclip:    e.opts.DetUnclipRatio,
+		MaxCand:   e.opts.DetMaxCandidates,
+		Dilate:    e.opts.DetDilate,
+	}
+	polys := post.DetPostprocess(prob, in.W, in.H, in.SrcW, in.SrcH)
+
+	// ---- 裁剪 ----
+	var crops []*imops.Image
+	var keep [][4][2]float64
+	for _, poly := range polys {
+		var pts [][2]float64
+		for i := 0; i < 4; i++ {
+			pts = append(pts, [2]float64{poly[i][0], poly[i][1]})
+		}
+		c := pipeline.CropLine(im, pts)
+		if c == nil || c.W <= 0 || c.H <= 0 {
+			continue
+		}
+		crops = append(crops, c)
+		keep = append(keep, poly)
+	}
+
+	// ---- 方向分类 ----
+	if e.opts.TextlineOrientation && len(crops) > 0 {
+		angles := make([]int, 0, len(crops))
+		bs := e.opts.ClsBatchSize
+		for s := 0; s < len(crops); s += bs {
+			t := s + bs
+			if t > len(crops) {
+				t = len(crops)
+			}
+			data := pipeline.ClsPreprocess(crops[s:t])
+			inT := tensors.FromFlatDataAndDimensions(data, t-s, pipeline.CLS_H, pipeline.CLS_W, 3)
+			out := e.clsExec.MustRun(inT)
+			f, err := flatF32(out)
+			if err != nil {
+				return nil, err
+			}
+			n := t - s
+			steps := len(f) / n
+			for k := 0; k < n; k++ {
+				best, bi := float32(-1), 0
+				for c2 := 0; c2 < 2; c2++ {
+					if v := f[k*steps+c2]; v > best {
+						best, bi = v, c2
+					}
+				}
+				angles = append(angles, bi)
+			}
+		}
+		for i := range crops {
+			if angles[i] == 1 {
+				crops[i] = imops.Rot180(crops[i])
+			}
+		}
+	}
+
+	// ---- 识别 ----
+	batches := pipeline.RecBatch(crops, e.opts.RecBatchSize)
+	texts := make([]string, len(crops))
+	scores := make([]float64, len(crops))
+	for _, batch := range batches {
+		rec, err := e.recExec(batch[0].W)
+		if err != nil {
+			return nil, err
+		}
+		data := make([]float32, 0, len(batch)*pipeline.REC_H*batch[0].W*3)
+		for _, it := range batch {
+			data = append(data, it.Data...)
+		}
+		inT := tensors.FromFlatDataAndDimensions(data, len(batch), pipeline.REC_H, batch[0].W, 3)
+		out := rec.MustRun(inT)
+		f, err := flatF32(out)
+		if err != nil {
+			return nil, err
+		}
+		shape := out.Shape().Dimensions
+		steps, classes := shape[1], shape[2]
+		for k, it := range batch {
+			text, score := pipeline.CTCDecode(f[k*steps*classes:(k+1)*steps*classes], steps, classes, e.chars)
+			if score >= e.opts.RecScoreThresh {
+				texts[it.Index] = text
+				scores[it.Index] = score
+			}
+		}
+	}
+
+	lines := make([]Line, 0, len(keep))
+	for i, poly := range keep {
+		if texts[i] == "" && scores[i] == 0 {
+			continue
+		}
+		lines = append(lines, Line{Poly: poly, Text: texts[i], Score: scores[i]})
+	}
+	return lines, nil
+}
+
+// Close 释放全部编译产物。
+func (e *Engine) Close() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, c := range e.detCache {
+		c.Finalize()
+	}
+	for _, c := range e.recCache {
+		c.Finalize()
+	}
+	if e.clsExec != nil {
+		e.clsExec.Finalize()
+	}
+	e.detCache = map[[2]int]*build.Compiled{}
+	e.recCache = map[int]*build.Compiled{}
+	e.clsExec = nil
+}
+
+func (e *Engine) detExec(size [2]int) (*build.Compiled, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if c, ok := e.detCache[size]; ok {
+		return c, nil
+	}
+	c, err := e.compileFile(e.opts.ModelDir+"/det.onnx", 1, []int{1, 3, size[1], size[0]})
+	if err != nil {
+		return nil, fmt.Errorf("ocr: det 模型: %w", err)
+	}
+	e.detCache[size] = c
+	return c, nil
+}
+
+func (e *Engine) recExec(width int) (*build.Compiled, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if c, ok := e.recCache[width]; ok {
+		return c, nil
+	}
+	c, err := e.compileFile(e.opts.ModelDir+"/rec.onnx", e.opts.RecBatchSize, []int{e.opts.RecBatchSize, 3, pipeline.REC_H, width})
+	if err != nil {
+		return nil, fmt.Errorf("ocr: rec 模型: %w", err)
+	}
+	e.recCache[width] = c
+	return c, nil
+}
+
+func (e *Engine) compileFile(path string, batch int, nchw []int) (*build.Compiled, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	m, err := onnx.Parse(data)
+	if err != nil {
+		return nil, err
+	}
+	return build.Compile(e.backend.(compute.Backend), m, build.Options{BatchSize: batch, InputNCHW: nchw})
+}
+
+func loadDict(path string) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("ocr: 字典: %w", err)
+	}
+	defer f.Close()
+	var chars []string
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	for sc.Scan() {
+		line := strings.TrimRight(sc.Text(), "\r")
+		if line != "" {
+			chars = append(chars, line)
+		}
+	}
+	return chars, sc.Err()
+}
+
+func flatF32(t *tensors.Tensor) ([]float32, error) {
+	var out []float32
+	err := t.ConstFlatData(func(flat any) {
+		out = flat.([]float32)
+	})
+	return out, err
+}
+
+// newBackend 构造纯 Go 推理后端(独立函数便于测试桩替换)。
+var gobackendNew = func(cfg string) (compute.Backend, error) {
+	return gobackend.New(cfg)
+}
