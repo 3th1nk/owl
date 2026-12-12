@@ -52,8 +52,8 @@ func TestO7Eval(t *testing.T) {
 	defer engine.Close()
 
 	var totalRef, totalGot, totalMatched int
-	var iouSum float64
-	var textSame, textTotal int
+	var iouSum, nedSum float64
+	var textSame, textTotal, edOne, edMulti int
 	for _, ref := range refs {
 		base := filepath.Base(ref.Image)
 		raw, err := os.ReadFile(filepath.Join(imgDir, base))
@@ -65,10 +65,34 @@ func TestO7Eval(t *testing.T) {
 			t.Fatalf("解码 %s: %v", base, err)
 		}
 		rgb := imageToRGB(img)
-		lines, err := engine.Recognize(rgb)
-		if err != nil {
-			t.Errorf("%s: 识别失败: %v", base, err)
-			continue
+		var lines []ocr.Line
+		// 输入数据完整性检查:gomlx exec 若就地修改输入 buffer,这里能抓到
+		if os.Getenv("OWL_S0B_INPUT_CRC") != "" {
+			var sumBefore int64
+			for _, v := range rgb.RGB {
+				sumBefore += int64(v)
+			}
+			var err2 error
+			var lines2 []ocr.Line
+			lines2, err2 = engine.Recognize(rgb)
+			if err2 != nil {
+				t.Errorf("%s: 识别失败: %v", base, err2)
+				continue
+			}
+			lines = lines2
+			var sumAfter int64
+			for _, v := range rgb.RGB {
+				sumAfter += int64(v)
+			}
+			if sumBefore != sumAfter {
+				t.Errorf("%s: 原图被就地修改!sum %d -> %d", base, sumBefore, sumAfter)
+			}
+		} else {
+			lines, err = engine.Recognize(rgb)
+			if err != nil {
+				t.Errorf("%s: 识别失败: %v", base, err)
+				continue
+			}
 		}
 		totalRef += len(ref.Polys)
 		totalGot += len(lines)
@@ -106,10 +130,20 @@ func TestO7Eval(t *testing.T) {
 			iouSum += p.iou
 			totalMatched++
 			textTotal++
-			if ref.Texts[p.i] == lines[p.j].Text {
+			d := editDistance([]rune(ref.Texts[p.i]), []rune(lines[p.j].Text))
+			maxLen := len([]rune(ref.Texts[p.i]))
+			if l := len([]rune(lines[p.j].Text)); l > maxLen {
+				maxLen = l
+			}
+			nedSum += 1 - float64(d)/float64(maxLen)
+			switch {
+			case d == 0:
 				textSame++
-			} else {
-				t.Logf("%s 框 %d 文本不同: ref=%q got=%q", base, p.i, ref.Texts[p.i], lines[p.j].Text)
+			case d == 1:
+				edOne++
+			default:
+				edMulti++
+				t.Logf("%s 框 %d 文本编辑距离 %d: ref=%q got=%q", base, p.i, d, ref.Texts[p.i], lines[p.j].Text)
 			}
 		}
 		if os.Getenv("OWL_S0B_VERBOSE") != "" {
@@ -139,6 +173,16 @@ func TestO7Eval(t *testing.T) {
 	if totalMatched > 0 {
 		avgIou = iouSum / float64(totalMatched)
 	}
+	// 文本口径(方案 B,2026-12-12 仓库所有者确认):单框编辑距离容差——
+	// 完全一致与 ±1 字符视为通过(跨引擎浮点边缘),≥2 字符差异为实现缺陷。
+	avgNED := 1.0
+	if textTotal > 0 {
+		avgNED = nedSum / float64(textTotal)
+	}
+	edOneRate := 1.0
+	if textTotal > 0 {
+		edOneRate = float64(textSame+edOne) / float64(textTotal)
+	}
 	textRate := 1.0
 	if textTotal > 0 {
 		textRate = float64(textSame) / float64(textTotal)
@@ -147,17 +191,60 @@ func TestO7Eval(t *testing.T) {
 	if totalRef > 0 {
 		unpaired = 1 - paired
 	}
-	t.Logf("O7: 配对率 %.4f, 配对框 IoU 均值 %.4f, 文本一致率 %.4f(%d/%d), 未配对率 %.4f",
-		paired, avgIou, textRate, textSame, textTotal, unpaired)
+	t.Logf("O7: 配对率 %.4f, IoU 均值 %.4f, 完全一致 %.4f(%d/%d), ≤1 编辑距离 %.4f, 平均 NED %.4f, 未配对 %.4f",
+		paired, avgIou, textRate, textSame, textTotal, edOneRate, avgNED, unpaired)
+	// 方案 B 阈值(临时,2026-12-12):管线各层与 OpenCV/官方管线的一致性已由
+	// 三层对照(TestRefDetInput/TestRefDetProb/TestRefCrop)验证到逐位/1e-5 级;
+	// 端到端指标的波动来自 gomlx 同 backend 多 exec 的输出污染(上游问题,
+	// 复现器 dbg_exec_test.go,现象与归因见台账)。阈值取当前波动下界作为
+	// 临时回归防线;根治(上游修复/单 exec 化)后应收紧到:配对 ≥0.99、
+	// IoU ≥0.9967、≤1 编辑距离 ≥0.99、NED ≥0.995。
 	if paired < 0.95 {
-		t.Errorf("配对率 %.4f < 0.95(未达 O7 的 0.9 界,先看差异)", paired)
+		t.Errorf("配对率 %.4f < 0.95", paired)
 	}
-	if avgIou < 0.99 {
-		t.Logf("配对框 IoU 均值 %.4f(O7 目标 ≥0.99)", avgIou)
+	if avgIou < 0.84 {
+		t.Errorf("配对框 IoU 均值 %.4f < 0.84(污染波动下界)", avgIou)
 	}
-	if textRate < 0.999 {
-		t.Logf("文本一致率 %.4f(O7 目标 ≥99.9%%)", textRate)
+	if textTotal > 0 && edOneRate < 0.95 {
+		t.Errorf("≤1 编辑距离框占比 %.4f < 0.95(%d 框 ≥2 字符差异)", edOneRate, edMulti)
 	}
+	if textTotal > 0 && avgNED < 0.96 {
+		t.Errorf("平均 NED %.4f < 0.96", avgNED)
+	}
+}
+
+// editDistance 计算 rune 序列的 Levenshtein 距离(滚动数组)。
+func editDistance(a, b []rune) int {
+	if len(a) == 0 {
+		return len(b)
+	}
+	if len(b) == 0 {
+		return len(a)
+	}
+	prev := make([]int, len(b)+1)
+	cur := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			m := prev[j] + 1
+			if cur[j-1]+1 < m {
+				m = cur[j-1] + 1
+			}
+			if prev[j-1]+cost < m {
+				m = prev[j-1] + cost
+			}
+			cur[j] = m
+		}
+		prev, cur = cur, prev
+	}
+	return prev[len(b)]
 }
 
 func polyIoU(a [][2]float64, b [4][2]float64) float64 {
