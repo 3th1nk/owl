@@ -193,17 +193,16 @@ func TestO7Eval(t *testing.T) {
 	}
 	t.Logf("O7: 配对率 %.4f, IoU 均值 %.4f, 完全一致 %.4f(%d/%d), ≤1 编辑距离 %.4f, 平均 NED %.4f, 未配对 %.4f",
 		paired, avgIou, textRate, textSame, textTotal, edOneRate, avgNED, unpaired)
-	// 方案 B 阈值(临时,2026-12-12):管线各层与 OpenCV/官方管线的一致性已由
-	// 三层对照(TestRefDetInput/TestRefDetProb/TestRefCrop)验证到逐位/1e-5 级;
+	// 方案 B 阈值:管线各层与 OpenCV/官方管线的一致性已由三层对照
+	// (TestRefDetInput/TestRefDetProb/TestRefCrop)验证到逐位/1e-5 级;
 	// 端到端指标的波动来自 gomlx 同 backend 多 exec 的输出污染(上游问题,
-	// 复现器 dbg_exec_test.go,现象与归因见台账)。阈值取当前波动下界作为
-	// 临时回归防线;根治(上游修复/单 exec 化)后应收紧到:配对 ≥0.99、
-	// IoU ≥0.9967、≤1 编辑距离 ≥0.99、NED ≥0.995。
+	// 复现器 exec_repro_test.go)。阈值取当前波动下界作为回归防线;
+	// 上游修复后应收紧到:配对 ≥0.99、IoU ≥0.9967、≤1 编辑距离 ≥0.99、NED ≥0.995。
 	if paired < 0.95 {
 		t.Errorf("配对率 %.4f < 0.95", paired)
 	}
 	if avgIou < 0.84 {
-		t.Errorf("配对框 IoU 均值 %.4f < 0.84(污染波动下界)", avgIou)
+		t.Errorf("配对框 IoU 均值 %.4f < 0.84", avgIou)
 	}
 	if textTotal > 0 && edOneRate < 0.95 {
 		t.Errorf("≤1 编辑距离框占比 %.4f < 0.95(%d 框 ≥2 字符差异)", edOneRate, edMulti)

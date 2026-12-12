@@ -1,5 +1,5 @@
 // Package pipeline 组装 PP-OCR 管线的检测、方向分类与识别三个模块的
-// 前后处理(语义对齐 paddlex 3.8 源码,规格核对记录见会话台账)。
+// 前后处理(语义对齐 paddlex 3.8 源码)。
 package pipeline
 
 import (
@@ -133,42 +133,18 @@ func (p *DetParams) DetPostprocess(prob []float32, nw, nh, srcW, srcH int) [][4]
 		dilate3x3(bitmap, nw, nh)
 	}
 	contours := geom.Contours(bitmap, nw, nh)
-	if debugPost != nil {
-		debugPost.Logf("contours=%d", len(contours))
-	}
 	if len(contours) > p.MaxCand {
 		contours = contours[:p.MaxCand]
 	}
 	var out [][4][2]float64
-	for i3, contour := range contours {
+	for _, contour := range contours {
 		box, sside := geom.MiniBoxes(contour)
-		if debugPost != nil {
-			mnx, mxx, mny, mxy := 1<<30, -1, 1<<30, -1
-			for _, q := range contour {
-				if q.X < mnx {
-					mnx = q.X
-				}
-				if q.X > mxx {
-					mxx = q.X
-				}
-				if q.Y < mny {
-					mny = q.Y
-				}
-				if q.Y > mxy {
-					mxy = q.Y
-				}
-			}
-			debugPost.Logf("  contour %d: 点 %d 范围 x[%d,%d] y[%d,%d] sside %.1f", i3, len(contour), mnx, mxx, mny, mxy, sside)
-		}
 		if sside < 3 {
 			continue
 		}
 		pts := make([][2]float64, 4)
 		copy(pts, box[:])
 		score := geom.ScoreInsideBox(prob, nw, nh, pts)
-		if debugPost != nil {
-			debugPost.Logf("  score %.3f", score)
-		}
 		if p.BoxThresh > score {
 			continue
 		}
@@ -265,15 +241,4 @@ func CropLine(im *imops.Image, pts [][2]float64) *imops.Image {
 	var b4 [4][2]float64
 	copy(b4[:], box[:])
 	return imops.CropAffine(im, b4)
-}
-
-var debugPost interface {
-	Logf(format string, args ...any)
-}
-
-// SetDebugPost 挂接调试日志(测试用)。
-func SetDebugPost(l interface {
-	Logf(format string, args ...any)
-}) {
-	debugPost = l
 }
