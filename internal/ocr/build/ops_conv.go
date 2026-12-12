@@ -3,6 +3,8 @@ package build
 import (
 	"fmt"
 
+	"github.com/gomlx/compute"
+
 	"github.com/3th1nk/owl/internal/ocr/onnx"
 	"github.com/gomlx/gomlx/core/graph"
 	"github.com/gomlx/gomlx/core/tensors"
@@ -43,6 +45,11 @@ func (b *builder) conv(n *onnx.Node) (*graph.Node, error) {
 		cb = cb.DilationPerAxis(int(dil[0]), int(dil[1]))
 	}
 	if g := attrInt(n, "group", 1); g > 1 {
+		if int64(g) == kt.Dims[0] { // 深度卷积：stride 1 时走逐元素展开
+			if s := attrInts(n, "strides"); len(s) == 2 && s[0] == 1 && s[1] == 1 {
+				return b.dwConv(n, x)
+			}
+		}
 		cb = cb.ChannelGroupCount(int(g))
 	}
 	out := cb.Done()
@@ -313,3 +320,96 @@ func attrStr(n *onnx.Node, name string) string {
 	}
 	return ""
 }
+
+// dwConv 深度卷积（group==C，stride 1）的"横向 1D 卷积 × 竖直相位累加"实现。
+// gomlx compute v0.1.41 带深度卷积的 1D SIMD 核（kernel [K,1,C]、输入 [B,inS,C]，
+// GOEXPERIMENT=simd 门控），但仅 rank3；2D 深度卷积走通用 grouped 路径（标量，慢
+// 一个数量级，det 主干 93% 时间在此）。这里把 2D 分解为：
+//
+//	y = Σ_a shift_y( convW(x, K[:,a,:]), a )   （横向 kw taps 一次 SIMD 扫描，
+//	                                            竖直 kh 次移位累加）
+//
+// convW 在 reshape 成 (N·H, W, C) 的"每行独立样本"上做 1D 深度卷积，触发 SIMD 核。
+func (b *builder) dwConv(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
+	if s := attrInts(n, "strides"); len(s) == 2 && (s[0] != 1 || s[1] != 1) {
+		return nil, errUnsupportedDW
+	}
+	if d := attrInts(n, "dilations"); len(d) == 2 && (d[0] != 1 || d[1] != 1) {
+		return nil, errUnsupportedDW
+	}
+	dims := x.Shape().Dimensions
+	bn, h, w, c := dims[0], dims[1], dims[2], dims[3]
+	kt := b.m.Graph.Initializer(n.Inputs[1])
+	if kt == nil || kt.DataType != onnx.Float || len(kt.Dims) != 4 {
+		return nil, fmt.Errorf("dwConv 核 %s 异常", n.Inputs[1])
+	}
+	if int(kt.Dims[0]) != c || int(kt.Dims[1]) != 1 {
+		return nil, fmt.Errorf("dwConv 核形状 %v 非 depthwise", kt.Dims)
+	}
+	kh, kw := int(kt.Dims[2]), int(kt.Dims[3])
+	var phB, pwB, phA, pwA int
+	if p := attrInts(n, "pads"); len(p) == 4 {
+		phB, pwB, phA, pwA = int(p[0]), int(p[1]), int(p[2]), int(p[3])
+	}
+	outH := h + phB + phA - kh + 1
+	outW := w + pwB + pwA - kw + 1
+	if outH <= 0 || outW <= 0 {
+		return nil, fmt.Errorf("dwConv 输出尺寸非法: %dx%d", outH, outW)
+	}
+	f := kt.Floats()
+	zero := graph.Const(b.g, float32(0))
+
+	// 每行独立样本：(N,H,W,C) → (N·H, W, C)
+	xr := graph.Reshape(x, bn*h, w, c)
+	var acc *graph.Node
+	for pa := 0; pa < kh; pa++ {
+		// 第 pa 相位的横向核：NHWC rank3 (kw,1,C)
+		kw1 := make([]float32, kw*c)
+		for b := 0; b < kw; b++ {
+			for o := 0; o < c; o++ {
+				kw1[b*c+o] = f[o*kh*kw+pa*kw+b]
+			}
+		}
+		kNode := graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(kw1, kw, 1, c))
+		yA := graph.Convolve(xr, kNode).ChannelsAxis(img.ChannelsLast).
+			PaddingPerDim([][2]int{{pwB, pwA}}).ChannelGroupCount(c).Done()
+		// (N·H, outW, C) → (N,H,outW,C)，竖直移位 pa-phB 行，裁到 outH
+		yA = graph.Reshape(yA, bn, h, outW, c)
+		srcH0 := pa - phB
+		hi0, hi1 := max(0, srcH0), min(h, srcH0+outH)
+		if hi0 < hi1 {
+			yA = graph.Slice(yA,
+				graph.AxisRange(0, bn),
+				graph.AxisRange(hi0, hi1),
+				graph.AxisRangeToEnd(0),
+				graph.AxisRangeToEnd(0))
+			padH0, padH1 := hi0-srcH0, srcH0+outH-hi1
+			if padH0 != 0 || padH1 != 0 {
+				yA = graph.Pad(yA, zero,
+					compute.PadAxis{},
+					compute.PadAxis{Start: padH0, End: padH1},
+					compute.PadAxis{},
+					compute.PadAxis{})
+			}
+			if acc == nil {
+				acc = yA
+			} else {
+				acc = graph.Add(acc, yA)
+			}
+		}
+	}
+	if acc == nil {
+		return nil, fmt.Errorf("dwConv 无有效相位")
+	}
+	// bias（可选第三输入）
+	if len(n.Inputs) >= 3 && n.Inputs[2] != "" {
+		bias, ok := b.vals[n.Inputs[2]]
+		if !ok {
+			return nil, fmt.Errorf("bias %s 未定义", n.Inputs[2])
+		}
+		acc = graph.Add(acc, b.broadcastScalarAxis(bias, acc))
+	}
+	return acc, nil
+}
+
+var errUnsupportedDW = fmt.Errorf("dwConv 仅支持 stride/dilation 1")

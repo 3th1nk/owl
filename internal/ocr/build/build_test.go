@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/3th1nk/owl/internal/ocr/onnx"
 	"github.com/gomlx/compute"
@@ -268,4 +269,66 @@ func TestDumpNode(t *testing.T) {
 		binary.Write(f, binary.LittleEndian, v)
 	}
 	t.Logf("节点 %s 形状 %v -> %s", node, out.Shape().Dimensions, outPath)
+}
+
+// TestBenchModel 整模型延迟（M1 性能防回退；正式验收在 Linux 测试机）。
+// OWL_S0B_MODELS/OWL_S0B_DUMP 环境变量同 TestRealModelForward。
+func TestBenchModel(t *testing.T) {
+	models := os.Getenv("OWL_S0B_MODELS")
+	dump := os.Getenv("OWL_S0B_DUMP")
+	if models == "" || dump == "" {
+		t.Skip("未设 OWL_S0B_MODELS/OWL_S0B_DUMP，跳过性能基线")
+	}
+	backend, err := gobackend.New("")
+	if err != nil {
+		t.Fatalf("后端: %v", err)
+	}
+	cases := []struct {
+		name string
+		file []string
+		in   []int
+	}{
+		{"cls", []string{"ch_PP-LCNet_x1_0_textline_ori_cls_server.onnx", "cls_x1.onnx"}, []int{1, 3, 80, 160}},
+		{"rec", []string{"PP-OCRv6_rec_small.onnx", "v6_rec_small.onnx"}, []int{6, 3, 48, 320}},
+		{"det", []string{"PP-OCRv6_det_small.onnx", "v6_det_small.onnx"}, []int{1, 3, 1248, 1760}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var path string
+			for _, n := range tc.file {
+				if _, err := os.Stat(filepath.Join(models, n)); err == nil {
+					path = filepath.Join(models, n)
+					break
+				}
+			}
+			if path == "" {
+				t.Skipf("无 %v", tc.file)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("读模型: %v", err)
+			}
+			m, err := onnx.Parse(data)
+			if err != nil {
+				t.Fatalf("解析: %v", err)
+			}
+			compiled, err := Compile(backend, m, Options{BatchSize: tc.in[0], InputNCHW: tc.in})
+			if err != nil {
+				t.Fatalf("编译: %v", err)
+			}
+			defer compiled.Finalize()
+			_, inData := readTensorFile(t, filepath.Join(dump, tc.name, "input.bin"))
+			physDims, physData := nchwToNHWC(tc.in, inData)
+			in := tensors.FromFlatDataAndDimensions(physData, physDims...)
+			compiled.MustRun(in) // 预热（含编译）
+			t0 := time.Now()
+			iters := 0
+			for time.Since(t0) < 1500*time.Millisecond {
+				compiled.MustRun(in)
+				iters++
+			}
+			ms := float64(time.Since(t0).Microseconds()) / 1000 / float64(iters)
+			t.Logf("%s: %.1f ms/次（%d 次）", tc.name, ms, iters)
+		})
+	}
 }
