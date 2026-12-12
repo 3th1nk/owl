@@ -36,7 +36,7 @@
 
 - **G1 统一 IR**：所有格式输出同一结构，下游（导出、检索、分块）写一份代码通吃；格式特有信息不丢失。
 - **G2 格式覆盖**：一期为 PDF（数字版 + 扫描版）、DOCX、XLSX、PPTX、HTML、Markdown、TXT、CSV；二期为旧版二进制 Office（.doc/.xls/.ppt）、EPUB、EML、图片。
-- **G3 质量对标**：数字版 PDF 对齐 docling-parse / pymupdf4llm；中文扫描件 OCR 对齐 RapidOCR；Office 对齐 docling 对应后端。
+- **G3 质量对标**：数字版 PDF 对齐 docling-parse / pymupdf4llm；扫描件 OCR 对标 PaddleOCR 官方 PP-OCRv6 管线（验收细则见第八章）；Office 对齐 docling 对应后端。
 - **G4 工程属性**：输出确定性（同输入同输出）、支持 `context` 取消、资源占用有上限、可 fuzz、交叉编译无障碍。
 - **G5 可评测**：在公开基准上有可复现的分数，并维护回归样本集。
 
@@ -290,7 +290,7 @@ Go 官方的模块布局指引（go.dev/doc/modules/layout）：根包放主 API
 
 ### 6.2 选定方案：根包内置，实现下沉，OCR 可选
 
-本库各格式的依赖都很轻，最重的 PDF 也只用到 `x/image` 与 `x/text`，因此选"根包内置全部格式"，把易用性给到业务方；唯一依赖重的 OCR 做成可选子包。按格式隔离的目标没有放弃，而是下沉到了 `internal/`：每个格式仍是独立的包、独立的测试，可以单独重构。
+本库各格式的依赖都很轻（目前为 goldmark 与 Go 官方子仓 x/net，以 go.mod 为准），因此选"根包内置全部格式"，把易用性给到业务方；唯一依赖重的 OCR 做成可选子包。按格式隔离的目标没有放弃，而是下沉到了 `internal/`：每个格式仍是独立的包、独立的测试，可以单独重构。
 
 ```
 owl/
@@ -314,9 +314,10 @@ owl/
 │   │   ├── raster/           #     光栅化
 │   │   └── text/             #     字符事实与阅读顺序
 │   ├── layout/               #   页面事实到结构的规则装配
+│   ├── ocr/                  #   OCR 实现：onnx 读取、建图器、自写核、图像与几何算子、det/cls/rec 管线（见 8.2）
 │   └── docling/              #   Docling Core JSON 适配
 │
-├── ocr/                      # 唯一的公开子包：纯 Go OCR，重依赖，按需引入
+├── ocr/                      # 唯一的公开子包：纯 Go OCR，重依赖，按需引入（引擎构造、选项面、Capabilities）
 ├── cmd/owl/                  # CLI：解析、导出、调试
 ├── tools/                    # 维护脚本（拉取语料与模型），构建时忽略
 └── testdata/                 # 自建回归样本
@@ -326,8 +327,8 @@ owl/
 
 | 范围 | 第三方依赖 |
 |---|---|
-| 根包（含全部内置格式） | goldmark，以及 Go 官方子仓 x/net/html、x/image、x/text |
-| `ocr` 子包 | gomlx；仅当该包被 import 时参与编译 |
+| 根包（含全部内置格式） | goldmark，以及 Go 官方子仓 x/net/html（以 go.mod 为准） |
+| `ocr` 子包 | gomlx、compute（纯 Go 后端）；仅当该包被 import 时参与编译 |
 
 xlsx 使用自研的最小读取器而不引入 excelize，目的是不让根包带上它的整条依赖链。
 
@@ -347,8 +348,13 @@ import (
 	"github.com/3th1nk/owl/ocr"
 )
 
-// 需要处理扫描件时再显式接入 OCR。
-doc, err := owl.Parse(ctx, src, owl.WithOCR(ocr.Default()))
+// 需要处理扫描件时再显式接入 OCR。缺省构造加载内嵌的 PP-OCRv6 small 三件套；
+// 参数经函数式选项显式配置（缺省值取 PaddleOCR 官方缺省），非法值在 New 时报错。
+engine, err := ocr.New(ocr.WithRecBatchSize(16))
+if err != nil {
+	// 选项非法值在这里返回错误。
+}
+doc, err := owl.Parse(ctx, src, owl.WithOCR(engine))
 ```
 
 - 一期不开放第三方格式后端的注册，保持 API 面精简，确有需求时再增加。
@@ -361,6 +367,7 @@ koanf 那种做法适合单个格式的依赖很重的情况。本库若照搬�
 ### 6.6 模块与版本
 
 - 单模块，`ocr/` 不单独 `go.mod`。Go 1.17 起的惰性加载已保证未被 import 的包不参与编译；拆成独立模块只会增加打 tag 与 replace 的负担。
+- 主模块 Go 1.27（gomlx v0.28.x 的版本下限）；`ocr/` 未被 import 时 gomlx 不进业务方的依赖图。
 - `v0.x` 阶段不承诺 IR 兼容；三种真实格式（PDF、DOCX、XLSX）驱动 IR 定稿后再发布 `v1.0` 冻结。
 
 ---
@@ -428,23 +435,57 @@ PDF 引擎的输出是**页面事实**，对单页包含：页面尺寸、字符
 
 ---
 
-## 八、OCR 与模型推理
+## 八、OCR 与模型推理（S0-b，2026-12-12 定案）
 
-| 环节 | 方案 | 参照 |
+S0-b 的可行性与选型已经过入场探测（引擎实测、权重来源闭环、官方管线规格逐段核实），决策记录在仓库 `AGENTS.md`「已定事项」S0-b 段（O1–O8），本章为方案的落地形态。
+
+### 8.1 管线与对标口径
+
+对标 PaddleOCR 3.8 官方管线（钉 PaddleX 3.8.x），缺省档 small（官方缺省为 medium；tiny/medium 经外部目录运行期可选）。RapidOCR 独有且官方无对应项的逻辑不作缺省，实测更优才改（O3）：
+
+| 环节 | 方案 | 说明 |
 |---|---|---|
-| 模型 | PP-OCRv5 mobile：检测为 DBNet，识别为 SVTR_LCNet，可选方向分类；约 5M 参数 | PaddleOCR（Apache-2.0） |
-| 推理 | gomlx `go` backend 搭建前向图 | gomlx（Apache-2.0） |
-| 权重加载 | 自研轻量 ONNX 读取（解析 protobuf 取权重张量），并用模型图的算子清单做白名单校验 | ONNX 规范 |
-| 前处理 | 缩放、归一化，尺寸对齐模型要求 | RapidOCR |
-| 后处理 | 检测：阈值二值化、连通域、膨胀、选框；识别：CTC 贪心解码加字典 | PaddleOCR |
-| 验收 | 与 RapidOCR 同权重逐框逐字段对齐：框 IoU 不低于 0.99，文本一致率不低于 99.9% | — |
+| 模型 | PP-OCRv6 small 三件套：det（DBNet）+ rec + cls（文本行方向） | 权重取 ModelScope `RapidAI/RapidOCR` 的 `resolve/v3.10.0/onnx`（清单自带 SHA-256）；small 三件套合计约 36 MB 入库内嵌（O4），另提供外部目录选项加载其它档位。识别字典取 PaddleOCR 官方模型包（`ppocrv6_dict.txt` 18708 行，识别输出 18710 类 = 字典 + 空格 + blank） |
+| 推理引擎 | gomlx 纯 Go 后端 + 自研轻量 ONNX 读取 + 布局感知建图器 + 自写深度卷积核 | 见 8.2 |
+| 检测前处理 | limit_side_len 64、limit_type min、max_side_limit 4000；BGR 输入按 ImageNet 均值方差归一化；缩放后尺寸取整到 32 的倍数 | 参数对齐 PaddleOCR 3.8 官方缺省（O8） |
+| 检测后处理（DB） | thresh 0.3、box_thresh 0.6、unclip_ratio 1.5、max_candidates 3000、不膨胀；findContours → minAreaRect → 框内均值过滤 → 多边形外扩 → 再取最小外接矩形；按左上角 y、x 排序，同行阈值 10 px | 阈值以 `OCR.yaml` 为准（它覆盖模型自带 inference.yml 的 0.2/0.45/1.4）；`max_candidates` 取模型级配置 |
+| 裁剪与方向 | 最小外接矩形裁剪 + 透视变换；宽高比 ≥ 1.5 时转 90° 后送方向分类（80×160，argmax 决定旋转） | — |
+| 识别 | 输入 `[3,48,320]`，批大小 6，批内按宽高比升序排序、补零到最宽（上限 3200）；`(px/255 − 0.5)/0.5`；CTC 贪心解码去重复去 blank 加字典，置信度取均值，score_thresh 0.0 | — |
+| PDF 接入 | S0-b 只做"整页单图"（JPEG/Flate） | CCITT/JBIG2/JPX 与图文混排留给渲染器批次（P3）（O6） |
+| 验收 | 数值：det/rec/cls 整模型输出对 onnxruntime 最大绝对差 ≤ 1e-3、CTC 解码完全一致。管线：IoU ≥ 0.5 配对，配对框 IoU 均值 ≥ 0.99，行文本完全一致率 ≥ 99.9%，未配对框率 < 0.1% | 管线验收细则为 O7；参照由同权重 onnxruntime 跑出 |
 
-要点：
+### 8.2 推理引擎
 
-- **不依赖通用纯 Go ONNX 引擎**：现成的两个都已停更。改为按已知模型手工搭建前向图，复杂度可控，且便于优化。
-- **性能预期**：纯 Go 推理比原生 onnxruntime 慢数倍（量级参考 gomlx 生态的公开说明）。缓解手段是页级并行，以及必要时把固定的前向图冻结为手写算子。
-- **引擎接口化**：OCR 引擎实现根包定义的识别接口，日后可替换为更快的实现而不影响上层。
-- **可行性佐证**：纯 Rust 的 ocrs（1932★，Apache-2.0）不依赖 ONNX 运行时即完成 OCR 推理，说明固定模型的前向计算可以用纯语言实现。
+- **不依赖通用纯 Go ONNX 引擎**：现成的两个已停更，且通用转换器按 NCHW 建图、不支持模型所需的全部算子（如 `MaxPool SAME_UPPER`、opset 9 `Slice`）。改为自研轻量 ONNX 读取（直接解析 protobuf 取权重张量与图结构）+ 按已知模型布局感知建图。
+- **channels-last 布局**：gomlx 的快速卷积只认 channels-last，按 ONNX 原生 NCHW 建图即使开了 SIMD 也不走快路径。
+- **`GOEXPERIMENT=simd` 是性能前提**：gomlx 的 SIMD 核以 `goexperiment.simd && go1.27` 门控，不设置时被静默编译掉、无任何告警。非 SIMD 构建**缺省不报错**（任何平台都能构建，O5），`ocr.Capabilities()` 报告生效核级别，CLI 未启用 SIMD 时提示一次。
+- **深度卷积自写核**：gomlx 没有深度卷积 SIMD 核，公共 API 也无自定义核注册入口，以 Go 1.27 `simd` 包自写（向量宽度无关、可移植；不写平台特化汇编，O2；性能结论以 Linux 实测为准）。
+- **性能事实（S0-b 探测实测）**：onnxruntime 在 x86 上的瓶颈是 1×1 标准卷积（占检测模型耗时 57%–79%，效率只有其 3×3 卷积的五分之一）；gomlx 同形状 1×1 卷积吞吐是它的 4–9 倍。深度卷积 gomlx 现有路径仅 0.4–0.5 GFLOP/s，自写核原型 10–13 GFLOP/s。"整页约快 2 倍"为微基准拼算的估算，未经整模型实测——M1 以整模型实测验收，性能验收线是检测 small @1248×1760 与识别 b6@640 在两台 Linux x86 测试机上不慢于同机 onnxruntime；不达标则逐算子分解定位后再继续。
+- **引擎接口化**：OCR 引擎实现根包定义的识别接口，日后可替换实现而不影响上层。
+
+### 8.3 配置面（O8）
+
+形式：`ocr.New(ocr.WithXxx(...))` 函数式选项，与根包 `owl.With*` 同风格；引擎经 `owl.WithOCR(engine)` 接入 `Parse`；CLI 每个选项对应一个 `-ocr-` 前缀标志。`New` 时校验，非法值返回错误，不静默纠正。开放参数取 PaddleOCR 3.8 `PaddleOCR()` 构造器与 PaddleX 检测模块预测接口所开放者，缺省值一律取官方缺省：
+
+| 分组 | 选项 | PaddleOCR 官方参数 | 缺省值 |
+|---|---|---|---|
+| 模型 | `WithModelDir(目录)` | `text_detection_model_dir` 等三项 | 内嵌 small 三件套 |
+| | `WithTextlineOrientation(bool)` | `use_textline_orientation` | true |
+| 检测 | `WithDetLimitSideLen(n)` | `text_det_limit_side_len` | 64 |
+| | `WithDetLimitType(min\|max)` | `text_det_limit_type` | min |
+| | `WithDetMaxSideLimit(n)` | `max_side_limit`（PaddleX 模块级） | 4000 |
+| | `WithDetThresh(f)` | `text_det_thresh` | 0.3 |
+| | `WithDetBoxThresh(f)` | `text_det_box_thresh` | 0.6 |
+| | `WithDetUnclipRatio(f)` | `text_det_unclip_ratio` | 1.5 |
+| | `WithDetMaxCandidates(n)` | `max_candidates`（模型级配置） | 3000 |
+| | `WithDetDilate(bool)` | `dilated` | false |
+| | `WithDetNormalize(均值, 方差)` | 前处理 NormalizeImage | ImageNet 统计值 |
+| 识别 | `WithRecScoreThresh(f)` | `text_rec_score_thresh` | 0.0 |
+| | `WithRecBatchSize(n)` | `text_recognition_batch_size` | 6 |
+| | `WithClsBatchSize(n)` | `textline_orientation_batch_size` | 6 |
+| 运行 | `WithThreads(n)` | `cpu_threads` | 不限，按物理核数 |
+
+不开放：`text_det_input_shape`、`text_rec_input_shape`（为 TensorRT 定长输入服务）、`return_word_box`（字级框不在 S0-b 范围）。外部模型目录约定放 `det.onnx`、`rec.onnx`、`cls.onnx`、`dict.txt`。RapidOCR 独有且官方无对应项的逻辑不进公开 API，用包内开关做 O3 评测，评测后差异显著的维度才升为公开选项。
 
 ---
 
@@ -470,8 +511,8 @@ Office 格式的实现细节参照 craft-libs 对应库，源码规模：DOCX �
 | 端到端 | OmniDocBench | 文本编辑距离、表格 TEDS、公式 CDM 及总分 | 对外口径、版本对比 |
 | 页面事实 | olmOCR-Bench | 检查通过率 | 进 CI，防回归 |
 | 容错 | pdf.js `test/pdfs` 等 | 不崩溃率、与参照一致率 | 解析器健壮性 |
-| 分层对齐 | OmniDocBench 数字版子集 | 字符级事实与 docling-parse 输出逐字段比对 | 开发期定位问题层 |
-| OCR | OmniDocBench 扫描页子集加自建中文扫描件 | 框 IoU、文本一致率，对比 RapidOCR | 推理正确性 |
+| 分层对齐 | pdf.js 语料数字版页 | 字符级事实与 poppler / docling-parse 输出逐字段比对 | 开发期定位问题层 |
+| OCR | OmniDocBench（1651 页全部无文本层，端到端含 OCR）+ 官方管线同权重对拍集 | 按 O7 细则（框 IoU、文本一致率）；对标 PaddleOCR 官方管线，RapidOCR 作 O3 对照 | 推理正确性 |
 | 版面与表格模型 | DocLayNet、PubTabNet、FinTabNet | mAP、TEDS | 后期模型选型 |
 
 - OmniDocBench 官方评测脚本为 Python（Apache-2.0），一期直接使用，评测工具不进发布物；匹配逻辑（IoU 匹配、编辑距离、TEDS）后续移植为纯 Go，放入 `cmd/` 下的评测命令。
@@ -520,19 +561,29 @@ Office 格式的实现细节参照 craft-libs 对应库，源码规模：DOCX �
 | S0 技术验证 | 见下方验证项 | 各项给出明确的可行或不可行结论 | 1.5 至 2 |
 | P0 骨架 | IR、解析入口、探测、导出、CI、评测夹具 | IR 评审通过，OmniDocBench 工具链跑通 | 0.5 至 1 |
 | P1 轻格式 | DOCX、XLSX、PPTX、HTML、Markdown、TXT、CSV | 与 docling 对应后端在对照集上一致 | 2 至 3 |
-| P2 PDF 文本路径 | 对象层、字体、内容流、规则装配、表格 | OmniDocBench 数字版子集对齐 docling-parse | 5 至 7 |
+| P2 PDF 文本路径 | 对象层、字体、内容流、规则装配、表格 | 数字版对齐 poppler / docling-parse | 5 至 7 |
 | P3 渲染器 | OCR 级光栅化与编解码 | pdf.js 语料渲染成功率达标 | 5 至 8 |
-| P4 OCR | PP-OCR 纯 Go 推理 | 对齐 RapidOCR | 3 至 5 |
+| P4 OCR（S0-b） | PP-OCRv6 small 纯 Go 推理与管线闭环，细化里程碑见下 | 按 8.1 验收（数值与性能对齐 onnxruntime + O7 官方管线对拍） | 1.5 至 2.5 |
+
+S0 与 P0 至 P2 已完成，进展明细见仓库 `AGENTS.md`「交接状态」。P4（S0-b）细化里程碑（2026-12-12 重订，S-b 探测已完成）：
+
+| 里程碑 | 内容 | 出口判据 | 估算 |
+|---|---|---|---|
+| M0 模块落地 | 主模块升 Go 1.27，引入 gomlx、compute；建 `ocr/` 与 `internal/ocr/` 骨架；`tools/ocr-bench` 并回主模块；CI 工具链跟进 | 构建、测试、fuzz 作业全绿 | 0.5 周 |
+| M1 建图器与整模型前向 | 自研 ONNX 读取 + channels-last 建图器 + 自写深度卷积核；det/rec/cls small 整模型前向 | 数值对 onnxruntime 最大绝对差 ≤ 1e-3、CTC 解码完全一致；性能不慢于同机 onnxruntime（不达标先逐算子分解定位，不带病进后续里程碑） | 2 至 3 周 |
+| M2 管线闭环 | 前处理、DB 后处理、裁剪与排序、CTC 解码、方向分类；`ocr.New` 选项面与 `owl.WithOCR` 接入 | O7 对拍验收达标 | 1 至 2 周 |
+| M3 PDF 接入 | 整页单图（JPEG/Flate）接入 `Parse`；深度卷积核寄存器分块等优化 | 扫描页端到端出文本；整页耗时达到或优于估算 | 1 至 2 周 |
+| M4 评测与登记 | OmniDocBench 评测；O3 RapidOCR 对照；权重与依赖登记（NOTICE/ATTRIBUTION） | 出分并记录基线 | 1 周 |
 
 - **数字版 PDF 加 Office 的可用版**（P0 至 P2）：8 至 11 人月。
-- **含扫描件 OCR 的完整一期**：17 至 26 人月。
+- **含扫描件 OCR 的完整一期**：16 至 24 人月。
 
 S0 技术验证项：
 
 | 项 | 内容 | 周期 | 回答的问题 |
 |---|---|---|---|
 | S-a | 以 hayro-syntax 与 hayro-interpret 为参照，做内容流最小闭环：20 个数字版 PDF 的字符级提取，与 docling-parse 输出比对 | 2 周 | 对象层到事实层的移植路径是否顺畅 |
-| S-b | gomlx 跑通 PP-OCR 识别模型，与 RapidOCR 结果比对并测延迟 | 2 周 | 纯 Go 推理的精度与性能 |
+| S-b | gomlx 跑通 PP-OCR 识别模型，与 onnxruntime 结果比对并测延迟 | 2 周 | **已完成（2026-12-12）**：引擎可行，结论见 8.2 |
 | S-c | 以 hayro 为参照做最小渲染器：一页纯扫描件加一页矢量文字页 | 3 周 | 路线 A 的渲染成本 |
 | S-d | wazero 加载 PDFium wasm | 2 周，可选 | 路线 B 是否成立 |
 | S-e | 评估 `unitedrhino/docling` 的 PDF 事实层能否充当 P2 之前的临时实现 | 1 周 | 能否提前交付 |
@@ -545,8 +596,8 @@ S-a 与 S-c 同时用来实测 Rust 到 Go 的移植速度，作为 P2、P3 估�
 
 | # | 风险 | 等级 | 缓解 |
 |---|---|---|---|
-| 1 | 纯 Go OCR 精度对不齐 RapidOCR | 高 | 同权重对齐验收；分模块比对中间张量；引擎接口化，保留替换余地 |
-| 2 | 纯 Go 推理性能不达标 | 中高 | S-b 先测；页级并行；必要时冻结为手写算子 |
+| 1 | 纯 Go OCR 精度对不齐官方管线 | 高 | 同权重对齐验收（8.1）；分模块比对中间张量；引擎接口化，保留替换余地 |
+| 2 | 纯 Go 推理性能不达标 | 中 | S-b 已实测引擎可行（1×1 卷积 4–9 倍于 onnxruntime）；M1 整模型实测验收，不达标先逐算子分解定位；页级并行；必要时冻结为手写算子 |
 | 3 | 渲染器长尾拖垮进度 | 高 | 明确 OCR 级保真目标；长尾降级并告警；路线 B 作备选 |
 | 4 | PDF 容错长尾属十年打磨型工作 | 高 | 以 pdf.js 1126 个样本为底线；多家实现互为参照 |
 | 5 | 小众依赖失维 | 中 | 引入前评估；关键件移植自维护 |
@@ -558,6 +609,8 @@ S-a 与 S-c 同时用来实测 Rust 到 Go 的移植速度，作为 P2、P3 估�
 ---
 
 ## 十五、待决策事项
+
+以下 D1–D5 已由仓库所有者按文档建议逐项确认（2026-12-11），S0-b 相关决策 O1–O8 亦已确认（2026-12-12，见仓库 `AGENTS.md`「已定事项」），均不再重新讨论：
 
 | # | 决策 | 建议 |
 |---|---|---|
@@ -583,7 +636,7 @@ S-a 与 S-c 同时用来实测 Rust 到 Go 的移植速度，作为 P2、P3 估�
 以下事项在调研环境中无法核实，采用前需确认：
 
 - pkg.go.dev 与 Go 模块索引不可达，已发布模块中的同名情况未核对。
-- HuggingFace 不可达，PP-OCRv5 官方 ONNX 权重仓库与其许可未直接核对。
+- OCR 权重与管线规格已核实（2026-12-12）：权重取 ModelScope `RapidAI/RapidOCR` 的 `resolve/v3.10.0/onnx`（清单自带 SHA-256），管线规格以 PaddleX 3.8.0 源码逐段核实；权重自身许可在登记时（NOTICE/ATTRIBUTION）核对。
 - OmniDocBench、olmOCR-Bench 的数据集许可以其托管页面为准，本文仅核对代码仓库许可。
 - PDFium wasm 的体积数据来自第三方验证报告，未经本方案验证。
 - olmOCR-Bench 的规模数字来自检索摘要，未从官方 README 提取成功。
