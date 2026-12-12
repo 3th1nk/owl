@@ -14,7 +14,8 @@ testdata/
 ├── pptx/       # PPTX 回归样本（同上）
 ├── html/       # readability 移植同源基准小页（3 页 + expected-metadata）
 ├── markdown/   # CommonMark spec 全文（652 示例权威文本）
-└── csv/ txt/   # RFC 4180 与中文段落小样本
+├── csv/ txt/   # RFC 4180 与中文段落小样本
+└── onnx/       # OCR 的 ONNX 读取器合成夹具（tools/gen-onnx-fixtures.py 生成）
 ```
 
 ## 样本入库规则（新增权威样本时执行）
@@ -81,3 +82,15 @@ TestSampleMarkdown / TestSampleCSVAndTxt。
 - markdown/commonmark-spec.txt（206KB 权威规范全文）
 - csv/rfc4180-sample.csv（引号内逗号不切分）
 - txt/sample-zh.txt（中文段落）
+
+### ONNX 读取器合成夹具（2026-12-12）
+
+来源：本项目自生成（tools/gen-onnx-fixtures.py，onnx.helper 构造，无第三方
+版权内容），断言 internal/ocr/onnx/decode_test.go。真实模型不入库（体积），
+规模化实测走 OWL_S0B_MODELS 环境变量门控的 TestRealModels，期望值
+（算子清单等）见测试内注释与 AGENTS.md 台账。
+
+```
+3c0697eb3f691bf2c91de5127887ffb8feeda359b2e01b8bd7781a7e1fb72943  onnx/conv_graph.onnx
+aab5ae0ec622d6a81b7e1e4e4cddfc5959aee8e3b8fe9bcdae3af59594aca3f6  onnx/attr_graph.onnx
+```
