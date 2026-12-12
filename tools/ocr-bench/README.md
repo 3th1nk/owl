@@ -5,12 +5,12 @@
 
 ## 前提
 
-- **本目录是独立的 Go 模块**（`go 1.27`，依赖 gomlx）。主模块是 `go 1.24` 且尚未依赖
-  gomlx，所以主模块的 `./...` 不包含这里；主模块升到 Go 1.27 并引入 gomlx 后可并入。
-  CI 的 `gofmt -l .` 仍会扫到这里的 Go 文件，改完要格式化；`go vet ./...` 需在本目录内另跑。
+- **本目录随主模块编译**（2026-12-12 M0 起并入：主模块 Go 1.27，gomlx 依赖入主 go.mod），
+  `go build ./...` 包含这里；探测期为独立模块的旧说明已废。
 - **SIMD 靠构建标志开启**：gomlx 的 SIMD 核以 `GOEXPERIMENT=simd` 门控，不设会被静默
   编译掉，没有任何告警，慢一到两个数量级。下文 Go 侧数字除注明外，都是
-  `GOEXPERIMENT=simd` 加 channels-last 布局的结果。
+  `GOEXPERIMENT=simd` 加 channels-last 布局的结果。当前构建的核级别可用根包
+  `ocr.Capabilities()` 查询。
 - Python 脚本需要 `onnxruntime` 与 `numpy`。
 - 模型取自 ModelScope `RapidAI/RapidOCR` 的 `onnx/` 目录，保持原文件名：
   `bash fetch_models.sh <目录>`。
