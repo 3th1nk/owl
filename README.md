@@ -13,7 +13,7 @@
 - 纯 Go、单二进制：`CGO_ENABLED=0`，无外部进程与服务依赖。
 - 一个 import 即用全部内置格式，自动探测并分发。
 - 统一 IR：导出、检索、分块等下游只需写一份代码。
-- `Parse` 接受 `context`：PDF 路径响应取消；输入带资源上限（解析嵌套深度、内容流操作数数量、OOXML 条目与部件体积、XLSX 输出总量）。
+- `Parse` 接受 `context`：PDF 路径响应取消；输入带资源上限（解析嵌套深度、内容流操作数数量、OOXML 条目与部件体积、XLSX 输出总量）；不执行文档内脚本与宏，不落盘。
 
 ## 状态
 
@@ -44,32 +44,4 @@ md := owl.Markdown(doc)
 ## 许可证
 
 本库以 **Apache-2.0** 发布，见 [LICENSE](LICENSE)。无强制复制义务的附加条款。
-
-### 许可全景
-
-owl 为零第三方运行时依赖的自包含库——构建只依赖 Go 标准库与以下两个
-白名单内模块（准入规则：MIT / BSD / Apache-2.0 / Unlicense）：
-
-| 模块 | 版本 | 许可 | 用途 |
-|---|---|---|---|
-| github.com/yuin/goldmark | v1.8.7 | MIT | Markdown 解析 |
-| golang.org/x/net | v0.43.0 | BSD-3-Clause | HTML DOM（Readability 移植的适配层） |
-
-实现以**语义移植**为主（未复制代码，逐项登记见
-[NOTICE](NOTICE)），移植来源与许可全景：
-
-| 来源 | 许可 | 范围 |
-|---|---|---|
-| mozilla/readability | Apache-2.0 | HTML 正文抽取算法（internal/html） |
-| storytold/craft-libs | MIT OR Apache-2.0 | OPC 容器与 DOCX/PPTX/XLSX 读取器语义 |
-| LaurenzV/hayro | Apache-2.0 | PDF 对象层/解释器/字体的模块参照 |
-| pdf.js（mozilla/pdf.js） | Apache-2.0 | CFF 标准字符串表、字体编码核对 |
-| docling（docling-project/docling） | MIT | DOCX 编号格式语义 |
-| adobe-type-tools/cmap-resources | BSD-3-Clause + Adobe 声明 | 预定义 CMap 数据（派生为 cmaps.bin） |
-| Adobe Glyph List | Adobe 版权声明条款 | 字形名 → Unicode 映射 |
-| Apache POI | Apache-2.0 | OOXML 测试样本 |
-| commonmark-spec | CC-BY-SA 4.0 | Markdown 规范文本（测试夹具） |
-
-**随库分发的每个数据文件**（内嵌 CMap 表、测试样本）的来源、许可与
-SHA-256 逐项登记于 [ATTRIBUTION.md](ATTRIBUTION.md)。文档解析不执行
-文档内脚本与宏，不落盘。
+第三方代码与数据的来源、许可见 [NOTICE](NOTICE) 与 [ATTRIBUTION.md](ATTRIBUTION.md)。

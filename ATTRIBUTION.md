@@ -2,7 +2,7 @@
 
 owl（Apache-2.0）随库分发的每一个数据文件：来源、许可与 SHA-256。
 代码移植项的来源与许可登记见 [NOTICE](NOTICE)；Go 模块依赖见 go.mod
-（goldmark MIT、golang.org/x/net BSD-3-Clause，均在本库依赖白名单内）。
+（许可均须在本库依赖白名单内）。
 本文件按 design.md 第十一章由登记数据手工维护；重新生成 SHA-256：
 
     shasum -a 256 internal/pdf/font/cmaps.bin testdata/pdf/* testdata/docx/* \
