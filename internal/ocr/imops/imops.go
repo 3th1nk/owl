@@ -25,50 +25,55 @@ func (im *Image) Set(x, y int, r, g, b uint8) {
 // 双线性、半像素中心、边缘 clamp,输出取整(语义对应 cv2.resize INTER_LINEAR
 // 的 uint8 输出;不取整会在归一化域留 ±0.5/255 的残差,经模型放大改变 det
 // 概率图的边缘像素)。
+// resizeCoefScale 为 OpenCV INTER_RESIZE_COEF_SCALE(2^11)。
+const resizeCoefScale = 2048
+
 func ResizeF32(im *Image, dw, dh int) []float32 {
 	out := make([]float32, dw*dh*3)
 	sx := float64(im.W) / float64(dw)
 	sy := float64(im.H) / float64(dh)
+	scaleF32 := float32(1.0 / float64(resizeCoefScale*resizeCoefScale))
 	for y := 0; y < dh; y++ {
 		fy := (float64(y)+0.5)*sy - 0.5
-		if fy < 0 {
-			fy = 0
+		y0 := int(math.Floor(fy))
+		ty := fy - float64(y0)
+		if y0 < 0 {
+			y0, ty = 0, 0
 		}
-		if fy > float64(im.H-1) {
-			fy = float64(im.H - 1)
+		if y0 > im.H-2 {
+			y0, ty = im.H-2, 1
 		}
-		y0 := int(fy)
 		y1 := y0 + 1
-		if y1 > im.H-1 {
-			y1 = im.H - 1
-		}
-		wy := fy - float64(y0)
-		wy0 := 1 - wy
+		cy0 := int64(math.Round((1 - ty) * resizeCoefScale))
+		cy1 := int64(math.Round(ty * resizeCoefScale))
 		for x := 0; x < dw; x++ {
 			fx := (float64(x)+0.5)*sx - 0.5
-			if fx < 0 {
-				fx = 0
+			x0 := int(math.Floor(fx))
+			tx := fx - float64(x0)
+			if x0 < 0 {
+				x0, tx = 0, 0
 			}
-			if fx > float64(im.W-1) {
-				fx = float64(im.W - 1)
+			if x0 > im.W-2 {
+				x0, tx = im.W-2, 1
 			}
-			x0 := int(fx)
 			x1 := x0 + 1
-			if x1 > im.W-1 {
-				x1 = im.W - 1
-			}
-			t := fx - float64(x0)
-			wx := t
-			wx0 := 1 - t
+			cx0 := int64(math.Round((1 - tx) * resizeCoefScale))
+			cx1 := int64(math.Round(tx * resizeCoefScale))
 			o := (y*dw + x) * 3
 			for ch := 0; ch < 3; ch++ {
-				p00 := float64(im.RGB[(y0*im.W+x0)*3+ch])
-				p01 := float64(im.RGB[(y0*im.W+x1)*3+ch])
-				p10 := float64(im.RGB[(y1*im.W+x0)*3+ch])
-				p11 := float64(im.RGB[(y1*im.W+x1)*3+ch])
-				out[o+ch] = float32(math.Round(
-					p00*wx0*wy0 + p01*wx*wy0 +
-						p10*wx0*wy + p11*wx*wy))
+				s00 := int64(im.RGB[(y0*im.W+x0)*3+ch])
+				s01 := int64(im.RGB[(y0*im.W+x1)*3+ch])
+				s10 := int64(im.RGB[(y1*im.W+x0)*3+ch])
+				s11 := int64(im.RGB[(y1*im.W+x1)*3+ch])
+				sum := (cx0*cy0)*s00 + (cx1*cy0)*s01 + (cx0*cy1)*s10 + (cx1*cy1)*s11
+				v := math.RoundToEven(float64(float32(sum) * scaleF32))
+				if v < 0 {
+					v = 0
+				}
+				if v > 255 {
+					v = 255
+				}
+				out[o+ch] = float32(v)
 			}
 		}
 	}
