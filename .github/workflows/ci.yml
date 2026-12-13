@@ -20,6 +20,10 @@ jobs:
         # OCR 的性能前提是 GOEXPERIMENT=simd（gomlx SIMD 核的门控标志）；
         # 缺省（非 SIMD）构建由上面的 Build 覆盖，这里验证 SIMD 路径可编译。
         run: GOEXPERIMENT=simd go build ./...
+      - name: darwin 交叉编译检查
+        # ocr 的 mps 后端注册文件为 darwin-only（无 CGo 时走 nocgo 桩），
+        # 交叉编译验证 darwin 构建路径始终可编译。
+        run: GOOS=darwin CGO_ENABLED=0 go build ./...
       - name: Vet
         run: go vet ./...
       - name: Format check

@@ -53,6 +53,8 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 		err = parseMarkdown(doc, data)
 	case FormatHTML:
 		err = parseHTML(doc, data)
+	case FormatImage:
+		err = parseImage(doc, data, o)
 	default:
 		// 已识别但尚无后端的格式，与无法识别的格式区分报错。
 		if doc.Format != FormatUnknown {
@@ -101,6 +103,9 @@ func mimeOf(f Format) string {
 		return "text/markdown"
 	case FormatCSV:
 		return "text/csv"
+	case FormatImage:
+		// MIME 细分到具体子格式，由图片后端解码后回填 doc.Source.MIME。
+		return ""
 	default:
 		return "text/plain"
 	}

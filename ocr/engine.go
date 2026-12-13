@@ -31,8 +31,9 @@ type Line struct {
 
 // Engine 为 PP-OCRv6 small 三件套推理引擎。
 type Engine struct {
-	opts  Options
-	chars []string
+	opts      Options
+	chars     []string
+	dwGrouped bool // mps 等仅支持 2D 卷积的后端:深度卷积走分组卷积而非 1D 展开
 
 	backend compute.Backend
 
@@ -56,15 +57,26 @@ func New(opts ...Option) (*Engine, error) {
 		detCache: map[[2]int]*build.Compiled{},
 		recCache: map[int]*build.Compiled{},
 	}
-	var cfg string
-	if o.Threads > 0 {
-		cfg = fmt.Sprintf("parallelism=%d", o.Threads)
+	name := backendName(o.Backend)
+	if name == "" {
+		name = "go"
 	}
-	b, err := gobackendNew(cfg)
+	var b compute.Backend
+	var err error
+	if name == "go" {
+		var cfg string
+		if o.Threads > 0 {
+			cfg = fmt.Sprintf("parallelism=%d", o.Threads)
+		}
+		b, err = gobackendNew(cfg)
+	} else {
+		b, err = compute.NewWithConfig(o.Backend)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("ocr: 推理后端: %w", err)
 	}
 	e.backend = b
+	e.dwGrouped = name == "mps"
 	// 字典:blank + 字典行 + 空格(CTCLabelDecode 的字符表组织)
 	dictData, err := readModel(o.ModelDir, "dict.txt")
 	if err != nil {
@@ -265,7 +277,15 @@ func (e *Engine) compileData(data []byte, batch int, nchw []int) (*build.Compile
 	if err != nil {
 		return nil, err
 	}
-	return build.Compile(e.backend.(compute.Backend), m, build.Options{BatchSize: batch, InputNCHW: nchw})
+	return build.Compile(e.backend.(compute.Backend), m, build.Options{BatchSize: batch, InputNCHW: nchw, DwGrouped: e.dwGrouped})
+}
+
+// backendName 取后端注册名(去掉 ":config" 部分)。
+func backendName(s string) string {
+	if i := strings.IndexByte(s, ':'); i >= 0 {
+		return s[:i]
+	}
+	return s
 }
 
 func parseDict(data []byte) ([]string, error) {

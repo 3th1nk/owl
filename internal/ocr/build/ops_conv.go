@@ -45,7 +45,7 @@ func (b *builder) conv(n *onnx.Node) (*graph.Node, error) {
 		cb = cb.DilationPerAxis(int(dil[0]), int(dil[1]))
 	}
 	if g := attrInt(n, "group", 1); g > 1 {
-		if int64(g) == kt.Dims[0] { // 深度卷积：stride 1 时走逐元素展开
+		if int64(g) == kt.Dims[0] && !b.opts.DwGrouped { // 深度卷积：stride 1 时走逐元素展开
 			if s := attrInts(n, "strides"); len(s) == 2 && s[0] == 1 && s[1] == 1 {
 				return b.dwConv(n, x)
 			}

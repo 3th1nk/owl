@@ -39,10 +39,9 @@ func timeSteadyRuns(t *testing.T, backend compute.Backend, modelFile string, bat
 	for i := range durs {
 		t1 := time.Now()
 		_ = c.MustRun(in)
-		_ = c.MustRun(in) // 对策：跑两遍取第二遍（exec 污染）
 		durs[i] = time.Since(t1)
 	}
-	t.Logf("%s batch%d %v: 首跑(含惰性编译) %v | 稳态双跑 %v %v %v",
+	t.Logf("%s batch%d %v: 首跑(含惰性编译) %v | 稳态 %v %v %v",
 		filepath.Base(modelFile), batchSize, inDims[1:3],
 		durs[0].Round(time.Millisecond),
 		durs[1].Round(time.Millisecond), durs[2].Round(time.Millisecond),

@@ -15,5 +15,6 @@ const (
 	FormatMarkdown = detect.Markdown
 	FormatText     = detect.Text
 	FormatCSV      = detect.CSV
+	FormatImage    = detect.Image
 	FormatUnknown  = detect.Unknown
 )

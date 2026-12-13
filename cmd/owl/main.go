@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 
 	"github.com/3th1nk/owl"
 	"github.com/3th1nk/owl/ocr"
@@ -20,6 +21,7 @@ func main() {
 	rtlDst := flag.String("rtl-dst", "visual", "RTL 连字 dst 序：visual（跟随 poppler 反转）| logical（规范逻辑序直出，修复 lam-alef 颠倒）")
 	useOCR := flag.Bool("ocr", false, "启用扫描页 OCR（无文本层的整页图像页）")
 	ocrModelDir := flag.String("ocr-model-dir", "", "OCR 模型目录（含 det.onnx/rec.onnx/cls.onnx/dict.txt；缺省用内嵌 small 权重）")
+	ocrBackend := flag.String("ocr-backend", "", "OCR 推理后端（compute 注册名，如 mps；缺省 go=gobackend CPU）")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "owl：纯 Go 通用文档解析库的命令行工具\n\n用法：owl [-format text|md|json] [-password 密码] [-rtl-dst visual|logical] [-ocr] [-o 输出文件] <输入文件>\n\n格式：\n  text  纯文本投影（缺省）\n  md    Markdown 投影\n  json  IR 序列化\n")
 		flag.PrintDefaults()
@@ -45,11 +47,15 @@ func main() {
 		if *ocrModelDir != "" {
 			engOpts = append(engOpts, ocr.WithModelDir(*ocrModelDir))
 		}
+		if *ocrBackend != "" {
+			engOpts = append(engOpts, ocr.WithBackend(*ocrBackend))
+		}
 		engine, err := ocr.New(engOpts...)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "owl: OCR 引擎初始化失败: %v\n", err)
 			os.Exit(1)
 		}
+		hintRuntime()
 		opts = append(opts, owl.WithOCR(engine))
 	}
 	if *rtlDst == "logical" {
@@ -93,5 +99,19 @@ func main() {
 	if err := os.WriteFile(*out, data, 0o644); err != nil {
 		fmt.Fprintf(os.Stderr, "owl: 写出失败: %v\n", err)
 		os.Exit(1)
+	}
+}
+
+// hintRuntime 打印一次性运行时提示(设计 8.2/O5):非 SIMD 构建慢一到两个
+// 数量级;darwin/arm64 + SIMD 构建下 gobackend 的 arm64 SME 内核存在输出
+// 不确定性缺陷(gomlx/compute#108),未设 GOMLX_GO_SIMD_SME=false 时检测框
+// 可能随机丢失。该变量只能随进程环境注入(上游包 init 时一次性读取)。
+func hintRuntime() {
+	if !ocr.Capabilities().SIMD {
+		fmt.Fprintln(os.Stderr, "owl: 提示:当前构建未启用 GOEXPERIMENT=simd,OCR 推理慢一到两个数量级(构建时设置 GOEXPERIMENT=simd 可启用 SIMD 核)")
+		return
+	}
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && os.Getenv("GOMLX_GO_SIMD_SME") != "false" {
+		fmt.Fprintln(os.Stderr, "owl: 警告:gobackend 在 darwin/arm64 + GOEXPERIMENT=simd 下存在输出不确定性缺陷(gomlx/compute#108,arm64 SME 内核),OCR 结果可能随机出错;启动前设置环境变量 GOMLX_GO_SIMD_SME=false 关闭 SME 内核")
 	}
 }
