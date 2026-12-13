@@ -61,6 +61,7 @@ type StructTable struct {
 type StructAlt struct {
 	Text string
 	Pg   *Dict // 所在页（元素 /Pg，nil 跳过投影）
+	keep bool  // 子树无文本内容时才保留——Alt 与可见文本重复的冗余标注不投影
 }
 
 // StructTreeData 为结构树遍历的产出；无结构树或无任何标题/列表/
@@ -107,7 +108,7 @@ func (d *Document) StructTree() *StructTreeData {
 		Lists:       map[int64]ListMark{},
 		ActualTexts: map[int64]string{},
 	}
-	st := &structWalk{d: d, out: out, roleMap: roleMap, seen: map[*Dict]bool{}}
+	st := &structWalk{d: d, out: out, roleMap: roleMap, seen: map[*Dict]bool{}, altMarkBaseline: map[int]int{}}
 	for _, kid := range st.kids(str.Get("K")) {
 		if el, ok := d.Resolve(kid).(*Dict); ok {
 			st.walk(el, structCtx{}, 0)
@@ -123,6 +124,13 @@ func (d *Document) StructTree() *StructTreeData {
 	if pt, ok := d.Resolve(str.Get("ParentTree")).(*Dict); ok {
 		st.eachParentTreeElem(pt, 0)
 	}
+	kept := out.AltItems[:0]
+	for _, a := range out.AltItems {
+		if a != nil && a.keep {
+			kept = append(kept, a)
+		}
+	}
+	out.AltItems = kept
 	if len(out.Headings) == 0 && len(out.Lists) == 0 && len(out.Tables) == 0 &&
 		len(out.ActualTexts) == 0 && len(out.AltItems) == 0 {
 		return nil
@@ -197,6 +205,9 @@ type structWalk struct {
 	roleMap map[string]string
 	seen    map[*Dict]bool
 	liSeq   int // /LI 分配计数器
+	// altMarkBaseline[i] = /Alt 候选 i 记录时的文本语义计数，子树遍历
+	// 完成后比较判定子树是否含文本内容（resolveAlt）。
+	altMarkBaseline map[int]int
 }
 
 // kids 归一 /K 形态：数组逐项、单字典/单整数单项。
@@ -225,14 +236,18 @@ func (st *structWalk) walk(el *Dict, ctx structCtx, depth int) {
 	if selfPg, ok := st.d.Resolve(el.Get("Pg")).(*Dict); ok {
 		ctx.pg = selfPg
 	}
-	// /ActualText 就近覆盖（嵌套时内层元素胜出）；/Alt 记条目（图像
-	// 等无文本内容的替代描述，通常挂 Figure，不限于特定角色）。
+	// /ActualText 就近覆盖（嵌套时内层元素胜出）；/Alt 记候选条目
+	// （图像等替代描述，通常挂 Figure，不限于特定角色）——keep 与否
+	// 由子树是否有文本内容决定（见下方消解）。
 	if at, ok := st.d.Resolve(el.Get("ActualText")).(String); ok {
 		ctx.actual = TextString(at)
 	}
+	altIdx := -1
 	if alt, ok := st.d.Resolve(el.Get("Alt")).(String); ok {
 		if txt := TextString(alt); txt != "" && len(st.out.AltItems) < structMaxAlt {
 			st.out.AltItems = append(st.out.AltItems, &StructAlt{Text: txt, Pg: ctx.pg})
+			altIdx = len(st.out.AltItems) - 1
+			st.altMarkBaseline[altIdx] = len(st.out.Headings) + len(st.out.Lists) + len(st.out.ActualTexts)
 		}
 	}
 	role := st.role(el)
@@ -322,6 +337,22 @@ func (st *structWalk) walk(el *Dict, ctx structCtx, depth int) {
 		ctx.heading = lvl
 	}
 	st.forEachKid(el, ctx, depth)
+	st.resolveAlt(altIdx)
+}
+
+// resolveAlt 在元素子树遍历完成后消解 /Alt 候选：子树内登记过任何
+// 文本语义（标题/列表/ActualText）则 Alt 与可见文本重复，弃用——
+// 结构树尾部批实测冗余 Alt 会造成文本重复（structure_form_xobject_
+// mcid 的 H1 带 /Alt 同文）。nil 槽位在 StructTree 收尾压缩。
+func (st *structWalk) resolveAlt(altIdx int) {
+	if altIdx < 0 {
+		return
+	}
+	if len(st.out.Headings)+len(st.out.Lists)+len(st.out.ActualTexts) != st.altMarkBaseline[altIdx] {
+		st.out.AltItems[altIdx].keep = false
+		return
+	}
+	st.out.AltItems[altIdx].keep = true
 }
 
 // forEachKid 逐个处理 /K 子项。
