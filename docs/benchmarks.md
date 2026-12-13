@@ -887,3 +887,9 @@ arXiv 的跳升来自书签文本匹配被词界修复打通；与 MinerU 的覆
 测试：TestPDFStructTail（孤儿 H1 / ActualText 替换 / Alt 投影）+
 TestPDFStructCrossPageTable（三行跨两页拆 1+2 段）全绿。LO 标题口径
 无回归（67.8% / 98.0%）。
+
+终版汇总（冗余过滤后）：21 失败 / trigram **93.7** / 反向 **92.0** /
+相似度 **81.9**——较词界空格批（93.7/92.5/82.4）的 −0.5（反向/相似
+度）全部来自真加法 Alt（pdftotext 不提取 Alt，加法内容与相似度机械
+互斥）；trigram 覆盖不受影响。Alt 取舍待所有者定夺（见 AGENTS.md
+尾部批条目）。
