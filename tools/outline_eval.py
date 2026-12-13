@@ -46,10 +46,10 @@ def sim(a, b):
     return n
 
 
-def main():
-    gtdir, tsv = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-    owl_heads = {}  # file -> [(level, page, text)]
-    owl_err = 0
+def load_heads(tsv):
+    """读标题 TSV: file(stem) -> [(level, page, text)];返回 (heads, error 数)。"""
+    heads = {}
+    errs = 0
     with open(tsv, encoding="utf-8") as f:
         for line in f:
             parts = line.rstrip("\n").split("\t")
@@ -57,18 +57,24 @@ def main():
                 continue
             name, level, page, text = parts
             if text.startswith("ERROR:"):
-                owl_err += 1
+                errs += 1
                 continue
-            owl_heads.setdefault(pathlib.Path(name).stem, []).append(
+            heads.setdefault(pathlib.Path(name).stem, []).append(
                 (int(level), int(page), text)
             )
+    return heads, errs
+
+
+def evaluate(gtdir, tsv, quiet=False):
+    """单一 TSV 对 GT 的评测;返回指标 dict。quiet=True 不打未命中明细。"""
+    heads_map, errs = load_heads(tsv)
 
     total = matched = lv_exact = lv_cap = junk = 0
     delta = Counter()
     miss = []
     for jf in sorted(gtdir.glob("*.json")):
         gt = json.loads(jf.read_text())
-        heads = owl_heads.get(gt["file"], [])
+        heads = heads_map.get(gt["file"], [])
         for it in gt["items"]:
             if it["page"] <= 0 or not it["title"]:
                 continue  # 目标不可解析的书签条目跳过
@@ -97,12 +103,36 @@ def main():
             if min(it["level"], 3) == best[1]:
                 lv_cap += 1
 
-    print(f"GT 条目={total}(另滤导航垃圾 {junk} 条) 命中={matched} 覆盖率={matched/max(total,1)*100:.1f}%")
-    print(f"命中条目层级: 精确一致={lv_exact/max(matched,1)*100:.1f}% 截断3档一致={lv_cap/max(matched,1)*100:.1f}%")
-    print("owl-真值 层级差分布:", dict(sorted(delta.items())))
-    print(f"owl 解析失败文件={owl_err}  未命中样例(前 15):")
-    for m in miss[:15]:
-        print("  MISS", m)
+    if not quiet:
+        print(f"GT 条目={total}(另滤导航垃圾 {junk} 条) 命中={matched} 覆盖率={matched/max(total,1)*100:.1f}%")
+        print(f"命中条目层级: 精确一致={lv_exact/max(matched,1)*100:.1f}% 截断3档一致={lv_cap/max(matched,1)*100:.1f}%")
+        print("层级差分布:", dict(sorted(delta.items())))
+        print(f"解析失败文件={errs}  未命中样例(前 15):")
+        for m in miss[:15]:
+            print("  MISS", m)
+    return {
+        "total": total, "junk": junk, "matched": matched, "errs": errs,
+        "coverage": matched / max(total, 1) * 100,
+        "exact": lv_exact / max(matched, 1) * 100,
+        "delta": dict(delta), "miss": miss,
+    }
+
+
+def main():
+    gtdir = pathlib.Path(sys.argv[1])
+    tsvs = sys.argv[2:]
+    if not tsvs:
+        print("用法: outline_eval.py <真值目录> <标题.tsv> [更多.tsv ...]")
+        raise SystemExit(2)
+    if len(tsvs) == 1:
+        evaluate(gtdir, tsvs[0])
+        return
+    # 多 TSV:同一口径出对比表(文件名列相同即可,不要求来源工具)
+    print(f"{'工具/TSV':40s} {'GT':>6s} {'命中':>6s} {'覆盖率':>7s} {'层级一致':>8s} {'解析失败':>8s}")
+    for t in tsvs:
+        m = evaluate(gtdir, t, quiet=True)
+        print(f"{pathlib.Path(t).name:40s} {m['total']:6d} {m['matched']:6d} "
+              f"{m['coverage']:6.1f}% {m['exact']:7.1f}% {m['errs']:8d}")
 
 
 if __name__ == "__main__":
