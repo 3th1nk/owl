@@ -161,3 +161,141 @@ func TestPDFStructTreeSamples(t *testing.T) {
 		}
 	}
 }
+
+// buildTaggedListTablePDF 构造列表 + 表格夹具（单页，StructParents 0）：
+// 外层无序列表两项（第二项折行两行，验条目合并）、内层嵌套有序列表
+// 一项（层级 1）、结构树表格三行（表头行 / 无边框跨列行 / 普通行，
+// 验 ColSpan 网格放置）。全部 10 号常规字体，零启发式检出。
+func buildTaggedListTablePDF(t *testing.T) []byte {
+	t.Helper()
+
+	content := "/Lbl<</MCID 0>>BDC BT /F1 10 Tf 72 700 Td (- ) Tj ET EMC\n" +
+		"/LBody<</MCID 1>>BDC BT /F1 10 Tf 84 700 Td (Outer first) Tj ET EMC\n" +
+		"/LBody<</MCID 2>>BDC BT /F1 10 Tf 72 680 Td (wrapped line one) Tj ET EMC\n" +
+		"/LBody<</MCID 3>>BDC BT /F1 10 Tf 72 660 Td (wrapped line two) Tj ET EMC\n" +
+		"/Lbl<</MCID 4>>BDC BT /F1 10 Tf 108 640 Td (1.) Tj ET EMC\n" +
+		"/LBody<</MCID 5>>BDC BT /F1 10 Tf 124 640 Td (Inner first) Tj ET EMC\n" +
+		"/TH<</MCID 6>>BDC BT /F1 10 Tf 72 600 Td (HeadA) Tj ET EMC\n" +
+		"/TH<</MCID 7>>BDC BT /F1 10 Tf 200 600 Td (HeadB) Tj ET EMC\n" +
+		"/TD<</MCID 8>>BDC BT /F1 10 Tf 72 580 Td (Wide) Tj ET EMC\n" +
+		"/TD<</MCID 9>>BDC BT /F1 10 Tf 72 560 Td (B1) Tj ET EMC\n" +
+		"/TD<</MCID 10>>BDC BT /F1 10 Tf 200 560 Td (B2) Tj ET EMC\n"
+
+	var buf bytes.Buffer
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	writeStream := func(num int, data []byte) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n<< /Length %d >>\nstream\n", num, len(data))
+		buf.Write(data)
+		buf.WriteString("\nendstream\nendobj\n")
+	}
+
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
+	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /StructParents 0 /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>`)
+	writeObj(4, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
+	writeStream(5, []byte(content))
+	writeObj(6, `<< /Type /StructTreeRoot /K [7 0 R 17 0 R] >>`)
+	// 列表：L > LI1[Lbl0, LBody1, LI2[LBody2,3], LIn > LI3[Lbl4, LBody5]。
+	writeObj(7, `<< /Type /StructElem /S /L /P 6 0 R /K [8 0 R] >>`)
+	writeObj(8, `<< /Type /StructElem /S /LI /P 7 0 R /K [9 0 R 10 0 R 11 0 R 13 0 R] >>`)
+	writeObj(9, `<< /Type /StructElem /S /Lbl /P 8 0 R /Pg 3 0 R /K 0 >>`)
+	writeObj(10, `<< /Type /StructElem /S /LBody /P 8 0 R /Pg 3 0 R /K 1 >>`)
+	writeObj(11, `<< /Type /StructElem /S /LI /P 8 0 R /K [12 0 R] >>`)
+	writeObj(12, `<< /Type /StructElem /S /LBody /P 11 0 R /Pg 3 0 R /K [2 3] >>`)
+	writeObj(13, `<< /Type /StructElem /S /L /P 8 0 R /K [14 0 R] >>`)
+	writeObj(14, `<< /Type /StructElem /S /LI /P 13 0 R /K [15 0 R 16 0 R] >>`)
+	writeObj(15, `<< /Type /StructElem /S /Lbl /P 14 0 R /Pg 3 0 R /K 4 >>`)
+	writeObj(16, `<< /Type /StructElem /S /LBody /P 14 0 R /Pg 3 0 R /K 5 >>`)
+	// 表格：TR1[TH,TH] / TR2[TD ColSpan2] / TR3[TD,TD]。
+	writeObj(17, `<< /Type /StructElem /S /Table /P 6 0 R /K [18 0 R 21 0 R 23 0 R] >>`)
+	writeObj(18, `<< /Type /StructElem /S /TR /P 17 0 R /K [19 0 R 20 0 R] >>`)
+	writeObj(19, `<< /Type /StructElem /S /TH /P 18 0 R /Pg 3 0 R /K 6 >>`)
+	writeObj(20, `<< /Type /StructElem /S /TH /P 18 0 R /Pg 3 0 R /K 7 >>`)
+	writeObj(21, `<< /Type /StructElem /S /TR /P 17 0 R /K [22 0 R] >>`)
+	writeObj(22, `<< /Type /StructElem /S /TD /P 21 0 R /Pg 3 0 R /A << /O /Table /ColSpan 2 >> /K 8 >>`)
+	writeObj(23, `<< /Type /StructElem /S /TR /P 17 0 R /K [24 0 R 25 0 R] >>`)
+	writeObj(24, `<< /Type /StructElem /S /TD /P 23 0 R /Pg 3 0 R /K 9 >>`)
+	writeObj(25, `<< /Type /StructElem /S /TD /P 23 0 R /Pg 3 0 R /K 10 >>`)
+
+	xref := buf.Len()
+	buf.WriteString("xref\n0 26\n0000000000 65535 f\r\n")
+	for n := 1; n <= 25; n++ {
+		fmt.Fprintf(&buf, "%010d 00000 n\r\n", offsets[n])
+	}
+	buf.WriteString("trailer\n<< /Size 26 /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
+	return buf.Bytes()
+}
+
+// TestPDFStructListTable 结构树列表与表格语义：条目合并（折行两行
+// 归一条）、嵌套层级（内层 1）、Lbl 符号剥离、表格网格与 ColSpan
+// 放置、表头标记、表格行从文本流排除。
+func TestPDFStructListTable(t *testing.T) {
+	doc := parseSourceBytes(t, "tagged-list-table.pdf", buildTaggedListTablePDF(t))
+	var items []string
+	levels := map[string]int{}
+	var tables []*TableData
+	Walk(doc, func(n *Node) bool {
+		switch n.Type {
+		case LabelListItem:
+			items = append(items, n.Text)
+			lvl, _ := n.Attrs["pdf.level"].(int)
+			levels[n.Text] = lvl
+		case LabelTable:
+			tables = append(tables, n.Table)
+		case LabelText:
+			t.Errorf("表格/列表内容泄漏为正文: %q", n.Text)
+		}
+		return true
+	})
+	wantItems := []struct {
+		text  string
+		level int
+	}{
+		{"Outer first", 0},
+		{"wrapped line one wrapped line two", 0},
+		{"Inner first", 1},
+	}
+	if len(items) != len(wantItems) {
+		t.Fatalf("列表项 = %v, 期望 %d 条", items, len(wantItems))
+	}
+	for i, w := range wantItems {
+		if items[i] != w.text {
+			t.Errorf("列表项[%d] = %q, 期望 %q", i, items[i], w.text)
+		} else if levels[items[i]] != w.level {
+			t.Errorf("%q 层级 = %d, 期望 %d", items[i], levels[items[i]], w.level)
+		}
+	}
+	if len(tables) != 1 {
+		t.Fatalf("表格数 = %d, 期望 1", len(tables))
+	}
+	td := tables[0]
+	if td.Rows != 3 || td.Cols != 2 {
+		t.Fatalf("网格 = %dx%d, 期望 3x2", td.Rows, td.Cols)
+	}
+	checks := []struct {
+		r, c   int
+		text   string
+		header bool
+		rs, cs int
+	}{
+		{0, 0, "HeadA", true, 0, 0},
+		{0, 1, "HeadB", true, 0, 0},
+		{1, 0, "Wide", false, 0, 2},
+		{1, 1, "", false, 0, 0},
+		{2, 0, "B1", false, 0, 0},
+		{2, 1, "B2", false, 0, 0},
+	}
+	for _, ck := range checks {
+		c := td.Cells[ck.r][ck.c]
+		if c.Text != ck.text || c.Header != ck.header || c.RowSpan != ck.rs || c.ColSpan != ck.cs {
+			t.Errorf("Cell[%d][%d] = {%q header=%v rs=%d cs=%d}, 期望 {%q header=%v rs=%d cs=%d}",
+				ck.r, ck.c, c.Text, c.Header, c.RowSpan, c.ColSpan, ck.text, ck.header, ck.rs, ck.cs)
+		}
+	}
+}

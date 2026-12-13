@@ -3,6 +3,8 @@ package owl
 import (
 	"context"
 	"fmt"
+	"math"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -34,13 +36,39 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	}
 	// Tagged PDF 结构树（若有）：结构标题标记供装配层锚定层级，
 	// 解释器同步开启标记内容追踪（Glyph 携带 SP/MCID）。
-	markLevels := pdf.StructTree()
+	structData := pdf.StructTree()
 	spOf, propsOf := structParentResolvers(pdf)
+	// 结构树表格（1×1 降级：单格无表格语义，LO 类生成器把版面布局块
+	// 也标成 Table——整段正文进巨型单格对 RAG 有害，降回文本流）。
+	var structTables []*syntax.StructTable
+	if structData != nil {
+		for _, tbl := range structData.Tables {
+			if len(tbl.Rows) == 1 && len(tbl.Rows[0].Cells) == 1 {
+				continue
+			}
+			structTables = append(structTables, tbl)
+		}
+	}
+	// 结构树表格的内容项键集：命中行从线框检测与文本流中排除。
+	var tableMarks map[int64]bool
+	if len(structTables) > 0 {
+		tableMarks = map[int64]bool{}
+		for _, tbl := range structTables {
+			for _, row := range tbl.Rows {
+				for _, cell := range row.Cells {
+					for _, k := range cell.Marks {
+						tableMarks[k] = true
+					}
+				}
+			}
+		}
+	}
 
 	// 第一遍：逐页解释内容流，聚合行事实并检测线框表格。
 	var allLines [][]assemble.Line
 	pageSizes := make([]Page, len(pages))
 	pageTables := make([][]*assemble.Table, len(pages))
+	pageStructTables := make([][]structTableOut, len(pages))
 	consumed := make([]map[int]bool, len(pages))
 	annotTexts := make([][]string, len(pages))
 	ocrLines := make([][]assemble.Line, len(pages))
@@ -52,7 +80,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		w, h := pageBox(pdf, pageDict)
 		pageSizes[pi] = Page{Width: w, Height: h}
 		fonts := pageFonts(pdf, pageDict, opts)
-		glyphs, paths := pageGlyphs(pdf, pageDict, fonts, opts, markLevels != nil, spOf, propsOf)
+		glyphs, paths := pageGlyphs(pdf, pageDict, fonts, opts, structData != nil, spOf, propsOf)
 		annotTexts[pi], ag = pageAnnotations(pdf, pageDict, fonts, opts)
 		glyphs = append(glyphs, ag...)
 		// OCR：无文本层的整页图像扫描页（WithOCR 注入时启用）。
@@ -66,15 +94,40 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			}
 		}
 		lines := assemble.OrderColumns(assemble.GroupLines(glyphs, pi+1, w, h), w)
-		pageTables[pi], consumed[pi] = assemble.DetectTables(paths, lines, w, h)
+		// 结构树表格行先行认领（≥半覆盖）：不进线框检测与文本流。
+		var unclaimed []assemble.Line
+		if tableMarks != nil {
+			for _, ln := range lines {
+				total, claimed := 0, 0
+				for k, n := range ln.Marks {
+					total += n
+					if tableMarks[k] {
+						claimed += n
+					}
+				}
+				if total > 0 && claimed*2 >= total {
+					continue
+				}
+				unclaimed = append(unclaimed, ln)
+			}
+		} else {
+			unclaimed = lines
+		}
+		pageTables[pi], consumed[pi] = assemble.DetectTables(paths, unclaimed, w, h)
 		// 表格消耗的行不参与后续分类。
 		var rest []assemble.Line
-		for i, ln := range lines {
+		for i, ln := range unclaimed {
 			if !consumed[pi][i] {
 				rest = append(rest, ln)
 			}
 		}
 		allLines = append(allLines, rest)
+		// 结构树表格：单元格内容项 → 页内字形 → 网格文本。
+		if structData != nil && len(structData.Tables) > 0 {
+			if out := buildStructTables(glyphs, structData.Tables, pi+1, w, h); out != nil {
+				pageStructTables[pi] = out
+			}
+		}
 	}
 	doc.Pages = pageSizes
 
@@ -86,8 +139,9 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	// 作者在导航窗格所见的意图结构；Word/Acrobat 导出两源一致时为
 	// no-op）；两者皆无时保持 Classify 的启发式档位。
 	classified := assemble.Classify(allLines)
-	if markLevels != nil {
-		assemble.ApplyStructLevels(classified, markLevels)
+	if structData != nil {
+		assemble.ApplyStructLevels(classified, structData.Headings)
+		assemble.ApplyStructLists(classified, structData.Lists)
 	}
 	if items := pdf.Outline(pageIndexOf(pages)); len(items) > 0 {
 		assemble.ApplyOutlineLevels(classified, items)
@@ -111,7 +165,19 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		for _, tb := range pageTables[pi] {
 			proj.table(tb)
 		}
+		// 结构树表格按阅读序插入：当前行的顶边越过表格顶边时先投影
+		// 表格（bug2014080 实测：表格上方的说明文字被后置，编辑距离
+		// 相似度 68%→17%）。表格顶边与行顶边同用翻转后的页面坐标。
+		sti := 0
 		for _, cl := range lines {
+			lineTop := 0.0
+			if page := proj.sizes[pi]; page.Height > 0 {
+				lineTop = page.Height - cl.Y - cl.Size*0.8
+			}
+			for sti < len(pageStructTables[pi]) && pageStructTables[pi][sti].bbox.Y0 <= lineTop {
+				proj.dataTable(pageStructTables[pi][sti].td, pageStructTables[pi][sti].bbox)
+				sti++
+			}
 			proj.lineNum++
 			switch {
 			case cl.Kind == assemble.KindHeader:
@@ -125,6 +191,10 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			default:
 				proj.body(cl.ListText, cl.Line)
 			}
+		}
+		for sti < len(pageStructTables[pi]) {
+			proj.dataTable(pageStructTables[pi][sti].td, pageStructTables[pi][sti].bbox)
+			sti++
 		}
 	}
 	return nil
@@ -229,6 +299,142 @@ func (p *pdfProjector) listItem(cl assemble.ClassifiedLine) {
 	p.doc.AddChild(p.list, id)
 }
 
+// structTableOut 为投影就绪的结构树表格。
+type structTableOut struct {
+	td   *TableData
+	bbox Rect
+}
+
+// buildStructTables 把结构树表格转为 IR 网格：单元格内容项键 → 页内
+// 字形 → 行内聚合为单元格文本；RowSpan/ColSpan 经占位网格放置（被跨
+// 格占住的空位留空 Cell）。返回落在该页的表格——以至少一个单元格
+// 收到字形为准，纯图像格（OBJR）的空表跳过；跨页续表的后续页行在
+// 本实现下为空格（欠账同线框表格的跨页续表）。
+func buildStructTables(glyphs []interpret.Glyph, tables []*syntax.StructTable, pageNum int, w, h float64) []structTableOut {
+	markGlyphs := make(map[int64][]interpret.Glyph, len(glyphs))
+	for _, g := range glyphs {
+		if g.SP < 0 || g.MCID < 0 {
+			continue
+		}
+		k := syntax.MarkKey(g.SP, g.MCID)
+		markGlyphs[k] = append(markGlyphs[k], g)
+	}
+	var out []structTableOut
+	for _, tbl := range tables {
+		if td, bbox, ok := structTableGrid(markGlyphs, tbl, pageNum, w, h); ok {
+			out = append(out, structTableOut{td: td, bbox: bbox})
+		}
+	}
+	// 阅读序：顶边自上而下，供投影循环顺序插入。
+	sort.Slice(out, func(i, j int) bool { return out[i].bbox.Y0 < out[j].bbox.Y0 })
+	return out
+}
+
+// structTableGrid 单张结构树表格的网格构建。先算各格文本，丢全空行
+// （LO 类生成器的标签树含大量布局间距用空 TR，bug65649 单表 949 空
+// 行实测），再占位放置：逐行扫描，列游标跳过上方 rowspan 占位；跨
+// 度封顶防病态值灌爆网格。
+func structTableGrid(markGlyphs map[int64][]interpret.Glyph, tbl *syntax.StructTable, pageNum int, w, h float64) (*TableData, Rect, bool) {
+	const maxSpan, maxCols = 1024, 1024
+	minX, minY := math.Inf(1), math.Inf(1)
+	maxX, maxY := math.Inf(-1), math.Inf(-1)
+	anyGlyph := false
+	cellText := make(map[*syntax.StructCell]string)
+	for _, row := range tbl.Rows {
+		for _, cell := range row.Cells {
+			var buf []interpret.Glyph
+			for _, k := range cell.Marks {
+				buf = append(buf, markGlyphs[k]...)
+			}
+			if len(buf) == 0 {
+				continue
+			}
+			anyGlyph = true
+			var parts []string
+			for _, ln := range assemble.GroupLines(buf, pageNum, w, h) {
+				parts = append(parts, ln.Text)
+				if ln.X0 < minX {
+					minX = ln.X0
+				}
+				if ln.X1 > maxX {
+					maxX = ln.X1
+				}
+				if ln.Y-ln.Size*0.3 < minY {
+					minY = ln.Y - ln.Size*0.3
+				}
+				if ln.Y+ln.Size*0.8 > maxY {
+					maxY = ln.Y + ln.Size*0.8
+				}
+			}
+			cellText[cell] = strings.Join(parts, "\n")
+		}
+	}
+	if !anyGlyph {
+		return nil, Rect{}, false
+	}
+	var rows []*syntax.StructTR
+	for _, row := range tbl.Rows {
+		for _, cell := range row.Cells {
+			if cellText[cell] != "" {
+				rows = append(rows, row)
+				break
+			}
+		}
+	}
+	if len(rows) == 0 {
+		return nil, Rect{}, false
+	}
+	type placement struct {
+		r, c int
+		cell *syntax.StructCell
+	}
+	occupied := map[[2]int]bool{}
+	var placements []placement
+	cols := 0
+	for r, row := range rows {
+		col := 0
+		for _, cell := range row.Cells {
+			for occupied[[2]int{r, col}] && col < maxCols {
+				col++
+			}
+			rs, cs := cell.RowSpan, cell.ColSpan
+			if rs < 1 || rs > maxSpan {
+				rs = 1
+			}
+			if cs < 1 || cs > maxSpan {
+				cs = 1
+			}
+			placements = append(placements, placement{r, col, cell})
+			for dr := 0; dr < rs && r+dr < len(rows); dr++ {
+				for dc := 0; dc < cs && col+dc < maxCols; dc++ {
+					occupied[[2]int{r + dr, col + dc}] = true
+				}
+			}
+			col += cs
+			if col > cols {
+				cols = col
+			}
+		}
+	}
+	if cols == 0 || cols > maxCols {
+		return nil, Rect{}, false
+	}
+	td := &TableData{Rows: len(rows), Cols: cols}
+	td.Cells = make([][]Cell, len(rows))
+	for i := range td.Cells {
+		td.Cells[i] = make([]Cell, cols)
+	}
+	for _, pl := range placements {
+		td.Cells[pl.r][pl.c] = Cell{
+			Text:    cellText[pl.cell],
+			RowSpan: pl.cell.RowSpan,
+			ColSpan: pl.cell.ColSpan,
+			Header:  pl.cell.Header,
+		}
+	}
+	return td, Rect{X0: minX, Y0: h - maxY, X1: maxX, Y1: h - minY}, true
+}
+
 // table 投影线框表格：网格文本经坐标翻转到左上原点顺序填充。
 func (p *pdfProjector) table(tb *assemble.Table) {
 	td := &TableData{Rows: len(tb.Cells), Cols: 0}
@@ -256,6 +462,18 @@ func (p *pdfProjector) table(tb *assemble.Table) {
 			Y1: page.Height - tb.Y0,
 		},
 	}}
+	p.doc.AddChild(p.doc.Root, id)
+}
+
+// dataTable 投影结构树表格：网格已含跨度与表头标记，BBox 由单元格
+// 字形累计（调用方页序下使用）。
+func (p *pdfProjector) dataTable(td *TableData, bbox Rect) {
+	id := p.doc.NewNode()
+	n := p.doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelTable
+	n.Table = td
+	n.Prov = []Provenance{{Page: p.pageNum, BBox: &bbox}}
 	p.doc.AddChild(p.doc.Root, id)
 }
 

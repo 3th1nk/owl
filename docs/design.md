@@ -402,7 +402,7 @@ PDF 引擎的输出是**页面事实**，对单页包含：页面尺寸、字符
 | 几何 | 字符矩形、行与词聚合、书写方向、旋转页 | hayro；pdfminer（layout，LAParams 参数体系） |
 | 矢量路径 | 路径算子转线段与矩形集合，供表格与分隔线检测 | hayro；pdfplumber |
 | 结构装配 | 标题判定、阅读顺序、页眉页脚、列表、线框表格与对齐表格、跨页续表 | PdfCraft（text/order、reading）；camelot；docling；unitedrhino/docling |
-| Tagged PDF | 读取结构树，存在时提供真实标题层级（2026-12-13 交付）、列表、表格语义（待后续） | PdfCraft（a11y）；PDFBox；pdf.js（struct_tree） |
+| Tagged PDF | 读取结构树，存在时提供真实标题层级、列表、表格语义（2026-12-13 全部交付） | PdfCraft（a11y）；PDFBox；pdf.js（struct_tree） |
 | 光栅化 | 路径填充与描边、字形渲染、图像绘制、裁剪、基本透明混合 | hayro；x/image/vector |
 
 对象层以 hayro-syntax 为参照自研移植，不依赖 pdfcpu：pdfcpu 处于 v0.x，API 无稳定承诺，且解析需要对其内部结构的深度控制。pdfcpu 保留为对照实现与测试参照。

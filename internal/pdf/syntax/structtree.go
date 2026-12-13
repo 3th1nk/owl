@@ -1,14 +1,26 @@
 package syntax
 
-// Tagged PDF 结构树（ISO 32000 14.7）：遍历 StructTreeRoot，产出内容项
-// → 标题层级的映射，供装配层锚定标题（Word/Acrobat 导出文档的规范
-// 层级答案）。遍历方向为自顶向下（/K 子树），不经 ParentTree——后者
-// 是 pdf.js 按页进入的入口，全文档装配无需它；未挂到 /K 树上的孤儿
-// 元素（MuPDF 校验器提示的常见缺陷）拿不到，由书签/启发式兜底。
-// 遍历语义参照 pdf.js struct_tree.js（Apache-2.0，见 NOTICE）：
-// RoleMap 单层解析、/K 子项三形态（整数 MCID / MCR / OBJR / 元素）、
-// /Pg 对裸整数 MCID 必填但对生成器缺陷回退祖先链（Edge 打印 PDF 的
-// H1 自身无 /Pg，/Pg 在内层包装元素上，实测）。
+// Tagged PDF 结构树（ISO 32000 14.7/14.8）：遍历 StructTreeRoot，产出
+// 三类结构语义供装配层锚定——标题层级（H1–H6）、列表上下文
+// （/L//LI//Lbl//LBody 与 ListNumbering）、表格网格（/Table//TR//TH//
+// TD 与 RowSpan/ColSpan）。内容项统一以 (StructParents, MCID) 键定位
+// （MarkKey 编码）。
+//
+// 遍历方向为自顶向下（/K 子树），不经 ParentTree——那是 pdf.js 按页
+// 进入的入口，全文档装配无需它；未挂到 /K 树上的孤儿元素（MuPDF
+// 校验器提示的常见缺陷）拿不到，由书签/启发式兜底。遍历语义参照
+// pdf.js struct_tree.js（Apache-2.0，见 NOTICE）：RoleMap 单层解析、
+// /K 子项形态判定（整数 MCID / MCR / OBJR / 元素）、深度上限 40、
+// 对省略 /Type 的元素字典容忍。裸整数 MCID 的祖先链 /Pg 回退为本库
+// 对 Edge 打印 PDF 实测形态的补强（该样本 H1 自身无 /Pg，pdf.js 按
+// 页遍历不触发此缺陷路径）。
+//
+// 属性（/A）按 14.8 读：/O owner 分派（Table→RowSpan/ColSpan，
+// List→ListNumbering），/A 为数组时混有修订号（整数）需跳过；无
+// owner 的裸键容忍（键义无歧义）。ClassMap 不展开（语料未出现，
+// 欠账）。列表有序性取 ListNumbering（14.8.5）：Decimal/罗马/字母计
+// 有序，Disc/Circle/Square/None 与缺省计无序；嵌套 /L 未写该属性时
+// 继承外层（生成器只在外层列表标注的 sloppy 形态）。
 
 // MarkKey 编码 (StructParents, MCID) 为 map 键：内容流的标记内容命名
 // 空间按流隔离（页面 /StructParents、Form XObject /StructParents 各自
@@ -17,20 +29,53 @@ func MarkKey(sp, mcid int) int64 {
 	return int64(uint64(uint32(sp))<<32 | uint64(uint32(mcid)))
 }
 
+// ListMark 为内容项的列表上下文。
+type ListMark struct {
+	Item    int  // 所属 /LI 条目的文档序身份（跨行条目合并的键）
+	Level   int  // 列表嵌套层级，0 起（/LI 所在 /L 的嵌套深度-1）
+	Lbl     bool // 内容项属 /Lbl（项目符号/编号）而非 /LBody
+	Ordered bool // 列表 ListNumbering 为计数式（Decimal/罗马/字母）
+}
+
+// StructCell 为表格单元格：内容项键集与跨度。RowSpan/ColSpan 的
+// 0/1 值与 1 同义。
+type StructCell struct {
+	Marks   []int64 // (SP,MCID) 键，文档序
+	Header  bool    // /TH（表头）
+	RowSpan int
+	ColSpan int
+}
+
+// StructTR 为表格行。
+type StructTR struct {
+	Cells []*StructCell
+}
+
+// StructTable 为一张结构树表格（文档序的行）。
+type StructTable struct {
+	Rows []*StructTR
+}
+
+// StructTreeData 为结构树遍历的产出；无结构树或无任何标题/列表/
+// 表格语义时 StructTree 返回 nil。
+type StructTreeData struct {
+	Headings map[int64]int      // (SP,MCID) → 标题层级(1..6)
+	Lists    map[int64]ListMark // (SP,MCID) → 列表上下文
+	Tables   []*StructTable     // 文档序
+}
+
 // 结构树遍历上限：深度对齐 pdf.js MAX_DEPTH，元素数对齐 Outline 的
-// 10 万条，内容项封顶防病态树灌爆 map。
+// 10 万条，单元格内容项封顶防病态树灌爆。
 const (
-	structMaxDepth  = 40
-	structMaxElems  = 100_000
-	structMaxMarks  = 200_000
-	structMaxRoleLn = 32
+	structMaxDepth = 40
+	structMaxElems = 100_000
+	structMaxMarks = 200_000
+	structMaxCell  = 64 * 1024
+	structMaxRole  = 32
 )
 
-// StructTree 解析结构树，返回标记内容 (StructParents, MCID) → 标题层级
-// (1..6)。仅 H1–H6 与 RoleMap 后命中的标题角色入表；无结构树或无标题
-// 角色时返回 nil。 OBJR（对象引用：注释/图像/整 Form）不产出文本内容项
-// ——Form 内文本走其自身流的 MCR；注释文本在 owl 属备注层。
-func (d *Document) StructTree() map[int64]int {
+// StructTree 解析结构树。无结构树返回 nil。
+func (d *Document) StructTree() *StructTreeData {
 	root := d.Root()
 	if root == nil {
 		return nil
@@ -47,23 +92,52 @@ func (d *Document) StructTree() map[int64]int {
 			}
 		}
 	}
-	out := make(map[int64]int)
-	seen := make(map[*Dict]bool)
-	// 首个元素缺 /Pg 时的祖先兜底为 nil；元素级回退在 descend 传入。
-	for _, kid := range structKids(d, str.Get("K")) {
+	out := &StructTreeData{
+		Headings: map[int64]int{},
+		Lists:    map[int64]ListMark{},
+	}
+	st := &structWalk{d: d, out: out, roleMap: roleMap, seen: map[*Dict]bool{}}
+	for _, kid := range st.kids(str.Get("K")) {
 		if el, ok := d.Resolve(kid).(*Dict); ok {
-			d.walkStructElem(el, nil, 0, out, seen, roleMap)
+			st.walk(el, structCtx{}, 0)
 		}
 	}
-	if len(out) == 0 {
+	if len(out.Headings) == 0 && len(out.Lists) == 0 && len(out.Tables) == 0 {
 		return nil
 	}
 	return out
 }
 
-// structKids 归一 /K 形态：数组逐项、单字典/单整数单项。
-func structKids(d *Document, v Object) []Object {
-	switch t := d.Resolve(v).(type) {
+// structCtx 为遍历中的结构上下文（就近覆盖）：标题层级、列表嵌套、
+// 表格格归属、最近的 /Pg（裸整数 MCID 的页归属，Edge 形态 H1 自身
+// 无 /Pg 需祖先链回退）。
+type structCtx struct {
+	pg      *Dict
+	heading int // 最近标题层级，0 无
+	list    *listState
+	tbl     *StructTable
+	row     *StructTR
+	cell    *StructCell
+}
+
+type listState struct {
+	depth   int // /L 嵌套深度，1 起
+	ordered bool
+	inLbl   bool
+	item    int // 所属 /LI 的文档序身份
+}
+
+type structWalk struct {
+	d       *Document
+	out     *StructTreeData
+	roleMap map[string]string
+	seen    map[*Dict]bool
+	liSeq   int // /LI 分配计数器
+}
+
+// kids 归一 /K 形态：数组逐项、单字典/单整数单项。
+func (st *structWalk) kids(v Object) []Object {
+	switch t := st.d.Resolve(v).(type) {
 	case Array:
 		return t
 	case *Dict:
@@ -74,85 +148,281 @@ func structKids(d *Document, v Object) []Object {
 	return nil
 }
 
-// walkStructElem 深度优先遍历结构元素。pg 为祖先链上最近的 /Pg（元素
-// 自身 /Pg 优先）；heading 为当前最近标题层级（0 为无，嵌套标题就近
-// 覆盖）；depth/headDepth 防环与 /H 嵌套计层。
-func (d *Document) walkStructElem(el *Dict, pg *Dict, heading int, out map[int64]int, seen map[*Dict]bool, roleMap map[string]string) {
-	if len(seen) >= structMaxElems || len(out) >= structMaxMarks || seen[el] {
+// walk 深度优先遍历结构元素。角色分派按就近覆盖语义：入 /Table 清空
+// 列表与标题态，入 /TH//TD 清空列表态并把内容项收进格；入 /L 层数
+// 递增，/LI 重置 Lbl 态并分配条目身份，/Lbl 置 Lbl 态，/LBody 清
+// Lbl 态；标题在格外记录且嵌套就近覆盖。
+func (st *structWalk) walk(el *Dict, ctx structCtx, depth int) {
+	if depth > structMaxDepth || len(st.seen) >= structMaxElems || st.seen[el] {
 		return
 	}
-	seen[el] = true
-	if selfPg, ok := d.Resolve(el.Get("Pg")).(*Dict); ok {
-		pg = selfPg
+	st.seen[el] = true
+	if selfPg, ok := st.d.Resolve(el.Get("Pg")).(*Dict); ok {
+		ctx.pg = selfPg
 	}
-	role := structRole(d, el, roleMap)
-	if lvl := headingRoleLevel(role, heading+1); lvl > 0 {
-		heading = lvl
+	role := st.role(el)
+
+	switch role {
+	case "Table":
+		tbl := &StructTable{}
+		st.out.Tables = append(st.out.Tables, tbl)
+		nc := ctx
+		nc.tbl, nc.row, nc.cell, nc.list, nc.heading = tbl, nil, nil, nil, 0
+		st.forEachKid(el, nc, depth)
+		return
+	case "TR", "THead", "TFoot", "TBody":
+		if ctx.tbl != nil {
+			nc := ctx
+			nc.cell, nc.list, nc.heading = nil, nil, 0
+			if role == "TR" {
+				nc.row = &StructTR{}
+				ctx.tbl.Rows = append(ctx.tbl.Rows, nc.row)
+			} else {
+				nc.row = ctx.row // 包裹层（THead/TFoot/TBody）行归属继承
+			}
+			st.forEachKid(el, nc, depth)
+			return
+		}
+	case "TH", "TD":
+		if ctx.tbl != nil {
+			cell := &StructCell{Header: role == "TH"}
+			cell.RowSpan, cell.ColSpan = tableSpans(st.attrDicts(el))
+			if ctx.row == nil {
+				// 缺 /TR 的病态形态：格子自成一行。
+				ctx.row = &StructTR{}
+				ctx.tbl.Rows = append(ctx.tbl.Rows, ctx.row)
+			}
+			ctx.row.Cells = append(ctx.row.Cells, cell)
+			nc := ctx
+			nc.cell, nc.list, nc.heading = cell, nil, 0
+			st.forEachKid(el, nc, depth)
+			return
+		}
+	case "L":
+		depth1, ordered := 1, false
+		if ctx.list != nil {
+			depth1, ordered = ctx.list.depth+1, ctx.list.ordered
+		}
+		if own, has := listNumbering(st.attrDicts(el)); has {
+			ordered = own == "Decimal" || own == "UpperRoman" || own == "LowerRoman" ||
+				own == "UpperAlpha" || own == "LowerAlpha"
+		}
+		nc := ctx
+		nc.tbl, nc.row, nc.cell, nc.heading = nil, nil, nil, 0
+		nc.list = &listState{depth: depth1, ordered: ordered, inLbl: false}
+		if ctx.list != nil {
+			nc.list.item = ctx.list.item // 未入 /LI 前沿用外层条目身份
+		}
+		st.forEachKid(el, nc, depth)
+		return
+	case "LI":
+		if ctx.list != nil {
+			nc := ctx
+			nc.tbl, nc.row, nc.cell, nc.heading = nil, nil, nil, 0
+			st.liSeq++
+			nc.list = &listState{depth: ctx.list.depth, ordered: ctx.list.ordered, inLbl: false, item: st.liSeq}
+			st.forEachKid(el, nc, depth)
+			return
+		}
+	case "Lbl":
+		if ctx.list != nil {
+			nc := ctx
+			nc.tbl, nc.row, nc.cell, nc.heading = nil, nil, nil, 0
+			nc.list = &listState{depth: ctx.list.depth, ordered: ctx.list.ordered, inLbl: true, item: ctx.list.item}
+			st.forEachKid(el, nc, depth)
+			return
+		}
+	case "LBody":
+		if ctx.list != nil {
+			nc := ctx
+			nc.tbl, nc.row, nc.cell, nc.heading = nil, nil, nil, 0
+			nc.list = &listState{depth: ctx.list.depth, ordered: ctx.list.ordered, inLbl: false, item: ctx.list.item}
+			st.forEachKid(el, nc, depth)
+			return
+		}
 	}
-	for _, kid := range structKids(d, el.Get("K")) {
-		switch t := d.Resolve(kid).(type) {
-		case Int:
-			if heading <= 0 || pg == nil {
-				continue
+	if lvl := headingRoleLevel(role, ctx.heading+1); lvl > 0 && ctx.cell == nil {
+		ctx.heading = lvl
+	}
+	st.forEachKid(el, ctx, depth)
+}
+
+// forEachKid 逐个处理 /K 子项。
+func (st *structWalk) forEachKid(el *Dict, ctx structCtx, depth int) {
+	for _, kid := range st.kids(el.Get("K")) {
+		st.kid(kid, ctx, depth+1)
+	}
+}
+
+// kid 处理一个 /K 子项：整数 MCID（页取 ctx.pg）、MCR（/Stm 定流，
+// /Pg 回退 ctx.pg）、OBJR（跳过）或子元素（递归 walk）。
+func (st *structWalk) kid(kid Object, ctx structCtx, depth int) {
+	if depth > structMaxDepth || len(st.seen) >= structMaxElems {
+		return
+	}
+	switch t := st.d.Resolve(kid).(type) {
+	case Int:
+		if int(t) < 0 || int(t) >= 1<<30 || ctx.pg == nil {
+			return
+		}
+		if sp := parentsInt(st.d, ctx.pg); sp >= 0 {
+			st.mark(MarkKey(sp, int(t)), ctx)
+		}
+	case *Dict:
+		switch nameOf(t.Get("Type")) {
+		case "MCR":
+			// 标注内容引用：/MCID + /Pg（规范必填，缺陷流回退元素链
+			// 的 ctx.pg）+ /Stm（Form 流内的独立 MCID 命名空间）。
+			mcid := -1
+			if v, ok := st.d.Resolve(t.Get("MCID")).(Int); ok {
+				mcid = int(v)
 			}
-			if sp := structParents(d, pg); sp >= 0 && int(t) >= 0 && int(t) < 1<<30 {
-				out[MarkKey(sp, int(t))] = heading
+			if mcid < 0 || mcid >= 1<<30 {
+				return
 			}
-		case *Dict:
-			switch nameOf(t.Get("Type")) {
-			case "MCR":
-				// 标注内容引用：/MCID + /Pg（规范必填，缺陷流回退元素链）
-				// + /Stm（内容在 Form XObject 流内时指明所属流，其
-				// /StructParents 是键的一半；无 /Stm 归页面流）。
-				if heading <= 0 {
-					continue
+			if stm, ok := st.d.Resolve(t.Get("Stm")).(*Stream); ok {
+				if sp := parentsInt(st.d, stm.Dict); sp >= 0 {
+					st.mark(MarkKey(sp, mcid), ctx)
 				}
-				kidPg := pg
-				if p, ok := d.Resolve(t.Get("Pg")).(*Dict); ok {
-					kidPg = p
-				}
-				if kidPg == nil {
-					continue
-				}
-				sp := -1
-				if stm, ok := d.Resolve(t.Get("Stm")).(*Stream); ok {
-					sp = structParents(d, stm.Dict)
-				} else {
-					sp = structParents(d, kidPg)
-				}
-				mcid := -1
-				if v, ok := d.Resolve(t.Get("MCID")).(Int); ok {
-					mcid = int(v)
-				}
-				if sp >= 0 && mcid >= 0 && mcid < 1<<30 && len(out) < structMaxMarks {
-					out[MarkKey(sp, mcid)] = heading
-				}
-			case "OBJR":
-				// 对象引用（注释/图像 XObject 等）：不产出文本内容项。
-			default:
-				// 子结构元素：PostScript 好坏参半的生成器常省 /Type
-				// （pdf.js 同款容忍），非 MCR/OBJR 的字典一律按元素走。
-				d.walkStructElem(t, pg, heading, out, seen, roleMap)
+				return
 			}
+			pg := ctx.pg
+			if p, ok := st.d.Resolve(t.Get("Pg")).(*Dict); ok {
+				pg = p
+			}
+			if pg == nil {
+				return
+			}
+			if sp := parentsInt(st.d, pg); sp >= 0 {
+				st.mark(MarkKey(sp, mcid), ctx)
+			}
+		case "OBJR":
+			// 对象引用（注释/图像 XObject 等）：不产出文本内容项。
+		default:
+			// 子结构元素：省略 /Type 的生成器常态（pdf.js 同款容忍），
+			// 非 MCR/OBJR 的字典一律按元素走。
+			st.walk(t, ctx, depth)
 		}
 	}
 }
 
-// structRole 取元素经 RoleMap 单层解析后的角色名（ISO 32000 14.7.3：
-// 映射目标即标准类型，不再递归映射；pdf.js 同款单层查找）。
-func structRole(d *Document, el *Dict, roleMap map[string]string) string {
-	n, ok := d.Resolve(el.Get("S")).(Name)
+// mark 在内容项键上登记当前上下文的语义：表格格收键；格外记录标题
+// 与列表（二者可并存——列表项内标题）。
+func (st *structWalk) mark(key int64, ctx structCtx) {
+	if key < 0 {
+		return
+	}
+	if ctx.cell != nil {
+		if len(ctx.cell.Marks) < structMaxCell {
+			ctx.cell.Marks = append(ctx.cell.Marks, key)
+		}
+		return
+	}
+	if len(st.out.Headings)+len(st.out.Lists) >= structMaxMarks {
+		return
+	}
+	if ctx.heading > 0 {
+		st.out.Headings[key] = ctx.heading
+	}
+	if ctx.list != nil {
+		st.out.Lists[key] = ListMark{Item: ctx.list.item, Level: ctx.list.depth - 1, Lbl: ctx.list.inLbl, Ordered: ctx.list.ordered}
+	}
+}
+
+// parentsInt 读字典的 /StructParents；缺失或越界返回 -1。
+func parentsInt(d *Document, dict *Dict) int {
+	if v, ok := d.Resolve(dict.Get("StructParents")).(Int); ok && int(v) >= 0 && int(v) < 1<<30 {
+		return int(v)
+	}
+	return -1
+}
+
+// role 取元素经 RoleMap 单层解析后的角色名（ISO 32000 14.7.3：映射
+// 目标即标准类型，不再递归映射；pdf.js 同款单层查找）。
+func (st *structWalk) role(el *Dict) string {
+	n, ok := st.d.Resolve(el.Get("S")).(Name)
 	if !ok {
 		return ""
 	}
 	role := string(n)
-	if mapped, ok := roleMap[role]; ok {
+	if mapped, ok := st.roleMap[role]; ok {
 		role = mapped
 	}
-	if len(role) > structMaxRoleLn {
-		role = role[:structMaxRoleLn]
+	if len(role) > structMaxRole {
+		role = role[:structMaxRole]
 	}
 	return role
+}
+
+// attrDicts 读元素的 /A 属性集合：字典单值；数组混有修订号（整数，
+// 14.8：属性数组可交错属性对象与修订号）只取字典。不做 ClassMap
+// 展开（欠账）。
+func (st *structWalk) attrDicts(el *Dict) []*Dict {
+	v := st.d.Resolve(el.Get("A"))
+	switch t := v.(type) {
+	case *Dict:
+		return []*Dict{t}
+	case Array:
+		var out []*Dict
+		for _, item := range t {
+			if dd, ok := st.d.Resolve(item).(*Dict); ok {
+				out = append(out, dd)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// tableSpans 从属性集合取 RowSpan/ColSpan（/O owner=Table 的字典
+// 优先；无 owner 的裸键容忍——键义无歧义）。
+func tableSpans(attrs []*Dict) (rowSpan, colSpan int) {
+	for _, a := range attrs {
+		if nameOf(a.Get("O")) != "Table" {
+			continue
+		}
+		if v, ok := a.Get("RowSpan").(Int); ok && int(v) > 1 && int(v) < 1<<16 {
+			rowSpan = int(v)
+		}
+		if v, ok := a.Get("ColSpan").(Int); ok && int(v) > 1 && int(v) < 1<<16 {
+			colSpan = int(v)
+		}
+	}
+	if rowSpan == 0 && colSpan == 0 {
+		// 无 owner 的裸键容忍：仅当集合里没有 owner=Table 的字典时。
+		for _, a := range attrs {
+			if nameOf(a.Get("O")) == "Table" {
+				continue
+			}
+			if v, ok := a.Get("RowSpan").(Int); ok && int(v) > 1 && int(v) < 1<<16 {
+				rowSpan = int(v)
+			}
+			if v, ok := a.Get("ColSpan").(Int); ok && int(v) > 1 && int(v) < 1<<16 {
+				colSpan = int(v)
+			}
+		}
+	}
+	return rowSpan, colSpan
+}
+
+// listNumbering 从属性集合取 ListNumbering（/O owner=List 优先，裸键
+// 容忍）；第二个返回值表示属性存在。
+func listNumbering(attrs []*Dict) (string, bool) {
+	for _, a := range attrs {
+		if nameOf(a.Get("O")) == "List" {
+			if n := nameOf(a.Get("ListNumbering")); n != "" {
+				return n, true
+			}
+		}
+	}
+	for _, a := range attrs {
+		if nameOf(a.Get("O")) != "List" {
+			if n := nameOf(a.Get("ListNumbering")); n != "" {
+				return n, true
+			}
+		}
+	}
+	return "", false
 }
 
 // headingRoleLevel 标准标题角色的层级：H1–H6 直接取序号；PDF 2.0 的
@@ -171,13 +441,4 @@ func headingRoleLevel(role string, depth int) int {
 		return depth
 	}
 	return 0
-}
-
-// structParents 取页面/Form XObject 字典的 /StructParents（内容流标记
-// 内容命名空间的键）；缺失或负值返回 -1。
-func structParents(d *Document, dict *Dict) int {
-	if v, ok := d.Resolve(dict.Get("StructParents")).(Int); ok && int(v) >= 0 && int(v) < 1<<30 {
-		return int(v)
-	}
-	return -1
 }

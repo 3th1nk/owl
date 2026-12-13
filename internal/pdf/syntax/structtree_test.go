@@ -49,14 +49,17 @@ func TestStructTreeCycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	levels := d.StructTree()
-	if len(levels) != 1 {
-		t.Fatalf("levels = %v, 期望恰 1 项（MCID 0 → H1）", levels)
+	data := d.StructTree()
+	if data == nil || len(data.Headings) != 1 {
+		t.Fatalf("Headings = %v, 期望恰 1 项（MCID 0 → H1）", data)
 	}
-	for k, lvl := range levels {
+	for k, lvl := range data.Headings {
 		if int(uint32(k)) != 0 || int(uint64(k)>>32) != 0 || lvl != 1 {
 			t.Errorf("键值不符: key=%d (sp=%d mcid=%d) lvl=%d, 期望 sp=0 mcid=0 lvl=1",
 				k, int(uint64(k)>>32), int(uint32(k)), lvl)
 		}
+	}
+	if len(data.Lists) != 0 || len(data.Tables) != 0 {
+		t.Errorf("该夹具无列表/表格语义, Lists=%v Tables=%v", data.Lists, data.Tables)
 	}
 }
