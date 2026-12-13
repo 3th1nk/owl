@@ -2,9 +2,8 @@ package ocr
 
 import (
 	"bufio"
-	"errors"
+	"bytes"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 
@@ -20,8 +19,7 @@ import (
 )
 
 var (
-	errModelDirRequired = errors.New("ocr: 需要模型目录(WithModelDir,含 det.onnx/rec.onnx/cls.onnx/dict.txt)")
-	errInvalid          = func(msg string) error { return fmt.Errorf("ocr: %s", msg) }
+	errInvalid = func(msg string) error { return fmt.Errorf("ocr: %s", msg) }
 )
 
 // Line 为一行识别结果(坐标为原图像素)。
@@ -68,14 +66,22 @@ func New(opts ...Option) (*Engine, error) {
 	}
 	e.backend = b
 	// 字典:blank + 字典行 + 空格(CTCLabelDecode 的字符表组织)
-	dict, err := loadDict(o.ModelDir + "/dict.txt")
+	dictData, err := readModel(o.ModelDir, "dict.txt")
+	if err != nil {
+		return nil, err
+	}
+	dict, err := parseDict(dictData)
 	if err != nil {
 		return nil, err
 	}
 	e.chars = append([]string{"blank"}, dict...)
 	e.chars = append(e.chars, " ")
 	// cls 固定 80×160,预编译
-	cls, err := e.compileFile(o.ModelDir+"/cls.onnx", o.ClsBatchSize, []int{o.ClsBatchSize, 3, pipeline.CLS_H, pipeline.CLS_W})
+	clsData, err := readModel(o.ModelDir, "cls.onnx")
+	if err != nil {
+		return nil, fmt.Errorf("ocr: cls 模型: %w", err)
+	}
+	cls, err := e.compileData(clsData, o.ClsBatchSize, []int{o.ClsBatchSize, 3, pipeline.CLS_H, pipeline.CLS_W})
 	if err != nil {
 		return nil, fmt.Errorf("ocr: cls 模型: %w", err)
 	}
@@ -224,7 +230,11 @@ func (e *Engine) detExec(size [2]int) (*build.Compiled, error) {
 	if c, ok := e.detCache[size]; ok {
 		return c, nil
 	}
-	c, err := e.compileFile(e.opts.ModelDir+"/det.onnx", 1, []int{1, 3, size[1], size[0]})
+	data, err := readModel(e.opts.ModelDir, "det.onnx")
+	if err != nil {
+		return nil, fmt.Errorf("ocr: det 模型: %w", err)
+	}
+	c, err := e.compileData(data, 1, []int{1, 3, size[1], size[0]})
 	if err != nil {
 		return nil, fmt.Errorf("ocr: det 模型: %w", err)
 	}
@@ -238,7 +248,11 @@ func (e *Engine) recExec(width int) (*build.Compiled, error) {
 	if c, ok := e.recCache[width]; ok {
 		return c, nil
 	}
-	c, err := e.compileFile(e.opts.ModelDir+"/rec.onnx", e.opts.RecBatchSize, []int{e.opts.RecBatchSize, 3, pipeline.REC_H, width})
+	data, err := readModel(e.opts.ModelDir, "rec.onnx")
+	if err != nil {
+		return nil, fmt.Errorf("ocr: rec 模型: %w", err)
+	}
+	c, err := e.compileData(data, e.opts.RecBatchSize, []int{e.opts.RecBatchSize, 3, pipeline.REC_H, width})
 	if err != nil {
 		return nil, fmt.Errorf("ocr: rec 模型: %w", err)
 	}
@@ -246,11 +260,7 @@ func (e *Engine) recExec(width int) (*build.Compiled, error) {
 	return c, nil
 }
 
-func (e *Engine) compileFile(path string, batch int, nchw []int) (*build.Compiled, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
+func (e *Engine) compileData(data []byte, batch int, nchw []int) (*build.Compiled, error) {
 	m, err := onnx.Parse(data)
 	if err != nil {
 		return nil, err
@@ -258,14 +268,9 @@ func (e *Engine) compileFile(path string, batch int, nchw []int) (*build.Compile
 	return build.Compile(e.backend.(compute.Backend), m, build.Options{BatchSize: batch, InputNCHW: nchw})
 }
 
-func loadDict(path string) ([]string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("ocr: 字典: %w", err)
-	}
-	defer f.Close()
+func parseDict(data []byte) ([]string, error) {
 	var chars []string
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 1<<20), 1<<20)
 	for sc.Scan() {
 		line := strings.TrimRight(sc.Text(), "\r")

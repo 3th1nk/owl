@@ -122,3 +122,16 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    依据）；模板替换、startOverride 与深层复位为协议语义另写。
    裁剪：numStyleLink/styleLink 命名样式映射未做（语料未出现）。
    登记日期：2026-12-12
+11. PP-OCRv6 模型权重与识别字典（随库分发的模型文件）
+   来源：PaddleOCR（PaddlePaddle 团队）官方 PP-OCRv6 文本检测
+   small / 文本识别 small 权重与 ch_PP-LCNet_x1_0 文本行方向分类
+   权重、ppocrv6_dict.txt 识别字典；ONNX 版本取自 RapidAI/RapidOCR
+   v3.10.0 的 ModelScope 分发（SHA-256 与其 default_models.yaml
+   清单核对一致，未做任何改动）。
+   地址：https://github.com/PaddlePaddle/PaddleOCR
+         https://github.com/RapidAI/RapidOCR
+   许可：Apache License 2.0（两个上游项目同为 Apache-2.0）
+   用法：ocr/weights/ 四文件 go:embed 内嵌，`ocr.New` 缺省加载
+   （外部档位经 WithModelDir）；文件级 SHA-256 见 ATTRIBUTION.md
+   运行时数据表。
+   登记日期：2026-12-13

@@ -5,7 +5,7 @@ owl（Apache-2.0）随库分发的每一个数据文件：来源、许可与 SHA
 （许可均须在本库依赖白名单内）。
 本文件按 design.md 第十一章由登记数据手工维护；重新生成 SHA-256：
 
-    shasum -a 256 internal/pdf/font/cmaps.bin testdata/pdf/* testdata/docx/* \
+    shasum -a 256 internal/pdf/font/cmaps.bin ocr/weights/* testdata/pdf/* testdata/docx/* \
       testdata/pptx/* testdata/xlsx/* testdata/markdown/* testdata/csv/* \
       testdata/txt/* testdata/html/*/*.html testdata/html/*/*.json
 
@@ -14,6 +14,10 @@ owl（Apache-2.0）随库分发的每一个数据文件：来源、许可与 SHA
 | 文件 | 来源与派生 | 许可 | SHA-256 |
 |---|---|---|---|
 | `internal/pdf/font/cmaps.bin` | adobe-type-tools/cmap-resources（GBK-EUC-H、90ms-RKSJ-H、UniGB/UniJIS-UCS2-H 等）经 `tools/gen-cmaps.py` 派生为内嵌 code→CID / CID→Unicode 表（NOTICE 第 6 项） | BSD-3-Clause；内嵌 Adobe 版权声明 | `4cc96c63497eb5777dc6dc32d398d4b478d7388e64e3ebbd9f6223900257f6ba` |
+| `ocr/weights/det.onnx` | PaddleOCR 官方 PP-OCRv6 文本检测 small 权重（Apache-2.0），经 RapidAI/RapidOCR v3.10.0 导出的 ONNX 版本（ModelScope 分发，SHA-256 与其 `default_models.yaml` 清单一致）（NOTICE 第 11 项） | Apache-2.0 | `090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f` |
+| `ocr/weights/rec.onnx` | PaddleOCR 官方 PP-OCRv6 文本识别 small 权重（Apache-2.0），来源同上 | Apache-2.0 | `6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884` |
+| `ocr/weights/cls.onnx` | PaddleOCR 官方 ch_PP-LCNet_x1_0 文本行方向分类权重（Apache-2.0），来源同上 | Apache-2.0 | `7d3c02ef6c7da8ae08b4347cc7695b2081aae68c325d64375724ecf39c99e743` |
+| `ocr/weights/dict.txt` | PP-OCRv6 识别字典（PaddleOCR 官方 `ppocrv6_dict.txt`，RapidOCR paddle 目录分发） | Apache-2.0 | `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d` |
 
 ## 品牌资产（docs/assets/）
 

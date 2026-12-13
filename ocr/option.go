@@ -50,7 +50,8 @@ func defaultOptions() Options {
 // Option 为引擎构造选项。
 type Option func(*Options)
 
-// WithModelDir 指定外部模型目录(含 det.onnx/rec.onnx/cls.onnx/dict.txt)。
+// WithModelDir 指定外部模型目录(含 det.onnx/rec.onnx/cls.onnx/dict.txt),
+// 加载其它档位;缺省用内嵌 small 三件套。
 func WithModelDir(dir string) Option {
 	return func(o *Options) { o.ModelDir = dir }
 }
@@ -126,9 +127,6 @@ func WithThreads(n int) Option {
 }
 
 func (o *Options) validate() error {
-	if o.ModelDir == "" {
-		return errModelDirRequired
-	}
 	if o.DetLimitSideLen <= 0 {
 		return errInvalid("DetLimitSideLen 必须为正")
 	}
