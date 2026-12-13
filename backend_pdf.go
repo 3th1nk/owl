@@ -133,7 +133,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		} else {
 			unclaimed = lines
 		}
-		pageTables[pi], consumed[pi] = assemble.DetectTables(paths, unclaimed, w, h)
+		pageTables[pi], consumed[pi] = assemble.DetectTables(paths, glyphs, unclaimed, w, h)
 		// 表格消耗的行不参与后续分类。
 		var rest []assemble.Line
 		for i, ln := range unclaimed {
@@ -611,8 +611,12 @@ func (p *pdfProjector) table(tb *assemble.Table) {
 			td.Cols = len(row)
 		}
 		td.Cells = append(td.Cells, make([]Cell, len(row)))
-		for c, text := range row {
-			td.Cells[r][c] = Cell{Text: strings.ReplaceAll(text, "\n", " ")}
+		for c, tc := range row {
+			td.Cells[r][c] = Cell{
+				Text:    strings.ReplaceAll(tc.Text, "\n", " "),
+				RowSpan: tc.RowSpan,
+				ColSpan: tc.ColSpan,
+			}
 		}
 	}
 	id := p.doc.NewNode()

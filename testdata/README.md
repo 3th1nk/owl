@@ -120,6 +120,18 @@ e8762d273f6df07c12e865bc6b1a8ec5f71dad595eea611c0d57544cdaf44756  pdf/tagged-edg
 85f26df0cb472297e4c008f9d4224acf335c3e724a1fdf38f8f172d6f1e32131  pdf/tagged-form-mcr.pdf
 ```
 
+### 合并单元格线框表格样本（2026-12-14）
+
+来源：本项目自写 OOXML（手工 zip 构造的 gridSpan+vMerge 表格 docx，
+内容为本项目原创）经 LibreOffice 26.8.3 导出（UseTaggedPDF=false，
+线框路径单变量验证——tagged 版本会走结构树表格认领而非线框检测）。
+断言 backend_pdf_span_table_test.go 的 TestPDFSpanTable（4×4 物理网格、
+colspan 2/rowspan 2 与字形归格）。
+
+```
+4bb38f97d2d5deef7dbfdbed029e168e0d1beb1796c7fbaddf35d373b404f6e3  pdf/span-table.pdf
+```
+
 ### base14 宽度兜底样本（2026-12-13）
 
 来源：pdf.js test/pdfs 的 issue10175（NOTICE 第 1 项，Apache-2.0）。
