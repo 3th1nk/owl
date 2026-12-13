@@ -456,7 +456,7 @@ S0-b 的可行性与选型已经过入场探测（引擎实测、权重来源闭
 
 ### 8.2 推理引擎
 
-- **不依赖通用纯 Go ONNX 引擎**：现成的两个已停更，且通用转换器按 NCHW 建图、不支持模型所需的全部算子（如 `MaxPool SAME_UPPER`、opset 9 `Slice`）。改为自研轻量 ONNX 读取（直接解析 protobuf 取权重张量与图结构）+ 按已知模型布局感知建图。
+- **不依赖通用纯 Go ONNX 引擎**：现成的两个已停更，且通用转换器按 NCHW 建图、不支持模型所需的全部算子（如 `MaxPool SAME_UPPER`、opset 9 `Slice`）。改为自研轻量 ONNX 读取（直接解析 protobuf 取权重张量与图结构）+ 按已知模型布局感知建图。2026-12-13 对 onnx-gomlx v0.5.45 复验（逐模型真实加载，tools/backend-poc 同口径）：det/rec 构图失败于 `MaxPool auto_pad=SAME_UPPER`（未实现）、cls 失败于 opset 9 属性式 Slice（其 Slice 仅支持 ≥3 输入新式）——三模型全部不可构图，该结论维持。
 - **channels-last 布局**：gomlx 的快速卷积只认 channels-last，按 ONNX 原生 NCHW 建图即使开了 SIMD 也不走快路径。
 - **`GOEXPERIMENT=simd` 是性能前提**：gomlx 的 SIMD 核以 `goexperiment.simd && go1.27` 门控，不设置时被静默编译掉、无任何告警。非 SIMD 构建**缺省不报错**（任何平台都能构建，O5），`ocr.Capabilities()` 报告生效核级别，CLI 未启用 SIMD 时提示一次。
 - **深度卷积自写核**：gomlx 没有深度卷积 SIMD 核，公共 API 也无自定义核注册入口，以 Go 1.27 `simd` 包自写（向量宽度无关、可移植；不写平台特化汇编，O2；性能结论以 Linux 实测为准）。
