@@ -139,7 +139,16 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 			gap = g.X - p.X
 		}
 		deltas[i] = gap
-		breaks[i] = gap > 0.1*g.Size || gap < -0.2*p.Size
+		// CJK-CJK 边界切分阈值放宽到 0.4×字号：CJK 排版无词间空格，
+		// ≤0.4em 的字距拉开是排版行为而非分词（vertical-text-selection
+		// 的 0.2em 跟踪实测被逐字切分；issue8424 韩文 jamo 表列间隙
+		// 3.75×size 仍切分保空格）。0.4 与 poppler 的 maxWideCharSpacing
+		// 上限同源。
+		splitThr := 0.1 * g.Size
+		if cjkRune(p.Text) && cjkRune(g.Text) {
+			splitThr = 0.4 * g.Size
+		}
+		breaks[i] = gap > splitThr || gap < -0.2*p.Size
 	}
 	szFirst := cur[0].Size
 	threshold := 0.03 * szFirst
@@ -403,4 +412,14 @@ func estimateWidth(g interpret.Glyph) float64 {
 // NormalizeText 归一化行文本用于重复性比较：压缩空白。
 func NormalizeText(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// cjkRune 判断文本段首字符是否 CJK/表意文种：CJK 部首/表意/假名
+// 0x2E80 起、全宽形式 0xFF00 起、谚文 jamo 与兼容 jamo、CJK 符号在
+// 0x2E80 以下需单列（issue8424 韩文 jamo 表）。
+func cjkRune(text string) bool {
+	for _, r := range text {
+		return r >= 0x2E80 || (r >= 0x1100 && r <= 0x11FF) || (r >= 0x3000 && r <= 0x318F)
+	}
+	return false
 }

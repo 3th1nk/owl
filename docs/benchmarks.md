@@ -937,3 +937,11 @@ TrueType hmtx + Flags→Base14 替换 + CFF Type 2 子集，见 AGENTS.md
 解释器图像 Do 放置回调（CTM 单元方→包围盒）+ OBJR /Obj 关联 + 阅读
 序插入（无几何页尾兜底），TestPDFStructAltGeometry 锁定；⑤ 混排行
 词界——行装配粒度欠账的具体案例，独立批（回归风险高）。
+
+**混排行词界（同日部分落地）**：CJK-CJK 边界切分阈值放宽至 0.4×字号
+（与 poppler maxWideCharSpacing 上限同源）——≤0.4em 的 CJK 字距拉开
+是排版行为而非分词。vertical-text-selection −6.4 收回至持平（52.6），
+issue8424 韩文 jamo 表列间隙 3.75×size 仍切分保空格，tracemonkey 家
+系与 issue10640 等不受影响；issue16538 −0.7 / bug1529502 −0.4 小幅
+残余（sz-mixing 行的阈值下探）。拉丁与竖排 CJK 的行聚类混排（行装配
+粒度）仍为欠账。
