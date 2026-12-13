@@ -78,7 +78,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	// 分类后锚定标题层级：匹配上的行以书签深度为准，未匹配保持启发式。
 	classified := assemble.Classify(allLines)
 	if items := pdf.Outline(pageIndexOf(pages)); len(items) > 0 {
-		applyOutlineLevels(classified, items)
+		assemble.ApplyOutlineLevels(classified, items)
 	}
 	proj := &pdfProjector{doc: doc, sizes: pageSizes}
 	for pi := range pages {
@@ -125,61 +125,6 @@ func pageIndexOf(pages []*syntax.Dict) map[*syntax.Dict]int {
 		idx[pd] = pi + 1
 	}
 	return idx
-}
-
-// applyOutlineLevels 用书签树覆盖已检出标题行的层级：同一页上归一化
-// 文本互为包含即配对（与 tools/outline_eval.py 同口径），公共前缀最
-// 长者优先，每条书签至多消费一次。未配对的检出标题保持启发式层级；
-// 书签也不反向制造标题（LaTeX 同字号粗体小节漏检属装配校准欠账）。
-func applyOutlineLevels(classified [][]assemble.ClassifiedLine, items []syntax.OutlineItem) {
-	used := make([]bool, len(items))
-	byPage := make(map[int][]int, len(items))
-	for i, it := range items {
-		if it.Page > 0 && it.Title != "" {
-			byPage[it.Page] = append(byPage[it.Page], i)
-		}
-	}
-	for _, lines := range classified {
-		for li := range lines {
-			cl := &lines[li]
-			if cl.Kind != assemble.KindTitle || cl.Page <= 0 {
-				continue
-			}
-			text := assemble.NormalizeText(cl.Text)
-			if text == "" {
-				continue
-			}
-			best, bestSim := -1, -1
-			for _, i := range byPage[cl.Page] {
-				if used[i] {
-					continue
-				}
-				t := assemble.NormalizeText(items[i].Title)
-				if t == "" {
-					continue
-				}
-				if text == t || strings.Contains(text, t) || strings.Contains(t, text) {
-					if s := commonPrefixLen(text, t); s > bestSim {
-						best, bestSim = i, s
-					}
-				}
-			}
-			if best >= 0 {
-				cl.Level = items[best].Level
-				used[best] = true
-			}
-		}
-	}
-}
-
-// commonPrefixLen 归一化文本的最长公共前缀（字节级，UTF-8 自同步保证
-// 前缀字节即前缀字符）。
-func commonPrefixLen(a, b string) int {
-	n := 0
-	for n < len(a) && n < len(b) && a[n] == b[n] {
-		n++
-	}
-	return n
 }
 
 // pdfProjector 持有第二遍投影的上下文。

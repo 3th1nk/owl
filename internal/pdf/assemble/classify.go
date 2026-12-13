@@ -103,7 +103,8 @@ func Classify(pages [][]Line) [][]ClassifiedLine {
 			if lnRotated(ln) && rotCount[pi]*2 <= len(lines) {
 				continue
 			}
-			styled := (isBoldFontName(ln.FontName) || isItalicFontName(ln.FontName)) && ln.FontName != bodyFont
+			styled := (isBoldFontName(ln.FontName) || isItalicFontName(ln.FontName) ||
+				isCapsFontName(ln.FontName)) && ln.FontName != bodyFont
 			sizeOK := ln.Size >= baseSize*titleRatio
 			styledOK := styled && ln.Size >= baseSize*0.95
 			if (!sizeOK && !styledOK) || len([]rune(ln.Text)) > titleMaxRun {
@@ -302,6 +303,13 @@ func isBoldFontName(name string) bool {
 func isItalicFontName(name string) bool {
 	n := strings.ToLower(name)
 	return strings.Contains(n, "italic") || strings.Contains(n, "oblique")
+}
+
+// isCapsFontName 小型大写字体信号（LMRomanCaps10/CMCSC 等，AMS 风格
+// 小节标题的常态；arXiv 语料实测该类标题无任何其它信号可辨）。
+func isCapsFontName(name string) bool {
+	n := strings.ToLower(name)
+	return strings.Contains(n, "caps") || strings.Contains(n, "csc")
 }
 
 // lnRotated 判断行是否竖排：字符事实的 tm 旋转标志，或横向推进远
