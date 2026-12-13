@@ -69,6 +69,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	pageSizes := make([]Page, len(pages))
 	pageTables := make([][]*assemble.Table, len(pages))
 	pageStructTables := make([][]structTableOut, len(pages))
+	pageMarkGlyphs := make([]map[int64][]interpret.Glyph, len(pages))
 	consumed := make([]map[int]bool, len(pages))
 	annotTexts := make([][]string, len(pages))
 	ocrLines := make([][]assemble.Line, len(pages))
@@ -81,6 +82,10 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		pageSizes[pi] = Page{Width: w, Height: h}
 		fonts := pageFonts(pdf, pageDict, opts)
 		glyphs, paths := pageGlyphs(pdf, pageDict, fonts, opts, structData != nil, spOf, propsOf)
+		// /ActualText 替换文本在注释字形合并前应用（注释字形不带标记）。
+		if structData != nil && len(structData.ActualTexts) > 0 {
+			applyActualText(glyphs, structData.ActualTexts)
+		}
 		annotTexts[pi], ag = pageAnnotations(pdf, pageDict, fonts, opts)
 		glyphs = append(glyphs, ag...)
 		// OCR：无文本层的整页图像扫描页（WithOCR 注入时启用）。
@@ -122,14 +127,17 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			}
 		}
 		allLines = append(allLines, rest)
-		// 结构树表格：单元格内容项 → 页内字形 → 网格文本。
-		if structData != nil && len(structData.Tables) > 0 {
-			if out := buildStructTables(glyphs, structData.Tables, pi+1, w, h); out != nil {
-				pageStructTables[pi] = out
-			}
+		// 页内标记字形索引：结构树表格的行级页归属依赖它（跨页续表）。
+		if structTables != nil {
+			pageMarkGlyphs[pi] = markGlyphIndex(glyphs)
 		}
 	}
 	doc.Pages = pageSizes
+	// 结构树表格：行按其字形所在页归属，连续同页行段各成一段（跨页
+	// 续表拆段输出），阅读序插入按段进行。
+	if structTables != nil {
+		pageStructTables = buildStructTablesAll(pageMarkGlyphs, structTables, pageSizes)
+	}
 
 	// 第二遍：全文档装配分类后投影（表格先于分类行）。标题层级锚定
 	// 三层：结构树先检出并给缺省层级（tagged 文档的规范答案，启发式
@@ -138,6 +146,19 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	// outline 层级映射"缺陷的按对改写（书签树来自 outline 层级，即
 	// 作者在导航窗格所见的意图结构；Word/Acrobat 导出两源一致时为
 	// no-op）；两者皆无时保持 Classify 的启发式档位。
+	// /Alt 替代文本按页归位（元素 /Pg → 页码）。
+	pageAlts := make([][]string, len(pages))
+	if structData != nil {
+		idx := pageIndexOf(pages)
+		for _, it := range structData.AltItems {
+			if it.Pg == nil {
+				continue
+			}
+			if pi, ok := idx[it.Pg]; ok && pi >= 1 {
+				pageAlts[pi-1] = append(pageAlts[pi-1], it.Text)
+			}
+		}
+	}
 	classified := assemble.Classify(allLines)
 	if structData != nil {
 		assemble.ApplyStructLevels(classified, structData.Headings)
@@ -150,6 +171,9 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	for pi := range pages {
 		for _, text := range annotTexts[pi] {
 			proj.annotation(text, pi+1)
+		}
+		for _, alt := range pageAlts[pi] {
+			proj.altText(alt, pi+1)
 		}
 		proj.pageNum = pi + 1
 		proj.lineNum = 0
@@ -305,28 +329,95 @@ type structTableOut struct {
 	bbox Rect
 }
 
-// buildStructTables 把结构树表格转为 IR 网格：单元格内容项键 → 页内
-// 字形 → 行内聚合为单元格文本；RowSpan/ColSpan 经占位网格放置（被跨
-// 格占住的空位留空 Cell）。返回落在该页的表格——以至少一个单元格
-// 收到字形为准，纯图像格（OBJR）的空表跳过；跨页续表的后续页行在
-// 本实现下为空格（欠账同线框表格的跨页续表）。
-func buildStructTables(glyphs []interpret.Glyph, tables []*syntax.StructTable, pageNum int, w, h float64) []structTableOut {
-	markGlyphs := make(map[int64][]interpret.Glyph, len(glyphs))
-	for _, g := range glyphs {
-		if g.SP < 0 || g.MCID < 0 {
+// markGlyphIndex 页内字形按 (SP,MCID) 键索引。
+func markGlyphIndex(glyphs []interpret.Glyph) map[int64][]interpret.Glyph {
+	m := make(map[int64][]interpret.Glyph)
+	for i := range glyphs {
+		if glyphs[i].SP < 0 || glyphs[i].MCID < 0 {
 			continue
 		}
-		k := syntax.MarkKey(g.SP, g.MCID)
-		markGlyphs[k] = append(markGlyphs[k], g)
+		k := syntax.MarkKey(glyphs[i].SP, glyphs[i].MCID)
+		m[k] = append(m[k], glyphs[i])
 	}
-	var out []structTableOut
+	return m
+}
+
+// applyActualText 把结构树 /ActualText 的替换文本写入内容项字形：
+// 键的首个字形承载替换文本、其余字形清空（几何推进保留——ActualText
+// 是权威读法，如连字展开、断词重组；字数与几何不再一一对应是有意
+// 行为）。
+func applyActualText(glyphs []interpret.Glyph, ats map[int64]string) {
+	done := map[int64]bool{}
+	for i := range glyphs {
+		if glyphs[i].SP < 0 || glyphs[i].MCID < 0 {
+			continue
+		}
+		k := syntax.MarkKey(glyphs[i].SP, glyphs[i].MCID)
+		s, ok := ats[k]
+		if !ok {
+			continue
+		}
+		if done[k] {
+			glyphs[i].Text = ""
+			continue
+		}
+		done[k] = true
+		glyphs[i].Text = s
+	}
+}
+
+// buildStructTablesAll 结构树表格 → IR 网格，支持跨页：行按其字形
+// 所在页归属，连续同页行段各成一段（跨页续表拆段输出，段内行序保
+// 持）；全空行丢弃（LO 布局间距空 TR）。
+func buildStructTablesAll(pageMarks []map[int64][]interpret.Glyph, tables []*syntax.StructTable, sizes []Page) [][]structTableOut {
+	out := make([][]structTableOut, len(pageMarks))
 	for _, tbl := range tables {
-		if td, bbox, ok := structTableGrid(markGlyphs, tbl, pageNum, w, h); ok {
-			out = append(out, structTableOut{td: td, bbox: bbox})
+		type seg struct {
+			page int
+			rows []*syntax.StructTR
+		}
+		var segs []seg
+		for _, row := range tbl.Rows {
+			pg := -1
+			for pi := range pageMarks {
+				if pageMarks[pi] == nil {
+					continue
+				}
+				for _, cell := range row.Cells {
+					for _, k := range cell.Marks {
+						if len(pageMarks[pi][k]) > 0 {
+							pg = pi
+							break
+						}
+					}
+					if pg >= 0 {
+						break
+					}
+				}
+				if pg >= 0 {
+					break
+				}
+			}
+			if pg < 0 {
+				continue
+			}
+			if n := len(segs); n > 0 && segs[n-1].page == pg {
+				segs[n-1].rows = append(segs[n-1].rows, row)
+			} else {
+				segs = append(segs, seg{page: pg, rows: []*syntax.StructTR{row}})
+			}
+		}
+		for _, sg := range segs {
+			w, h := sizes[sg.page].Width, sizes[sg.page].Height
+			if td, bbox, ok := structTableGrid(pageMarks[sg.page], sg.rows, sg.page+1, w, h); ok {
+				out[sg.page] = append(out[sg.page], structTableOut{td: td, bbox: bbox})
+			}
 		}
 	}
 	// 阅读序：顶边自上而下，供投影循环顺序插入。
-	sort.Slice(out, func(i, j int) bool { return out[i].bbox.Y0 < out[j].bbox.Y0 })
+	for pi := range out {
+		sort.Slice(out[pi], func(i, j int) bool { return out[pi][i].bbox.Y0 < out[pi][j].bbox.Y0 })
+	}
 	return out
 }
 
@@ -334,13 +425,13 @@ func buildStructTables(glyphs []interpret.Glyph, tables []*syntax.StructTable, p
 // （LO 类生成器的标签树含大量布局间距用空 TR，bug65649 单表 949 空
 // 行实测），再占位放置：逐行扫描，列游标跳过上方 rowspan 占位；跨
 // 度封顶防病态值灌爆网格。
-func structTableGrid(markGlyphs map[int64][]interpret.Glyph, tbl *syntax.StructTable, pageNum int, w, h float64) (*TableData, Rect, bool) {
+func structTableGrid(markGlyphs map[int64][]interpret.Glyph, rows []*syntax.StructTR, pageNum int, w, h float64) (*TableData, Rect, bool) {
 	const maxSpan, maxCols = 1024, 1024
 	minX, minY := math.Inf(1), math.Inf(1)
 	maxX, maxY := math.Inf(-1), math.Inf(-1)
 	anyGlyph := false
 	cellText := make(map[*syntax.StructCell]string)
-	for _, row := range tbl.Rows {
+	for _, row := range rows {
 		for _, cell := range row.Cells {
 			var buf []interpret.Glyph
 			for _, k := range cell.Marks {
@@ -372,16 +463,16 @@ func structTableGrid(markGlyphs map[int64][]interpret.Glyph, tbl *syntax.StructT
 	if !anyGlyph {
 		return nil, Rect{}, false
 	}
-	var rows []*syntax.StructTR
-	for _, row := range tbl.Rows {
+	var kept []*syntax.StructTR
+	for _, row := range rows {
 		for _, cell := range row.Cells {
 			if cellText[cell] != "" {
-				rows = append(rows, row)
+				kept = append(kept, row)
 				break
 			}
 		}
 	}
-	if len(rows) == 0 {
+	if len(kept) == 0 {
 		return nil, Rect{}, false
 	}
 	type placement struct {
@@ -391,7 +482,7 @@ func structTableGrid(markGlyphs map[int64][]interpret.Glyph, tbl *syntax.StructT
 	occupied := map[[2]int]bool{}
 	var placements []placement
 	cols := 0
-	for r, row := range rows {
+	for r, row := range kept {
 		col := 0
 		for _, cell := range row.Cells {
 			for occupied[[2]int{r, col}] && col < maxCols {
@@ -405,7 +496,7 @@ func structTableGrid(markGlyphs map[int64][]interpret.Glyph, tbl *syntax.StructT
 				cs = 1
 			}
 			placements = append(placements, placement{r, col, cell})
-			for dr := 0; dr < rs && r+dr < len(rows); dr++ {
+			for dr := 0; dr < rs && r+dr < len(kept); dr++ {
 				for dc := 0; dc < cs && col+dc < maxCols; dc++ {
 					occupied[[2]int{r + dr, col + dc}] = true
 				}
@@ -419,8 +510,8 @@ func structTableGrid(markGlyphs map[int64][]interpret.Glyph, tbl *syntax.StructT
 	if cols == 0 || cols > maxCols {
 		return nil, Rect{}, false
 	}
-	td := &TableData{Rows: len(rows), Cols: cols}
-	td.Cells = make([][]Cell, len(rows))
+	td := &TableData{Rows: len(kept), Cols: cols}
+	td.Cells = make([][]Cell, len(kept))
 	for i := range td.Cells {
 		td.Cells[i] = make([]Cell, cols)
 	}
@@ -462,6 +553,22 @@ func (p *pdfProjector) table(tb *assemble.Table) {
 			Y1: page.Height - tb.Y0,
 		},
 	}}
+	p.doc.AddChild(p.doc.Root, id)
+}
+
+// altText 投影 /Alt 替代文本为正文节点：owl 未提取 PDF 图像，图像
+// 的可读描述（Word/Acrobat 导出常见）以此进入文本层供 RAG 检索。
+func (p *pdfProjector) altText(text string, pageNum int) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	id := p.doc.NewNode()
+	n := p.doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelText
+	n.Text = text
+	n.Attrs = Attrs{"pdf.part": "alt"}
+	n.Prov = []Provenance{{Page: pageNum}}
 	p.doc.AddChild(p.doc.Root, id)
 }
 

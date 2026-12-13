@@ -874,3 +874,16 @@ arXiv 的跳升来自书签文本匹配被词界修复打通；与 MinerU 的覆
 后撤销——0.4×字号封顶天然兜住 issue8424 韩文 jamo 表（56pt 列间隙
 保空格）与均匀字距回并，豁免反而破坏它；该文件的 −6.4 是行聚类混排
 的行装配粒度问题，非词界模型问题。
+
+## 2026-12-13 · 结构树尾部批（孤儿元素 / ActualText / Alt / 跨页续表）
+
+四项清偿（详见 AGENTS.md 同名批次条目）：ParentTree 数字树枚举兜底
+未挂 /K 树的孤儿元素（MuPDF 校验器提示的常见缺陷）；/ActualText 替
+换文本进文本层（首字形承载、几何保留）；/Alt 替代文本按正文输出
+（`pdf.part=alt`，LO 语料实测 33 节点）；结构树表格行按字形所在页
+拆段（跨页续表）。RowSpan 真实语料首次过验证（bug57031 SAS 输出
+249 行表格干净提取，bug65649 同含 /RowSpan）。
+
+测试：TestPDFStructTail（孤儿 H1 / ActualText 替换 / Alt 投影）+
+TestPDFStructCrossPageTable（三行跨两页拆 1+2 段）全绿。LO 标题口径
+无回归（67.8% / 98.0%）。

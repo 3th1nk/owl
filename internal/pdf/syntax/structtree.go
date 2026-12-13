@@ -56,12 +56,21 @@ type StructTable struct {
 	Rows []*StructTR
 }
 
+// StructAlt 为 /Alt 替代文本条目（图像/公式的可读描述，owl 未提取
+// PDF 图像，替代文本按正文文本输出供 RAG 检索）。
+type StructAlt struct {
+	Text string
+	Pg   *Dict // 所在页（元素 /Pg，nil 跳过投影）
+}
+
 // StructTreeData 为结构树遍历的产出；无结构树或无任何标题/列表/
 // 表格语义时 StructTree 返回 nil。
 type StructTreeData struct {
-	Headings map[int64]int      // (SP,MCID) → 标题层级(1..6)
-	Lists    map[int64]ListMark // (SP,MCID) → 列表上下文
-	Tables   []*StructTable     // 文档序
+	Headings    map[int64]int      // (SP,MCID) → 标题层级(1..6)
+	Lists       map[int64]ListMark // (SP,MCID) → 列表上下文
+	Tables      []*StructTable     // 文档序
+	ActualTexts map[int64]string   // (SP,MCID) → /ActualText 替换文本
+	AltItems    []*StructAlt       // /Alt 条目，文档序
 }
 
 // 结构树遍历上限：深度对齐 pdf.js MAX_DEPTH，元素数对齐 Outline 的
@@ -72,6 +81,7 @@ const (
 	structMaxMarks = 200_000
 	structMaxCell  = 64 * 1024
 	structMaxRole  = 32
+	structMaxAlt   = 100_000
 )
 
 // StructTree 解析结构树。无结构树返回 nil。
@@ -93,8 +103,9 @@ func (d *Document) StructTree() *StructTreeData {
 		}
 	}
 	out := &StructTreeData{
-		Headings: map[int64]int{},
-		Lists:    map[int64]ListMark{},
+		Headings:    map[int64]int{},
+		Lists:       map[int64]ListMark{},
+		ActualTexts: map[int64]string{},
 	}
 	st := &structWalk{d: d, out: out, roleMap: roleMap, seen: map[*Dict]bool{}}
 	for _, kid := range st.kids(str.Get("K")) {
@@ -102,10 +113,62 @@ func (d *Document) StructTree() *StructTreeData {
 			st.walk(el, structCtx{}, 0)
 		}
 	}
-	if len(out.Headings) == 0 && len(out.Lists) == 0 && len(out.Tables) == 0 {
+	if len(out.Headings) == 0 && len(out.Lists) == 0 && len(out.Tables) == 0 &&
+		len(out.ActualTexts) == 0 && len(out.AltItems) == 0 {
+		return nil
+	}
+	// 孤儿元素兜底：未挂到 /K 树、仅 ParentTree 可达的元素（MuPDF
+	// 校验器提示的常见缺陷形态）按同一遍历补齐；seen 保证已达元素
+	// 不重复计。
+	if pt, ok := d.Resolve(str.Get("ParentTree")).(*Dict); ok {
+		st.eachParentTreeElem(pt, 0)
+	}
+	if len(out.Headings) == 0 && len(out.Lists) == 0 && len(out.Tables) == 0 &&
+		len(out.ActualTexts) == 0 && len(out.AltItems) == 0 {
 		return nil
 	}
 	return out
+}
+
+// eachParentTreeElem 枚举数字树（/Kids 内点 + /Nums 平铺键值对）的
+// 全部值：值为元素引用数组（ParentTree 的 MCID 索引形态）逐个回调，
+// 单引用/嵌套树节点同样处理。
+func (st *structWalk) eachParentTreeElem(node *Dict, depth int) {
+	if depth > structMaxDepth {
+		return
+	}
+	if kids, ok := st.d.Resolve(node.Get("Kids")).(Array); ok {
+		for _, k := range kids {
+			if kd, ok := st.d.Resolve(k).(*Dict); ok {
+				st.eachParentTreeElem(kd, depth+1)
+			}
+		}
+		return
+	}
+	if nums, ok := st.d.Resolve(node.Get("Nums")).(Array); ok {
+		for i := 0; i+1 < len(nums); i += 2 {
+			st.eachParentTreeValue(st.d.Resolve(nums[i+1]))
+		}
+	}
+}
+
+// eachParentTreeValue 处理 ParentTree 的单个值：元素引用数组逐项、
+// 嵌套树节点递归、单引用直接回调；未达元素走同一遍历。
+func (st *structWalk) eachParentTreeValue(v Object) {
+	switch t := v.(type) {
+	case Array:
+		for _, x := range t {
+			st.eachParentTreeValue(x)
+		}
+	case *Dict:
+		if nameOf(t.Get("Type")) == "StructTreeRoot" || t.Get("Nums") != nil || t.Get("Kids") != nil {
+			st.eachParentTreeElem(t, 0)
+			return
+		}
+		if !st.seen[t] {
+			st.walk(t, structCtx{}, 0)
+		}
+	}
 }
 
 // structCtx 为遍历中的结构上下文（就近覆盖）：标题层级、列表嵌套、
@@ -113,7 +176,8 @@ func (d *Document) StructTree() *StructTreeData {
 // 无 /Pg 需祖先链回退）。
 type structCtx struct {
 	pg      *Dict
-	heading int // 最近标题层级，0 无
+	heading int    // 最近标题层级，0 无
+	actual  string // 最近 /ActualText 替换文本，"" 无
 	list    *listState
 	tbl     *StructTable
 	row     *StructTR
@@ -160,6 +224,16 @@ func (st *structWalk) walk(el *Dict, ctx structCtx, depth int) {
 	st.seen[el] = true
 	if selfPg, ok := st.d.Resolve(el.Get("Pg")).(*Dict); ok {
 		ctx.pg = selfPg
+	}
+	// /ActualText 就近覆盖（嵌套时内层元素胜出）；/Alt 记条目（图像
+	// 等无文本内容的替代描述，通常挂 Figure，不限于特定角色）。
+	if at, ok := st.d.Resolve(el.Get("ActualText")).(String); ok {
+		ctx.actual = TextString(at)
+	}
+	if alt, ok := st.d.Resolve(el.Get("Alt")).(String); ok {
+		if txt := TextString(alt); txt != "" && len(st.out.AltItems) < structMaxAlt {
+			st.out.AltItems = append(st.out.AltItems, &StructAlt{Text: txt, Pg: ctx.pg})
+		}
 	}
 	role := st.role(el)
 
@@ -317,6 +391,10 @@ func (st *structWalk) kid(kid Object, ctx structCtx, depth int) {
 func (st *structWalk) mark(key int64, ctx structCtx) {
 	if key < 0 {
 		return
+	}
+	// /ActualText 对格内外内容项都生效（替换文本是内容项的权威读法）。
+	if ctx.actual != "" && len(st.out.ActualTexts) < structMaxMarks {
+		st.out.ActualTexts[key] = ctx.actual
 	}
 	if ctx.cell != nil {
 		if ctx.heading > 0 {
