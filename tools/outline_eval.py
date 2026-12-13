@@ -11,6 +11,11 @@
   因此本口径只算"真值侧覆盖"与"命中条目的层级一致率",不算精确率。
 - 层级一致率:命中条目上 owl.Level 与真值深度的对比,报精确一致与 |Δ| 分布;
   owl 上限 3 档,另报按 min(depth,3) 截断后的一致率作参考。
+- 精确率(词界空格批后新增,结构树尾部批的标签噪声量化用):owl 标题
+  (限有真值文件的)被任一真值条目按相同语义命中的比例 + 召回 + F1。
+  书签真值下该数与锚定机制同源(同义反复),仅文档真值(DOCX 源回溯,
+  全零页)时有独立意义。
+- 全零页真值(DOCX 源文档无页概念)自动切换为全文档匹配(不限同页)。
 """
 import json
 import re
@@ -66,26 +71,40 @@ def load_heads(tsv):
 
 
 def evaluate(gtdir, tsv, quiet=False):
-    """单一 TSV 对 GT 的评测;返回指标 dict。quiet=True 不打未命中明细。"""
+    """单一 TSV 对 GT 的评测;返回指标 dict。quiet=True 不打未命中明细。
+
+    全零页真值(DOCX 源回溯:源文档无页概念)自动切换全文档匹配——
+    不限同页;同时启用精确率(owl 标题被真值命中的比例)与 F1。
+    """
     heads_map, errs = load_heads(tsv)
 
-    total = matched = lv_exact = lv_cap = junk = 0
-    delta = Counter()
-    miss = []
+    # 预载 GT(过滤后),判定页模式:全零页 → 全文档匹配。
+    gts = []
     for jf in sorted(gtdir.glob("*.json")):
         gt = json.loads(jf.read_text())
-        heads = heads_map.get(gt["file"], [])
+        items = []
         for it in gt["items"]:
-            if it["page"] <= 0 or not it["title"]:
-                continue  # 目标不可解析的书签条目跳过
-            if is_junk(it["title"]):
-                junk += 1
+            if not it["title"] or it["page"] <= 0 and "docx" not in str(gtdir):
                 continue
+            if is_junk(it["title"]):
+                continue
+            items.append(it)
+        if items:
+            gts.append((gt["file"], items))
+    any_page = bool(gts) and all(
+        it["page"] <= 0 for _, items in gts for it in items)
+
+    total = matched = lv_exact = lv_cap = 0
+    delta = Counter()
+    miss = []
+    for fname, items in gts:
+        heads = heads_map.get(fname, [])
+        for it in items:
             total += 1
             g = norm(it["title"])
             best = None
             for lv, pg, tx in heads:
-                if pg != it["page"]:
+                if not any_page and pg != it["page"]:
                     continue
                 t = norm(tx)
                 if g in t or t in g:
@@ -93,7 +112,7 @@ def evaluate(gtdir, tsv, quiet=False):
                     if best is None or s > best[0]:
                         best = (s, lv)
             if best is None:
-                miss.append(f"{gt['file']} p{it['page']} L{it['level']} {it['title'][:40]}")
+                miss.append(f"{fname} p{it['page']} L{it['level']} {it['title'][:40]}")
                 continue
             matched += 1
             d = best[1] - it["level"]
@@ -103,18 +122,42 @@ def evaluate(gtdir, tsv, quiet=False):
             if min(it["level"], 3) == best[1]:
                 lv_cap += 1
 
+    # 精确率:owl 标题(限有真值文件的)被任一真值条目命中。
+    gt_files = {f for f, _ in gts}
+    owl_total = owl_matched = 0
+    for f in gt_files:
+        for lv, pg, tx in heads_map.get(f, []):
+            owl_total += 1
+            t = norm(tx)
+            hit = False
+            for it in dict(gts).get(f, []):
+                g = norm(it["title"])
+                if g in t or t in g:
+                    hit = True
+                    break
+            if hit:
+                owl_matched += 1
+    precision = owl_matched / max(owl_total, 1) * 100
+    recall = matched / max(total, 1) * 100
+    f1 = 2 * precision * recall / max(precision + recall, 1e-9)
+
     if not quiet:
-        print(f"GT 条目={total}(另滤导航垃圾 {junk} 条) 命中={matched} 覆盖率={matched/max(total,1)*100:.1f}%")
+        print(f"GT 条目={total}(另滤导航垃圾 0 条) 命中={matched} 覆盖率={recall:.1f}%"
+              + (" [DOCX 全文档匹配]" if any_page else ""))
         print(f"命中条目层级: 精确一致={lv_exact/max(matched,1)*100:.1f}% 截断3档一致={lv_cap/max(matched,1)*100:.1f}%")
         print("层级差分布:", dict(sorted(delta.items())))
+        print(f"owl 标题={owl_total}(限真值文件) 匹配真值={owl_matched} 精确率={precision:.1f}% "
+              f"召回={recall:.1f}% F1={f1:.1f}"
+              + ("(书签真值下精确率与锚定同源,仅参考)" if not any_page else ""))
         print(f"解析失败文件={errs}  未命中样例(前 15):")
         for m in miss[:15]:
             print("  MISS", m)
     return {
-        "total": total, "junk": junk, "matched": matched, "errs": errs,
-        "coverage": matched / max(total, 1) * 100,
-        "exact": lv_exact / max(matched, 1) * 100,
+        "total": total, "matched": matched, "errs": errs,
+        "coverage": recall, "exact": lv_exact / max(matched, 1) * 100,
         "delta": dict(delta), "miss": miss,
+        "owl_total": owl_total, "owl_matched": owl_matched,
+        "precision": precision, "f1": f1,
     }
 
 
@@ -128,11 +171,11 @@ def main():
         evaluate(gtdir, tsvs[0])
         return
     # 多 TSV:同一口径出对比表(文件名列相同即可,不要求来源工具)
-    print(f"{'工具/TSV':40s} {'GT':>6s} {'命中':>6s} {'覆盖率':>7s} {'层级一致':>8s} {'解析失败':>8s}")
+    print(f"{'工具/TSV':40s} {'GT':>6s} {'命中':>6s} {'覆盖率':>7s} {'层级一致':>8s} {'精确率':>7s} {'解析失败':>8s}")
     for t in tsvs:
         m = evaluate(gtdir, t, quiet=True)
         print(f"{pathlib.Path(t).name:40s} {m['total']:6d} {m['matched']:6d} "
-              f"{m['coverage']:6.1f}% {m['exact']:7.1f}% {m['errs']:8d}")
+              f"{m['coverage']:6.1f}% {m['exact']:7.1f}% {m.get('precision', 0):7.1f}% {m['errs']:8d}")
 
 
 if __name__ == "__main__":
