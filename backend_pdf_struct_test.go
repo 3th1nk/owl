@@ -179,7 +179,9 @@ func buildTaggedListTablePDF(t *testing.T) []byte {
 		"/TH<</MCID 7>>BDC BT /F1 10 Tf 200 600 Td (HeadB) Tj ET EMC\n" +
 		"/TD<</MCID 8>>BDC BT /F1 10 Tf 72 580 Td (Wide) Tj ET EMC\n" +
 		"/TD<</MCID 9>>BDC BT /F1 10 Tf 72 560 Td (B1) Tj ET EMC\n" +
-		"/TD<</MCID 10>>BDC BT /F1 10 Tf 200 560 Td (B2) Tj ET EMC\n"
+		"/TD<</MCID 10>>BDC BT /F1 10 Tf 200 560 Td (B2) Tj ET EMC\n" +
+		"/TD<</MCID 11>>BDC BT /F1 10 Tf 72 540 Td (Cell note) Tj ET EMC\n" +
+		"/H3<</MCID 12>>BDC BT /F1 10 Tf 72 520 Td (Heading In Cell) Tj ET EMC\n"
 
 	var buf bytes.Buffer
 	offsets := map[int]int{}
@@ -212,7 +214,7 @@ func buildTaggedListTablePDF(t *testing.T) []byte {
 	writeObj(15, `<< /Type /StructElem /S /Lbl /P 14 0 R /Pg 3 0 R /K 4 >>`)
 	writeObj(16, `<< /Type /StructElem /S /LBody /P 14 0 R /Pg 3 0 R /K 5 >>`)
 	// 表格：TR1[TH,TH] / TR2[TD ColSpan2] / TR3[TD,TD]。
-	writeObj(17, `<< /Type /StructElem /S /Table /P 6 0 R /K [18 0 R 21 0 R 23 0 R] >>`)
+	writeObj(17, `<< /Type /StructElem /S /Table /P 6 0 R /K [18 0 R 21 0 R 23 0 R 26 0 R] >>`)
 	writeObj(18, `<< /Type /StructElem /S /TR /P 17 0 R /K [19 0 R 20 0 R] >>`)
 	writeObj(19, `<< /Type /StructElem /S /TH /P 18 0 R /Pg 3 0 R /K 6 >>`)
 	writeObj(20, `<< /Type /StructElem /S /TH /P 18 0 R /Pg 3 0 R /K 7 >>`)
@@ -221,13 +223,19 @@ func buildTaggedListTablePDF(t *testing.T) []byte {
 	writeObj(23, `<< /Type /StructElem /S /TR /P 17 0 R /K [24 0 R 25 0 R] >>`)
 	writeObj(24, `<< /Type /StructElem /S /TD /P 23 0 R /Pg 3 0 R /K 9 >>`)
 	writeObj(25, `<< /Type /StructElem /S /TD /P 23 0 R /Pg 3 0 R /K 10 >>`)
+	// TD 内嵌 H3（Word 语义：单元格里的标题段落）：H 标记只升标题
+	// 不进格，同行 P 仍进格；标题行不被表格认领。
+	writeObj(26, `<< /Type /StructElem /S /TR /P 17 0 R /K [27 0 R] >>`)
+	writeObj(27, `<< /Type /StructElem /S /TD /P 26 0 R /Pg 3 0 R /K [28 0 R 29 0 R] >>`)
+	writeObj(28, `<< /Type /StructElem /S /P /P 27 0 R /Pg 3 0 R /K 11 >>`)
+	writeObj(29, `<< /Type /StructElem /S /H3 /P 27 0 R /Pg 3 0 R /K 12 >>`)
 
 	xref := buf.Len()
-	buf.WriteString("xref\n0 26\n0000000000 65535 f\r\n")
-	for n := 1; n <= 25; n++ {
+	buf.WriteString("xref\n0 30\n0000000000 65535 f\r\n")
+	for n := 1; n <= 29; n++ {
 		fmt.Fprintf(&buf, "%010d 00000 n\r\n", offsets[n])
 	}
-	buf.WriteString("trailer\n<< /Size 26 /Root 1 0 R >>\nstartxref\n")
+	buf.WriteString("trailer\n<< /Size 30 /Root 1 0 R >>\nstartxref\n")
 	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
 	return buf.Bytes()
 }
@@ -249,7 +257,9 @@ func TestPDFStructListTable(t *testing.T) {
 		case LabelTable:
 			tables = append(tables, n.Table)
 		case LabelText:
-			t.Errorf("表格/列表内容泄漏为正文: %q", n.Text)
+			if n.Text != "Cell note" {
+				t.Errorf("表格/列表内容泄漏为正文: %q", n.Text)
+			}
 		}
 		return true
 	})
@@ -260,6 +270,21 @@ func TestPDFStructListTable(t *testing.T) {
 		{"Outer first", 0},
 		{"wrapped line one wrapped line two", 0},
 		{"Inner first", 1},
+	}
+	// TD 内嵌 H3:标题节点在 IR 中升为标题（本夹具唯一最小层级 →
+	// DocTitle → LabelTitle；同类多标题时为 LabelSectionHeader）。
+	found := false
+	Walk(doc, func(n *Node) bool {
+		if (n.Type == LabelSectionHeader || n.Type == LabelTitle) && n.Text == "Heading In Cell" {
+			found = true
+			if n.Level != 3 {
+				t.Errorf("格内标题 %q 层级 = %d, 期望 3", n.Text, n.Level)
+			}
+		}
+		return true
+	})
+	if !found {
+		t.Errorf("TD 内嵌 H3 应升为标题节点 %q", "Heading In Cell")
 	}
 	if len(items) != len(wantItems) {
 		t.Fatalf("列表项 = %v, 期望 %d 条", items, len(wantItems))
@@ -275,8 +300,8 @@ func TestPDFStructListTable(t *testing.T) {
 		t.Fatalf("表格数 = %d, 期望 1", len(tables))
 	}
 	td := tables[0]
-	if td.Rows != 3 || td.Cols != 2 {
-		t.Fatalf("网格 = %dx%d, 期望 3x2", td.Rows, td.Cols)
+	if td.Rows != 4 || td.Cols != 2 {
+		t.Fatalf("网格 = %dx%d, 期望 4x2", td.Rows, td.Cols)
 	}
 	checks := []struct {
 		r, c   int
@@ -290,6 +315,8 @@ func TestPDFStructListTable(t *testing.T) {
 		{1, 1, "", false, 0, 0},
 		{2, 0, "B1", false, 0, 0},
 		{2, 1, "B2", false, 0, 0},
+		{3, 0, "Cell note", false, 0, 0},
+		{3, 1, "", false, 0, 0},
 	}
 	for _, ck := range checks {
 		c := td.Cells[ck.r][ck.c]

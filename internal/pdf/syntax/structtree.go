@@ -149,9 +149,10 @@ func (st *structWalk) kids(v Object) []Object {
 }
 
 // walk 深度优先遍历结构元素。角色分派按就近覆盖语义：入 /Table 清空
-// 列表与标题态，入 /TH//TD 清空列表态并把内容项收进格；入 /L 层数
-// 递增，/LI 重置 Lbl 态并分配条目身份，/Lbl 置 Lbl 态，/LBody 清
-// Lbl 态；标题在格外记录且嵌套就近覆盖。
+// 列表与标题态，入 /TH//TD 清空列表态并把内容项收进格（格内 H 元素
+// 例外——TD 内嵌 H 升为标题且不进格，见 mark）；入 /L 层数递增，
+// /LI 重置 Lbl 态并分配条目身份，/Lbl 置 Lbl 态，/LBody 清 Lbl 态；
+// 标题嵌套就近覆盖。
 func (st *structWalk) walk(el *Dict, ctx structCtx, depth int) {
 	if depth > structMaxDepth || len(st.seen) >= structMaxElems || st.seen[el] {
 		return
@@ -241,7 +242,9 @@ func (st *structWalk) walk(el *Dict, ctx structCtx, depth int) {
 			return
 		}
 	}
-	if lvl := headingRoleLevel(role, ctx.heading+1); lvl > 0 && ctx.cell == nil {
+	// 标题元素在格外与格内（TD 内嵌 H，Word 语义：单元格里的标题
+	// 段落）都生效——嵌套标题就近覆盖。
+	if lvl := headingRoleLevel(role, ctx.heading+1); lvl > 0 {
 		ctx.heading = lvl
 	}
 	st.forEachKid(el, ctx, depth)
@@ -306,13 +309,22 @@ func (st *structWalk) kid(kid Object, ctx structCtx, depth int) {
 	}
 }
 
-// mark 在内容项键上登记当前上下文的语义：表格格收键；格外记录标题
-// 与列表（二者可并存——列表项内标题）。
+// mark 在内容项键上登记当前上下文的语义：格内——标题标记只升标题
+// 不进格（TD 内嵌 H 的双重身份取"标题节点 + 表格不含该行"的拆分，
+// 避免同一文本既成标题又在格内重复成块；标题键不入 tableMarks，
+// 所在行不被表格认领，自然走分类管线），其余键收进格；格外记录
+// 标题与列表（二者可并存——列表项内标题）。
 func (st *structWalk) mark(key int64, ctx structCtx) {
 	if key < 0 {
 		return
 	}
 	if ctx.cell != nil {
+		if ctx.heading > 0 {
+			if len(st.out.Headings) < structMaxMarks {
+				st.out.Headings[key] = ctx.heading
+			}
+			return
+		}
 		if len(ctx.cell.Marks) < structMaxCell {
 			ctx.cell.Marks = append(ctx.cell.Marks, key)
 		}
