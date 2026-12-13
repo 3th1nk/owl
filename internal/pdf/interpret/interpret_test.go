@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/3th1nk/owl/internal/pdf/font"
+	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
 // tounicode：字节码 → 中文。
@@ -289,5 +290,108 @@ func TestFormSameObjectReentry(t *testing.T) {
 	// 深度限制兜底；断言有输出且远小于上限即有界。
 	if n := len(in.Glyphs()); n == 0 || n > 100 {
 		t.Fatalf("同对象再入应有界终止: %d 字符", n)
+	}
+}
+
+// TestMarkedContentMCID 标注内容追踪：内联属性字典的 MCID 戳进字符
+// 事实（Tagged PDF 结构树的内容定位键）；未标记内容为 -1。
+func TestMarkedContentMCID(t *testing.T) {
+	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 100)
+	in.SetStructParents(func(id any) int { return 7 })
+	in.SetIdentity("page")
+	content := "/Span<</MCID 0>>BDC (Head) Tj EMC\n" +
+		"(body) Tj\n" +
+		"/P<</MCID 1>>BDC (tail) Tj EMC"
+	in.Run([]byte(content), nil)
+	glyphs := in.Glyphs()
+	if len(glyphs) != 3 {
+		t.Fatalf("字符事实数 = %d, 期望 3", len(glyphs))
+	}
+	want := []struct {
+		text string
+		sP   int
+		mcid int
+	}{{"Head", 7, 0}, {"body", 7, -1}, {"tail", 7, 1}}
+	for i, w := range want {
+		if glyphs[i].Text != w.text || glyphs[i].SP != w.sP || glyphs[i].MCID != w.mcid {
+			t.Errorf("glyph[%d] = %q SP=%d MCID=%d, 期望 %q SP=%d MCID=%d",
+				i, glyphs[i].Text, glyphs[i].SP, glyphs[i].MCID, w.text, w.sP, w.mcid)
+		}
+	}
+}
+
+// TestMarkedContentNesting 嵌套标注内容：无 MCID 的内层样式标签
+// （Span）不遮蔽外层内容项的 MCID；EMC 逐层恢复。
+func TestMarkedContentNesting(t *testing.T) {
+	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 100)
+	in.SetStructParents(func(any) int { return 0 })
+	in.SetIdentity("page")
+	content := "/P<</MCID 3>>BDC (a) Tj /Span<</Language/en-US>>BDC (b) Tj EMC (c) Tj EMC (d) Tj"
+	in.Run([]byte(content), nil)
+	glyphs := in.Glyphs()
+	if len(glyphs) != 4 {
+		t.Fatalf("字符事实数 = %d, 期望 4", len(glyphs))
+	}
+	want := []int{3, 3, 3, -1}
+	for i, mcid := range want {
+		if glyphs[i].MCID != mcid {
+			t.Errorf("glyph[%d] MCID = %d, 期望 %d", i, glyphs[i].MCID, mcid)
+		}
+	}
+}
+
+// TestMarkedContentProperties DP 与带名 BDC：属性经 /Properties 资源
+// 解析（当前流身份参与）。
+func TestMarkedContentProperties(t *testing.T) {
+	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 100)
+	in.SetStructParents(func(any) int { return 5 })
+	in.SetProperties(func(id any, name string) *syntax.Dict {
+		if name != "mc3" {
+			return nil
+		}
+		d := syntax.NewDict()
+		d.Set("MCID", syntax.Int(3))
+		return d
+	})
+	in.SetIdentity("page")
+	content := "/P /mc3 DP (x) Tj EMC /Span /mc3 BDC (y) Tj EMC"
+	in.Run([]byte(content), nil)
+	glyphs := in.Glyphs()
+	if len(glyphs) != 2 || glyphs[0].MCID != 3 || glyphs[1].MCID != 3 {
+		for i, g := range glyphs {
+			t.Logf("glyph[%d] %q MCID=%d", i, g.Text, g.MCID)
+		}
+		t.Fatalf("属性字典资源解析未生效: %d 个字符事实", len(glyphs))
+	}
+}
+
+// TestMarkedContentFormBoundary Form XObject 边界：SP 换装为 Form 自己
+// 的 /StructParents、MCID 序列不跨流；退出恢复页面状态。
+func TestMarkedContentFormBoundary(t *testing.T) {
+	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 100)
+	in.SetStructParents(func(id any) int {
+		if id == "form" {
+			return 9
+		}
+		return 1
+	})
+	in.SetIdentity("page")
+	in.SetForms(func(name string) ([]byte, [6]float64, FontProvider, FormProvider, any, bool) {
+		return []byte("/P<</MCID 4>>BDC (in) Tj EMC"), [6]float64{1, 0, 0, 1, 0, 0}, nil, nil, "form", true
+	})
+	content := "/P<</MCID 0>>BDC (out) Tj /Fm0 Do (after) Tj EMC"
+	in.Run([]byte(content), nil)
+	glyphs := in.Glyphs()
+	if len(glyphs) != 3 {
+		t.Fatalf("字符事实数 = %d, 期望 3", len(glyphs))
+	}
+	if glyphs[0].SP != 1 || glyphs[0].MCID != 0 {
+		t.Errorf("页面字形 SP/MCID = %d/%d, 期望 1/0", glyphs[0].SP, glyphs[0].MCID)
+	}
+	if glyphs[1].SP != 9 || glyphs[1].MCID != 4 {
+		t.Errorf("Form 字形 SP/MCID = %d/%d, 期望 9/4", glyphs[1].SP, glyphs[1].MCID)
+	}
+	if glyphs[2].SP != 1 || glyphs[2].MCID != 0 {
+		t.Errorf("Form 退出后 SP/MCID = %d/%d, 期望 1/0", glyphs[2].SP, glyphs[2].MCID)
 	}
 }

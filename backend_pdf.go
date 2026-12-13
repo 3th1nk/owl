@@ -32,6 +32,10 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	if len(pages) == 0 {
 		return fmt.Errorf("pdf: 无页面")
 	}
+	// Tagged PDF 结构树（若有）：结构标题标记供装配层锚定层级，
+	// 解释器同步开启标记内容追踪（Glyph 携带 SP/MCID）。
+	markLevels := pdf.StructTree()
+	spOf, propsOf := structParentResolvers(pdf)
 
 	// 第一遍：逐页解释内容流，聚合行事实并检测线框表格。
 	var allLines [][]assemble.Line
@@ -48,7 +52,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		w, h := pageBox(pdf, pageDict)
 		pageSizes[pi] = Page{Width: w, Height: h}
 		fonts := pageFonts(pdf, pageDict, opts)
-		glyphs, paths := pageGlyphs(pdf, pageDict, fonts, opts)
+		glyphs, paths := pageGlyphs(pdf, pageDict, fonts, opts, markLevels != nil, spOf, propsOf)
 		annotTexts[pi], ag = pageAnnotations(pdf, pageDict, fonts, opts)
 		glyphs = append(glyphs, ag...)
 		// OCR：无文本层的整页图像扫描页（WithOCR 注入时启用）。
@@ -74,11 +78,19 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	}
 	doc.Pages = pageSizes
 
-	// 第二遍：全文档装配分类后投影（表格先于分类行）。书签树在
-	// 分类后锚定标题层级：匹配上的行以书签深度为准，未匹配保持启发式。
+	// 第二遍：全文档装配分类后投影（表格先于分类行）。标题层级锚定：
+	// 结构树优先（tagged 文档的规范答案，生效即跳过书签），书签兜底
+	// （未 tagged 或结构树无标题标记——arXiv hyperref 类），最后是
+	// Classify 的启发式档位。
 	classified := assemble.Classify(allLines)
-	if items := pdf.Outline(pageIndexOf(pages)); len(items) > 0 {
-		assemble.ApplyOutlineLevels(classified, items)
+	structAnchored := false
+	if markLevels != nil {
+		structAnchored = assemble.ApplyStructLevels(classified, markLevels)
+	}
+	if !structAnchored {
+		if items := pdf.Outline(pageIndexOf(pages)); len(items) > 0 {
+			assemble.ApplyOutlineLevels(classified, items)
+		}
 	}
 	proj := &pdfProjector{doc: doc, sizes: pageSizes}
 	for pi := range pages {
@@ -494,8 +506,10 @@ func parseFontEncoding(pdf *syntax.Document, fd *syntax.Dict) (string, map[byte]
 
 // pageGlyphs 解释页内容流（/Contents 为流或流数组），返回字符事实
 // 与矢量线段。字体与 XObject 经页资源解析，Form XObject 递归。
+// track 为 true 时开启标记内容追踪（Tagged PDF：Glyph 携带 SP/MCID，
+// Form 进入由 FormProvider 的对象身份自动换装）。
 // 单页故障隔离：解释期 panic（语料坏内容触发）降级为空页，不炸整份文档。
-func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions) (glyphs []interpret.Glyph, paths []interpret.Seg) {
+func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions, track bool, spOf func(any) int, propsOf func(any, string) *syntax.Dict) (glyphs []interpret.Glyph, paths []interpret.Seg) {
 	defer func() {
 		if recover() != nil {
 			glyphs, paths = nil, nil
@@ -519,8 +533,50 @@ func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.Fon
 	in := interpret.New([6]float64{1, 0, 0, 1, 0, 0}, fonts, 200_000)
 	in.SetContext(pdf.Context())
 	in.SetForms(formResolver(pdf, res, fonts, opts))
+	if track {
+		in.SetStructParents(spOf)
+		in.SetProperties(propsOf)
+		in.SetIdentity(pageDict)
+	}
 	in.Run(content, pdf.Resolve)
 	return in.Glyphs(), in.Paths()
+}
+
+// structParentResolvers 构造标记内容追踪的两个回调：对象身份（页面
+// 字典或 Form 流）→ /StructParents；同一身份的 /Properties 资源
+// （DP 与带名 BDC 的属性字典）。未标记返回 -1/nil。
+func structParentResolvers(pdf *syntax.Document) (func(any) int, func(any, string) *syntax.Dict) {
+	spOf := func(id any) int {
+		switch t := id.(type) {
+		case *syntax.Dict:
+			if v, ok := pdf.Resolve(t.Get("StructParents")).(syntax.Int); ok && int(v) >= 0 && int(v) < 1<<30 {
+				return int(v)
+			}
+		case *syntax.Stream:
+			if v, ok := pdf.Resolve(t.Dict.Get("StructParents")).(syntax.Int); ok && int(v) >= 0 && int(v) < 1<<30 {
+				return int(v)
+			}
+		}
+		return -1
+	}
+	propsOf := func(id any, name string) *syntax.Dict {
+		var res syntax.Object
+		switch t := id.(type) {
+		case *syntax.Dict:
+			res = t.Get("Resources")
+		case *syntax.Stream:
+			res = t.Dict.Get("Resources")
+		}
+		if rd, ok := pdf.Resolve(res).(*syntax.Dict); ok {
+			if pd, ok := pdf.Resolve(rd.Get("Properties")).(*syntax.Dict); ok {
+				if v, ok := pdf.Resolve(pd.Get(name)).(*syntax.Dict); ok {
+					return v
+				}
+			}
+		}
+		return nil
+	}
+	return spOf, propsOf
 }
 
 // formResolver 构造 Form XObject 解析回调：页 /Resources/XObject 的

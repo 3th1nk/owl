@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/3th1nk/owl/internal/pdf/interpret"
+	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
 // Line 为聚合后的一行文本事实。
@@ -22,6 +23,9 @@ type Line struct {
 	PageWidth, PageHeight float64
 	FontName              string // 行内占比最大的字体基础名，供粗体信号；可为空
 	Rotated               bool   // 过半字符事实带旋转分量（竖排水印戳等）
+	// Marks 为行内标记内容 (StructParents, MCID) → 字符数直方图，仅
+	// Tagged PDF 文档非 nil（syntax.MarkKey 编码键），供结构树锚定标题。
+	Marks map[int64]int
 }
 
 // GroupLines 把字符事实聚合为行：y 中心聚类（容差取全部字号的中位数
@@ -152,7 +156,9 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 		text.WriteRune('\u202C')
 	}
 	// 字体基础名按字符数取占比最大者；旋转按字符事实过半计。
+	// 标记内容直方图同场累计（仅 Tagged PDF 文档的字形带非负 SP/MCID）。
 	fontCounts := map[string]int{}
+	var marks map[int64]int
 	rotated := 0
 	for _, g := range cur {
 		if g.FontName != "" {
@@ -160,6 +166,12 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 		}
 		if g.Rotated {
 			rotated++
+		}
+		if g.SP >= 0 && g.MCID >= 0 {
+			if marks == nil {
+				marks = map[int64]int{}
+			}
+			marks[syntax.MarkKey(g.SP, g.MCID)] += len([]rune(g.Text))
 		}
 	}
 	fontName := ""
@@ -180,6 +192,7 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 		PageHeight: pageHeight,
 		FontName:   fontName,
 		Rotated:    rotated*2 > len(cur),
+		Marks:      marks,
 	}
 }
 

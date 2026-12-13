@@ -32,6 +32,12 @@ type Glyph struct {
 	// Rotated 为 true 表示文本矩阵含旋转分量（tm b≠0，如 arXiv 页缘
 	// 竖排水印戳）；斜置（仅 c≠0 的剪切）不算。装配层据此排除标题候选。
 	Rotated bool
+	// SP 为产出该文本的内容流 /StructParents（页面或 Form XObject 的
+	// 标记内容命名空间键）；MCID 为该文本所处的标注内容序号（最内层
+	// 带 MCID 的 BDC 序列，ISO 32000 14.6.2）。未开启追踪或流未标记时
+	// 两者为 -1——Tagged PDF 结构树经 (SP, MCID) 定位内容。
+	SP   int
+	MCID int
 }
 
 // FontProvider 返回资源名对应的字体（含宽度度量）。
@@ -82,6 +88,13 @@ type Interpreter struct {
 	depth       int // Form 嵌套深度
 	maxOut      int
 
+	spResolver func(id any) int                       // 对象身份 → /StructParents；nil 为不追踪标记内容
+	propsRes   func(id any, name string) *syntax.Dict // /Properties 资源解析（DP 与带名 BDC）
+	curID      any                                    // 当前内容流的对象身份（页面字典或 Form 流）
+	sp         int                                    // 当前流 /StructParents，-1 未标记
+	mcid       int                                    // 当前生效 MCID（最内层带 MCID 的 BDC），-1 无
+	mcidPrev   []int                                  // 标注内容嵌套栈：BDC 压旧值，EMC 弹出
+
 	path      []pathPoint // 当前路径的点（构造中）
 	pathRect  *[4]float64 // re 构造的矩形（x y w h），非矩形路径为 nil
 	hasStroke bool        // 本路径是否含直线段（区别于单点）
@@ -107,7 +120,25 @@ func New(initialCTM [6]float64, fonts FontProvider, maxGlyphs int) *Interpreter 
 	if fonts == nil {
 		fonts = func(string) *font.Font { return nil }
 	}
-	return &Interpreter{ctm: initialCTM, fonts: fonts, tz: 100, maxOut: maxGlyphs, activeForms: map[any]bool{}}
+	return &Interpreter{ctm: initialCTM, fonts: fonts, tz: 100, maxOut: maxGlyphs, activeForms: map[any]bool{}, sp: -1, mcid: -1}
+}
+
+// SetStructParents 启用标记内容追踪：对象身份（页面字典或 Form 流）→
+// 该流 /StructParents 的回调。注入后 Glyph 携带 SP/MCID（Tagged PDF
+// 结构树的内容定位键）；不注入则两者恒为 -1，零开销。
+func (in *Interpreter) SetStructParents(fn func(id any) int) { in.spResolver = fn }
+
+// SetProperties 注入 /Properties 资源解析（当前流对象身份 → 资源名 →
+// 属性字典），供 DP 与带名 BDC 取 MCID。
+func (in *Interpreter) SetProperties(fn func(id any, name string) *syntax.Dict) { in.propsRes = fn }
+
+// SetIdentity 设定页面级内容流的对象身份并刷新 /StructParents；Form
+// 进入时由 runForm 自动切换。
+func (in *Interpreter) SetIdentity(id any) {
+	in.curID = id
+	if in.spResolver != nil {
+		in.sp = in.spResolver(id)
+	}
 }
 
 // SetContext 注入时间预算：Run/Do 循环检查取消，提前退出并保留已
@@ -353,9 +384,45 @@ func (in *Interpreter) apply(op string, operands []syntax.Object, resolve func(s
 				in.runForm(string(name))
 			}
 		}
+	case "BDC", "DP":
+		// 标注内容序列开始（ISO 32000 14.6.2）：属性字典或 /Properties
+		// 资源名，MCID 在字典里。嵌套时最内层带 MCID 者生效——无 MCID
+		// 的样式标签（如标题内 Span）不遮蔽外层内容项。
+		in.mcidPrev = append(in.mcidPrev, in.mcid)
+		if len(operands) >= 2 {
+			var props syntax.Object
+			switch t := operands[1].(type) {
+			case *syntax.Dict:
+				props = t
+			case syntax.Name:
+				props = in.lookupProps(string(t))
+			case syntax.String:
+				props = in.lookupProps(string(t))
+			}
+			if pd, ok := props.(*syntax.Dict); ok {
+				if v, ok := pd.Get("MCID").(syntax.Int); ok && int(v) >= 0 {
+					in.mcid = int(v)
+				}
+			}
+		}
+	case "EMC":
+		// 标注内容序列结束：恢复外层 MCID。
+		if len(in.mcidPrev) > 0 {
+			in.mcid = in.mcidPrev[len(in.mcidPrev)-1]
+			in.mcidPrev = in.mcidPrev[:len(in.mcidPrev)-1]
+		}
 	case "BI":
 		// 内联图像由 contentParser 的 parseOperand 之外处理：跳过到 EI。
 	}
+}
+
+// lookupProps 经 /Properties 资源解析标注内容属性（当前流身份参与，
+// 页面与 Form 各有自己的资源表）。
+func (in *Interpreter) lookupProps(name string) syntax.Object {
+	if in.propsRes == nil {
+		return nil
+	}
+	return in.propsRes(in.curID, name)
 }
 
 // endSubpath 丢弃当前构造中的路径。
@@ -414,13 +481,22 @@ func (in *Interpreter) runForm(name string) {
 		in.forms = child
 	}
 	defer func() { in.forms = savedForms }()
-	// 保存当前状态：CTM、文本矩阵、字体。
+	// 保存当前状态：CTM、文本矩阵、字体、标记内容状态。
 	savedCTM, savedTM, savedTLM, savedTmSet := in.ctm, in.tm, in.tlm, in.tmSet
 	savedTF, savedTFSize, savedFonts := in.tf, in.tfSize, in.fonts
+	savedID, savedSP, savedMCID, savedPrev := in.curID, in.sp, in.mcid, in.mcidPrev
 
 	in.ctm = mul(matrix, in.ctm)
 	if fonts != nil {
 		in.fonts = fonts
+	}
+	// Form 内容流有独立的标记内容命名空间：MCID 序列不跨流，栈清空、
+	// SP 换装（对齐 poppler 每 Form 独立 Gfx 的语义）。
+	in.mcidPrev = nil
+	in.mcid = -1
+	if in.spResolver != nil {
+		in.curID = id
+		in.sp = in.spResolver(id)
 	}
 	in.depth++
 	in.Run(content, nil)
@@ -428,6 +504,7 @@ func (in *Interpreter) runForm(name string) {
 
 	in.ctm, in.tm, in.tlm, in.tmSet = savedCTM, savedTM, savedTLM, savedTmSet
 	in.tf, in.tfSize, in.fonts = savedTF, savedTFSize, savedFonts
+	in.curID, in.sp, in.mcid, in.mcidPrev = savedID, savedSP, savedMCID, savedPrev
 }
 
 // resetTextLine 在无 BT 后 Tm 的容错场景初始化文本矩阵。
@@ -479,7 +556,7 @@ func (in *Interpreter) showText(data []byte) {
 	endX := in.ctm[0]*endTm[4] + in.ctm[2]*endTm[5] + in.ctm[4]
 
 	size := in.currentSize()
-	in.out = append(in.out, Glyph{Text: text, X: startX, Y: startY, X1: endX, Size: size, FontRef: in.tf, Logical: logical, FontName: fontName, Rotated: startTm[1] != 0})
+	in.out = append(in.out, Glyph{Text: text, X: startX, Y: startY, X1: endX, Size: size, FontRef: in.tf, Logical: logical, FontName: fontName, Rotated: startTm[1] != 0, SP: in.sp, MCID: in.mcid})
 }
 
 // advanceText 按宽度度量推进文本矩阵，返回本次前进的用户空间水平量。
@@ -684,20 +761,41 @@ func (p *contentParser) parseOperand() (syntax.Object, bool) {
 		}
 	case '<':
 		if p.pos+1 < len(p.src) && p.src[p.pos+1] == '<' {
-			// 内容流中不应出现字典；跳过配对的 << >>。
+			// 内联字典（BDC/DP 的属性字典等）：成对解析键值，MCID
+			// 就在这里。键为名字，值为任意操作数；坏流（键无值、
+			// 未闭合）按已有内容收口，所有分支保证推进。
 			p.pos += 2
-			depth := 1
-			for p.pos < len(p.src) && depth > 0 {
-				if p.src[p.pos] == '<' && p.pos+1 < len(p.src) && p.src[p.pos+1] == '<' {
-					depth++
-					p.pos++
-				} else if p.src[p.pos] == '>' && p.pos+1 < len(p.src) && p.src[p.pos+1] == '>' {
-					depth--
-					p.pos++
+			dict := syntax.NewDict()
+			for {
+				p.skipSpace()
+				if p.pos >= len(p.src) {
+					return dict, true
 				}
-				p.pos++
+				if p.src[p.pos] == '>' && p.pos+1 < len(p.src) && p.src[p.pos+1] == '>' {
+					p.pos += 2
+					return dict, true
+				}
+				key, ok := p.parseOperand()
+				if !ok {
+					continue
+				}
+				name, isName := key.(syntax.Name)
+				p.skipSpace()
+				if p.pos >= len(p.src) {
+					return dict, true
+				}
+				if p.src[p.pos] == '>' && p.pos+1 < len(p.src) && p.src[p.pos+1] == '>' {
+					p.pos += 2
+					return dict, true
+				}
+				val, ok := p.parseOperand()
+				if !ok {
+					continue
+				}
+				if isName && val != nil {
+					dict.Set(string(name), val)
+				}
 			}
-			return nil, true
 		}
 		// 十六进制字符串。
 		p.pos++
@@ -743,10 +841,12 @@ func (p *contentParser) parseName() string {
 	return string(p.src[start:p.pos])
 }
 
-// isRegularContent 判断内容流词法的常规字符（排除算子分界空白与括号）。
+// isRegularContent 判断内容流词法的常规字符（排除算子分界空白与括号；
+// '>' 为规范分界符——字典内 /Name>> 相邻时名字必须在 > 处收口，否则
+// 整段流被吞进一个名字）。
 func isRegularContent(c byte) bool {
 	switch c {
-	case ' ', '\t', '\r', '\n', 0, 0xC, '/', '(', '[', '<', ']':
+	case ' ', '\t', '\r', '\n', 0, 0xC, '/', '(', '[', '<', ']', '>':
 		return false
 	}
 	return true
