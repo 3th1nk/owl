@@ -893,3 +893,7 @@ TestPDFStructCrossPageTable（三行跨两页拆 1+2 段）全绿。LO 标题口
 度）全部来自真加法 Alt（pdftotext 不提取 Alt，加法内容与相似度机械
 互斥）；trigram 覆盖不受影响。Alt 取舍待所有者定夺（见 AGENTS.md
 尾部批条目）。
+
+**Alt 取舍（所有者定夺 ①+④）**：Alt 缺省开 + 装饰性过滤（同文 ≥2
+整组弃用，smaskdim 41.2→56.8）；开关 `owl.WithAltText(bool)` /
+CLI `-alt`（缺省开，双向实测）。

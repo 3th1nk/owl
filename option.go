@@ -10,6 +10,7 @@ type options struct {
 	password   string        // 加密文档的密码
 	rtlDstMode string        // RTL 连字 dst 序："visual"（缺省）|"logical"；空串同缺省
 	store      ResourceStore // 媒体二进制外置存储；nil 时 Media.Ref 保持包内路径
+	noAltText  bool          // 关闭 Tagged PDF /Alt 替代文本的正文投影（缺省开）
 }
 
 // RTL dst 序模式常量，供 WithRTLDstOrder 使用。
@@ -47,6 +48,14 @@ func WithPassword(password string) Option {
 // 页面不受影响）。引擎由 ocr 子包的 Engine 实现。
 func WithOCR(engine OCR) Option {
 	return func(o *options) { o.ocr = engine }
+}
+
+// WithAltText 控制 Tagged PDF /Alt 替代文本（图像/公式的可读描述，
+// 如 Word 导出的公式图片 Alt）是否作为正文文本产出：缺省开启——
+// pdftotext 类纯文本工具不提取替代文本，但对 RAG 检索它是目标内容；
+// 对文本保真敏感的下游可关闭。
+func WithAltText(enabled bool) Option {
+	return func(o *options) { o.noAltText = !enabled }
 }
 
 // OCRLine 为 OCR 识别出的一行文本。Poly 为四角点（原图像素坐标），

@@ -38,23 +38,25 @@ func buildTaggedTailPDF(t *testing.T) []byte {
 	writeStream(5, []byte(content))
 	// /K 只挂 docEl；orphanEl 仅经 ParentTree 可达；figureEl 挂 /K（/Alt）；
 	// actualEl 挂 /K（/ActualText）。
-	writeObj(6, `<< /Type /StructTreeRoot /K [7 0 R 10 0 R 11 0 R] /ParentTree 12 0 R >>`)
+	writeObj(6, `<< /Type /StructTreeRoot /K [7 0 R 10 0 R 11 0 R 13 0 R 14 0 R] /ParentTree 12 0 R >>`)
 	writeObj(7, `<< /Type /StructElem /S /Document /P 6 0 R /K [8 0 R] >>`)
 	writeObj(8, `<< /Type /StructElem /S /P /P 7 0 R /Pg 3 0 R /K 0 >>`)
 	// 孤儿 H1：/K 树不可达，ParentTree key 0 的数组第二项。
 	writeObj(9, `<< /Type /StructElem /S /H1 /P 6 0 R /Pg 3 0 R /K 1 >>`)
 	writeObj(10, `<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /Alt (Quarterly results chart) /K 2 >>`)
+	writeObj(13, `<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /Alt (bullet) /K 2 >>`)
+	writeObj(14, `<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /Alt (bullet) /K 2 >>`)
 	writeObj(11, `<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /ActualText (Replaced Text) /K 2 >>`)
 	// ParentTree：key 0（页 /StructParents）→ 元素引用数组（docEl 的 P
 	// 与孤儿 H1；孤儿经此处可达）。
 	writeObj(12, `<< /Type /NumberTree /Nums [0 [9 0 R 8 0 R]] >>`)
 
 	xref := buf.Len()
-	buf.WriteString("xref\n0 13\n0000000000 65535 f\r\n")
-	for n := 1; n <= 12; n++ {
+	buf.WriteString("xref\n0 15\n0000000000 65535 f\r\n")
+	for n := 1; n <= 14; n++ {
 		fmt.Fprintf(&buf, "%010d 00000 n\r\n", offsets[n])
 	}
-	buf.WriteString("trailer\n<< /Size 13 /Root 1 0 R >>\nstartxref\n")
+	buf.WriteString("trailer\n<< /Size 15 /Root 1 0 R >>\nstartxref\n")
 	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
 	return buf.Bytes()
 }
@@ -93,6 +95,10 @@ func TestPDFStructTail(t *testing.T) {
 	// /Alt：替代文本正文层输出且带 pdf.part=alt。
 	if !alts["Quarterly results chart"] {
 		t.Errorf("/Alt 替代文本未投影(pdf.part=alt): %v", alts)
+	}
+	// 装饰性过滤：同文 ≥2 的替代文本整组不投影。
+	if alts["bullet"] {
+		t.Errorf("装饰性 Alt（同文 2 次）应被过滤: %v", alts)
 	}
 	_ = fmt.Sprintf
 }

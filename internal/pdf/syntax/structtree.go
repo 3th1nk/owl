@@ -1,5 +1,7 @@
 package syntax
 
+import "strings"
+
 // Tagged PDF 结构树（ISO 32000 14.7/14.8）：遍历 StructTreeRoot，产出
 // 三类结构语义供装配层锚定——标题层级（H1–H6）、列表上下文
 // （/L//LI//Lbl//LBody 与 ListNumbering）、表格网格（/Table//TR//TH//
@@ -124,9 +126,19 @@ func (d *Document) StructTree() *StructTreeData {
 	if pt, ok := d.Resolve(str.Get("ParentTree")).(*Dict); ok {
 		st.eachParentTreeElem(pt, 0)
 	}
-	kept := out.AltItems[:0]
+	// 装饰性过滤：同一替代文本（去空白小写归一）出现 ≥2 次 = 装饰性
+	// 图片的重复标注（smaskdim 的 "bullet" 项目符号图实测），整组弃
+	// 用——装饰描述与高价值 Alt（Word 公式图片的线性化公式，唯一）
+	// 静态不可分，重复性是唯一可靠信号。
+	counts := map[string]int{}
 	for _, a := range out.AltItems {
 		if a != nil && a.keep {
+			counts[normAlt(a.Text)]++
+		}
+	}
+	kept := out.AltItems[:0]
+	for _, a := range out.AltItems {
+		if a != nil && a.keep && counts[normAlt(a.Text)] < 2 {
 			kept = append(kept, a)
 		}
 	}
@@ -338,6 +350,18 @@ func (st *structWalk) walk(el *Dict, ctx structCtx, depth int) {
 	}
 	st.forEachKid(el, ctx, depth)
 	st.resolveAlt(altIdx)
+}
+
+// normAlt 归一替代文本用于重复计数（去空白、小写）。
+func normAlt(text string) string {
+	var b strings.Builder
+	for _, r := range text {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.ToLower(b.String())
 }
 
 // resolveAlt 在元素子树遍历完成后消解 /Alt 候选：子树内登记过任何

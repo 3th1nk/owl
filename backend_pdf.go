@@ -146,9 +146,10 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	// outline 层级映射"缺陷的按对改写（书签树来自 outline 层级，即
 	// 作者在导航窗格所见的意图结构；Word/Acrobat 导出两源一致时为
 	// no-op）；两者皆无时保持 Classify 的启发式档位。
-	// /Alt 替代文本按页归位（元素 /Pg → 页码）。
+	// /Alt 替代文本按页归位（元素 /Pg → 页码）；WithAltText 关闭时
+	// 不投影。
 	pageAlts := make([][]string, len(pages))
-	if structData != nil {
+	if structData != nil && !opts.noAltText {
 		idx := pageIndexOf(pages)
 		for _, it := range structData.AltItems {
 			if it.Pg == nil {
