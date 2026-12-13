@@ -330,6 +330,30 @@ type structTableOut struct {
 	bbox Rect
 }
 
+// tableIsLayoutLike 布局表判别：1×1 单格，或每一行至多 1 个带内容项
+// 的单元格（单内容列——内容恒在同一列的表对 RAG 无表格增益）。
+// 多列多内容（标签:值对、SAS 统计表）不命中。
+func tableIsLayoutLike(tbl *syntax.StructTable) bool {
+	if len(tbl.Rows) == 0 {
+		return true
+	}
+	if len(tbl.Rows) == 1 && len(tbl.Rows[0].Cells) <= 1 {
+		return true
+	}
+	for _, row := range tbl.Rows {
+		n := 0
+		for _, c := range row.Cells {
+			if len(c.Marks) > 0 {
+				n++
+			}
+		}
+		if n > 1 {
+			return false
+		}
+	}
+	return true
+}
+
 // markGlyphIndex 页内字形按 (SP,MCID) 键索引。
 func markGlyphIndex(glyphs []interpret.Glyph) map[int64][]interpret.Glyph {
 	m := make(map[int64][]interpret.Glyph)
