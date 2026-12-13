@@ -582,3 +582,84 @@ func TestParsePDFContextCancelled(t *testing.T) {
 		t.Fatal("取消的 context 下 PDF 解析应返回错误")
 	}
 }
+
+// buildOutlinePDF 构造带书签树的 3 页 PDF：嵌套层级（1/2）、直接
+// 目标、名字目标（/Names/Dests 名字树）与 UTF-16BE 标题各一；
+// 标题 14 号、正文 10 号，字号差驱动启发式检出。
+func buildOutlinePDF(t *testing.T) []byte {
+	t.Helper()
+
+	content1 := "BT /F1 14 Tf 72 640 Td (Introduction) Tj ET\n" +
+		"BT /F1 10 Tf 72 600 Td (Body text of the first page here) Tj ET\n"
+	content2 := "BT /F1 14 Tf 72 640 Td (Details) Tj ET\n" +
+		"BT /F1 10 Tf 72 600 Td (Body text of the second page here) Tj ET\n"
+	content3 := "BT /F1 10 Tf 72 640 Td (Body text of the last page here) Tj ET\n"
+
+	var buf bytes.Buffer
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	writeStream := func(num int, dictFmt string, data []byte) {
+		offsets[num] = buf.Len()
+		dict := fmt.Sprintf(dictFmt, len(data))
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nstream\n", num, dict)
+		buf.Write(data)
+		buf.WriteString("\nendstream\nendobj\n")
+	}
+
+	page := func(contentRef int) string {
+		return fmt.Sprintf(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 9 0 R >> >> /Contents %d 0 R >>`, contentRef)
+	}
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R /Outlines 10 0 R /Names 14 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>`)
+	writeObj(3, page(6))
+	writeObj(4, page(7))
+	writeObj(5, page(8))
+	writeStream(6, `<< /Length %d >>`, []byte(content1))
+	writeStream(7, `<< /Length %d >>`, []byte(content2))
+	writeStream(8, `<< /Length %d >>`, []byte(content3))
+	writeObj(9, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
+	writeObj(10, `<< /Type /Outlines /First 11 0 R /Count 3 >>`)
+	writeObj(11, `<< /Title (Introduction) /Parent 10 0 R /First 12 0 R /Next 13 0 R /Dest [3 0 R /Fit] >>`)
+	writeObj(12, `<< /Title (Details) /Parent 11 0 R /Dest [4 0 R /Fit] >>`)
+	// UTF-16BE 的 "Appendix" + 名字目标 app.1
+	writeObj(13, `<< /Title <FEFF0041007000700065006E006400690078> /Parent 10 0 R /Dest (app.1) >>`)
+	writeObj(14, `<< /Dests 15 0 R >>`)
+	writeObj(15, `<< /Names [(app.1) [5 0 R /Fit]] >>`)
+
+	xref := buf.Len()
+	buf.WriteString("xref\n0 16\n0000000000 65535 f\r\n")
+	for n := 1; n <= 15; n++ {
+		fmt.Fprintf(&buf, "%010d 00000 n\r\n", offsets[n])
+	}
+	buf.WriteString("trailer\n<< /Size 16 /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
+	return buf.Bytes()
+}
+
+// TestPDFOutlineHeadingLevels 书签树锚定标题层级：命中的行以书签
+// 深度为准（Details 从启发式 1 级改判 2 级），书签不反向制造标题
+// （第 3 页无检出标题，Appendix 书签不产出节点）。
+func TestPDFOutlineHeadingLevels(t *testing.T) {
+	doc := parseSourceBytes(t, "outline.pdf", buildOutlinePDF(t))
+	var title, details *Node
+	Walk(doc, func(n *Node) bool {
+		switch {
+		case n.Type == LabelTitle:
+			title = n
+		case n.Type == LabelSectionHeader && strings.Contains(n.Text, "Details"):
+			details = n
+		case (n.Type == LabelTitle || n.Type == LabelSectionHeader) && strings.Contains(n.Text, "Appendix"):
+			t.Errorf("书签不应反向制造标题节点: %+v", n)
+		}
+		return true
+	})
+	if title == nil || title.Text != "Introduction" || title.Level != 1 {
+		t.Errorf("文档标题不符: %+v", title)
+	}
+	if details == nil || details.Level != 2 {
+		t.Errorf("Details 应为书签锚定的 2 级: %+v", details)
+	}
+}
