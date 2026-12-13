@@ -491,6 +491,8 @@ S0-b 的可行性与选型已经过入场探测（引擎实测、权重来源闭
 
 后端：`WithBackend("mps")` 在 darwin 上选择 Apple MPSGraph/Metal GPU 后端（`gomlx/go-darwinml` v0.1.19，Apache-2.0，依赖以 go.mod 为准；`ocr/backend_mps.go` 空白导入即注册；环境要求 macOS 13.3+、Apple Silicon、Xcode Command Line Tools；darwin 无 CGo 构建走 nocgo 桩运行时报错，非 darwin 平台报未知后端）。mps 与 gobackend CPU 路径完全独立，从根上绕开 8.2 的 darwin/arm64 SME 输出不确定缺陷，实测较关 SME 的 CPU 路径快 3.5–5 倍（M4，2026-12-13 仓库所有者实测）。mps 仅支持 2D 卷积，建图器对该后端以通用分组卷积承载深度卷积（`build.Options.DwGrouped`，gobackend 保持 1D 展开走 SIMD 核，路径逐位不变）；`WithThreads` 仅对 go 后端生效。上游 #108 修复后可移除部署侧 `GOMLX_GO_SIMD_SME=false`（mps 按需保留作 GPU 加速）。
 
+该选项只通"同一引擎的执行后端"这一根轴：字符串整串交 compute 后端注册表，任何注册名均可传（未注册报清晰错误），日后 Linux GPU（compute-cuda 的 `"cuda"`）等按 mps 同款模式接入（platform-only 空白导入 + `DwGrouped` 条件扩展 + 数值/性能验收），API 不变。不同 OCR 方案（VLM 等）属另一根轴——引擎实现的替换——接入点是根包 `owl.OCR` 接口与各引擎自己的构造器（`owl.WithOCR` 注入），不经本选项；若业务侧需要"一个字符串选全套方案"，应在更高层（CLI/业务封装）做 dispatch。
+
 ---
 
 ## 九、其余格式后端
