@@ -21,6 +21,7 @@ const (
 	Markdown Format = "markdown"
 	Text     Format = "text"
 	CSV      Format = "csv"
+	Image    Format = "image"
 	Unknown  Format = "unknown"
 )
 
@@ -32,7 +33,8 @@ func Sniff(name string, data []byte) Format {
 		return f
 	}
 	switch ext {
-	case "pdf", "docx", "xlsx", "pptx", "html", "htm", "md", "markdown", "csv", "txt":
+	case "pdf", "docx", "xlsx", "pptx", "html", "htm", "md", "markdown", "csv", "txt",
+		"jpg", "jpeg", "png", "bmp", "tif", "tiff", "webp":
 		return byExt(ext)
 	}
 	// 无魔数且扩展名不认识：若内容形如 HTML 仍识别为 HTML；
@@ -55,17 +57,36 @@ func isText(data []byte) bool {
 	return !bytes.ContainsRune(data, 0)
 }
 
-// byMagic 依据魔数识别格式。zip 容器（OOXML）需查看内部结构区分 DOCX、XLSX、PPTX。
+// byMagic 依据魔数识别格式。zip 容器（OOXML）需查看内部结构区分 DOCX、XLSX、PPTX；
+// BMP 魔数仅 2 字节，须加文件长度场合理性校验，防止以 "BM" 开头的纯文本误判。
 func byMagic(data []byte) Format {
 	switch {
 	case bytes.HasPrefix(data, []byte("%PDF-")):
 		return PDF
 	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
 		return sniffZip(data)
+	case bytes.HasPrefix(data, []byte("\xff\xd8\xff")):
+		return Image // JPEG
+	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
+		return Image // PNG
+	case len(data) >= 6 && data[0] == 'B' && data[1] == 'M' && bmpSizePlausible(data, len(data)):
+		return Image // BMP
+	case len(data) >= 8 && (bytes.HasPrefix(data, []byte("II*\x00")) || bytes.HasPrefix(data, []byte("MM\x00*"))):
+		return Image // TIFF
+	case len(data) >= 12 && bytes.HasPrefix(data, []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
+		return Image // WebP
 	case looksLikeHTML(data):
 		return HTML
 	}
 	return Unknown
+}
+
+// bmpSizePlausible 校验 BMP 头部的文件长度场（offset 2 的 LE u32）：为 0
+// 或不超过实际长度才算图像。纯文本偶然以 "BM" 开头时该字段是后续字符，
+// 几乎必然远超文件长度。
+func bmpSizePlausible(data []byte, n int) bool {
+	size := uint32(data[2]) | uint32(data[3])<<8 | uint32(data[4])<<16 | uint32(data[5])<<24
+	return size == 0 || int64(size) <= int64(n)
 }
 
 // byExt 把扩展名映射为格式，仅处理 Sniff 已枚举的取值。
@@ -85,6 +106,8 @@ func byExt(ext string) Format {
 		return Markdown
 	case "csv":
 		return CSV
+	case "jpg", "jpeg", "png", "bmp", "tif", "tiff", "webp":
+		return Image
 	default:
 		return Text
 	}

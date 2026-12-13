@@ -79,3 +79,35 @@ func TestSniffFallback(t *testing.T) {
 		t.Errorf("魔数应优先于扩展名 = %q, 期望 %q", got, PDF)
 	}
 }
+
+func TestSniffImageMagic(t *testing.T) {
+	bmp := func(size uint32) []byte {
+		data := []byte("BM")
+		data = append(data, byte(size), byte(size>>8), byte(size>>16), byte(size>>24))
+		return append(data, make([]byte, 60)...)
+	}
+	cases := []struct {
+		name string
+		data []byte
+		want Format
+	}{
+		{"photo.jpg", []byte("\xff\xd8\xff\xe0\x00\x10JFIF"), Image},
+		{"图.png", []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), Image},
+		{"scan.bmp", bmp(0), Image},           // 长度场为 0 也算
+		{"scan2.bmp", bmp(uint32(66)), Image}, // 长度场与实际一致
+		{"page.tif", []byte("II*\x00\x08\x00\x00\x00"), Image},
+		{"big.tiff", []byte("MM\x00*\x00\x00\x00\x08"), Image},
+		{"anim.webp", []byte("RIFF\x24\x00\x00\x00WEBPVP8 "), Image},
+		{"logo.webp", []byte("RIFF\xd0\x07\x00\x00WEBPVP8L"), Image},
+		{"report.png", []byte("普通文本内容"), Image}, // 扩展名回退
+	}
+	for _, c := range cases {
+		if got := Sniff(c.name, c.data); got != c.want {
+			t.Errorf("Sniff(%q) = %q, 期望 %q", c.name, got, c.want)
+		}
+	}
+	// BMP 魔数仅 2 字节，长度场不合理的按纯文本处理（防 "BM…" 文本误判）。
+	if got := Sniff("", []byte("BMW is a car brand")); got != Text {
+		t.Errorf("BM 开头的纯文本 = %q, 期望 %q", got, Text)
+	}
+}
