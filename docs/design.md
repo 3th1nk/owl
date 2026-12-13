@@ -453,6 +453,7 @@ S0-b 的可行性与选型已经过入场探测（引擎实测、权重来源闭
 | 识别 | 输入 `[3,48,320]`，批大小 6，批内按宽高比升序排序、补零到最宽（上限 3200）；`(px/255 − 0.5)/0.5`；CTC 贪心解码去重复去 blank 加字典，置信度取均值，score_thresh 0.0 | — |
 | PDF 接入 | S0-b 只做"整页单图"（JPEG/Flate） | CCITT/JBIG2/JPX 与图文混排留给渲染器批次（P3）（O6） |
 | 验收 | 数值：det/rec/cls 整模型输出对 onnxruntime 最大绝对差 ≤ 1e-3、CTC 解码完全一致。管线（O7，2026-12-13 起为方案 B 容差口径）：IoU ≥ 0.5 配对，配对率 ≥ 0.95，配对框 IoU 均值 ≥ 0.84，行文本 ≤1 编辑距离占比 ≥ 0.95、平均 NED ≥ 0.96 | 管线验收细则为 O7，参照由同权重 onnxruntime 跑出；阈值取 gomlx 输出污染（根因见 8.2 darwin 条目）与并行归约非确定的波动下界（`e2e_test.go` 现行断言），上游修复并提供确定性执行后收紧至配对 ≥ 0.99 / IoU 均值 ≥ 0.9967 / ≤1 编辑距离 ≥ 0.99 / NED ≥ 0.995。原判据（IoU 均值 ≥ 0.99、完全一致率 ≥ 99.9%、未配对 < 0.1%）在污染修复前不可稳定测量，2026-12-13 仓库所有者确认改容差口径 |
+| 表格结构 | SLANet-plus（`table.onnx`，约 7.6MB，O4 四件套之 table；ModelScope RapidAI/RapidTable v2.0.0，SHA 与其清单一致）：给定表格区域裁剪图输出 cell 结构（逻辑网格 + 行列跨度）与四角框，文本由调用方按 cell 匹配。encoder（CNN）截断编译走 gomlx，解码头是 ONNX Loop 自回归 GRU（注意力 + GRU 门 [r,z,n] + token/bbox 双头，EOS=49 终止，缓冲 501 步），静态图不可表达，按 Loop 载荷权重在 Go 侧手写解码；前后处理对齐 RapidTable（等比缩放 488 上限 + ImageNet 归一 + 补零方形；token→逻辑网格的跨度占用推进、行→cell 的 IoU+L1 匹配）。 | 数值对拍：整模型端到端对 onnxruntime bbox 最大差 2.4e-06、softmax 概率最大差 1.2e-06、token 逐步一致。结构验收：GT 定位裁剪的 OmniDocBench 表页（7×5 参数表）行列与全部 35 格文本与 GT 一致。引擎 API `Engine.RecognizeTable(区域图, 文本行)`；数字版 PDF 的接入见欠账（字形栅格化路线被实验证伪，见 AGENTS.md 表格识别批条目），扫描件的表格区域定位（layout 检测）属二期 |
 
 ### 8.2 推理引擎
 
@@ -487,7 +488,7 @@ S0-b 的可行性与选型已经过入场探测（引擎实测、权重来源闭
 | 运行 | `WithThreads(n)` | `cpu_threads` | 不限，按物理核数 |
 | | `WithBackend(name)` | —（引擎层选项，官方无对应） | `"go"`（gobackend CPU） |
 
-不开放：`text_det_input_shape`、`text_rec_input_shape`（为 TensorRT 定长输入服务）、`return_word_box`（字级框不在 S0-b 范围）。外部模型目录约定放 `det.onnx`、`rec.onnx`、`cls.onnx`、`dict.txt`。RapidOCR 独有且官方无对应项的逻辑不进公开 API，用包内开关做 O3 评测，评测后差异显著的维度才升为公开选项。
+不开放：`text_det_input_shape`、`text_rec_input_shape`（为 TensorRT 定长输入服务）、`return_word_box`（字级框不在 S0-b 范围）。外部模型目录约定放 `det.onnx`、`rec.onnx`、`cls.onnx`、`table.onnx`、`dict.txt`（table 为表格结构识别，`RecognizeTable` 首次调用时加载）。RapidOCR 独有且官方无对应项的逻辑不进公开 API，用包内开关做 O3 评测，评测后差异显著的维度才升为公开选项。
 
 后端：`WithBackend("mps")` 在 darwin 上选择 Apple MPSGraph/Metal GPU 后端（`gomlx/go-darwinml` v0.1.19，Apache-2.0，依赖以 go.mod 为准；`ocr/backend_mps.go` 空白导入即注册；环境要求 macOS 13.3+、Apple Silicon、Xcode Command Line Tools；darwin 无 CGo 构建走 nocgo 桩运行时报错，非 darwin 平台报未知后端）。mps 与 gobackend CPU 路径完全独立，从根上绕开 8.2 的 darwin/arm64 SME 输出不确定缺陷，实测较关 SME 的 CPU 路径快 3.5–5 倍（M4，2026-12-13 仓库所有者实测）。mps 仅支持 2D 卷积，建图器对该后端以通用分组卷积承载深度卷积（`build.Options.DwGrouped`，gobackend 保持 1D 展开走 SIMD 核，路径逐位不变）；`WithThreads` 仅对 go 后端生效。上游 #108 修复后可移除部署侧 `GOMLX_GO_SIMD_SME=false`（mps 按需保留作 GPU 加速）。
 

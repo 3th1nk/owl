@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/3th1nk/owl/internal/ocr/onnx"
+	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/gomlx/core/graph"
 )
 
@@ -73,6 +74,59 @@ func (b *builder) hardSigmoid(n *onnx.Node) (*graph.Node, error) {
 	}
 	z := graph.Add(graph.Mul(x, f32x(b.g, alpha)), f32x(b.g, beta))
 	return graph.Clamp(f32x(b.g, 0), z, f32x(b.g, 1)), nil
+}
+
+// hardSwish：y = x · clamp(x/6 + 0.5, 0, 1)（继承输入布局，逐元素）。
+func (b *builder) hardSwish(n *onnx.Node) (*graph.Node, error) {
+	x, err := b.input(n, 0)
+	if err != nil {
+		return nil, err
+	}
+	hs := graph.Clamp(f32x(b.g, 0), graph.Add(graph.Mul(x, f32x(b.g, 1.0/6.0)), f32x(b.g, 0.5)), f32x(b.g, 1))
+	return graph.Mul(x, hs), nil
+}
+
+// cast：数值域转换。形状域（int64 常量链）直接传播值；float32 数据域借
+// gomlx ConvertDType；其余建图期不支持（SLANet 主图 Cast 全在形状域）。
+func (b *builder) cast(n *onnx.Node) (*graph.Node, error) {
+	to := attrInt(n, "to", 0)
+	if cv, ok := b.constVals[n.Inputs[0]]; ok {
+		if to != int64(onnx.Int64) && to != int64(onnx.Int32) {
+			return nil, fmt.Errorf("cast 常量到 dtype %d 不支持", to)
+		}
+		for _, o := range n.Outputs {
+			b.constVals[o] = append([]int64{}, cv...)
+		}
+		return graph.Const(b.g, cv), nil
+	}
+	// float/int 标量 initializer 直接提为 int64 常量（形状拼装场景）
+	if t := b.m.Graph.Initializer(n.Inputs[0]); t != nil && t.NumElements() <= 1 {
+		v := int64(0)
+		switch {
+		case t.DataType == onnx.Float && len(t.Floats()) == 1:
+			v = int64(t.Floats()[0])
+		case t.DataType == onnx.Int32 && len(t.Int32s()) == 1:
+			v = int64(t.Int32s()[0])
+		case t.DataType == onnx.Int64:
+			if vals := t.Int64s(); len(vals) == 1 {
+				v = vals[0]
+			}
+		default:
+			return nil, fmt.Errorf("cast initializer dtype %d 不支持", t.DataType)
+		}
+		for _, o := range n.Outputs {
+			b.constVals[o] = []int64{v}
+		}
+		return graph.Const(b.g, []int64{v}), nil
+	}
+	x, err := b.input(n, 0)
+	if err != nil {
+		return nil, err
+	}
+	if to == int64(onnx.Float) {
+		return graph.ConvertDType(x, dtypes.Float32), nil
+	}
+	return nil, fmt.Errorf("cast 非常量输入到 dtype %d 不支持", to)
 }
 
 // reduceMean：逻辑域算子。opset 13 起 axes 为输入；此前为属性。

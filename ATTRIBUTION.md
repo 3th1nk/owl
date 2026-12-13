@@ -18,6 +18,7 @@ owl（Apache-2.0）随库分发的每一个数据文件：来源、许可与 SHA
 | `ocr/weights/rec.onnx` | PaddleOCR 官方 PP-OCRv6 文本识别 small 权重（Apache-2.0），来源同上 | Apache-2.0 | `6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884` |
 | `ocr/weights/cls.onnx` | PaddleOCR 官方 ch_PP-LCNet_x1_0 文本行方向分类权重（Apache-2.0），来源同上 | Apache-2.0 | `7d3c02ef6c7da8ae08b4347cc7695b2081aae68c325d64375724ecf39c99e743` |
 | `ocr/weights/dict.txt` | PP-OCRv6 识别字典（PaddleOCR 官方 `ppocrv6_dict.txt`，RapidOCR paddle 目录分发） | Apache-2.0 | `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d` |
+| `ocr/weights/table.onnx` | PaddleOCR 官方 SLANet-plus 表格结构识别权重（Apache-2.0），ModelScope RapidAI/RapidTable v2.0.0 分发的 ONNX 版本（SHA-256 与其 `default_models.yaml` 清单一致）；结构 token 词表（48 项）在模型 metadata 的 character 键内随模型分发，运行时读取 | Apache-2.0 | `d57a942af6a2f57d6a4a0372573c696a2379bf5857c45e2ac69993f3b334514b` |
 | `internal/pdf/font/base14_widths.go` | Adobe Core 14 AFM 字符宽度（官方 AFM 文件）经 pdfminer.six `fontmetrics.py` 转换、`tools/gen-base14.py` 派生为 rune→width 内置表（NOTICE 第 13 项；AFM 随附许可原文保留于生成文件头） | AFM 数据为 Adobe 版权声明条款（原文见生成文件头）；pdfminer.six 为 MIT | `c7735c92006c8e57fccaad8055866e5759d7c3a92d8c968d113046f1de0196d4` |
 | `internal/pdf/font/base14_symbol.go` | Symbol/ZapfDingbats 编码表与码位直查宽度表：pdf.js `encodings.js`（SymbolSetEncoding/ZapfDingbatsEncoding）+ pdf.js `glyphlist.js`（AGL 与 Dingbats 专属名 aNN→U+27xx）+ Adobe AFM 宽度（pdfminer.six 转换），`tools/gen-symbol.py` 派生（NOTICE 第 13 项） | pdf.js 为 Apache-2.0；AFM 数据为 Adobe 版权声明条款；pdfminer.six 为 MIT | `f4a14e335f636d88f7ff97160c402069b2584907707baafcad6510ecc0c53a30` |
 

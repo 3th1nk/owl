@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 )
 
-//go:embed weights/det.onnx weights/rec.onnx weights/cls.onnx weights/dict.txt
+//go:embed weights/det.onnx weights/rec.onnx weights/cls.onnx weights/table.onnx weights/dict.txt
 var weightsFS embed.FS
 
 // readModel 按约定名取模型文件：外部目录（WithModelDir）优先，缺省

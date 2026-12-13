@@ -28,7 +28,7 @@ type Options struct {
 	// 卷积——供仅支持 2D 卷积的后端（mps）使用；gobackend 保持 false 以
 	// 走 1D 深度卷积 SIMD 核。
 	DwGrouped bool
-	// DebugOutput 指定以某节点输出替代模型输出（分层对拍用，临时设施）。
+	// DebugOutput 指定以某节点输出替代模型输出（截断编译与分层对拍用）。
 	DebugOutput string
 }
 
@@ -67,16 +67,21 @@ func (c *Compiled) Finalize() { c.exec.Finalize() }
 
 // checkOps 校验模型算子清单在建图器支持范围内（白名单）。
 func checkOps(m *onnx.Model) error {
+	return checkOpsNodes(m.Graph.Nodes)
+}
+
+func checkOpsNodes(nodes []*onnx.Node) error {
 	supported := map[string]bool{
 		"Conv": true, "MaxPool": true, "AveragePool": true, "GlobalAveragePool": true,
 		"BatchNormalization": true, "Relu": true, "Sigmoid": true, "HardSigmoid": true,
+		"HardSwish": true, "Cast": true,
 		"Add": true, "Mul": true, "Sub": true, "Div": true, "Erf": true, "Sqrt": true,
 		"Pow": true, "Exp": true, "Identity": true, "Reshape": true, "Shape": true,
 		"Slice": true, "Concat": true, "MatMul": true, "Softmax": true, "Transpose": true,
 		"Squeeze": true, "Unsqueeze": true, "Gather": true, "ReduceMean": true,
 		"Resize": true, "ConvTranspose": true,
 	}
-	for _, n := range m.Graph.Nodes {
+	for _, n := range nodes {
 		if !supported[n.OpType] {
 			return fmt.Errorf("ocr: 模型含不支持的算子 %s（节点 %s）", n.OpType, n.Name)
 		}
@@ -97,6 +102,9 @@ type builder struct {
 	// constVals 记录形状域算子（Shape/Slice/Concat/Gather）的 int64 常量值，
 	// 供 Reshape 目标等下游静态求值。
 	constVals map[string][]int64
+	// include 限定执行的节点集合（nil = 全量）；截断编译（如表格模型只建
+	// encoder）用。闭包外的节点连同其后代一概跳过。
+	include map[string]bool
 }
 
 func (b *builder) run(input *graph.Node) (*graph.Node, error) {
@@ -108,8 +116,22 @@ func (b *builder) run(input *graph.Node) (*graph.Node, error) {
 	x := input
 	outName := b.m.Graph.Outputs[0].Name
 
-	// initializer 预载
+	// initializer 预载（截断编译时只载闭包内节点引用到的，Loop 载荷等
+	// 闭包外常量含非 float/int 形态，一并跳过）
+	used := map[string]bool{}
+	if b.include != nil {
+		for _, n := range b.m.Graph.Nodes {
+			if b.include[n.Outputs[0]] {
+				for _, in := range n.Inputs {
+					used[in] = true
+				}
+			}
+		}
+	}
 	for _, init := range b.m.Graph.Initializers {
+		if b.include != nil && !used[init.Name] {
+			continue
+		}
 		n, err := b.constNode(init)
 		if err != nil {
 			return nil, err
@@ -128,6 +150,9 @@ func (b *builder) run(input *graph.Node) (*graph.Node, error) {
 	b.layouts[b.m.Graph.Inputs[0].Name] = "nhwc"
 
 	for _, n := range b.m.Graph.Nodes {
+		if b.include != nil && !b.include[n.Outputs[0]] {
+			continue
+		}
 		out, err := b.node(n)
 		if err != nil {
 			return nil, fmt.Errorf("节点 %s(%s): %w", n.Name, n.OpType, err)
@@ -213,6 +238,10 @@ func (b *builder) node(n *onnx.Node) (out *graph.Node, err error) {
 		return graph.Logistic(x), nil
 	case "HardSigmoid":
 		return b.hardSigmoid(n)
+	case "HardSwish":
+		return b.hardSwish(n)
+	case "Cast":
+		return b.cast(n)
 	case "Add", "Mul", "Sub", "Div":
 		x, err := in(0)
 		if err != nil {
@@ -366,6 +395,13 @@ func (b *builder) constNode(t *onnx.Tensor) (*graph.Node, error) {
 		return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(t.Floats(), dims...)), nil
 	case onnx.Int64:
 		return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(t.Int64s(), dims...)), nil
+	case onnx.Int32:
+		v := t.Int32s()
+		i64 := make([]int64, len(v))
+		for i, x := range v {
+			i64[i] = int64(x)
+		}
+		return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(i64, dims...)), nil
 	default:
 		return nil, fmt.Errorf("常量 %s dtype=%d 不支持", t.Name, t.DataType)
 	}

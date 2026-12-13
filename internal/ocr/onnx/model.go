@@ -36,6 +36,7 @@ type Model struct {
 	IRVersion int64
 	Opsets    []OperatorSet
 	Producer  string
+	Metadata  map[string]string // metadata_props（Paddle 导出在此携带识别词表）
 	Graph     *Graph
 }
 
@@ -67,6 +68,25 @@ func (g *Graph) Initializer(name string) *Tensor {
 		}
 	}
 	return nil
+}
+
+// collectConstants 把 Constant 节点承载的张量拉平为 initializer 并从图中
+// 删除节点。Paddle 导出的模型权重全部以 Constant 节点出现（initializer 为
+// 空），建图器按 initializer 统一取参，故在此归一。
+func (g *Graph) collectConstants() {
+	var kept []*Node
+	for _, n := range g.Nodes {
+		if n.OpType != "Constant" {
+			kept = append(kept, n)
+			continue
+		}
+		if a := n.Attr("value"); a != nil && a.Kind == KindTensor && a.T != nil {
+			t := *a.T
+			t.Name = n.Outputs[0]
+			g.Initializers = append(g.Initializers, &t)
+		}
+	}
+	g.Nodes = kept
 }
 
 // Node 为图上单个算子节点。
@@ -179,6 +199,19 @@ func (t *Tensor) Int64s() []int64 {
 		return out
 	}
 	return t.Int64Data
+}
+
+// Int32s 以 []int32 返回张量内容。
+func (t *Tensor) Int32s() []int32 {
+	if t.Raw != nil {
+		n := len(t.Raw) / 4
+		out := make([]int32, n)
+		for i := 0; i < n; i++ {
+			out[i] = int32(u32le(t.Raw[4*i:]))
+		}
+		return out
+	}
+	return t.Int32Data
 }
 
 func f32le(b []byte) float32 {

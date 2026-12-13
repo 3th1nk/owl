@@ -164,3 +164,17 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    （同批：其编码表为 pdf.js encodings.js + glyphlist.js，
    Apache-2.0，见 NOTICE 第 1、7 项）。
    登记日期：2026-12-13
+14. SLANet-plus 表格结构识别权重（随库分发的模型文件）
+   来源：PaddleOCR（PaddlePaddle 团队）官方 SLANet-plus 表格结构
+   识别权重；ONNX 版本取自 RapidAI/RapidTable v2.0.0 的 ModelScope
+   分发（slanet-plus.onnx，SHA-256 与其 default_models.yaml 清单
+   核对一致，未做任何改动）。结构 token 词表（48 项 HTML 结构
+   token）随模型 metadata（character 键）分发，运行时读取。
+   地址：https://github.com/PaddlePaddle/PaddleOCR
+         https://github.com/RapidAI/RapidTable
+   许可：Apache License 2.0（两个上游项目同为 Apache-2.0）
+   用法：ocr/weights/table.onnx go:embed 内嵌，`ocr.Engine` 表格
+   结构识别（RecognizeTable）惰性加载；encoder 经 build 包截断
+   编译走 gomlx，解码头（ONNX Loop 自回归 GRU）按权重手写解码；
+   文件级 SHA-256 见 ATTRIBUTION.md 运行时数据表。
+   登记日期：2026-12-13

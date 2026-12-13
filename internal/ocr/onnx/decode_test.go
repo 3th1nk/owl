@@ -119,19 +119,19 @@ func TestParseAttrGraph(t *testing.T) {
 	if m.Opset("") != 9 || m.Opset("com.test") != 3 {
 		t.Errorf("opsets = %+v", m.Opsets)
 	}
-	if len(m.Graph.Nodes) != 2 {
+	if len(m.Graph.Nodes) != 1 {
 		t.Fatalf("节点数 = %d", len(m.Graph.Nodes))
 	}
-	c := m.Graph.Nodes[0]
-	val := c.Attr("value")
-	if val == nil || val.Kind != KindTensor || val.T == nil {
-		t.Fatalf("Constant value 属性 = %+v", val)
+	// Constant 节点拉平为 initializer（名 = 节点输出名），不再出现在节点表
+	c := m.Graph.Initializer("c")
+	if c == nil || c.DataType != Float {
+		t.Fatalf("Constant 拉平 initializer = %+v", c)
 	}
-	f := val.T.Floats()
+	f := c.Floats()
 	if len(f) != 2 || f[0] != 1.25 || f[1] != 2.5 {
 		t.Errorf("常量张量 = %v", f)
 	}
-	r := m.Graph.Nodes[1]
+	r := m.Graph.Nodes[0]
 	if a := r.Attr("mode"); a == nil || a.Kind != KindString || a.S != "nearest" {
 		t.Errorf("Resize mode = %+v", a)
 	}

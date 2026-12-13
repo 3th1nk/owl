@@ -21,7 +21,8 @@
 
 - 轻格式已可用：HTML（Readability 正文抽取）、DOCX、XLSX、PPTX、TXT、CSV、Markdown。
 - PDF 数字版文本路径已可用：加密（R2–R6）、容错解析、字体编码、标题推断、列表、线框表格与多栏阅读顺序。
-- 未做：扫描件渲染与 OCR、Tagged PDF 结构树、DOCX 修订/公式/编号格式还原、PPTX 图表与 SmartArt。
+- 扫描件 OCR（PP-OCRv6 small 三件套）与表格结构识别（SLANet-plus）随 `ocr` 子包提供：整页图像出文本行，表格区域裁剪图出逻辑网格（行列跨度）与逐格文本。
+- 未做：DOCX 修订/公式转 LaTeX、PPTX 图表与 SmartArt；PDF 页面渲染（图文混排扫描页的栅格化）属后续批次。
 
 对拍基线见 [docs/benchmarks.md](docs/benchmarks.md)，设计与里程碑见 [docs/design.md](docs/design.md)。
 

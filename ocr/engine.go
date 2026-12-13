@@ -37,10 +37,13 @@ type Engine struct {
 
 	backend compute.Backend
 
-	mu       sync.Mutex
-	detCache map[[2]int]*build.Compiled
-	recCache map[int]*build.Compiled
-	clsExec  *build.Compiled
+	mu         sync.Mutex
+	detCache   map[[2]int]*build.Compiled
+	recCache   map[int]*build.Compiled
+	clsExec    *build.Compiled
+	tableW     *pipeline.TableWeights // 表格结构识别(SLANet),惰性加载
+	tableChars []string
+	tableExec  *build.Compiled
 }
 
 // New 按选项构造引擎并加载模型,校验非法值返回错误。
@@ -234,6 +237,7 @@ func (e *Engine) Close() {
 	e.detCache = map[[2]int]*build.Compiled{}
 	e.recCache = map[int]*build.Compiled{}
 	e.clsExec = nil
+	e.closeTable()
 }
 
 func (e *Engine) detExec(size [2]int) (*build.Compiled, error) {

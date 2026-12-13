@@ -47,6 +47,19 @@ func Parse(data []byte) (*Model, error) {
 				return nil, err
 			}
 			m.Opsets = append(m.Opsets, os)
+		case num == 14 && wire == wireBytes: // metadata_props
+			sub, err := c.sub()
+			if err != nil {
+				return nil, err
+			}
+			key, val, err := decodeStringEntry(sub)
+			if err != nil {
+				return nil, err
+			}
+			if m.Metadata == nil {
+				m.Metadata = map[string]string{}
+			}
+			m.Metadata[key] = val
 		default:
 			if err := c.skip(wire); err != nil {
 				return nil, err
@@ -56,6 +69,7 @@ func Parse(data []byte) (*Model, error) {
 	if m.Graph == nil {
 		return nil, fmt.Errorf("onnx: 模型无 graph")
 	}
+	m.Graph.collectConstants()
 	return m, nil
 }
 

@@ -403,22 +403,31 @@ func (b *builder) resize(n *onnx.Node) (*graph.Node, error) {
 	if len(n.Inputs) >= 3 {
 		sc = b.m.Graph.Initializer(n.Inputs[2])
 	}
-	if sc == nil {
-		return nil, fmt.Errorf("resize scales 缺失")
+	// sizes 优先（opset 13 二选一，另一路为空张量）：SLANet 的 FPN 目标尺寸
+	// 由 Shape→Cast→Concat 链静态求值，登记在 constVals。
+	if len(n.Inputs) >= 4 {
+		if cv, ok := b.constVals[n.Inputs[3]]; ok && len(cv) == 4 {
+			outH, outW = int(cv[2]), int(cv[3])
+		}
 	}
-	if sc.DataType == onnx.Float {
-		f := sc.Floats()
-		if len(f) != 4 {
-			return nil, fmt.Errorf("resize scales %v 形态不支持", f)
+	if outH == 0 || outW == 0 {
+		if sc == nil {
+			return nil, fmt.Errorf("resize scales 缺失")
 		}
-		outH = int(float64(dims[2]) * float64(f[2]))
-		outW = int(float64(dims[3]) * float64(f[3]))
-	} else {
-		sizes := sc.Int64s()
-		if len(sizes) != 4 {
-			return nil, fmt.Errorf("resize sizes %v 形态不支持", sizes)
+		if sc.DataType == onnx.Float {
+			f := sc.Floats()
+			if len(f) != 4 {
+				return nil, fmt.Errorf("resize scales %v 形态不支持", f)
+			}
+			outH = int(float64(dims[2]) * float64(f[2]))
+			outW = int(float64(dims[3]) * float64(f[3]))
+		} else {
+			sizes := sc.Int64s()
+			if len(sizes) != 4 {
+				return nil, fmt.Errorf("resize sizes %v 形态不支持", sizes)
+			}
+			outH, outW = int(sizes[2]), int(sizes[3])
 		}
-		outH, outW = int(sizes[2]), int(sizes[3])
 	}
 	// Interpolate 在 NHWC 的 H/W 轴上工作：转 NHWC 插值，输出保持 NHWC
 	// （登记布局为 nhwc，与卷积流一致）。
