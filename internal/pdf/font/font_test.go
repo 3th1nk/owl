@@ -344,3 +344,38 @@ func TestBase14Widths(t *testing.T) {
 		t.Errorf("Courier 未覆盖码位应恒宽 600")
 	}
 }
+
+func TestBase14SymbolDingbats(t *testing.T) {
+	// 编码表：Symbol 码位 0x41→Alpha(U+0391)、0xB7→bullet(U+2022)；
+	// ZapfDingbats 0x21→a1(U+2701)、0x6E→a83(U+25A0)。宽度码位直查。
+	enc := Base14BuiltinEncoding("Symbol", "")
+	if enc == nil {
+		t.Fatal("Symbol 未命中编码表")
+	}
+	if enc[0x41] != 0x0391 || enc[0xB7] != 0x2022 {
+		t.Errorf("Symbol 编码错: enc[0x41]=%q enc[0xB7]=%q", string(enc[0x41]), string(enc[0xB7]))
+	}
+	d := Base14BuiltinEncoding("ZapfDingbats", "")
+	if d == nil || d[0x21] != 0x2701 || d[0x6E] != 0x25A0 {
+		t.Errorf("ZapfDingbats 编码错")
+	}
+	if Base14BuiltinEncoding("Symbol", "WinAnsiEncoding") != nil {
+		t.Error("有 /Encoding 声明时不应兜底内建编码")
+	}
+	if Base14BuiltinEncoding("Helvetica", "") != nil {
+		t.Error("拉丁 base14 不应有符号编码表")
+	}
+	w := Base14Widths("ZapfDingbats", "", nil)
+	if w == nil {
+		t.Fatal("ZapfDingbats 宽度表未命中")
+	}
+	if got := w.GlyphWidth(0x21); got != 793 { // a1 官方 AFM 宽度
+		t.Errorf("ZapfDingbats width(0x21) = %v, 期望 793", got)
+	}
+	if got := w.GlyphWidth(0x6E); got != 694 { // a83 官方 AFM 宽度
+		t.Errorf("ZapfDingbats width(0x6E) = %v, 期望 694", got)
+	}
+	if got := Base14Widths("Symbol", "", nil); got == nil || got.GlyphWidth(0x41) != 722 {
+		t.Errorf("Symbol width(0x41) = %v, 期望 722", got)
+	}
+}

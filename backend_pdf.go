@@ -772,6 +772,7 @@ func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions) i
 		}
 		f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fd))
 		f.Name = nameOf(pdf.Resolve(fd.Get("BaseFont")))
+		attachBase14Encoding(f, encoding)
 		f.DstLogical = opts.rtlDstMode == RTLDstLogical
 		font.AttachPredef(f, encoding, cidOrdering(pdf, fd))
 		attachEncodingCMap(pdf, fd, f)
@@ -779,6 +780,16 @@ func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions) i
 		table[key] = f
 	}
 	return func(name string) *font.Font { return table[name] }
+}
+
+// attachBase14Encoding 非嵌入 base14 特殊字体（Symbol/ZapfDingbats）
+// 的内建编码兜底：无 /Encoding 声明时按字体名取符号编码表——poppler
+// 对缺编码的非嵌入 Type1 取 builtinFonts 的 defaultBaseEnc，拉丁
+// base14 的缺省编码是 Standard（simpleRune 已处理），不在此列。
+func attachBase14Encoding(f *font.Font, encoding string) {
+	if f != nil && f.Builtin == nil {
+		f.Builtin = font.Base14BuiltinEncoding(f.Name, encoding)
+	}
 }
 
 // embeddedFontData 读嵌入的字体程序供内建编码解析：/FontFile3
@@ -1045,6 +1056,7 @@ func xobjectProvider(pdf *syntax.Document, xoDict *syntax.Dict, pageFonts interp
 						}
 						f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fdict))
 						f.Name = nameOf(pdf.Resolve(fdict.Get("BaseFont")))
+						attachBase14Encoding(f, encoding)
 						f.DstLogical = opts.rtlDstMode == RTLDstLogical
 						font.AttachPredef(f, encoding, cidOrdering(pdf, fdict))
 						attachEncodingCMap(pdf, fdict, f)
@@ -1192,6 +1204,7 @@ func fontsFromResources(pdf *syntax.Document, res *syntax.Dict, opts parseOption
 		}
 		f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fd))
 		f.Name = nameOf(pdf.Resolve(fd.Get("BaseFont")))
+		attachBase14Encoding(f, encoding)
 		f.DstLogical = opts.rtlDstMode == RTLDstLogical
 		font.AttachPredef(f, encoding, cidOrdering(pdf, fd))
 		attachEncodingCMap(pdf, fd, f)

@@ -160,5 +160,7 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    文件头）；pdfminer.six 为 MIT License
    用法：非嵌入 base14 字体（含 Arial/TimesNewRoman/CourierNew 等
    度量兼容别名）缺 /Widths 时的宽度兜底，internal/pdf/font/base14.go
-   查询。
+   查询；Symbol/ZapfDingbats 的码位直查宽度见 base14_symbol.go
+   （同批：其编码表为 pdf.js encodings.js + glyphlist.js，
+   Apache-2.0，见 NOTICE 第 1、7 项）。
    登记日期：2026-12-13

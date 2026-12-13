@@ -13,15 +13,18 @@
 //	paragraph is not modified. Adobe Systems has no responsibility or
 //	obligation to support the use of the AFM files.
 //
-// Symbol/ZapfDingbats 不在表内：owl 无其编码表，码位反查会错配宽度。
+// 拉丁字体的 rune 键表；Symbol/ZapfDingbats 的编码与码位直查宽度表
+// 另见 base14_symbol.go（其键为码位，不走 rune 编码桥）。
 package font
 
-// base14Table 为单个字体的宽度度量：uniform 非零时全部字形同宽，
+// base14Table 为单个字体的宽度度量：uniform 非零时全部字形同宽；
+// custom 非 nil 为 Symbol/ZapfDingbats 的码位直查表（base14_symbol.go）；
 // 否则 runes（升序）与 widths 一一对应二分查找。
 type base14Table struct {
 	uniform uint16
 	runes   []rune
 	widths  []uint16
+	custom  *[256]uint16
 }
 
 var base14Fonts = map[string]base14Table{

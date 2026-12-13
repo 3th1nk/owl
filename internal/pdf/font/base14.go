@@ -14,6 +14,15 @@ import "strings"
 // TimesNewRoman→Times、CourierNew→Courier）的连字符/逗号两种连接
 // 与 MT/PS 后缀变体。
 var base14Aliases = map[string]string{
+	"Symbol":                       "Symbol",
+	"Symbol,Bold":                  "Symbol",
+	"Symbol,BoldItalic":            "Symbol",
+	"Symbol,Italic":                "Symbol",
+	"SymbolMT":                     "Symbol",
+	"SymbolMT,Bold":                "Symbol",
+	"SymbolMT,BoldItalic":          "Symbol",
+	"SymbolMT,Italic":              "Symbol",
+	"ZapfDingbats":                 "ZapfDingbats",
 	"Arial":                        "Helvetica",
 	"Arial,Bold":                   "Helvetica-Bold",
 	"Arial,BoldItalic":             "Helvetica-BoldOblique",
@@ -85,6 +94,18 @@ func Base14Widths(name, encoding string, differences map[byte]rune) *Widths {
 		return nil
 	}
 	arr := make([]float64, 256)
+	if table.uniform == 0 && table.runes == nil {
+		// Symbol/ZapfDingbats：码位直查（Symbol.afm 的 C 列码位即
+		// Symbol 编码的码位，不走拉丁字体的 rune 编码桥）。
+		widths := (*[256]uint16)(table.custom)
+		for c := 0; c < 256; c++ {
+			arr[c] = 500
+			if w := widths[c]; w != 0 {
+				arr[c] = float64(w)
+			}
+		}
+		return ParseSimpleWidths(0, arr, 0)
+	}
 	for c := 0; c < 256; c++ {
 		arr[c] = 500 // 未覆盖码位：缺省估值（ParseSimpleWidths 同兜底）
 		if table.uniform != 0 {
@@ -116,16 +137,46 @@ func base14TableOf(name string) *base14Table {
 		name = name[i+1:]
 	}
 	name = strings.ReplaceAll(name, " ", "")
-	if base, ok := base14Aliases[name]; ok {
-		if t, ok := base14Fonts[base]; ok {
-			return &t
-		}
+	switch base14Aliases[name] {
+	case "Symbol":
+		return &base14Table{custom: &symbolWidths}
+	case "ZapfDingbats":
+		return &base14Table{custom: &zapfDingbatsWidths}
+	}
+	if t, ok := base14Fonts[base14Aliases[name]]; ok {
+		return &t
+	}
+	return nil
+}
+
+// Base14BuiltinEncoding 返回非嵌入 base14 特殊字体的内建编码表
+// （Symbol/ZapfDingbats；拉丁 base14 的缺省编码是 Standard，由
+// simpleRune 处理，不在此列）。仅用于无 /Encoding 声明的字体
+// （poppler 对非嵌入 Type1 缺编码时取 builtinFonts 的
+// defaultBaseEnc，Symbol/ZapfDingbats 由此得到符号编码而非
+// Standard 直通乱码）。不匹配时返回 nil。
+func Base14BuiltinEncoding(name, encoding string) *[256]rune {
+	if encoding != "" {
+		return nil
+	}
+	if i := strings.IndexByte(name, '+'); i > 0 && i <= 7 {
+		name = name[i+1:]
+	}
+	name = strings.ReplaceAll(name, " ", "")
+	switch base14Aliases[name] {
+	case "Symbol":
+		return &symbolEncoding
+	case "ZapfDingbats":
+		return &zapfDingbatsEncoding
 	}
 	return nil
 }
 
 // base14Lookup 排序 rune 数组二分查宽度；未命中返回 0。
 func base14Lookup(t *base14Table, r rune) uint16 {
+	if t.runes == nil {
+		return 0
+	}
 	lo, hi := 0, len(t.runes)
 	for lo < hi {
 		m := int(uint(lo+hi) >> 1)

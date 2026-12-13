@@ -19,6 +19,7 @@ owl（Apache-2.0）随库分发的每一个数据文件：来源、许可与 SHA
 | `ocr/weights/cls.onnx` | PaddleOCR 官方 ch_PP-LCNet_x1_0 文本行方向分类权重（Apache-2.0），来源同上 | Apache-2.0 | `7d3c02ef6c7da8ae08b4347cc7695b2081aae68c325d64375724ecf39c99e743` |
 | `ocr/weights/dict.txt` | PP-OCRv6 识别字典（PaddleOCR 官方 `ppocrv6_dict.txt`，RapidOCR paddle 目录分发） | Apache-2.0 | `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d` |
 | `internal/pdf/font/base14_widths.go` | Adobe Core 14 AFM 字符宽度（官方 AFM 文件）经 pdfminer.six `fontmetrics.py` 转换、`tools/gen-base14.py` 派生为 rune→width 内置表（NOTICE 第 13 项；AFM 随附许可原文保留于生成文件头） | AFM 数据为 Adobe 版权声明条款（原文见生成文件头）；pdfminer.six 为 MIT | `c7735c92006c8e57fccaad8055866e5759d7c3a92d8c968d113046f1de0196d4` |
+| `internal/pdf/font/base14_symbol.go` | Symbol/ZapfDingbats 编码表与码位直查宽度表：pdf.js `encodings.js`（SymbolSetEncoding/ZapfDingbatsEncoding）+ pdf.js `glyphlist.js`（AGL 与 Dingbats 专属名 aNN→U+27xx）+ Adobe AFM 宽度（pdfminer.six 转换），`tools/gen-symbol.py` 派生（NOTICE 第 13 项） | pdf.js 为 Apache-2.0；AFM 数据为 Adobe 版权声明条款；pdfminer.six 为 MIT | `f4a14e335f636d88f7ff97160c402069b2584907707baafcad6510ecc0c53a30` |
 
 ## 品牌资产（docs/assets/）
 

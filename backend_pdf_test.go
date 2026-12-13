@@ -674,3 +674,42 @@ func TestPDFOutlineHeadingLevels(t *testing.T) {
 		t.Errorf("Details 应为书签锚定的 2 级: %+v", details)
 	}
 }
+
+func TestParsePDFBase14SymbolDingbats(t *testing.T) {
+	// 非嵌入 ZapfDingbats（无 /Encoding、无 /Widths）：解码走 base14
+	// 符号编码表（0x21→U+2701 ✁、0x6E→U+25A0 ■），宽度走码位直查
+	// 表（poppler builtinFonts 的 defaultBaseEnc 同序）。
+	content := "BT /F1 12 Tf 72 700 Td <2121> Tj ET\n" +
+		"BT /F1 12 Tf 72 660 Td <6E21> Tj ET\n"
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.7\n")
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	writeStream := func(num int, dictFmt string, data []byte) {
+		offsets[num] = buf.Len()
+		dict := fmt.Sprintf(dictFmt, len(data))
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nstream\n", num, dict)
+		buf.Write(data)
+		buf.WriteString("\nendstream\nendobj\n")
+	}
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
+	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>`)
+	writeObj(4, `<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >>`)
+	writeStream(5, `<< /Length %d >>`, []byte(content))
+	buf.WriteString("xref\n0 6\n")
+	buf.WriteString("0000000000 65535 f \n")
+	for i := 1; i <= 5; i++ {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", offsets[i])
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", offsets[5])
+
+	doc := parseSourceBytes(t, "base14-symbol.pdf", buf.Bytes())
+	out := Text(doc)
+	if !strings.Contains(out, "✁") || !strings.Contains(out, "■") {
+		t.Errorf("ZapfDingbats 符号解码失败:\n%s", out)
+	}
+}
