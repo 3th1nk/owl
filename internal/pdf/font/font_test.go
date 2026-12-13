@@ -304,3 +304,43 @@ end`)
 		t.Errorf("优先级链解码 = %q, 期望 ZX（ToUnicode 覆盖 /Differences）", got)
 	}
 }
+
+func TestBase14Widths(t *testing.T) {
+	// 别名与官方名匹配、rune 桥（含 WinAnsi 高位段）、未覆盖码位
+	// 500 兜底、Differences 按 rune 直查、子集前缀与空格归一。
+	w := Base14Widths("Helvetica-Bold", "WinAnsiEncoding", nil)
+	if w == nil {
+		t.Fatal("Helvetica-Bold 未匹配")
+	}
+	for code, want := range map[byte]float64{
+		32:  278,  // space
+		68:  722,  // 'D'
+		97:  556,  // 'a'
+		146: 238,  // WinAnsi quoteright：owl WinAnsi 表把弯引号归一为 U+0027（quotesingle），与 quoteright 差 40/1000，远低于词界阈值
+		151: 1000, // WinAnsi emdash（0x97 → U+2014 保真）
+		0:   500,  // 未覆盖码位
+	} {
+		if got := w.GlyphWidth(int(code)); got != want {
+			t.Errorf("Helvetica-Bold code %d = %v, 期望 %v", code, got, want)
+		}
+	}
+	if got := Base14Widths("ABCDEF+Times New Roman,Bold", "", nil); got == nil {
+		t.Error("子集前缀 + 空格归一未命中 Times-Bold")
+	} else if got.GlyphWidth(68) != 722 {
+		t.Errorf("Times-Bold 'D' = %v, 期望 722", got.GlyphWidth(68))
+	}
+	if got := Base14Widths("CourierNew,Italic", "", nil); got == nil || got.GlyphWidth(65) != 600 {
+		t.Errorf("CourierNew,Italic 未命中恒宽 600: %v", got)
+	}
+	if got := Base14Widths("FooBar", "", nil); got != nil {
+		t.Errorf("非 base14 名应返回 nil, got %v", got)
+	}
+	diffs := map[byte]rune{68: '\u2014'} // 'D' 槽位换成 emdash
+	if got := Base14Widths("Helvetica", "", diffs); got == nil || got.GlyphWidth(68) != 1000 {
+		t.Errorf("Differences rune 直查失败: %v", got)
+	}
+	// uniform 表（Courier）全 600，含未覆盖码位。
+	if got := Base14Widths("Courier", "", nil); got == nil || got.GlyphWidth(0) != 600 {
+		t.Errorf("Courier 未覆盖码位应恒宽 600")
+	}
+}

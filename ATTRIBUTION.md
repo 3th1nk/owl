@@ -18,6 +18,7 @@ owl（Apache-2.0）随库分发的每一个数据文件：来源、许可与 SHA
 | `ocr/weights/rec.onnx` | PaddleOCR 官方 PP-OCRv6 文本识别 small 权重（Apache-2.0），来源同上 | Apache-2.0 | `6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884` |
 | `ocr/weights/cls.onnx` | PaddleOCR 官方 ch_PP-LCNet_x1_0 文本行方向分类权重（Apache-2.0），来源同上 | Apache-2.0 | `7d3c02ef6c7da8ae08b4347cc7695b2081aae68c325d64375724ecf39c99e743` |
 | `ocr/weights/dict.txt` | PP-OCRv6 识别字典（PaddleOCR 官方 `ppocrv6_dict.txt`，RapidOCR paddle 目录分发） | Apache-2.0 | `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d` |
+| `internal/pdf/font/base14_widths.go` | Adobe Core 14 AFM 字符宽度（官方 AFM 文件）经 pdfminer.six `fontmetrics.py` 转换、`tools/gen-base14.py` 派生为 rune→width 内置表（NOTICE 第 13 项；AFM 随附许可原文保留于生成文件头） | AFM 数据为 Adobe 版权声明条款（原文见生成文件头）；pdfminer.six 为 MIT | `c7735c92006c8e57fccaad8055866e5759d7c3a92d8c968d113046f1de0196d4` |
 
 ## 品牌资产（docs/assets/）
 
@@ -44,6 +45,7 @@ owl（Apache-2.0）随库分发的每一个数据文件：来源、许可与 SHA
 | `pdf-crypt-filters.pdf` | pdf.js test/pdfs `crypt_filters.pdf`（/Crypt 滤镜与命名 crypt filter 组合） | Apache-2.0 | `19e6370432a3f4edb77900afb3e8d8d6a71344fe0912854781c391a506668d0a` |
 | `pdf-shortkey-rc4-1.pdf` | pdf.js test/pdfs `issue19484_1.pdf`（R=4/V=4，40 位短密钥 RC4） | Apache-2.0 | `0f020604762fe289eaed602bfb5f4e3d921fb04ffc0fd61ec5423933a03f1948` |
 | `pdf-shortkey-rc4-2.pdf` | pdf.js test/pdfs `issue19484_2.pdf`（同上，48 位变体） | Apache-2.0 | `247215f0ca711ec552289c3076cc7ee38f117c3e0d9c83bfc136ff99f2627216` |
+| `pdfjs-issue10175-base14.pdf` | pdf.js test/pdfs `issue10175.pdf`（非嵌入 base14 标题 + 嵌入 Type1C charset 违例正文；base14 宽度兜底回归样本） | Apache-2.0 | `c9855ae258cde8aa5091026c445ba0b5bf0ac2a5f78c11383eadbb4cf59a8693` |
 
 ### OOXML（testdata/docx、pptx、xlsx/）
 

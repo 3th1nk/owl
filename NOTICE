@@ -148,3 +148,17 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    实测形态的补强（该样本 H1 自身无 /Pg，pdf.js 按页遍历不触发
    此缺陷路径）。
    登记日期：2026-12-13
+13. Adobe Core 14 AFM 宽度表（数据转换）
+   来源：Adobe 官方 Core 14 字体 AFM 文件中的字符宽度数据，经
+   pdfminer.six 的 fontmetrics.py 转换（tools/gen-base14.py 生成
+   internal/pdf/font/base14_widths.go）。AFM 随附许可原文保留于
+   生成文件头：允许任何用途复制分发，保留版权声明、随附 ReadMe、
+   修改显著标注。
+   地址：https://github.com/pdfminer/pdfminer.six
+         http://www.ctan.org/tex-archive/fonts/adobe/afm/
+   许可：AFM 数据为 Adobe 版权声明条款（原文见 base14_widths.go
+   文件头）；pdfminer.six 为 MIT License
+   用法：非嵌入 base14 字体（含 Arial/TimesNewRoman/CourierNew 等
+   度量兼容别名）缺 /Widths 时的宽度兜底，internal/pdf/font/base14.go
+   查询。
+   登记日期：2026-12-13

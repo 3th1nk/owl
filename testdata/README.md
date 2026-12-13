@@ -119,3 +119,15 @@ e8762d273f6df07c12e865bc6b1a8ec5f71dad595eea611c0d57544cdaf44756  pdf/tagged-edg
 4047affb48fb88fd96b16f483cbd441fe2227baadcc84388abcb736a69dc0c41  pdf/tagged-typst-h1toh6.pdf
 85f26df0cb472297e4c008f9d4224acf335c3e724a1fdf38f8f172d6f1e32131  pdf/tagged-form-mcr.pdf
 ```
+
+### base14 宽度兜底样本（2026-12-13）
+
+来源：pdf.js test/pdfs 的 issue10175（NOTICE 第 1 项，Apache-2.0）。
+该样本即本批次根因样本：标题用非嵌入 Helvetica-Bold（无 /Widths，
+base14 宽度兜底的直接受益路径），正文用嵌入 Type1C 且 charset 违例
+（声明 ISOAdobe 恒等而真实字形序是压缩子集序，文本层错位两边一致，
+与宽度无关）。断言 backend_pdf_test.go 的 TestParsePDFCFFBuiltinEncoding。
+
+```
+c9855ae258cde8aa5091026c445ba0b5bf0ac2a5f78c11383eadbb4cf59a8693  pdf/pdfjs-issue10175-base14.pdf
+```

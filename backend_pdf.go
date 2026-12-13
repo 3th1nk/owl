@@ -765,7 +765,7 @@ func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions) i
 		}
 		subtype := nameOf(fd.Get("Subtype"))
 		encoding, differences := parseFontEncoding(pdf, fd)
-		widths := parseFontWidths(pdf, fd, subtype)
+		widths := parseFontWidths(pdf, fd, subtype, encoding, differences)
 		var cmapData []byte
 		if tu, ok := pdf.Resolve(fd.Get("ToUnicode")).(*syntax.Stream); ok {
 			cmapData = pdf.ReadStreamData(tu)
@@ -1038,7 +1038,7 @@ func xobjectProvider(pdf *syntax.Document, xoDict *syntax.Dict, pageFonts interp
 					if fdict, ok := pdf.Resolve(fd.Get(key)).(*syntax.Dict); ok {
 						subtype := nameOf(fdict.Get("Subtype"))
 						encoding, differences := parseFontEncoding(pdf, fdict)
-						widths := parseFontWidths(pdf, fdict, subtype)
+						widths := parseFontWidths(pdf, fdict, subtype, encoding, differences)
 						var cmapData []byte
 						if tu, ok := pdf.Resolve(fdict.Get("ToUnicode")).(*syntax.Stream); ok {
 							cmapData = pdf.ReadStreamData(tu)
@@ -1185,7 +1185,7 @@ func fontsFromResources(pdf *syntax.Document, res *syntax.Dict, opts parseOption
 		}
 		subtype := nameOf(fd.Get("Subtype"))
 		encoding, differences := parseFontEncoding(pdf, fd)
-		widths := parseFontWidths(pdf, fd, subtype)
+		widths := parseFontWidths(pdf, fd, subtype, encoding, differences)
 		var cmapData []byte
 		if tu, ok := pdf.Resolve(fd.Get("ToUnicode")).(*syntax.Stream); ok {
 			cmapData = pdf.ReadStreamData(tu)
@@ -1203,8 +1203,9 @@ func fontsFromResources(pdf *syntax.Document, res *syntax.Dict, opts parseOption
 
 // parseFontWidths 解析字体宽度度量：简单字体走 /Widths+/FirstChar
 // 与 /FontDescriptor /MissingWidth；Type0 走 DescendantFonts[0] 的
-// /DW 与 /W。
-func parseFontWidths(pdf *syntax.Document, fd *syntax.Dict, subtype string) *font.Widths {
+// /DW 与 /W。无 /Widths 的非 Type3 简单字体以 base14 内置度量兜底
+// （poppler 同序：/Widths 存在即优先，缺失才落内置表）。
+func parseFontWidths(pdf *syntax.Document, fd *syntax.Dict, subtype, encoding string, differences map[byte]rune) *font.Widths {
 	if subtype == "Type0" {
 		dw := 1000.0
 		var entries []font.WidthEntry
@@ -1227,6 +1228,13 @@ func parseFontWidths(pdf *syntax.Document, fd *syntax.Dict, subtype string) *fon
 	if arr, ok := pdf.Resolve(fd.Get("Widths")).(syntax.Array); ok {
 		for _, item := range arr {
 			widths = append(widths, toFloat(item))
+		}
+	} else if subtype != "Type3" {
+		// 无 /Widths：非嵌入 base14 字体（或其度量兼容别名）用内置
+		// AFM 度量——估值 500 对大写字形（真实 722）少推进 22%，
+		// 行装配按间隙判词界时在大写后产生幻影空格（issue10175）。
+		if w := font.Base14Widths(nameOf(pdf.Resolve(fd.Get("BaseFont"))), encoding, differences); w != nil {
+			return w
 		}
 	}
 	if subtype == "Type3" {
