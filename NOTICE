@@ -135,3 +135,16 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    （外部档位经 WithModelDir）；文件级 SHA-256 见 ATTRIBUTION.md
    运行时数据表。
    登记日期：2026-12-13
+12. Tagged PDF 结构树遍历语义（语义移植）
+   来源：pdf.js（src/core/struct_tree.js 的结构树遍历语义：RoleMap
+   单层解析、/K 子项形态判定（整数 MCID / MCR / OBJR / 子元素）、
+   遍历深度上限 40、对省略 /Type 的结构元素字典的容忍）
+   地址：https://github.com/mozilla/pdf.js
+   许可：Apache License 2.0
+   移植基点：master（2026-12-13 当日 head）
+   用法：internal/pdf/syntax/structtree.go 按其语义重写为 Go；
+   遍历方向改为自顶向下（不经 ParentTree，全文档装配无按页入口
+   需求）；裸整数 MCID 的祖先链 /Pg 回退为本库对 Edge 打印 PDF
+   实测形态的补强（该样本 H1 自身无 /Pg，pdf.js 按页遍历不触发
+   此缺陷路径）。
+   登记日期：2026-12-13

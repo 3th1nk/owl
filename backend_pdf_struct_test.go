@@ -9,6 +9,7 @@ package owl
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"testing"
 )
 
@@ -96,5 +97,64 @@ func TestPDFStructTreeAnchoring(t *testing.T) {
 	}
 	if len(levels) != len(want) {
 		t.Errorf("节点数 = %d, 期望 %d, 检出集: %v", len(levels), len(want), levels)
+	}
+}
+
+// TestPDFStructTreeSamples 入库 tagged 样本的回归断言：LibreOffice
+// docx 导出（Heading 1–3）、Edge 打印 PDF（H1–H6）、typst 编译
+// （H1–H6）、pdf.js Form XObject MCR（两个 H1）。
+func TestPDFStructTreeSamples(t *testing.T) {
+	cases := []struct {
+		file string
+		want map[string]int // 行文本 → 层级
+	}{
+		{"testdata/pdf/tagged-lo-heading123.pdf", map[string]int{
+			"First paragraph":  1,
+			"Second paragraph": 2,
+			"Third paragraph":  3,
+		}},
+		{"testdata/pdf/tagged-edge-h1toh6.pdf", map[string]int{
+			"Getting Started":    1,
+			"Installation":       2,
+			"Prerequisites":      3,
+			"Configuration":      2,
+			"Advanced Options":   4,
+			"Experimental Flags": 5,
+			"Internal Knobs":     6,
+			"Troubleshooting":    2,
+		}},
+		{"testdata/pdf/tagged-typst-h1toh6.pdf", map[string]int{
+			"Level One Heading":   1,
+			"Level Two Heading":   2,
+			"Level Three Heading": 3,
+			"Level Four Heading":  4,
+			"Level Five Heading":  5,
+			"Level Six Heading":   6,
+		}},
+		{"testdata/pdf/tagged-form-mcr.pdf", map[string]int{
+			"World":    1,
+			"Page two": 1,
+		}},
+	}
+	for _, tc := range cases {
+		data, err := os.ReadFile(tc.file)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.file, err)
+		}
+		doc := parseSourceBytes(t, tc.file, data)
+		got := map[string]int{}
+		Walk(doc, func(n *Node) bool {
+			if n.Type == LabelTitle || n.Type == LabelSectionHeader {
+				got[n.Text] = n.Level
+			}
+			return true
+		})
+		for text, want := range tc.want {
+			if lvl, ok := got[text]; !ok {
+				t.Errorf("%s: 标题 %q 未检出, 检出集 %v", tc.file, text, got)
+			} else if lvl != want {
+				t.Errorf("%s: %q 层级 = %d, 期望 %d", tc.file, text, lvl, want)
+			}
+		}
 	}
 }

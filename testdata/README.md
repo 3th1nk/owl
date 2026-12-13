@@ -94,3 +94,28 @@ TestSampleMarkdown / TestSampleCSVAndTxt。
 3c0697eb3f691bf2c91de5127887ffb8feeda359b2e01b8bd7781a7e1fb72943  onnx/conv_graph.onnx
 aab5ae0ec622d6a81b7e1e4e4cddfc5959aee8e3b8fe9bcdae3af59594aca3f6  onnx/attr_graph.onnx
 ```
+
+### Tagged PDF 结构树样本（2026-12-13）
+
+三族生成器的 tagged PDF（结构树标题批次的回归与评测样本；生成器
+输出含时间戳不做字节复现，以本清单固定入库副本；批量生成走
+tools/fetch-tagged-corpus.sh，语料不入库）。断言
+backend_pdf_struct_test.go 的 TestPDFStructTreeSamples。
+
+- tagged-lo-heading123.pdf：Apache POI heading123.docx 经 LibreOffice
+  26.8.3 导出（来源即 NOTICE 第 8 项的 POI test-data；书签/结构树
+  双全，覆盖 Heading 1–3 与 LO 的整段 H3 标签怪癖）
+- tagged-edge-h1toh6.pdf：Microsoft Edge headless 打印本仓库自写
+  HTML（内容为本项目原创，工具管线无版权主张），H1–H6 全六档
+- tagged-typst-h1toh6.pdf：typst 0.15.1 编译本项目自写 .typ（同上，
+  原创内容），H1–H6 全六档
+- tagged-form-mcr.pdf：pdf.js test/pdfs 的 structure_form_xobject_mcid
+  （NOTICE 第 1 项，Apache-2.0），MCR /Stm 指向 Form XObject 的
+  独立 MCID 命名空间
+
+```
+9ca841a196cb628c1118b481da85bb6d8e237e4b78bc0691e12e60e20298db89  pdf/tagged-lo-heading123.pdf
+e8762d273f6df07c12e865bc6b1a8ec5f71dad595eea611c0d57544cdaf44756  pdf/tagged-edge-h1toh6.pdf
+4047affb48fb88fd96b16f483cbd441fe2227baadcc84388abcb736a69dc0c41  pdf/tagged-typst-h1toh6.pdf
+85f26df0cb472297e4c008f9d4224acf335c3e724a1fdf38f8f172d6f1e32131  pdf/tagged-form-mcr.pdf
+```
