@@ -50,7 +50,8 @@ func buildTaggedPDF(t *testing.T) []byte {
 	writeObj(15, `<< /Type /StructElem /S /MyHead /P 12 0 R /K 0 >>`)
 	writeObj(14, `<< /Type /StructElem /S /P /P 11 0 R /Pg 3 0 R /K 1 >>`)
 	writeObj(16, `<< /Type /StructElem /S /H3 /P 11 0 R /Pg 3 0 R /K << /Type /MCR /Pg 3 0 R /MCID 0 /Stm 6 0 R >> >>`)
-	// 书签给同一标题 L1：结构树优先时应保留结构树的 L2。
+	// 书签给同一标题 L1：书签来自 outline 层级，强匹配时校正标签层级
+	//（LO 类"标签按样式名数字映射"缺陷的按对改写）→ 取书签的 L1。
 	writeObj(20, `<< /Type /Outlines /First 21 0 R /Count 1 >>`)
 	writeObj(21, `<< /Title (Tagged Section H2) /Parent 20 0 R /Dest [3 0 R /Fit] >>`)
 
@@ -65,7 +66,7 @@ func buildTaggedPDF(t *testing.T) []byte {
 }
 
 // TestPDFStructTreeAnchoring 结构树锚定：RoleMap、/Pg 继承、Form MCR
-// 与结构树优先于书签四个机制各验一行。
+// 与书签校正标签层级四个机制各验一行。
 func TestPDFStructTreeAnchoring(t *testing.T) {
 	doc := parseSourceBytes(t, "tagged.pdf", buildTaggedPDF(t))
 	levels := map[string]int{}
@@ -81,8 +82,10 @@ func TestPDFStructTreeAnchoring(t *testing.T) {
 		level int
 		kind  Label
 	}{
-		"Tagged Section H2":         {2, LabelTitle}, // 最小层级标题 → DocTitle
-		"Form Heading Line":         {3, LabelSectionHeader},
+		// 结构树 H2 + 书签 L1 → 书签校正为 L1（DocTitle 在锚定重算时
+		// 落在首个最小层级标题上，此后书签只改层级不改标志）。
+		"Tagged Section H2":         {1, LabelTitle},
+		"Form Heading Line":         {3, LabelSectionHeader}, // 无书签 → 结构树层级
 		"Plain body paragraph line": {0, LabelText},
 		"Untagged plain text line":  {0, LabelText},
 	}

@@ -78,19 +78,19 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	}
 	doc.Pages = pageSizes
 
-	// 第二遍：全文档装配分类后投影（表格先于分类行）。标题层级锚定：
-	// 结构树优先（tagged 文档的规范答案，生效即跳过书签），书签兜底
-	// （未 tagged 或结构树无标题标记——arXiv hyperref 类），最后是
-	// Classify 的启发式档位。
+	// 第二遍：全文档装配分类后投影（表格先于分类行）。标题层级锚定
+	// 三层：结构树先检出并给缺省层级（tagged 文档的规范答案，启发式
+	// 漏检的标题由此补齐）；书签随后照常锚定——同页强匹配的书签深度
+	// 校正标签层级，这是对 LibreOffice 类生成器"标签按样式名数字而非
+	// outline 层级映射"缺陷的按对改写（书签树来自 outline 层级，即
+	// 作者在导航窗格所见的意图结构；Word/Acrobat 导出两源一致时为
+	// no-op）；两者皆无时保持 Classify 的启发式档位。
 	classified := assemble.Classify(allLines)
-	structAnchored := false
 	if markLevels != nil {
-		structAnchored = assemble.ApplyStructLevels(classified, markLevels)
+		assemble.ApplyStructLevels(classified, markLevels)
 	}
-	if !structAnchored {
-		if items := pdf.Outline(pageIndexOf(pages)); len(items) > 0 {
-			assemble.ApplyOutlineLevels(classified, items)
-		}
+	if items := pdf.Outline(pageIndexOf(pages)); len(items) > 0 {
+		assemble.ApplyOutlineLevels(classified, items)
 	}
 	proj := &pdfProjector{doc: doc, sizes: pageSizes}
 	for pi := range pages {

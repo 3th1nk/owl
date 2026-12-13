@@ -2,9 +2,11 @@ package assemble
 
 // Tagged PDF 结构树的标题锚定（ISO 32000 14.7）。levels 为
 // syntax.StructTree 的产出：(StructParents, MCID) → 标题层级(1..6)。
-// 结构树是 Word/Acrobat 导出文档的规范层级答案（RAG 场景的对外定位，
-// 仓库所有者 2026-12-13 确认）——锚定过的行以结构树为准，不再被书签
-// 覆盖：生效时调用方跳过书签锚定，口径单一、量化数字可归因。
+// 结构树负责检出（补启发式漏检）并给缺省层级；层级随后可被书签校正
+// （ApplyOutlineLevels，调用方照常调用）——LibreOffice 类生成器的
+// 标签层级按样式名数字而非 outline 层级映射（bug59058 实测：书签
+// L2–L4、标签 H5×9/H6×8），书签树来自 outline 层级即作者意图结构，
+// 竞品产物确定是 bug 的按对改写而非照抄（2026-12-13 所有者明确）。
 
 import "github.com/3th1nk/owl/internal/pdf/syntax"
 
@@ -15,7 +17,8 @@ var _ = syntax.MarkKey // 键编码由 syntax.MarkKey 定义，显式引用防�
 // 最高票（同票取更小层级）——长标题折行后各行独立判定，标题内逐
 // run 多 MCID 自动聚合。页眉页脚不改判（家具由位置/重复性判定）；
 // 列表行可被改判（Word 编号标题的样式标签常令启发式误判列表）。
-// 有锚定生效时重算 DocTitle（文档序首个最小层级标题）。
+// 有锚定生效时重算 DocTitle（文档序首个最小层级标题；此后书签校正
+// 只改层级不改标志，与未 tagged 路径的 Classify→Outline 次序一致）。
 func ApplyStructLevels(classified [][]ClassifiedLine, levels map[int64]int) bool {
 	if len(levels) == 0 {
 		return false
@@ -77,7 +80,3 @@ func ApplyStructLevels(classified [][]ClassifiedLine, levels map[int64]int) bool
 	}
 	return true
 }
-
-// 编译期对齐：MarkKey 的编码键由 syntax 层定义，此处仅显式引用防
-// 两侧口径漂移。
-var _ = syntax.MarkKey
