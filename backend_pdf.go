@@ -408,6 +408,7 @@ func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions) i
 			cmapData = pdf.ReadStreamData(tu)
 		}
 		f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fd))
+		f.Name = nameOf(pdf.Resolve(fd.Get("BaseFont")))
 		f.DstLogical = opts.rtlDstMode == RTLDstLogical
 		font.AttachPredef(f, encoding, cidOrdering(pdf, fd))
 		attachEncodingCMap(pdf, fd, f)
@@ -622,6 +623,7 @@ func xobjectProvider(pdf *syntax.Document, xoDict *syntax.Dict, pageFonts interp
 							cmapData = pdf.ReadStreamData(tu)
 						}
 						f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fdict))
+						f.Name = nameOf(pdf.Resolve(fdict.Get("BaseFont")))
 						f.DstLogical = opts.rtlDstMode == RTLDstLogical
 						font.AttachPredef(f, encoding, cidOrdering(pdf, fdict))
 						attachEncodingCMap(pdf, fdict, f)
@@ -768,6 +770,7 @@ func fontsFromResources(pdf *syntax.Document, res *syntax.Dict, opts parseOption
 			cmapData = pdf.ReadStreamData(tu)
 		}
 		f := font.FromDict(subtype, encoding, differences, widths, cmapData, embeddedFontData(pdf, fd))
+		f.Name = nameOf(pdf.Resolve(fd.Get("BaseFont")))
 		f.DstLogical = opts.rtlDstMode == RTLDstLogical
 		font.AttachPredef(f, encoding, cidOrdering(pdf, fd))
 		attachEncodingCMap(pdf, fd, f)

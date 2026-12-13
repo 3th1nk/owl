@@ -20,6 +20,8 @@ type Line struct {
 	Size                  float64 // 行内字号（取最大）
 	Page                  int     // 页码，1 起
 	PageWidth, PageHeight float64
+	FontName              string // 行内占比最大的字体基础名，供粗体信号；可为空
+	Rotated               bool   // 过半字符事实带旋转分量（竖排水印戳等）
 }
 
 // GroupLines 把字符事实聚合为行：y 中心聚类（容差取全部字号的中位数
@@ -149,6 +151,24 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 		openLTR(false)
 		text.WriteRune('\u202C')
 	}
+	// 字体基础名按字符数取占比最大者；旋转按字符事实过半计。
+	fontCounts := map[string]int{}
+	rotated := 0
+	for _, g := range cur {
+		if g.FontName != "" {
+			fontCounts[g.FontName] += len([]rune(g.Text))
+		}
+		if g.Rotated {
+			rotated++
+		}
+	}
+	fontName := ""
+	best := 0
+	for name, n := range fontCounts {
+		if n > best {
+			fontName, best = name, n
+		}
+	}
 	return Line{
 		Text:       text.String(),
 		X0:         x0,
@@ -158,6 +178,8 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 		Page:       pageNum,
 		PageWidth:  pageWidth,
 		PageHeight: pageHeight,
+		FontName:   fontName,
+		Rotated:    rotated*2 > len(cur),
 	}
 }
 

@@ -26,11 +26,14 @@ _GENERIC = re.compile(r"^(page|slide|sheet|folha) ?\d+$", re.I)
 
 
 def norm(s):
-    return " ".join(s.lower().split())
+    # 匹配与空白无关：owl 行装配在紧排粗体字上会丢词间空格（词界阈值
+    # 欠账，独立批次处理），本口径只量结构检测与层级，不量空格质量。
+    return "".join(s.lower().split())
 
 
 def is_junk(title):
-    t = norm(title)
+    # 垃圾判定用折叠空白（集合字面量含空格）；匹配口径才用去空白。
+    t = " ".join(title.lower().split())
     return t in _JUNK or bool(_FILENAME.search(t)) or bool(_GENERIC.search(t))
 
 

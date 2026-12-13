@@ -27,6 +27,11 @@ type Glyph struct {
 	// 多字符（连字字形 dst，规范规定逻辑序）——RTL 行反转时该段
 	// 字符不再反转。
 	Logical bool
+	// FontName 为字体基础名（/BaseFont），供装配层粗体信号；可为空。
+	FontName string
+	// Rotated 为 true 表示文本矩阵含旋转分量（tm b≠0，如 arXiv 页缘
+	// 竖排水印戳）；斜置（仅 c≠0 的剪切）不算。装配层据此排除标题候选。
+	Rotated bool
 }
 
 // FontProvider 返回资源名对应的字体（含宽度度量）。
@@ -450,8 +455,10 @@ func (in *Interpreter) showText(data []byte) {
 
 	text := ""
 	logical := false
+	fontName := ""
 	if f := in.fonts(in.tf); f != nil {
 		text, logical = f.DecodeEx(data)
+		fontName = f.Name
 	} else {
 		text = strings.Map(func(r rune) rune {
 			if r < 0x20 {
@@ -472,7 +479,7 @@ func (in *Interpreter) showText(data []byte) {
 	endX := in.ctm[0]*endTm[4] + in.ctm[2]*endTm[5] + in.ctm[4]
 
 	size := in.currentSize()
-	in.out = append(in.out, Glyph{Text: text, X: startX, Y: startY, X1: endX, Size: size, FontRef: in.tf, Logical: logical})
+	in.out = append(in.out, Glyph{Text: text, X: startX, Y: startY, X1: endX, Size: size, FontRef: in.tf, Logical: logical, FontName: fontName, Rotated: startTm[1] != 0})
 }
 
 // advanceText 按宽度度量推进文本矩阵，返回本次前进的用户空间水平量。

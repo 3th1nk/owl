@@ -22,6 +22,7 @@ const (
 // Font 为解析后的字体信息。
 type Font struct {
 	Kind        Kind
+	Name        string        // /BaseFont 基础字体名（未剥子集前缀），供装配层粗体信号；可为空
 	Encoding    string        // 简单字体的 /Encoding：""（内置）、"StandardEncoding"、"WinAnsiEncoding"
 	Differences map[byte]rune // /Differences 差异编码的字节 → Rune 映射，可为 nil
 	Builtin     *[256]rune    // 嵌入 CFF 字体的内建编码：码位 → Rune，未映射为 0；nil 为无内建表

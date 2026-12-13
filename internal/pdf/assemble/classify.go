@@ -75,7 +75,21 @@ func Classify(pages [][]Line) [][]ClassifiedLine {
 		}
 	}
 
-	// 标题候选：字号达标、长度受限、非列表、非家具。
+	// 标题候选：字号达标或粗体/斜体同字号（LaTeX 小节粗体同字号与
+	// amsart 斜体同字号是漏检主因，arXiv 语料实测覆盖率 15%）、长度
+	// 受限、非家具。竖排行（水印戳，tm 或 CTM 旋转、横向推进远小于
+	// 预期宽度）在横排为主的页上排除；整页旋转文档不排除。样式中性
+	// 化：基准字号的字体众数本身带样式时（通篇粗体/斜体）信号失效，
+	// 避免整文标题化。
+	rotCount := make([]int, len(pages))
+	for pi, lines := range pages {
+		for _, ln := range lines {
+			if lnRotated(ln) {
+				rotCount[pi]++
+			}
+		}
+	}
+	bodyFont := dominantBodyFont(pages, baseSize)
 	type cand struct {
 		pageIdx, lineIdx int
 		size             float64
@@ -86,19 +100,38 @@ func Classify(pages [][]Line) [][]ClassifiedLine {
 			if inEdgeZone(ln) && (repeat[NormalizeText(ln.Text)] >= 2 || isPageNumber(ln.Text)) {
 				continue
 			}
-			if ln.Size >= baseSize*titleRatio &&
-				len([]rune(ln.Text)) <= titleMaxRun && !isListItemLine(ln.Text) {
-				cands = append(cands, cand{pi, li, ln.Size})
+			if lnRotated(ln) && rotCount[pi]*2 <= len(lines) {
+				continue
 			}
+			styled := (isBoldFontName(ln.FontName) || isItalicFontName(ln.FontName)) && ln.FontName != bodyFont
+			sizeOK := ln.Size >= baseSize*titleRatio
+			styledOK := styled && ln.Size >= baseSize*0.95
+			if (!sizeOK && !styledOK) || len([]rune(ln.Text)) > titleMaxRun {
+				continue
+			}
+			cands = append(cands, cand{pi, li, ln.Size})
 		}
 	}
 
 	// 字号降序聚类分档（同档 = 相对差 < bandRatio），最多 maxLevels 档。
+	// 编号候选不进分档、不占档位：层级由显式编号给出（档位在标题/水印
+	// 垃圾多的文档会被挤出 maxLevels，编号标题随之整层丢失——arXiv 语料
+	// 实测 12pt 小节落在第 4 档被整体丢弃）。
 	levels := map[[2]int]int{}
+	numbered := map[[2]int]int{}
+	for _, c := range cands {
+		if nl := headingNumberLevel(pages[c.pageIdx][c.lineIdx].Text); nl > 0 {
+			numbered[[2]int{c.pageIdx, c.lineIdx}] = nl
+		}
+	}
 	if len(cands) > 0 {
 		sort.SliceStable(cands, func(i, j int) bool { return cands[i].size > cands[j].size })
 		var bands []float64
 		for _, c := range cands {
+			key := [2]int{c.pageIdx, c.lineIdx}
+			if _, ok := numbered[key]; ok {
+				continue
+			}
 			pos := -1
 			for bi, b := range bands {
 				if c.size >= b*(1-bandRatio) {
@@ -113,7 +146,7 @@ func Classify(pages [][]Line) [][]ClassifiedLine {
 				bands = append(bands, c.size)
 				pos = len(bands) - 1
 			}
-			levels[[2]int{c.pageIdx, c.lineIdx}] = pos
+			levels[key] = pos
 		}
 	}
 
@@ -133,6 +166,13 @@ func Classify(pages [][]Line) [][]ClassifiedLine {
 				} else {
 					cl.Kind = KindFooter
 				}
+				out[pi][li] = cl
+				prevList = false
+				continue
+			}
+			if nl, ok := numbered[[2]int{pi, li}]; ok {
+				cl.Kind = KindTitle
+				cl.Level = nl
 				out[pi][li] = cl
 				prevList = false
 				continue
@@ -235,8 +275,69 @@ func matchListItem(text string) (string, bool) {
 	return "", false
 }
 
-// isListItemLine 判断是否列表项行（供标题候选排除）。
-func isListItemLine(text string) bool {
-	_, ok := matchListItem(text)
-	return ok
+// headingNumberLevel 提取行首显式编号的层级深度："1 Introduction"→1、
+// "2.1 Starlike"→2、"3.4.1 X"→3；无编号返回 0。编号是技术文档小节
+// 层级的可靠来源（arXiv hyperref 树深度与之逐条一致的实测前提）。
+var headingNumRe = regexp.MustCompile(`^(\d{1,3}(?:\.\d{1,3})*)\.?\s+\S`)
+
+func headingNumberLevel(text string) int {
+	m := headingNumRe.FindStringSubmatch(strings.TrimLeft(text, " \t"))
+	if m == nil {
+		return 0
+	}
+	return strings.Count(m[1], ".") + 1
+}
+
+// isBoldFontName 字体名粗体信号：常见粗体字重词（Medium 视觉粗度
+// 不足不识别；subset 前缀不影响包含判断）。
+func isBoldFontName(name string) bool {
+	n := strings.ToLower(name)
+	return strings.Contains(n, "bold") || strings.Contains(n, "black") ||
+		strings.Contains(n, "semibold") || strings.Contains(n, "extrabold") ||
+		strings.Contains(n, "heavy") || strings.Contains(n, "demi")
+}
+
+// isItalicFontName 字体名斜体信号（amsart 类小节为斜体同字号，
+// arXiv 语料实测）；oblique 视同斜体。
+func isItalicFontName(name string) bool {
+	n := strings.ToLower(name)
+	return strings.Contains(n, "italic") || strings.Contains(n, "oblique")
+}
+
+// lnRotated 判断行是否竖排：字符事实的 tm 旋转标志，或横向推进远
+// 小于预期宽度（预期 ≈ 0.55em/字；arXiv 戳的旋转走 CTM，tm 标志
+// 探不到，宽度判定兜底）。
+func lnRotated(ln Line) bool {
+	if ln.Rotated {
+		return true
+	}
+	n := len([]rune(ln.Text))
+	if n == 0 {
+		return false
+	}
+	return ln.X1-ln.X0 < 0.25*0.55*float64(n)*ln.Size
+}
+
+// dominantBodyFont 基准字号行的字体众数（粗体中性化的基准）：
+// 非边区、字符数达标且字号量化后等于基准的行；无样本返回空串。
+func dominantBodyFont(pages [][]Line, baseSize float64) string {
+	count := map[string]int{}
+	key := int(baseSize * 2)
+	for _, lines := range pages {
+		for _, ln := range lines {
+			if inEdgeZone(ln) || len([]rune(ln.Text)) < minBodyRune || ln.FontName == "" {
+				continue
+			}
+			if int(ln.Size*2) == key {
+				count[ln.FontName]++
+			}
+		}
+	}
+	best, bestN := "", 0
+	for n, c := range count {
+		if c > bestN {
+			best, bestN = n, c
+		}
+	}
+	return best
 }
