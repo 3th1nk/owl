@@ -110,7 +110,6 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 	}
 	x0, x1 := math.MaxFloat64, -math.MaxFloat64
 	size := 0.0
-	prev := cur[0]
 	ltrOpen := false
 	openLTR := func(on bool) {
 		if on && !ltrOpen {
@@ -122,15 +121,66 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 		}
 	}
 	prevLTR := false
+
+	// 词界两段式（对齐 poppler TextOutputDev 的 addChar + TextLine::
+	// coalesce）：第一段按 0.1×字号切原始词段（相关实测：RelatedWork
+	// 边界 gap/size=0.250 须切），负间隙重叠（-0.2×字号）与字号变化
+	// 同切；第二段行级自适应回并——全部子词为单字符时（均匀字距被
+	// 第一段切散的形态，如 french_diacritics 全行 0.331 均匀间距），
+	// 阈值取 1.3×行内最小正间隙（封顶 0.4×字号），显著大于行内特征
+	// 间距的边界才成词界；含多字符子词的行阈值为 0.03×字号。单一
+	// 静态阈值无法同时满足两形态（0.36 阈值实验全量净负已回滚）。
+	breaks := make([]bool, len(cur))
+	deltas := make([]float64, len(cur))
+	for i := 1; i < len(cur); i++ {
+		g, p := cur[i], cur[i-1]
+		gap := g.X - p.X1
+		if p.X1 <= 0 {
+			gap = g.X - p.X
+		}
+		deltas[i] = gap
+		breaks[i] = gap > 0.1*g.Size || gap < -0.2*p.Size
+	}
+	szFirst := cur[0].Size
+	threshold := 0.03 * szFirst
+	allSingle := true
+	{
+		count := len([]rune(cur[0].Text))
+		for i := 1; i < len(cur); i++ {
+			if breaks[i] {
+				if count > 1 {
+					allSingle = false
+					break
+				}
+				count = len([]rune(cur[i].Text))
+			} else {
+				count += len([]rune(cur[i].Text))
+			}
+		}
+		if count > 1 {
+			allSingle = false
+		}
+	}
+	if allSingle && len(cur) > 1 {
+		minSpace := math.Inf(1)
+		for i := 1; i < len(cur); i++ {
+			if breaks[i] && deltas[i] > 0 && deltas[i] < minSpace {
+				minSpace = deltas[i]
+			}
+		}
+		if minSpace > 0 && !math.IsInf(minSpace, 1) {
+			threshold = 1.3 * minSpace
+			if capSp := 0.4 * szFirst; threshold > capSp {
+				threshold = capSp
+			}
+		}
+	}
+
 	for i, g := range cur {
 		if i > 0 {
-			// 间距判定用精确终点：上一段的 X1 与本段 X 的间隙超过
-			// 字号的 0.3 倍（近似空格宽）时补空格；无 X1 数据时退回估值。
-			gap := g.X - prev.X1
-			if prev.X1 <= 0 {
-				gap = g.X - prev.X
-			}
-			if gap > prev.Size*0.3 {
+			// 仅子词边界处按行级自适应阈值补空格；子词内部（均匀字距）
+			// 不补——poppler 的 0.1×字号切词 + 行级回并的两段语义。
+			if breaks[i] && deltas[i] >= threshold {
 				text.WriteString(" ")
 			}
 		}
@@ -149,7 +199,6 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 		if g.Size > size {
 			size = g.Size
 		}
-		prev = g
 	}
 	if rtl {
 		openLTR(false)
