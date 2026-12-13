@@ -27,6 +27,7 @@ type Options struct {
 	ClsBatchSize   int
 
 	Threads int
+	Backend string
 }
 
 func defaultOptions() Options {
@@ -122,8 +123,18 @@ func WithClsBatchSize(n int) Option {
 }
 
 // WithThreads 限制推理线程数(官方 cpu_threads;0 表示不限,按物理核数)。
+// 仅对 go 后端生效。
 func WithThreads(n int) Option {
 	return func(o *Options) { o.Threads = n }
+}
+
+// WithBackend 选择推理后端(compute 注册名,可带 ":config";缺省 "go" 即
+// gobackend CPU 路径)。"mps" 为 darwin 上的可选 GPU 后端(Apple
+// MPSGraph/Metal,经 gomlx/go-darwinml),从根上绕开 gobackend darwin/arm64
+// 的 SME 输出不确定缺陷;环境要求见 docs/design.md 8.3。其余后端未注册时
+// 构造报错。
+func WithBackend(name string) Option {
+	return func(o *Options) { o.Backend = name }
 }
 
 func (o *Options) validate() error {
