@@ -1,15 +1,16 @@
 package ocr_test
 
 // 确定性轮次测试:gobackend 在 darwin/arm64 + GOEXPERIMENT=simd 下的 arm64
-// SME 汇编内核存在输出不确定性缺陷(gomlx/compute#108),表现为同 Executable
-// 同输入多次执行结果不同,深层 conv 网络放大为满幅错误。本测试以内嵌权重对
-// 合成页连续跑 10 轮完整管线(det/cls/rec),逐轮比较输出是否一致——是上游
-// 修复验证清单("≥10 轮输出一致")的可复跑载体:
-//   - 设 GOMLX_GO_SIMD_SME=false(或非 SIMD 构建、linux/amd64)应稳定通过;
-//   - darwin/arm64 + SIMD 且未关 SME 时本测试即缺陷警报,随机失败属预期。
-//
-// 上游修复合入后,在修复版本上复跑本测试通过即可移除部署侧的
-// GOMLX_GO_SIMD_SME=false(方案见 docs/design.md 8.2)。
+// SME 汇编内核曾有输出不确定性缺陷(gomlx/compute#108,竞争下 worker 提前
+// 退出返回未写 buffer,深层 conv 放大为满幅错误)。本测试以内嵌权重对合成
+// 页连续跑 10 轮完整管线(det/cls/rec),逐轮比较输出是否一致:
+//   - 上游 v0.1.42(#109)修复,已在修复版本上复跑通过(2026-12-14,未设
+//     GOMLX_GO_SIMD_SME=false),部署侧环境变量已移除(docs/design.md 8.2);
+//   - 本测试保留作**上游回归警报**:若未来 compute 版本再次随机失败,
+//     即为同族缺陷复发的信号,应检查上游改动并评估重新引入部署侧规避。
+// 注意上游修复后仍有单 Conv ~9e-7 的 F32 ULP 方差(FMOPA/NEON 混合执行的
+// FMA 累加序差,上游明示接受)——管线 argmax 口径不受影响,但逐字节一致
+// 断言若未来失败,先分辨 ULP 级与 corruption 级。
 
 import (
 	"fmt"

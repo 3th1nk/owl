@@ -77,3 +77,28 @@ notebook_metric_summary）。CDM（公式渲染相似度）需要 TeX 环境。
    指 owl 输出目录（本目录 end2end-demo.yaml 改两行即可）；
 3. `pdf_validation.py --config <config>` 出分，与 owlcmp 的
    trigram/相似度互补（权威榜单口径 vs 可复跑回归口径）。
+
+## 表格 TEDS 评测（GT 定位裁剪，2026-12-14）
+
+SLANet 表格结构识别的单变量量化：不做版面定位，直接用 GT 的表格
+poly 裁剪页图像后走 owl 全管线（OCR 行 + RecognizeTable），与 GT 的
+表格 html 算 TEDS。页面图像为 OmniDocBench 单页 PDF 内嵌的整页图像
+（pdfimages 提取，保原始分辨率）。
+
+```sh
+# 1. 清单（ignore=false 的表格标注，665 表 / 458 页）
+python3 table_eval_prepare.py <OmniDocBench.json> <pdfs 目录> /tmp/odb/table-eval-list.json
+# 2. 页图像（pdfimages 26.10 无 -singlefile，输出 <base>-000.png 后改名）
+while read -r f; do b=$(basename "$f" .pdf)
+  pdfimages -png "$f" "/tmp/odb/table-pages/$b"
+  mv "/tmp/odb/table-pages/$b-000.png" "/tmp/odb/table-pages/$b.png"; done < table-pdfs.txt
+# 3. 预测（GOEXPERIMENT=simd 构建；并行 workers=CPU/2）
+go build -o /tmp/owl-table ./cmd/owl-table
+/tmp/owl-table -list /tmp/odb/table-eval-list.json -pages /tmp/odb/table-pages -out /tmp/odb/table-pred.json
+# 4. TEDS（依赖 /tmp/odb/OmniDocBench/src 的 table_metric，apted+lxml）
+python3 table_eval_teds.py /tmp/odb/table-eval-list.json /tmp/odb/table-pred.json
+```
+
+口径说明：GT poly 在页面标注系（page_info.width/height，非 pt），换算
+比例 = 页图像尺寸 / 标注尺寸；一页多表各评各的（同页表格互不干扰）；
+TEDS 直接调用评测器的 table_metric.TEDS（与 omnidocbench-eval 同源）。

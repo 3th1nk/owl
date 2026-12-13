@@ -46,8 +46,8 @@ tools/backend-poc/run.sh cuda-run     # GPU 机器上直接构建运行(需 Go 1
 2. 数值:对 gobackend 参照最大绝对差 ≤ 1e-3。
 3. 延迟:det @512×512、rec b1@320、cls b1 的稳态耗时,对同机 gobackend
    参照(Linux 上以 GOEXPERIMENT=simd 构建的 CPU 数字为基准口径)。
-4. darwin 上跑 xla 探测须 `GOMLX_GO_SIMD_SME=false`(run.sh 已设),
-   防止参照被上游 #108 污染。
+4. darwin 上跑 xla 探测曾须 `GOMLX_GO_SIMD_SME=false` 防参照被上游
+   #108 污染,compute v0.1.42 修复后不再需要。
 
 ## 当前结论(2026-12-13)
 

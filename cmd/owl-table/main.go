@@ -1,0 +1,312 @@
+// owl-table 是 OmniDocBench 表格 TEDS 评测的预测生成工具（也可用于调试
+// 表格识别）：读清单 JSON（tools/omnidocbench/table_eval_prepare.py 的
+// 产物），逐条目裁剪 GT 表格区域、OCR 文本行、表格结构识别，输出预测
+// HTML 的 JSON。
+//
+// 用法: go run ./cmd/owl-table -list 清单.json -pages 页图像目录 -out 预测.json [-limit N]
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"image"
+	"image/draw"
+	_ "image/png"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/3th1nk/owl/internal/ocr/imops"
+	"github.com/3th1nk/owl/ocr"
+)
+
+type item struct {
+	PDF    string          `json:"pdf"`
+	AnnoID json.RawMessage `json:"anno_id"`
+	Poly   []float64       `json:"poly"`
+	AnnoW  int             `json:"anno_w"`
+	AnnoH  int             `json:"anno_h"`
+	HTML   string          `json:"html"`
+}
+
+type outItem struct {
+	// PDF 为页 PDF 基名;anno_id 是页内编号跨页不唯一,配对与续跑
+	// 去重一律用 (PDF, AnnoID) 复合键。
+	PDF    string          `json:"pdf"`
+	AnnoID json.RawMessage `json:"anno_id"`
+	HTML   string          `json:"html"`
+	Rows   int             `json:"rows"`
+	Cols   int             `json:"cols"`
+	Cells  int             `json:"cells"`
+	Error  string          `json:"error,omitempty"`
+}
+
+func main() {
+	listPath := flag.String("list", "", "清单 JSON")
+	pagesDir := flag.String("pages", "", "页图像目录")
+	outPath := flag.String("out", "", "输出 JSON")
+	limit := flag.Int("limit", 0, "只跑前 N 条（调试）")
+	jsonlPath := flag.String("jsonl", "", "逐条落盘的 JSONL（断点续跑与进度可见）")
+	threads := flag.Int("threads", 0, "推理线程数")
+	flag.Parse()
+	if *listPath == "" || *pagesDir == "" || *outPath == "" {
+		fmt.Fprintln(os.Stderr, "需要 -list/-pages/-out")
+		os.Exit(2)
+	}
+	raw, err := os.ReadFile(*listPath)
+	must(err)
+	var items []item
+	must(json.Unmarshal(raw, &items))
+	if *limit > 0 && *limit < len(items) {
+		items = items[:*limit]
+	}
+
+	doneIDs := map[string]bool{}
+	if *jsonlPath != "" {
+		if raw, err := os.ReadFile(*jsonlPath); err == nil {
+			for _, line := range strings.Split(string(raw), "\n") {
+				if line == "" {
+					continue
+				}
+				var o outItem
+				if json.Unmarshal([]byte(line), &o) == nil && o.AnnoID != nil && o.PDF != "" {
+					doneIDs[o.PDF+"|"+string(o.AnnoID)] = true
+				}
+			}
+		}
+		fmt.Fprintf(os.Stderr, "已有 %d 条完成,续跑剩余\n", len(doneIDs))
+	}
+	var jlMu sync.Mutex
+	var jl *os.File
+	if *jsonlPath != "" {
+		var err error
+		jl, err = os.OpenFile(*jsonlPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+		must(err)
+		defer jl.Close()
+	}
+
+	opts := []ocr.Option{}
+	if *threads > 0 {
+		opts = append(opts, ocr.WithThreads(*threads))
+	}
+	eng, err := ocr.New(opts...)
+	must(err)
+	defer eng.Close()
+
+	workers := runtime.NumCPU() / 2
+	if workers < 1 {
+		workers = 1
+	}
+	type result struct {
+		idx int
+		out outItem
+	}
+	results := make([]outItem, len(items))
+	jobs := make(chan int)
+	done := make(chan result, workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			for i := range jobs {
+				results[i] = runOne(eng, *pagesDir, items[i])
+				if jl != nil {
+					data, _ := json.Marshal(results[i])
+					jlMu.Lock()
+					jl.Write(data)
+					jl.Write([]byte("\n"))
+					jlMu.Unlock()
+				}
+				done <- result{i, results[i]}
+			}
+		}()
+	}
+	go func() {
+		for i := range items {
+			jobs <- i
+		}
+		close(jobs)
+	}()
+	total := 0
+	if *jsonlPath != "" {
+		total = len(items) - len(doneIDs)
+	} else {
+		total = len(items)
+	}
+	for c := 0; c < total; c++ {
+		<-done
+		if c%10 == 0 || c == total-1 {
+			fmt.Fprintf(os.Stderr, "progress %d/%d %s\n", c+1, total, time.Now().Format("15:04:05"))
+		}
+	}
+	if *jsonlPath != "" {
+		// 全量结果以 JSONL 为准(含续跑历史),重建完整 JSON
+		raw, err := os.ReadFile(*jsonlPath)
+		must(err)
+		seen := map[string]int{}
+		var all []outItem
+		for _, line := range strings.Split(string(raw), "\n") {
+			if line == "" {
+				continue
+			}
+			var o outItem
+			if json.Unmarshal([]byte(line), &o) == nil && o.PDF != "" {
+				k := o.PDF + "|" + string(o.AnnoID)
+				if idx, ok := seen[k]; ok {
+					all[idx] = o // 同键重跑取最后一条
+				} else {
+					seen[k] = len(all)
+					all = append(all, o)
+				}
+			}
+		}
+		data, err := json.MarshalIndent(all, "", " ")
+		must(err)
+		must(os.WriteFile(*outPath, data, 0644))
+		fmt.Printf("输出 %d 条 → %s\n", len(all), *outPath)
+		return
+	}
+	out := make([]outItem, len(results))
+	for i := range results {
+		out[i] = results[i]
+	}
+	data, err := json.MarshalIndent(out, "", " ")
+	must(err)
+	must(os.WriteFile(*outPath, data, 0644))
+	fmt.Printf("输出 %d 条 → %s\n", len(out), *outPath)
+}
+
+func runOne(eng *ocr.Engine, pagesDir string, it item) outItem {
+	oi := outItem{PDF: filepath.Base(strings.TrimSuffix(it.PDF, ".pdf")), AnnoID: it.AnnoID}
+	defer func() {
+		if r := recover(); r != nil {
+			oi.Error = fmt.Sprintf("panic: %v", r)
+		}
+	}()
+	base := filepath.Base(strings.TrimSuffix(it.PDF, ".pdf"))
+	pngPath := filepath.Join(pagesDir, base+".png")
+	raw, err := os.ReadFile(pngPath)
+	if err != nil {
+		oi.Error = "读页图像: " + err.Error()
+		return oi
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		oi.Error = "解码: " + err.Error()
+		return oi
+	}
+	b := img.Bounds()
+	iw, ih := b.Dx(), b.Dy()
+	// 标注系 → 页图像素系（比例 = 图像尺寸/标注尺寸）
+	sx := float64(iw) / float64(it.AnnoW)
+	sy := float64(ih) / float64(it.AnnoH)
+	if it.AnnoW <= 0 || it.AnnoH <= 0 {
+		oi.Error = "标注尺寸非法"
+		return oi
+	}
+	x0 := int(it.Poly[0]*sx) - 4
+	y0 := int(it.Poly[1]*sy) - 4
+	x1 := int(it.Poly[4]*sx) + 4
+	y1 := int(it.Poly[5]*sy) + 4
+	x0, y0 = maxInt(x0, b.Min.X), maxInt(y0, b.Min.Y)
+	x1, y1 = minInt(x1, b.Max.X), minInt(y1, b.Max.Y)
+	if x1-x0 < 8 || y1-y0 < 8 {
+		oi.Error = "裁剪区域过小"
+		return oi
+	}
+	rect := image.Rect(x0, y0, x1, y1)
+	crop := image.NewRGBA(image.Rect(0, 0, rect.Dx(), rect.Dy()))
+	draw.Draw(crop, crop.Bounds(), img, rect.Min, draw.Src)
+
+	crgb := make([]uint8, 0, rect.Dx()*rect.Dy()*3)
+	for yy := 0; yy < rect.Dy(); yy++ {
+		for xx := 0; xx < rect.Dx(); xx++ {
+			r, g, bl, _ := crop.At(xx, yy).RGBA()
+			crgb = append(crgb, uint8(r>>8), uint8(g>>8), uint8(bl>>8))
+		}
+	}
+	tim := &imops.Image{W: rect.Dx(), H: rect.Dy(), RGB: crgb}
+
+	lines, err := eng.Recognize(tim)
+	if err != nil {
+		oi.Error = "OCR: " + err.Error()
+		return oi
+	}
+	res, err := eng.RecognizeTable(tim, lines)
+	if err != nil {
+		oi.Error = "表格: " + err.Error()
+		return oi
+	}
+	oi.HTML = buildHTML(res)
+	oi.Rows, oi.Cols, oi.Cells = res.Rows, res.Cols, len(res.Cells)
+	return oi
+}
+
+// buildHTML 从逻辑网格重建平铺 HTML（持有格带跨度，占位格跳过），
+// 形态对齐 OmniDocBench GT（<table><tr><td> 平铺）。Cells 为一维列表，
+// 先按 (Row, Col) 落入二维网格再按行输出。
+func buildHTML(res *ocr.TableResult) string {
+	grid := make([][]ocr.TableCell, res.Rows)
+	for r := range grid {
+		grid[r] = make([]ocr.TableCell, res.Cols)
+	}
+	for _, c := range res.Cells {
+		if c.Row >= 0 && c.Row < res.Rows && c.Col >= 0 && c.Col < res.Cols {
+			grid[c.Row][c.Col] = c
+		}
+	}
+	var sb strings.Builder
+	sb.WriteString("<table>")
+	for r := 0; r < res.Rows; r++ {
+		sb.WriteString("<tr>")
+		for c := 0; c < res.Cols; c++ {
+			cell := grid[r][c]
+			if cell.RowSpan < 1 || cell.ColSpan < 1 {
+				continue // 占位格
+			}
+			sb.WriteString("<td")
+			if cell.RowSpan > 1 {
+				fmt.Fprintf(&sb, ` rowspan="%d"`, cell.RowSpan)
+			}
+			if cell.ColSpan > 1 {
+				fmt.Fprintf(&sb, ` colspan="%d"`, cell.ColSpan)
+			}
+			sb.WriteString(">")
+			sb.WriteString(htmlEscape(cell.Text))
+			sb.WriteString("</td>")
+		}
+		sb.WriteString("</tr>")
+	}
+	sb.WriteString("</table>")
+	return sb.String()
+}
+
+func htmlEscape(s string) string {
+	s = strings.ReplaceAll(s, "&", "&amp;")
+	s = strings.ReplaceAll(s, "<", "&lt;")
+	s = strings.ReplaceAll(s, ">", "&gt;")
+	return strings.TrimSpace(s)
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}

@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"runtime"
 
 	"github.com/3th1nk/owl"
 	"github.com/3th1nk/owl/ocr"
@@ -104,15 +103,12 @@ func main() {
 }
 
 // hintRuntime 打印一次性运行时提示(设计 8.2/O5):非 SIMD 构建慢一到两个
-// 数量级;darwin/arm64 + SIMD 构建下 gobackend 的 arm64 SME 内核存在输出
-// 不确定性缺陷(gomlx/compute#108),未设 GOMLX_GO_SIMD_SME=false 时检测框
-// 可能随机丢失。该变量只能随进程环境注入(上游包 init 时一次性读取)。
+// 数量级。历史上 darwin/arm64 + SIMD 的 gobackend SME 内核存在输出不确定
+// 缺陷(gomlx/compute#108),曾要求部署侧注入 GOMLX_GO_SIMD_SME=false;
+// 上游 v0.1.42(#109)修复并在修复版本复跑通过(2026-12-14),提示移除,
+// ocr/determinism_test.go 保留作上游回归警报。
 func hintRuntime() {
 	if !ocr.Capabilities().SIMD {
 		fmt.Fprintln(os.Stderr, "owl: 提示:当前构建未启用 GOEXPERIMENT=simd,OCR 推理慢一到两个数量级(构建时设置 GOEXPERIMENT=simd 可启用 SIMD 核)")
-		return
-	}
-	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && os.Getenv("GOMLX_GO_SIMD_SME") != "false" {
-		fmt.Fprintln(os.Stderr, "owl: 警告:gobackend 在 darwin/arm64 + GOEXPERIMENT=simd 下存在输出不确定性缺陷(gomlx/compute#108,arm64 SME 内核),OCR 结果可能随机出错;启动前设置环境变量 GOMLX_GO_SIMD_SME=false 关闭 SME 内核")
 	}
 }

@@ -25,6 +25,7 @@ cmd/owl/owl
 
 # 基准评测的预编译二进制
 /owl-bench
+/owl-table
 /owlcmp
 
 # Python 字节码缓存(tools/*.py 被导入时生成)

@@ -945,3 +945,32 @@ issue8424 韩文 jamo 表列间隙 3.75×size 仍切分保空格，tracemonkey �
 系与 issue10640 等不受影响；issue16538 −0.7 / bug1529502 −0.4 小幅
 残余（sz-mixing 行的阈值下探）。拉丁与竖排 CJK 的行聚类混排（行装配
 粒度）仍为欠账。
+
+## 2026-12-14 · 表格 TEDS 量化（GT 定位裁剪，SLANet 单变量）
+
+OmniDocBench v1.6 全量表格标注（665 表 / 458 页）的单变量量化：不做
+版面定位，GT 表格 poly 裁剪页图像（pdfimages 提取的内嵌整页图）后走
+owl 全管线（OCR 行 + SLANet 结构识别），与 GT 表格 html 算 TEDS
+（评测器同源 table_metric，结构口径与全文口径双出）。
+工具链：tools/omnidocbench/table_eval_prepare.py（清单）→ cmd/owl-table
+（裁剪→OCR→RecognizeTable→HTML）→ table_eval_teds.py（TEDS）。
+
+**结果（2026-12-14，compute v0.1.42 口径，665 表全评出、0 失败）**：
+
+- TEDS 全文均值 **0.7845** / 中位 0.8814；结构口径（structure-only）均值
+  **0.8705** / 中位 **1.0000**（过半表格结构完全正确）。分布：≥0.9 占
+  46.6%、0.5–0.9 占 39.8%、<0.5 占 13.5%。
+- 对照基线：M4 评测的 table TEDS 0.0（OCR 行平铺、无表格识别）——本批
+  为 SLANet 引擎接入后的首个量化分数。
+- 按数据源：教材 0.987、试卷 0.921、研报(eastmoney) 0.904、
+  jiaocaineedrop 0.890、PPT 0.878、docstructbench 0.862、book 0.839、
+  scihub 0.727、newspaper 0.608、notes 0.576——规则打印表格（教材/研报/
+  学术文献）强，非常规版面（报纸多栏、手写笔记）弱，与视觉结构识别 +
+  OCR 文本的管线预期一致。
+- 已知口径差：37 个 GT 用 `<thead>/<th>`，owl 输出全 `<td>`（引擎无
+  thead 语义），TEDS 的 rename 对 tag 差计代价，约 5.6% 样本受压。
+- 结构 0.87 与全文 0.78 的差距主要为 OCR 文本内容差异（低分样本集中在
+  报纸与笔记类困难版面）。
+- 工程备注：后台跑批任务有 2 小时硬上限（SIGKILL），长跑批须逐条落盘
+  断点续跑（`cmd/owl-table -jsonl`）；`anno_id` 是页内编号跨页不唯一，
+  配对与断点键一律用 (pdf 基名, anno_id) 复合键。

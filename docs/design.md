@@ -463,7 +463,7 @@ S0-b 的可行性与选型已经过入场探测（引擎实测、权重来源闭
 - **深度卷积自写核**：gomlx 没有深度卷积 SIMD 核，公共 API 也无自定义核注册入口，以 Go 1.27 `simd` 包自写（向量宽度无关、可移植；不写平台特化汇编，O2；性能结论以 Linux 实测为准）。
 - **性能事实（S0-b 探测实测）**：onnxruntime 在 x86 上的瓶颈是 1×1 标准卷积（占检测模型耗时 57%–79%，效率只有其 3×3 卷积的五分之一）；gomlx 同形状 1×1 卷积吞吐是它的 4–9 倍。深度卷积 gomlx 现有路径仅 0.4–0.5 GFLOP/s，自写核原型 10–13 GFLOP/s。"整页约快 2 倍"为微基准拼算的估算，未经整模型实测——M1 以整模型实测验收，性能验收线是检测 small @1248×1760 与识别 b6@640 在两台 Linux x86 测试机上不慢于同机 onnxruntime；不达标则逐算子分解定位后再继续。
 - **引擎接口化**：OCR 引擎实现根包定义的识别接口，日后可替换实现而不影响上层。
-- **darwin/arm64 输出不确定缺陷（gomlx/compute#108）**：gobackend 的 arm64 SME 汇编内核自 compute v0.1.26（上游 PR #63 引入 TPIDR_EL0 集群归属与 `AcquireSMEWithLimit(2,1)` 限流）起，同 Executable 同输入多次执行结果不同，深层 conv 网络放大为满幅错误、生产表现为检测框随机丢失与偶发 matmul panic。应对：部署侧随进程环境注入 `GOMLX_GO_SIMD_SME=false`，仅禁用 SME 汇编内核（回落 NEON，卷积仍走 SIMD；1D 深度卷积核不受该变量门控、照常生效），linux/amd64 已实测干净、该变量无副作用可全局设置。注意该变量在上游包 init 时一次性读取，进程内 `os.Setenv` 无效，只能随进程启动注入。CLI 在 darwin/arm64 + SIMD 构建且未设该变量时警告一次（`ocr/determinism_test.go` 为上游修复的验证载体：≥10 轮输出一致）。上游修复合入并在修复版本复跑通过后，移除部署侧环境变量；可选 mps GPU 后端从根上绕开该缺陷（见 8.3 后端说明）。
+- **darwin/arm64 输出不确定缺陷（gomlx/compute#108）——已修复（2026-12-14）**：gobackend 的 arm64 SME 汇编内核自 compute v0.1.26（上游 PR #63 引入 TPIDR_EL0 集群归属与 `AcquireSMEWithLimit(2,1)` 限流）起，同 Executable 同输入多次执行结果不同，深层 conv 网络放大为满幅错误、生产表现为检测框随机丢失与偶发 matmul panic；根因为竞争下 `AcquireSME*` 拿不到单元时全部 worker 提前退出、返回未写的池化 buffer。曾在部署侧随进程环境注入 `GOMLX_GO_SIMD_SME=false` 规避（仅禁用 SME 内核回落 NEON，卷积仍走 SIMD；该变量在上游包 init 时一次性读取，进程内 `os.Setenv` 无效）。**上游 v0.1.42 的 #109 修复**（保证 committedWorkers 活跃进度 + `AcquireSMEWithSpin` 自旋 + 大算子 WholeChip 获取），升级后复跑 `ocr/determinism_test.go`（未设环境变量、SIMD 构建，10 轮输出一致）通过，**部署侧环境变量与 CLI 警告已移除**；curated 语料指标逐位一致、全包测试绿。上游明示残余：单 Conv ~9e-7 的 F32 ULP 方差（FMOPA/NEON 混合执行的 FMA 累加序差）——管线 argmax 口径不受影响；`ocr/determinism_test.go` 保留作上游回归警报。mps 可选 GPU 后端按需保留作加速（见 8.3 后端说明）。
 
 ### 8.3 配置面（O8）
 
@@ -490,7 +490,7 @@ S0-b 的可行性与选型已经过入场探测（引擎实测、权重来源闭
 
 不开放：`text_det_input_shape`、`text_rec_input_shape`（为 TensorRT 定长输入服务）、`return_word_box`（字级框不在 S0-b 范围）。外部模型目录约定放 `det.onnx`、`rec.onnx`、`cls.onnx`、`table.onnx`、`dict.txt`（table 为表格结构识别，`RecognizeTable` 首次调用时加载）。RapidOCR 独有且官方无对应项的逻辑不进公开 API，用包内开关做 O3 评测，评测后差异显著的维度才升为公开选项。
 
-后端：`WithBackend("mps")` 在 darwin 上选择 Apple MPSGraph/Metal GPU 后端（`gomlx/go-darwinml` v0.1.19，Apache-2.0，依赖以 go.mod 为准；`ocr/backend_mps.go` 空白导入即注册；环境要求 macOS 13.3+、Apple Silicon、Xcode Command Line Tools；darwin 无 CGo 构建走 nocgo 桩运行时报错，非 darwin 平台报未知后端）。mps 与 gobackend CPU 路径完全独立，从根上绕开 8.2 的 darwin/arm64 SME 输出不确定缺陷，实测较关 SME 的 CPU 路径快 3.5–5 倍（M4，2026-12-13 仓库所有者实测）。mps 仅支持 2D 卷积，建图器对该后端以通用分组卷积承载深度卷积（`build.Options.DwGrouped`，gobackend 保持 1D 展开走 SIMD 核，路径逐位不变）；`WithThreads` 仅对 go 后端生效。上游 #108 修复后可移除部署侧 `GOMLX_GO_SIMD_SME=false`（mps 按需保留作 GPU 加速）。
+后端：`WithBackend("mps")` 在 darwin 上选择 Apple MPSGraph/Metal GPU 后端（`gomlx/go-darwinml` v0.1.19，Apache-2.0，依赖以 go.mod 为准；`ocr/backend_mps.go` 空白导入即注册；环境要求 macOS 13.3+、Apple Silicon、Xcode Command Line Tools；darwin 无 CGo 构建走 nocgo 桩运行时报错，非 darwin 平台报未知后端）。mps 与 gobackend CPU 路径完全独立，从根上绕开 8.2 的 darwin/arm64 SME 输出不确定缺陷，实测较关 SME 的 CPU 路径快 3.5–5 倍（M4，2026-12-13 仓库所有者实测）。mps 仅支持 2D 卷积，建图器对该后端以通用分组卷积承载深度卷积（`build.Options.DwGrouped`，gobackend 保持 1D 展开走 SIMD 核，路径逐位不变）；`WithThreads` 仅对 go 后端生效。#108 已于上游 v0.1.42 修复并移除部署侧规避（见 8.2），mps 按需保留作 GPU 加速。
 
 该选项只通"同一引擎的执行后端"这一根轴：字符串整串交 compute 后端注册表，任何注册名均可传（未注册报清晰错误），日后 Linux GPU（compute-cuda 的 `"cuda"`）等按 mps 同款模式接入（platform-only 空白导入 + `DwGrouped` 条件扩展 + 数值/性能验收），API 不变。不同 OCR 方案（VLM 等）属另一根轴——引擎实现的替换——接入点是根包 `owl.OCR` 接口与各引擎自己的构造器（`owl.WithOCR` 注入），不经本选项；若业务侧需要"一个字符串选全套方案"，应在更高层（CLI/业务封装）做 dispatch。
 

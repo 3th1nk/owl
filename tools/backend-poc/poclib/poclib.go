@@ -4,8 +4,9 @@
 // 支持,决定 build.Options.DwGrouped 的后端条件集合(现仅 mps 走分组)。
 //
 // 参照后端固定 gobackend:同一二进制自包含,不依赖 onnxruntime。darwin 上
-// 跑探测须设 GOMLX_GO_SIMD_SME=false(run.sh 已设),避免参照受上游
-// gomlx/compute#108 污染。判定线:数值最大绝对差 ≤ 1e-3(与 M1 验收同源)。
+// 曾须设 GOMLX_GO_SIMD_SME=false 防参照受 gomlx/compute#108 污染,上游
+// v0.1.42 修复后不再需要(旧版本跑参照仍建议设)。判定线:数值最大绝对差
+// ≤ 1e-3(与 M1 验收同源)。
 //
 // 探测入口为本包内 build tag 门控的测试(owl_xla / owl_cuda),不进缺省
 // 构建;依赖由 tools/backend-poc/run.sh 临时引入并恢复。用法见

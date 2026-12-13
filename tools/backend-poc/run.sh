@@ -35,8 +35,9 @@ xla)
 	guard
 	GOEXPERIMENT=simd go test -tags owl_xla -c -o /tmp/poc-xla.test ./tools/backend-poc/poclib
 	git checkout -- go.mod go.sum
-	# darwin 参照防污染(SME 关闭;linux 无副作用),离线机器防 auto-install 触发下载。
-	GOMLX_GO_SIMD_SME=false GOMLX_NO_AUTO_INSTALL="${GOMLX_NO_AUTO_INSTALL:-0}" \
+	# 离线机器防 auto-install 触发下载(SME 变量自 compute v0.1.42 修复 #108 后不再需要,
+	# 若用旧版本 compute 跑参照需自行加 GOMLX_GO_SIMD_SME=false)。
+	GOMLX_NO_AUTO_INSTALL="${GOMLX_NO_AUTO_INSTALL:-0}" \
 		OWL_S0B_MODELS="$MODELS" /tmp/poc-xla.test -test.run TestBackendPOCXLA -test.v
 	;;
 cuda-build)

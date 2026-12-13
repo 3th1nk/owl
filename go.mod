@@ -3,7 +3,7 @@ module github.com/3th1nk/owl
 go 1.27
 
 require (
-	github.com/gomlx/compute v0.1.41
+	github.com/gomlx/compute v0.1.42
 	github.com/gomlx/go-darwinml v0.1.19
 	github.com/gomlx/gomlx v0.28.48
 	github.com/yuin/goldmark v1.8.7
