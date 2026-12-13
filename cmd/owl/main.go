@@ -10,6 +10,7 @@ import (
 	"os"
 
 	"github.com/3th1nk/owl"
+	"github.com/3th1nk/owl/ocr"
 )
 
 func main() {
@@ -17,8 +18,10 @@ func main() {
 	out := flag.String("o", "", "输出文件（缺省为标准输出）")
 	password := flag.String("password", "", "加密文档的密码")
 	rtlDst := flag.String("rtl-dst", "visual", "RTL 连字 dst 序：visual（跟随 poppler 反转）| logical（规范逻辑序直出，修复 lam-alef 颠倒）")
+	useOCR := flag.Bool("ocr", false, "启用扫描页 OCR（无文本层的整页图像页）")
+	ocrModelDir := flag.String("ocr-model-dir", "", "OCR 模型目录（含 det.onnx/rec.onnx/cls.onnx/dict.txt；缺省用内嵌 small 权重）")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owl：纯 Go 通用文档解析库的命令行工具\n\n用法：owl [-format text|md|json] [-password 密码] [-rtl-dst visual|logical] [-o 输出文件] <输入文件>\n\n格式：\n  text  纯文本投影（缺省）\n  md    Markdown 投影\n  json  IR 序列化\n")
+		fmt.Fprintf(os.Stderr, "owl：纯 Go 通用文档解析库的命令行工具\n\n用法：owl [-format text|md|json] [-password 密码] [-rtl-dst visual|logical] [-ocr] [-o 输出文件] <输入文件>\n\n格式：\n  text  纯文本投影（缺省）\n  md    Markdown 投影\n  json  IR 序列化\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -37,6 +40,18 @@ func main() {
 	defer f.Close()
 
 	opts := []owl.Option{owl.WithPassword(*password)}
+	if *useOCR {
+		engOpts := []ocr.Option{}
+		if *ocrModelDir != "" {
+			engOpts = append(engOpts, ocr.WithModelDir(*ocrModelDir))
+		}
+		engine, err := ocr.New(engOpts...)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "owl: OCR 引擎初始化失败: %v\n", err)
+			os.Exit(1)
+		}
+		opts = append(opts, owl.WithOCR(engine))
+	}
 	if *rtlDst == "logical" {
 		opts = append(opts, owl.WithRTLDstOrder(owl.RTLDstLogical))
 	}

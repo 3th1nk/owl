@@ -12,6 +12,7 @@ import (
 	"github.com/gomlx/compute/gobackend"
 	"github.com/gomlx/gomlx/core/tensors"
 
+	"github.com/3th1nk/owl"
 	"github.com/3th1nk/owl/internal/ocr/build"
 	"github.com/3th1nk/owl/internal/ocr/imops"
 	"github.com/3th1nk/owl/internal/ocr/onnx"
@@ -281,6 +282,20 @@ func flatF32(t *tensors.Tensor) ([]float32, error) {
 		out = flat.([]float32)
 	})
 	return out, err
+}
+
+// RecognizePage 实现根包 owl.OCR 接口：整页 RGB 图像识别出阅读序文
+// 本行。供业务方把 Engine 传入 owl.WithOCR。
+func (e *Engine) RecognizePage(w, h int, rgb []uint8) ([]owl.OCRLine, error) {
+	lines, err := e.Recognize(&imops.Image{W: w, H: h, RGB: rgb})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]owl.OCRLine, len(lines))
+	for i, ln := range lines {
+		out[i] = owl.OCRLine{Poly: ln.Poly, Text: ln.Text}
+	}
+	return out, nil
 }
 
 // newBackend 构造纯 Go 推理后端(独立函数便于测试桩替换)。

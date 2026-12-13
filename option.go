@@ -42,6 +42,24 @@ func WithPassword(password string) Option {
 	return func(o *options) { o.password = password }
 }
 
-// OCR 为扫描件文字识别引擎接口，由可选的 ocr 子包提供实现，
-// 核心包不绑定任何具体实现。方法签名在 PDF 渲染与 OCR 子包开工时确定。
-type OCR interface{}
+// WithOCR 设置扫描页文字识别引擎：PDF 页面无文本层且存在整页图像
+// 时，对该页图像做 OCR 并把识别出的文本行作为页面正文产出（数字版
+// 页面不受影响）。引擎由 ocr 子包的 Engine 实现。
+func WithOCR(engine OCR) Option {
+	return func(o *options) { o.ocr = engine }
+}
+
+// OCRLine 为 OCR 识别出的一行文本。Poly 为四角点（原图像素坐标），
+// Text 为行文本。
+type OCRLine struct {
+	Poly [4][2]float64
+	Text string
+}
+
+// OCR 为扫描件文字识别引擎接口，由可选的 ocr 子包提供实现，核心包
+// 不绑定任何具体实现。
+type OCR interface {
+	// RecognizePage 识别整页图像并返回按阅读顺序排列的文本行。rgb
+	// 为 8 位 RGB，行优先 H×W×3，坐标与 w/h 同一像素坐标系。
+	RecognizePage(w, h int, rgb []uint8) ([]OCRLine, error)
+}

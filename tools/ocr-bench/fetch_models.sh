@@ -14,4 +14,7 @@ for f in PP-OCRv6/det/PP-OCRv6_det_small.onnx PP-OCRv6/det/PP-OCRv6_det_medium.o
   n=$(basename "$f")
   [ -s "$1/$n" ] || curl -fsSL --connect-timeout 10 --max-time 900 -o "$1/$n" "$BASE/$f"
 done
+# rec 字典（owl ModelDir 约定名 dict.txt）：onnx/ 下无字典，在 paddle/ 模型目录。
+[ -s "$1/dict.txt" ] || curl -fsSL --connect-timeout 10 --max-time 60 -o "$1/dict.txt" \
+  https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/paddle/PP-OCRv6/rec/PP-OCRv6_rec_small/ppocrv6_dict.txt
 echo "模型: $(ls "$1" | wc -l) 个，$(du -sh "$1" | cut -f1)"

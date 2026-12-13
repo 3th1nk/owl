@@ -39,6 +39,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	pageTables := make([][]*assemble.Table, len(pages))
 	consumed := make([]map[int]bool, len(pages))
 	annotTexts := make([][]string, len(pages))
+	ocrLines := make([][]assemble.Line, len(pages))
 	var ag []interpret.Glyph
 	for pi, pageDict := range pages {
 		if err := pdf.Context().Err(); err != nil {
@@ -50,6 +51,16 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		glyphs, paths := pageGlyphs(pdf, pageDict, fonts, opts)
 		annotTexts[pi], ag = pageAnnotations(pdf, pageDict, fonts, opts)
 		glyphs = append(glyphs, ag...)
+		// OCR：无文本层的整页图像扫描页（WithOCR 注入时启用）。
+		if len(glyphs) == 0 && opts.ocr != nil {
+			if iw, ih, rgb, ok := pageFullImage(pdf, pageDict); ok {
+				ols, err := opts.ocr.RecognizePage(iw, ih, rgb)
+				if err != nil {
+					return fmt.Errorf("pdf: 第 %d 页 OCR: %w", pi+1, err)
+				}
+				ocrLines[pi] = ocrLinesToAssembly(ols, w, h, iw, ih, pi+1)
+			}
+		}
 		lines := assemble.OrderColumns(assemble.GroupLines(glyphs, pi+1, w, h), w)
 		pageTables[pi], consumed[pi] = assemble.DetectTables(paths, lines, w, h)
 		// 表格消耗的行不参与后续分类。
@@ -69,6 +80,12 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	for pi := range pages {
 		for _, text := range annotTexts[pi] {
 			proj.annotation(text, pi+1)
+		}
+		proj.pageNum = pi + 1
+		proj.lineNum = 0
+		for _, ln := range ocrLines[pi] {
+			proj.lineNum++
+			proj.ocrLine(ln)
 		}
 	}
 	for pi, lines := range classified {
