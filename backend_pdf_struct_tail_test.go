@@ -177,3 +177,88 @@ func TestPDFStructCrossPageTable(t *testing.T) {
 		t.Errorf("页 2 段 = %v, 期望 2x1 [P2 first P2 second]", tables[1])
 	}
 }
+
+// buildTaggedAltGeomPDF /Alt 几何夹具：图像 XObject（Im0，数据不解码）
+// 经 cm 定位 Do 绘制；Figure /Alt 经 OBJR /Obj 指向 Im0——期望 Alt 节点
+// 携带放置包围盒并按阅读序投影（先于下方正文行）。
+func buildTaggedAltGeomPDF(t *testing.T) []byte {
+	t.Helper()
+
+	content := "q 100 0 0 80 200 500 cm /Im0 Do Q\n" +
+		"/P<</MCID 0>>BDC BT /F1 10 Tf 72 450 Td (Below the chart) Tj ET EMC\n"
+
+	var buf bytes.Buffer
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	writeStream := func(num int, dict string, data []byte) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n<< %s /Length %d >>\nstream\n", num, dict, len(data))
+		buf.Write(data)
+		buf.WriteString("\nendstream\nendobj\n")
+	}
+
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
+	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /StructParents 0 /Resources << /Font << /F1 4 0 R >> /XObject << /Im0 7 0 R >> >> /Contents 5 0 R >>`)
+	writeObj(4, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
+	writeStream(5, ``, []byte(content))
+	writeObj(6, `<< /Type /StructTreeRoot /K [8 0 R] >>`)
+	// 图像数据不需有效（owl 不解码图像），仅占位。
+	writeStream(7, `/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceRGB`, []byte("000000000000"))
+	writeObj(8, `<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /Alt (Results chart) /K [9 0 R] >>`)
+	writeObj(9, `<< /Type /StructElem /Type /OBJR /P 8 0 R /Pg 3 0 R /Obj 7 0 R >>`)
+
+	xref := buf.Len()
+	buf.WriteString("xref\n0 10\n0000000000 65535 f\r\n")
+	for n := 1; n <= 9; n++ {
+		fmt.Fprintf(&buf, "%010d 00000 n\r\n", offsets[n])
+	}
+	buf.WriteString("trailer\n<< /Size 10 /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
+	return buf.Bytes()
+}
+
+// TestPDFStructAltGeometry /Alt 几何：OBJR→图像 Do 放置包围盒回填 Alt
+// 节点（翻转后 200/212/300/292±1），且按阅读序先于下方正文行投影。
+func TestPDFStructAltGeometry(t *testing.T) {
+	doc := parseSourceBytes(t, "tagged-altgeom.pdf", buildTaggedAltGeomPDF(t))
+	var order []string
+	var altBBox *Rect
+	Walk(doc, func(n *Node) bool {
+		if n.Attrs["pdf.part"] == "alt" {
+			order = append(order, "alt:"+n.Text)
+			if n.Prov != nil && n.Prov[0].BBox != nil {
+				altBBox = n.Prov[0].BBox
+			}
+			return true
+		}
+		if n.Text == "Below the chart" {
+			order = append(order, "body")
+		}
+		return true
+	})
+	if altBBox == nil {
+		t.Fatalf("/Alt 节点无包围盒")
+	}
+	want := Rect{X0: 200, Y0: 792 - 580, X1: 300, Y1: 792 - 500}
+	if diff := (Rect{X0: altBBox.X0 - want.X0, Y0: altBBox.Y0 - want.Y0,
+		X1: altBBox.X1 - want.X1, Y1: altBBox.Y1 - want.Y1}); diff.X0 > 1 || diff.Y0 > 1 ||
+		diff.X1 < -1 || diff.X1 > 1 || diff.Y1 < -1 || diff.Y1 > 1 {
+		t.Errorf("/Alt 包围盒 = %v, 期望 ≈ %v", *altBBox, want)
+	}
+	altIdx, bodyIdx := -1, -1
+	for i, s := range order {
+		if s == "alt:Results chart" {
+			altIdx = i
+		}
+		if s == "body" {
+			bodyIdx = i
+		}
+	}
+	if altIdx < 0 || bodyIdx < 0 || altIdx > bodyIdx {
+		t.Errorf("/Alt 应按阅读序先于下方正文行, 顺序: %v", order)
+	}
+}

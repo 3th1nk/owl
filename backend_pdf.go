@@ -38,6 +38,20 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	// 解释器同步开启标记内容追踪（Glyph 携带 SP/MCID）。
 	structData := pdf.StructTree()
 	spOf, propsOf := structParentResolvers(pdf)
+	// /Alt 几何收集:图像放置(对象号 → 包围盒)按页累积。
+	pageAltGeom := make([]map[int][4]float64, len(pages))
+	altHook := func(pi int) func(int, [4]float64) {
+		if structData == nil || len(structData.AltItems) == 0 {
+			return nil
+		}
+		placements := map[int][4]float64{}
+		pageAltGeom[pi] = placements
+		return func(refNum int, bbox [4]float64) {
+			if _, dup := placements[refNum]; !dup {
+				placements[refNum] = bbox
+			}
+		}
+	}
 	// 结构树表格（1×1 降级：单格无表格语义，LO 类生成器把版面布局块
 	// 也标成 Table——整段正文进巨型单格对 RAG 有害，降回文本流）。
 	var structTables []*syntax.StructTable
@@ -70,6 +84,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	pageTables := make([][]*assemble.Table, len(pages))
 	pageStructTables := make([][]structTableOut, len(pages))
 	pageMarkGlyphs := make([]map[int64][]interpret.Glyph, len(pages))
+
 	consumed := make([]map[int]bool, len(pages))
 	annotTexts := make([][]string, len(pages))
 	ocrLines := make([][]assemble.Line, len(pages))
@@ -81,7 +96,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		w, h := pageBox(pdf, pageDict)
 		pageSizes[pi] = Page{Width: w, Height: h}
 		fonts := pageFonts(pdf, pageDict, opts)
-		glyphs, paths := pageGlyphs(pdf, pageDict, fonts, opts, structData != nil, spOf, propsOf)
+		glyphs, paths := pageGlyphs(pdf, pageDict, fonts, opts, structData != nil, spOf, propsOf, altHook(pi))
 		// /ActualText 替换文本在注释字形合并前应用（注释字形不带标记）。
 		if structData != nil && len(structData.ActualTexts) > 0 {
 			applyActualText(glyphs, structData.ActualTexts)
@@ -138,7 +153,49 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	if structTables != nil {
 		pageStructTables = buildStructTablesAll(pageMarkGlyphs, structTables, pageSizes)
 	}
-
+	// /Alt 几何：OBJR /Obj 对象号 ↔ 图像放置包围盒（页循环收集）。
+	if structData != nil {
+		for _, it := range structData.AltItems {
+			if !it.HasObj {
+				continue
+			}
+			for pi := range pageAltGeom {
+				if pageAltGeom[pi] == nil {
+					continue
+				}
+				if bbox, ok := pageAltGeom[pi][it.Obj.Num]; ok {
+					it.BBox = &bbox
+					break
+				}
+			}
+		}
+	}
+	// /Alt 替代文本按页归位（元素 /Pg → 页码）；WithAltText 关闭时
+	// 不投影。有几何（OBJR→图像放置包围盒）的参与阅读序插入，无几何
+	// 的保留页尾兜底。
+	type altNode struct {
+		text string
+		bbox *Rect // 顶原点坐标；nil 为无几何
+	}
+	pageAltNodes := make([][]altNode, len(pages))
+	if structData != nil && !opts.noAltText {
+		idx := pageIndexOf(pages)
+		for _, it := range structData.AltItems {
+			if it.Pg == nil {
+				continue
+			}
+			pi, ok := idx[it.Pg]
+			if !ok || pi < 1 {
+				continue
+			}
+			an := altNode{text: it.Text}
+			if it.BBox != nil {
+				hgt := pageSizes[pi-1].Height
+				an.bbox = &Rect{X0: it.BBox[0], Y0: hgt - it.BBox[3], X1: it.BBox[2], Y1: hgt - it.BBox[1]}
+			}
+			pageAltNodes[pi-1] = append(pageAltNodes[pi-1], an)
+		}
+	}
 	// 第二遍：全文档装配分类后投影（表格先于分类行）。标题层级锚定
 	// 三层：结构树先检出并给缺省层级（tagged 文档的规范答案，启发式
 	// 漏检的标题由此补齐）；书签随后照常锚定——同页强匹配的书签深度
@@ -146,20 +203,6 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	// outline 层级映射"缺陷的按对改写（书签树来自 outline 层级，即
 	// 作者在导航窗格所见的意图结构；Word/Acrobat 导出两源一致时为
 	// no-op）；两者皆无时保持 Classify 的启发式档位。
-	// /Alt 替代文本按页归位（元素 /Pg → 页码）；WithAltText 关闭时
-	// 不投影。
-	pageAlts := make([][]string, len(pages))
-	if structData != nil && !opts.noAltText {
-		idx := pageIndexOf(pages)
-		for _, it := range structData.AltItems {
-			if it.Pg == nil {
-				continue
-			}
-			if pi, ok := idx[it.Pg]; ok && pi >= 1 {
-				pageAlts[pi-1] = append(pageAlts[pi-1], it.Text)
-			}
-		}
-	}
 	classified := assemble.Classify(allLines)
 	if structData != nil {
 		assemble.ApplyStructLevels(classified, structData.Headings)
@@ -172,9 +215,6 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	for pi := range pages {
 		for _, text := range annotTexts[pi] {
 			proj.annotation(text, pi+1)
-		}
-		for _, alt := range pageAlts[pi] {
-			proj.altText(alt, pi+1)
 		}
 		proj.pageNum = pi + 1
 		proj.lineNum = 0
@@ -190,10 +230,10 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		for _, tb := range pageTables[pi] {
 			proj.table(tb)
 		}
-		// 结构树表格按阅读序插入：当前行的顶边越过表格顶边时先投影
-		// 表格（bug2014080 实测：表格上方的说明文字被后置，编辑距离
-		// 相似度 68%→17%）。表格顶边与行顶边同用翻转后的页面坐标。
-		sti := 0
+		// 结构树表格与 Alt 图像按阅读序插入：当前行的顶边越过其顶边
+		// 时先投影（bug2014080 实测：表格上方的说明文字被后置，编辑
+		// 距离相似度 68%→17%）。顶边同用翻转后的页面坐标。
+		sti, ai := 0, 0
 		for _, cl := range lines {
 			lineTop := 0.0
 			if page := proj.sizes[pi]; page.Height > 0 {
@@ -202,6 +242,11 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			for sti < len(pageStructTables[pi]) && pageStructTables[pi][sti].bbox.Y0 <= lineTop {
 				proj.dataTable(pageStructTables[pi][sti].td, pageStructTables[pi][sti].bbox)
 				sti++
+			}
+			alts := pageAltNodes[pi]
+			for ai < len(alts) && alts[ai].bbox != nil && alts[ai].bbox.Y0 <= lineTop {
+				proj.altText(alts[ai].text, pi+1, alts[ai].bbox)
+				ai++
 			}
 			proj.lineNum++
 			switch {
@@ -220,6 +265,13 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		for sti < len(pageStructTables[pi]) {
 			proj.dataTable(pageStructTables[pi][sti].td, pageStructTables[pi][sti].bbox)
 			sti++
+		}
+		// 无几何 Alt 页尾兜底（有几何的已在阅读序插入）。
+		for ai < len(pageAltNodes[pi]) {
+			if an := pageAltNodes[pi][ai]; an.bbox == nil {
+				proj.altText(an.text, pi+1, nil)
+			}
+			ai++
 		}
 	}
 	return nil
@@ -583,7 +635,7 @@ func (p *pdfProjector) table(tb *assemble.Table) {
 
 // altText 投影 /Alt 替代文本为正文节点：owl 未提取 PDF 图像，图像
 // 的可读描述（Word/Acrobat 导出常见）以此进入文本层供 RAG 检索。
-func (p *pdfProjector) altText(text string, pageNum int) {
+func (p *pdfProjector) altText(text string, pageNum int, bbox *Rect) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
@@ -593,7 +645,11 @@ func (p *pdfProjector) altText(text string, pageNum int) {
 	n.Type = LabelText
 	n.Text = text
 	n.Attrs = Attrs{"pdf.part": "alt"}
-	n.Prov = []Provenance{{Page: pageNum}}
+	pv := Provenance{Page: pageNum}
+	if bbox != nil {
+		pv.BBox = bbox
+	}
+	n.Prov = []Provenance{pv}
 	p.doc.AddChild(p.doc.Root, id)
 }
 
@@ -859,7 +915,7 @@ func parseFontEncoding(pdf *syntax.Document, fd *syntax.Dict) (string, map[byte]
 // track 为 true 时开启标记内容追踪（Tagged PDF：Glyph 携带 SP/MCID，
 // Form 进入由 FormProvider 的对象身份自动换装）。
 // 单页故障隔离：解释期 panic（语料坏内容触发）降级为空页，不炸整份文档。
-func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions, track bool, spOf func(any) int, propsOf func(any, string) *syntax.Dict) (glyphs []interpret.Glyph, paths []interpret.Seg) {
+func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions, track bool, spOf func(any) int, propsOf func(any, string) *syntax.Dict, altHook func(refNum int, bbox [4]float64)) (glyphs []interpret.Glyph, paths []interpret.Seg) {
 	defer func() {
 		if recover() != nil {
 			glyphs, paths = nil, nil
@@ -883,6 +939,20 @@ func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.Fon
 	in := interpret.New([6]float64{1, 0, 0, 1, 0, 0}, fonts, 200_000)
 	in.SetContext(pdf.Context())
 	in.SetForms(formResolver(pdf, res, fonts, opts))
+	if altHook != nil {
+		// 图像放置 → 资源名 → XObject 对象号（/Alt 经 OBJR /Obj 关联）。
+		var xoDict *syntax.Dict
+		if res != nil {
+			xoDict, _ = pdf.Resolve(res.Get("XObject")).(*syntax.Dict)
+		}
+		if xoDict != nil {
+			in.SetImagePlacement(func(name string, bbox [4]float64) {
+				if ref, ok := xoDict.Get(name).(syntax.Ref); ok {
+					altHook(ref.Num, bbox)
+				}
+			})
+		}
+	}
 	if track {
 		in.SetStructParents(spOf)
 		in.SetProperties(propsOf)

@@ -88,12 +88,13 @@ type Interpreter struct {
 	depth       int // Form 嵌套深度
 	maxOut      int
 
-	spResolver func(id any) int                       // 对象身份 → /StructParents；nil 为不追踪标记内容
-	propsRes   func(id any, name string) *syntax.Dict // /Properties 资源解析（DP 与带名 BDC）
-	curID      any                                    // 当前内容流的对象身份（页面字典或 Form 流）
-	sp         int                                    // 当前流 /StructParents，-1 未标记
-	mcid       int                                    // 当前生效 MCID（最内层带 MCID 的 BDC），-1 无
-	mcidPrev   []int                                  // 标注内容嵌套栈：BDC 压旧值，EMC 弹出
+	spResolver     func(id any) int                       // 对象身份 → /StructParents；nil 为不追踪标记内容
+	propsRes       func(id any, name string) *syntax.Dict // /Properties 资源解析（DP 与带名 BDC）
+	imagePlacement func(name string, bbox [4]float64)     // 图像放置回调；nil 为不追踪
+	curID          any                                    // 当前内容流的对象身份（页面字典或 Form 流）
+	sp             int                                    // 当前流 /StructParents，-1 未标记
+	mcid           int                                    // 当前生效 MCID（最内层带 MCID 的 BDC），-1 无
+	mcidPrev       []int                                  // 标注内容嵌套栈：BDC 压旧值，EMC 弹出
 
 	path      []pathPoint // 当前路径的点（构造中）
 	pathRect  *[4]float64 // re 构造的矩形（x y w h），非矩形路径为 nil
@@ -139,6 +140,14 @@ func (in *Interpreter) SetIdentity(id any) {
 	if in.spResolver != nil {
 		in.sp = in.spResolver(id)
 	}
+}
+
+// SetImagePlacement 注册图像放置回调：Do 引用的 XObject 未被解析为
+// Form（即图像/非 Form 对象）时，以资源名与单元方经 CTM 变换后的
+// 页面包围盒回调（Tagged PDF /Alt 经 OBJR /Obj 关联图像后可按几何
+// 参与阅读排序）。
+func (in *Interpreter) SetImagePlacement(fn func(name string, bbox [4]float64)) {
+	in.imagePlacement = fn
 }
 
 // SetContext 注入时间预算：Run/Do 循环检查取消，提前退出并保留已
@@ -381,7 +390,19 @@ func (in *Interpreter) apply(op string, operands []syntax.Object, resolve func(s
 					in.err = in.ctx.Err()
 					return
 				}
-				in.runForm(string(name))
+				if !in.runForm(string(name)) && in.imagePlacement != nil {
+					// 非 Form XObject（图像）：单元方经 CTM 变换为页面
+					// 包围盒回调。bbox = [x0, y0, x1, y1]（用户空间）。
+					a := in.transform(0, 0)
+					b := in.transform(1, 1)
+					c := in.transform(0, 1)
+					d := in.transform(1, 0)
+					minX := math.Min(math.Min(a.x, b.x), math.Min(c.x, d.x))
+					maxX := math.Max(math.Max(a.x, b.x), math.Max(c.x, d.x))
+					minY := math.Min(math.Min(a.y, b.y), math.Min(c.y, d.y))
+					maxY := math.Max(math.Max(a.y, b.y), math.Max(c.y, d.y))
+					in.imagePlacement(string(name), [4]float64{minX, minY, maxX, maxY})
+				}
 			}
 		}
 	case "BDC", "DP":
@@ -466,13 +487,13 @@ func (in *Interpreter) emitPath(stroke, fillRect bool) {
 // issue19484_1），按名剪枝会误杀。进入 Form 期间 Do 的名字解析换用
 // 其子级 provider（Form 自己的 /Resources/XObject，对齐 pdf.js 的
 // 资源栈语义），退出恢复。
-func (in *Interpreter) runForm(name string) {
+func (in *Interpreter) runForm(name string) bool {
 	content, matrix, fonts, child, id, ok := in.forms(name)
 	if !ok || len(content) == 0 {
-		return
+		return false
 	}
 	if in.activeForms[id] {
-		return
+		return true
 	}
 	in.activeForms[id] = true
 	defer delete(in.activeForms, id)
@@ -505,6 +526,7 @@ func (in *Interpreter) runForm(name string) {
 	in.ctm, in.tm, in.tlm, in.tmSet = savedCTM, savedTM, savedTLM, savedTmSet
 	in.tf, in.tfSize, in.fonts = savedTF, savedTFSize, savedFonts
 	in.curID, in.sp, in.mcid, in.mcidPrev = savedID, savedSP, savedMCID, savedPrev
+	return true
 }
 
 // resetTextLine 在无 BT 后 Tm 的容错场景初始化文本矩阵。

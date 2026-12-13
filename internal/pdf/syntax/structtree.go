@@ -61,9 +61,12 @@ type StructTable struct {
 // StructAlt 为 /Alt 替代文本条目（图像/公式的可读描述，owl 未提取
 // PDF 图像，替代文本按正文文本输出供 RAG 检索）。
 type StructAlt struct {
-	Text string
-	Pg   *Dict // 所在页（元素 /Pg，nil 跳过投影）
-	keep bool  // 子树无文本内容时才保留——Alt 与可见文本重复的冗余标注不投影
+	Text   string
+	Pg     *Dict // 所在页（元素 /Pg，nil 跳过投影）
+	Obj    Ref   // OBJR 指向的图像 XObject 引用号（HasObj 时可关联放置几何）
+	HasObj bool
+	BBox   *[4]float64 // 图像放置包围盒（backend 由 Do 的 CTM 回填），nil 无几何
+	keep   bool        // 子树无文本内容时才保留——Alt 与可见文本重复的冗余标注不投影
 }
 
 // StructTreeData 为结构树遍历的产出；无结构树或无任何标题/列表/
@@ -110,7 +113,7 @@ func (d *Document) StructTree() *StructTreeData {
 		Lists:       map[int64]ListMark{},
 		ActualTexts: map[int64]string{},
 	}
-	st := &structWalk{d: d, out: out, roleMap: roleMap, seen: map[*Dict]bool{}, altMarkBaseline: map[int]int{}}
+	st := &structWalk{d: d, out: out, roleMap: roleMap, seen: map[*Dict]bool{}, altMarkBaseline: map[int]int{}, altObj: map[int]Ref{}}
 	for _, kid := range st.kids(str.Get("K")) {
 		if el, ok := d.Resolve(kid).(*Dict); ok {
 			st.walk(el, structCtx{}, 0)
@@ -198,6 +201,7 @@ type structCtx struct {
 	pg      *Dict
 	heading int    // 最近标题层级，0 无
 	actual  string // 最近 /ActualText 替换文本，"" 无
+	alt     int    // 最近 /Alt 候选下标，-1 无
 	list    *listState
 	tbl     *StructTable
 	row     *StructTR
@@ -217,6 +221,8 @@ type structWalk struct {
 	roleMap map[string]string
 	seen    map[*Dict]bool
 	liSeq   int // /LI 分配计数器
+	// altObj[i] = /Alt 候选 i 的 OBJR 目标引用（图像 XObject），几何关联用。
+	altObj map[int]Ref
 	// altMarkBaseline[i] = /Alt 候选 i 记录时的文本语义计数，子树遍历
 	// 完成后比较判定子树是否含文本内容（resolveAlt）。
 	altMarkBaseline map[int]int
@@ -254,12 +260,16 @@ func (st *structWalk) walk(el *Dict, ctx structCtx, depth int) {
 	if at, ok := st.d.Resolve(el.Get("ActualText")).(String); ok {
 		ctx.actual = TextString(at)
 	}
+	prevAlt := ctx.alt
 	altIdx := -1
 	if alt, ok := st.d.Resolve(el.Get("Alt")).(String); ok {
 		if txt := TextString(alt); txt != "" && len(st.out.AltItems) < structMaxAlt {
 			st.out.AltItems = append(st.out.AltItems, &StructAlt{Text: txt, Pg: ctx.pg})
 			altIdx = len(st.out.AltItems) - 1
 			st.altMarkBaseline[altIdx] = len(st.out.Headings) + len(st.out.Lists) + len(st.out.ActualTexts)
+		}
+		if altIdx >= 0 {
+			ctx.alt = altIdx
 		}
 	}
 	role := st.role(el)
@@ -350,6 +360,9 @@ func (st *structWalk) walk(el *Dict, ctx structCtx, depth int) {
 	}
 	st.forEachKid(el, ctx, depth)
 	st.resolveAlt(altIdx)
+	if altIdx >= 0 {
+		ctx.alt = prevAlt
+	}
 }
 
 // normAlt 归一替代文本用于重复计数（去空白、小写）。
@@ -371,6 +384,10 @@ func normAlt(text string) string {
 func (st *structWalk) resolveAlt(altIdx int) {
 	if altIdx < 0 {
 		return
+	}
+	if ref, ok := st.altObj[altIdx]; ok {
+		st.out.AltItems[altIdx].Obj = ref
+		st.out.AltItems[altIdx].HasObj = true
 	}
 	if len(st.out.Headings)+len(st.out.Lists)+len(st.out.ActualTexts) != st.altMarkBaseline[altIdx] {
 		st.out.AltItems[altIdx].keep = false
@@ -429,7 +446,13 @@ func (st *structWalk) kid(kid Object, ctx structCtx, depth int) {
 				st.mark(MarkKey(sp, mcid), ctx)
 			}
 		case "OBJR":
-			// 对象引用（注释/图像 XObject 等）：不产出文本内容项。
+			// 对象引用（图像 XObject 等）：不产出文本内容项，但记录
+			// /Obj 引用供 /Alt 候选关联图像放置几何。
+			if ctx.alt >= 0 {
+				if obj, ok := t.Get("Obj").(Ref); ok {
+					st.altObj[ctx.alt] = obj
+				}
+			}
 		default:
 			// 子结构元素：省略 /Type 的生成器常态（pdf.js 同款容忍），
 			// 非 MCR/OBJR 的字典一律按元素走。
