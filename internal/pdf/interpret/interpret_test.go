@@ -2,6 +2,7 @@ package interpret
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/3th1nk/owl/internal/pdf/font"
@@ -393,5 +394,34 @@ func TestMarkedContentFormBoundary(t *testing.T) {
 	}
 	if glyphs[2].SP != 1 || glyphs[2].MCID != 0 {
 		t.Errorf("Form 退出后 SP/MCID = %d/%d, 期望 1/0", glyphs[2].SP, glyphs[2].MCID)
+	}
+}
+
+// TestMarkedContentActualText MC 层 /ActualText（14.11.2.2）：BDC 序列
+// 内字形文本被声明文本替换（首字形承载、其余清空、几何保留）；
+// 无 MCID 的 Span 也生效；EMC 后恢复字形事实；嵌套取最内层。
+func TestMarkedContentActualText(t *testing.T) {
+	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 100)
+	// 排版断词软连字符场景：空格字形被 /Span ActualText 声明为 U+00AD。
+	content := "[(M)(i)(t)]TJ " +
+		"/Span<</ActualText<feff00ad>>> BDC ( ) Tj EMC " +
+		"(arbei)Tj " +
+		"/Span<</ActualText<feff00ad>>> BDC ( ) Tj EMC " +
+		"(t)Tj"
+	in.Run([]byte(content), nil)
+	gs := in.Glyphs()
+	var got strings.Builder
+	for _, g := range gs {
+		got.WriteString(g.Text)
+	}
+	if got.String() != "Mit\u00adarbei\u00adt" {
+		t.Errorf("ActualText 替换 = %q, 期望 %q", got.String(), "Mit\u00adarbei\u00adt")
+	}
+	// 几何保留：替换字形的 X1 推进与原字形一致（这里逐字形 Tj 无法直接
+	// 对拍推进量，锁 X 递增即可）。
+	for i := 1; i < len(gs); i++ {
+		if gs[i].X < gs[i-1].X {
+			t.Errorf("字形 X 非递增: glyphs[%d].X=%v < glyphs[%d].X=%v", i, gs[i].X, i-1, gs[i-1].X)
+		}
 	}
 }

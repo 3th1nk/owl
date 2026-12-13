@@ -95,10 +95,19 @@ type Interpreter struct {
 	sp             int                                    // 当前流 /StructParents，-1 未标记
 	mcid           int                                    // 当前生效 MCID（最内层带 MCID 的 BDC），-1 无
 	mcidPrev       []int                                  // 标注内容嵌套栈：BDC 压旧值，EMC 弹出
+	mcActual       []*mcActualText                        // 标注内容 ActualText 栈：BDC 压入（各层），EMC 弹出
 
 	path      []pathPoint // 当前路径的点（构造中）
 	pathRect  *[4]float64 // re 构造的矩形（x y w h），非矩形路径为 nil
 	hasStroke bool        // 本路径是否含直线段（区别于单点）
+}
+
+// mcActualText 为一层标注内容的替换文本（ISO 32000 14.11.2.2：
+// /Span<</ActualText ...>> BDC 声明序列内容的替换文本，排版断词的
+// 软连字符、连字展开等场景；文字与可见字形不必一一对应）。
+type mcActualText struct {
+	text string
+	used bool // 首字形已承载替换文本
 }
 
 // maxOperands 单算子操作数缓冲上限：垃圾内容流只堆数字不出算子时
@@ -426,11 +435,39 @@ func (in *Interpreter) apply(op string, operands []syntax.Object, resolve func(s
 				}
 			}
 		}
+		if op == "BDC" {
+			// /ActualText（14.11.2.2）：声明本序列内容的替换文本
+			//（独立于 MCID 追踪，无 MCID 的 Span 也可声明；排版断词
+			// 的软连字符场景，poppler 的 beginActualText 同语义）。
+			var act *mcActualText
+			if len(operands) >= 2 {
+				var props syntax.Object
+				switch t := operands[1].(type) {
+				case *syntax.Dict:
+					props = t
+				case syntax.Name:
+					props = in.lookupProps(string(t))
+				case syntax.String:
+					props = in.lookupProps(string(t))
+				}
+				if pd, ok := props.(*syntax.Dict); ok {
+					if s, ok := pd.Get("ActualText").(syntax.String); ok {
+						if text := syntax.TextString(s); text != "" {
+							act = &mcActualText{text: text}
+						}
+					}
+				}
+			}
+			in.mcActual = append(in.mcActual, act)
+		}
 	case "EMC":
-		// 标注内容序列结束：恢复外层 MCID。
+		// 标注内容序列结束：恢复外层 MCID 与 ActualText。
 		if len(in.mcidPrev) > 0 {
 			in.mcid = in.mcidPrev[len(in.mcidPrev)-1]
 			in.mcidPrev = in.mcidPrev[:len(in.mcidPrev)-1]
+		}
+		if len(in.mcActual) > 0 {
+			in.mcActual = in.mcActual[:len(in.mcActual)-1]
 		}
 	case "BI":
 		// 内联图像由 contentParser 的 parseOperand 之外处理：跳过到 EI。
@@ -578,6 +615,21 @@ func (in *Interpreter) showText(data []byte) {
 	endX := in.ctm[0]*endTm[4] + in.ctm[2]*endTm[5] + in.ctm[4]
 
 	size := in.currentSize()
+	// 标注内容 /ActualText（14.11.2.2）：最内层声明的替换文本由序列
+	// 首个产出字形承载、其余字形清空（几何推进保留——替换文本与
+	// 字形不必一一对应是机制本意，同结构树 /ActualText 的既有约定）。
+	for i := len(in.mcActual) - 1; i >= 0; i-- {
+		if act := in.mcActual[i]; act != nil {
+			if act.used {
+				text = ""
+			} else {
+				text = act.text
+				logical = true
+				act.used = true
+			}
+			break
+		}
+	}
 	in.out = append(in.out, Glyph{Text: text, X: startX, Y: startY, X1: endX, Size: size, FontRef: in.tf, Logical: logical, FontName: fontName, Rotated: startTm[1] != 0, SP: in.sp, MCID: in.mcid})
 }
 
