@@ -14,7 +14,10 @@ def main():
     root, out = pathlib.Path(sys.argv[1]), sys.argv[2]
     lines = []
     for cl in sorted(root.rglob("*_content_list.json")):
-        name = cl.name[:-len("_content_list.json")]
+        # 带回 .pdf 后缀:arXiv 名含点(2612.16727v1),裸 stem 会被
+        # pathlib 当扩展名截掉(实测坍缩成 "2612");与 tools/headings
+        # 的整路径输出保持同一 stem 语义。
+        name = cl.name[:-len("_content_list.json")] + ".pdf"
         try:
             blocks = json.loads(cl.read_text())
         except Exception as e:
