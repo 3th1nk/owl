@@ -200,18 +200,19 @@ func (pj *docxProjector) picture(ref string, parent NodeID) {
 	pj.doc.AddChild(parent, id)
 }
 
-// table 投影表格：跨度、vMerge 现算、嵌套内容已在单元格文本中。
+// table 投影表格：跨度、gridBefore 前导空位、按逻辑列计算的 vMerge，
+// 嵌套内容已在单元格文本中。
 func (pj *docxProjector) table(t *docx.Table, index int) {
 	pj.currentList = 0
 	td := &TableData{}
 	for _, row := range t.Rows {
-		cells := make([]Cell, len(row.Cells))
+		cells := make([]Cell, row.GridBefore+len(row.Cells))
 		for i, c := range row.Cells {
 			oc := Cell{Text: c.Text}
 			if c.Span > 1 {
 				oc.ColSpan = c.Span
 			}
-			cells[i] = oc
+			cells[row.GridBefore+i] = oc
 		}
 		td.Cells = append(td.Cells, cells)
 	}
@@ -233,30 +234,59 @@ func (pj *docxProjector) table(t *docx.Table, index int) {
 	pj.doc.AddChild(pj.doc.Root, id)
 }
 
-// applyVMerges 沿 restart/continue 标记现算垂直合并跨度，
-// continue 格置空占位；列按行内序号对齐（不含 gridBefore 场景）。
+// applyVMerges 沿 restart/continue 标记现算垂直合并跨度，continue 格置空占位。
+// 跨行匹配按逻辑网格列（gridBefore + 前置单元格 gridSpan 累加）对齐，
+// 正确处理行首缩进（gridBefore）与前置水平合并（gridSpan）引起的切片下标偏移。
 func applyVMerges(td *TableData, t *docx.Table) {
-	for ci := range t.Rows {
-		for ri := range t.Rows[ci].Cells {
-			c := t.Rows[ci].Cells[ri]
+	type cellRef struct {
+		cellIdx int // t.Rows[r].Cells 下标
+		tdIdx   int // td.Cells[r] 下标
+	}
+	rowByCol := make([]map[int]cellRef, len(t.Rows))
+	for r, row := range t.Rows {
+		m := make(map[int]cellRef, len(row.Cells))
+		col := row.GridBefore
+		for i, c := range row.Cells {
+			m[col] = cellRef{cellIdx: i, tdIdx: row.GridBefore + i}
+			span := c.Span
+			if span < 1 {
+				span = 1
+			}
+			col += span
+		}
+		rowByCol[r] = m
+	}
+
+	for r0, row := range t.Rows {
+		col := row.GridBefore
+		for i0, c := range row.Cells {
+			startCol := col
+			spanW := c.Span
+			if spanW < 1 {
+				spanW = 1
+			}
+			col += spanW
+
 			if c.VMerge != "restart" {
 				continue
 			}
-			if ci >= len(td.Cells) || ri >= len(td.Cells[ci]) {
+			tdIdx0 := row.GridBefore + i0
+			if r0 >= len(td.Cells) || tdIdx0 >= len(td.Cells[r0]) {
 				continue
 			}
 			span := 1
-			for r := ci + 1; r < len(t.Rows); r++ {
-				if ri >= len(t.Rows[r].Cells) || t.Rows[r].Cells[ri].VMerge != "continue" {
+			for r := r0 + 1; r < len(t.Rows); r++ {
+				ref, ok := rowByCol[r][startCol]
+				if !ok || t.Rows[r].Cells[ref.cellIdx].VMerge != "continue" {
 					break
 				}
 				span++
-				if r < len(td.Cells) && ri < len(td.Cells[r]) {
-					td.Cells[r][ri] = Cell{}
+				if r < len(td.Cells) && ref.tdIdx < len(td.Cells[r]) {
+					td.Cells[r][ref.tdIdx] = Cell{}
 				}
 			}
 			if span > 1 {
-				td.Cells[ci][ri].RowSpan = span
+				td.Cells[r0][tdIdx0].RowSpan = span
 			}
 		}
 	}

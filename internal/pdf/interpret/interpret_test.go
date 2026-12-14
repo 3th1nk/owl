@@ -425,3 +425,32 @@ func TestMarkedContentActualText(t *testing.T) {
 		}
 	}
 }
+
+// TestMarkedContentActualTextNestedAndBMC 嵌套 /ActualText 外层优先替换
+// 整个子树（ISO 32000-1 §14.9.4），且内层 BMC/EMC 配对不提前弹出外层状态。
+func TestMarkedContentActualTextNestedAndBMC(t *testing.T) {
+	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 100)
+	in.SetStructParents(func(any) int { return 1 })
+	in.SetIdentity("page")
+	content := "/Span<</MCID 7 /ActualText (OUTER)>> BDC " +
+		"(a) Tj " +
+		"/Span<</ActualText (INNER)>> BDC (b) Tj EMC " +
+		"/Artifact BMC (c) Tj EMC " +
+		"(d) Tj " +
+		"EMC " +
+		"(tail) Tj"
+	in.Run([]byte(content), nil)
+	gs := in.Glyphs()
+	var got strings.Builder
+	for _, g := range gs {
+		got.WriteString(g.Text)
+	}
+	if got.String() != "OUTERtail" {
+		t.Errorf("嵌套 ActualText + BMC = %q, 期望 %q", got.String(), "OUTERtail")
+	}
+	// (d) 仍在外层 BDC 内（未被 /Artifact BMC 的 EMC 提前弹出），MCID 应为 7；
+	// (tail) 在外层 EMC 之后，MCID 应恢复 -1。
+	if len(gs) != 5 || gs[3].MCID != 7 || gs[4].MCID != -1 {
+		t.Errorf("BMC 配对后 MCID 状态不符: %+v", gs)
+	}
+}

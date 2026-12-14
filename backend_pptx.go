@@ -43,6 +43,8 @@ func parsePPTX(ctx context.Context, doc *Document, data []byte, opts parseOption
 				proj.picture(sh.Image)
 			case sh.Table != nil:
 				proj.table(sh.Table)
+			case sh.Chart != nil:
+				proj.chart(sh.Chart)
 			default:
 				proj.textShape(sh, &titleDone)
 			}
@@ -159,8 +161,8 @@ func (pj *pptxProjector) listItem(list NodeID, para pptx.Para) {
 	pj.doc.AddChild(list, id)
 }
 
-// table 投影表格：gridSpan 直接映射，hMerge/vMerge 格置空占位。
-func (pj *pptxProjector) table(t *pptx.Table) {
+// table 投影表格：gridSpan 直接映射，hMerge/vMerge 格置空占位，返回新建节点 ID。
+func (pj *pptxProjector) table(t *pptx.Table) NodeID {
 	td := &TableData{}
 	for _, row := range t.Rows {
 		cells := make([]Cell, len(row.Cells))
@@ -205,6 +207,27 @@ func (pj *pptxProjector) table(t *pptx.Table) {
 	n.Type = LabelTable
 	n.Table = td
 	pj.doc.AddChild(pj.parent, id)
+	return id
+}
+
+// chart 投影图表：标题作为正文节点（带 pptx.part=chart.title），数据序列
+// 投影为表格节点（带 pptx.part=chart）并标记首行为表头。
+func (pj *pptxProjector) chart(ch *pptx.Chart) {
+	if ch.Title != "" {
+		id := pj.doc.NewNode()
+		n := pj.doc.Node(id)
+		n.Layer = LayerBody
+		n.Type = LabelText
+		n.Text = ch.Title
+		n.Attrs = Attrs{"pptx.part": "chart.title"}
+		pj.doc.AddChild(pj.parent, id)
+	}
+	if ch.Table != nil {
+		id := pj.table(ch.Table)
+		n := pj.doc.Node(id)
+		markHeaderRow(n.Table)
+		n.Attrs = Attrs{"pptx.part": "chart"}
+	}
 }
 
 // picture 登记媒体并建图片节点。

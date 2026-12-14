@@ -175,3 +175,88 @@ func TestDOCXNumbering(t *testing.T) {
 		}
 	}
 }
+
+// TestDOCXRevisionsEndToEnd 修订接受视图：删除/移走文本、换行、图片、链接、
+// 文本框及已删表格行均不进入最终输出；插入/移入保留。
+func TestDOCXRevisionsEndToEnd(t *testing.T) {
+	data := buildZipGeneric(t, map[string]string{
+		"_rels/.rels":                  `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
+		"[Content_Types].xml":          `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"word/_rels/document.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/del.png"/></Relationships>`,
+		"word/media/del.png":           "\x89PNG",
+		"word/document.xml": `<?xml version="1.0"?><w:document xmlns:w="urn:test" xmlns:r="urn:r"><w:body>
+	<w:p><w:r><w:t>前言</w:t></w:r><w:del><w:r><w:delText>旧词</w:delText><w:br/><w:drawing><a:blip r:embed="rImg"/></w:drawing></w:r></w:del><w:ins><w:r><w:t>新词</w:t></w:r></w:ins></w:p>
+	<w:p><w:moveFrom><w:r><w:t>重复来源</w:t></w:r><w:r><w:drawing><wps:txbx><w:txbxContent><w:p><w:r><w:t>移走文本框</w:t></w:r></w:p></w:txbxContent></wps:txbx></w:drawing></w:r></w:moveFrom><w:moveTo><w:r><w:t>目标位置</w:t></w:r></w:moveTo></w:p>
+	<w:tbl>
+	<w:tr><w:trPr><w:del/></w:trPr><w:tc><w:p><w:r><w:t>废行</w:t></w:r></w:p></w:tc></w:tr>
+	<w:ins><w:tr><w:tc><w:p><w:r><w:t>新增行</w:t></w:r></w:p></w:tc></w:tr></w:ins>
+	</w:tbl>
+	</w:body></w:document>`,
+	})
+	doc := parseSourceBytes(t, "修订.docx", data)
+	out := Text(doc)
+	for _, want := range []string{"前言新词", "目标位置", "新增行"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("缺少期望文本 %q:\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"旧词", "重复来源", "移走文本框", "废行"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("已删除/移走内容泄漏 %q:\n%s", bad, out)
+		}
+	}
+	if len(doc.Media) != 0 {
+		t.Errorf("w:del 内图片不应被收集, 实际 Media=%d", len(doc.Media))
+	}
+}
+
+// TestDOCXTableGridBeforeAndVMerge 表格逻辑列对齐：前置 gridSpan 与行首
+// gridBefore 存在时，vMerge 仍按逻辑列准确计算 RowSpan 并清空续格。
+func TestDOCXTableGridBeforeAndVMerge(t *testing.T) {
+	data := buildZipGeneric(t, map[string]string{
+		"_rels/.rels":         `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
+		"[Content_Types].xml": `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"word/document.xml": `<?xml version="1.0"?><w:document xmlns:w="urn:test"><w:body>
+	<w:tbl>
+	<w:tr>
+	  <w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>合并头</w:t></w:r></w:p></w:tc>
+	  <w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>右竖</w:t></w:r></w:p></w:tc>
+	</w:tr>
+	<w:tr>
+	  <w:trPr><w:gridBefore w:val="1"/></w:trPr>
+	  <w:tc><w:p><w:r><w:t>中下</w:t></w:r></w:p></w:tc>
+	  <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>噪声续1</w:t></w:r></w:p></w:tc>
+	</w:tr>
+	<w:tr>
+	  <w:tc><w:p><w:r><w:t>左下</w:t></w:r></w:p></w:tc>
+	  <w:tc><w:p><w:r><w:t>中底</w:t></w:r></w:p></w:tc>
+	  <w:tc><w:tcPr><w:vMerge w:val="continue"/></w:tcPr><w:p><w:r><w:t>噪声续2</w:t></w:r></w:p></w:tc>
+	</w:tr>
+	</w:tbl>
+	</w:body></w:document>`,
+	})
+	doc := parseSourceBytes(t, "合并.docx", data)
+	var td *TableData
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable {
+			td = n.Table
+			return false
+		}
+		return true
+	})
+	if td == nil || len(td.Cells) != 3 {
+		t.Fatalf("表格不符: %+v", td)
+	}
+	// 第 0 行："合并头"(ColSpan=2)，"右竖"(RowSpan=3)
+	if td.Cells[0][0].ColSpan != 2 || td.Cells[0][1].Text != "右竖" || td.Cells[0][1].RowSpan != 3 {
+		t.Errorf("第 0 行合并跨度不符: %+v", td.Cells[0])
+	}
+	// 第 1 行：前导空位 + "中下" + 清空续格
+	if len(td.Cells[1]) != 3 || td.Cells[1][0].Text != "" || td.Cells[1][1].Text != "中下" || td.Cells[1][2].Text != "" {
+		t.Errorf("第 1 行不符（gridBefore 与续格）: %+v", td.Cells[1])
+	}
+	// 第 2 行："左下" + "中底" + 清空续格
+	if len(td.Cells[2]) != 3 || td.Cells[2][0].Text != "左下" || td.Cells[2][1].Text != "中底" || td.Cells[2][2].Text != "" {
+		t.Errorf("第 2 行不符: %+v", td.Cells[2])
+	}
+}

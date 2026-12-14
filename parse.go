@@ -54,7 +54,7 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	case FormatHTML:
 		err = parseHTML(doc, data)
 	case FormatImage:
-		err = parseImage(doc, data, o)
+		err = parseImage(ctx, doc, data, o)
 	default:
 		// 已识别但尚无后端的格式，与无法识别的格式区分报错。
 		if doc.Format != FormatUnknown {

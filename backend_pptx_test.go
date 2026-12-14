@@ -220,3 +220,56 @@ func TestPPTXResourceStoreAndGroup(t *testing.T) {
 		t.Errorf("无 store Ref = %q, 期望包内路径", doc2.Media[0].Ref)
 	}
 }
+
+func TestPPTXChartAndSmartArtEndToEnd(t *testing.T) {
+	data := buildZipGeneric(t, map[string]string{
+		"_rels/.rels":                     `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rP" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
+		"[Content_Types].xml":             `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"ppt/presentation.xml":            `<?xml version="1.0"?><p:presentation xmlns:p="urn:p" xmlns:r="urn:r"><p:sldIdLst><p:sldId id="256" r:id="rS1"/></p:sldIdLst></p:presentation>`,
+		"ppt/_rels/presentation.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`,
+		"ppt/slides/slide1.xml": `<?xml version="1.0"?><p:sld xmlns:p="urn:p" xmlns:a="urn:a" xmlns:c="urn:c" xmlns:dgm="urn:dgm" xmlns:r="urn:r"><p:cSld><p:spTree>
+<p:graphicFrame><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rC1"/></a:graphicData></a:graphic></p:graphicFrame>
+<p:graphicFrame><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds r:dm="rD1"/></a:graphicData></a:graphic></p:graphicFrame>
+</p:spTree></p:cSld></p:sld>`,
+		"ppt/slides/_rels/slide1.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rC1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/>
+<Relationship Id="rD1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData" Target="../diagrams/data1.xml"/>
+</Relationships>`,
+		"ppt/charts/chart1.xml": `<?xml version="1.0"?><c:chartSpace xmlns:c="urn:c" xmlns:a="urn:a"><c:chart>
+<c:title><c:tx><c:rich><a:p><a:r><a:t>份额分布</a:t></a:r></a:p></c:rich></c:tx></c:title>
+<c:plotArea><c:pieChart><c:ser>
+  <c:tx><c:v>占比</c:v></c:tx>
+  <c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>A</c:v></c:pt><c:pt idx="1"><c:v>B</c:v></c:pt></c:strCache></c:strRef></c:cat>
+  <c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>60</c:v></c:pt><c:pt idx="1"><c:v>40</c:v></c:pt></c:numCache></c:numRef></c:val>
+</c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>`,
+		"ppt/diagrams/data1.xml": `<?xml version="1.0"?><dgm:dataModel xmlns:dgm="urn:dgm" xmlns:a="urn:a"><dgm:ptLst>
+  <dgm:pt modelId="d" type="doc"/>
+  <dgm:pt modelId="1"><dgm:t><a:p><a:r><a:t>输入</a:t></a:r></a:p></dgm:t></dgm:pt>
+  <dgm:pt modelId="2"><dgm:t><a:p><a:r><a:t>输出</a:t></a:r></a:p></dgm:t></dgm:pt>
+</dgm:ptLst><dgm:cxnLst>
+  <dgm:cxn srcId="d" destId="1" srcOrd="0"/>
+  <dgm:cxn srcId="d" destId="2" srcOrd="1"/>
+</dgm:cxnLst></dgm:dataModel>`,
+	})
+
+	doc := parseSourceBytes(t, "图表.pptx", data)
+	md := Markdown(doc)
+	for _, want := range []string{"份额分布", "|  | 占比 |", "| A | 60 |", "| B | 40 |", "- 输入", "- 输出"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("Markdown 缺少 %q:\n%s", want, md)
+		}
+	}
+	var chartTitle, chartTbl bool
+	Walk(doc, func(n *Node) bool {
+		if n.Attrs["pptx.part"] == "chart.title" && n.Text == "份额分布" {
+			chartTitle = true
+		}
+		if n.Attrs["pptx.part"] == "chart" && n.Type == LabelTable {
+			chartTbl = true
+		}
+		return true
+	})
+	if !chartTitle || !chartTbl {
+		t.Errorf("图表溯源标记缺失: title=%v table=%v", chartTitle, chartTbl)
+	}
+}

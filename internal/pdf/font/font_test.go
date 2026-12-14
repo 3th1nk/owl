@@ -378,4 +378,13 @@ func TestBase14SymbolDingbats(t *testing.T) {
 	if got := Base14Widths("Symbol", "", nil); got == nil || got.GlyphWidth(0x41) != 722 {
 		t.Errorf("Symbol width(0x41) = %v, 期望 722", got)
 	}
+	// 显式 /Encoding /Symbol 或 /ZapfDingbats 非规范预定义名解码。
+	fs := &Font{Kind: KindSimple, Encoding: "Symbol"}
+	if got := fs.Decode([]byte{0x41, 0x61}); got != "Αα" {
+		t.Errorf("/Encoding /Symbol 解码 = %q, 期望 %q", got, "Αα")
+	}
+	fd := &Font{Kind: KindSimple, Encoding: "ZapfDingbats"}
+	if got := fd.Decode([]byte{0x21, 0x6E}); got != "✁■" {
+		t.Errorf("/Encoding /ZapfDingbats 解码 = %q, 期望 %q", got, "✁■")
+	}
 }

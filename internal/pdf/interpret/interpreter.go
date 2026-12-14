@@ -414,11 +414,18 @@ func (in *Interpreter) apply(op string, operands []syntax.Object, resolve func(s
 				}
 			}
 		}
+	case "BMC":
+		// 标注内容序列开始（无属性字典，ISO 32000 Table 320）：与 EMC 配对
+		// 压栈，防止内层 /Artifact BMC ... EMC 提前弹出外层 BDC 的 MCID
+		// 与 ActualText。
+		in.mcidPrev = append(in.mcidPrev, in.mcid)
+		in.mcActual = append(in.mcActual, nil)
 	case "BDC", "DP":
 		// 标注内容序列开始（ISO 32000 14.6.2）：属性字典或 /Properties
 		// 资源名，MCID 在字典里。嵌套时最内层带 MCID 者生效——无 MCID
 		// 的样式标签（如标题内 Span）不遮蔽外层内容项。
 		in.mcidPrev = append(in.mcidPrev, in.mcid)
+		var pd *syntax.Dict
 		if len(operands) >= 2 {
 			var props syntax.Object
 			switch t := operands[1].(type) {
@@ -429,10 +436,11 @@ func (in *Interpreter) apply(op string, operands []syntax.Object, resolve func(s
 			case syntax.String:
 				props = in.lookupProps(string(t))
 			}
-			if pd, ok := props.(*syntax.Dict); ok {
-				if v, ok := pd.Get("MCID").(syntax.Int); ok && int(v) >= 0 {
-					in.mcid = int(v)
-				}
+			pd, _ = props.(*syntax.Dict)
+		}
+		if pd != nil {
+			if v, ok := pd.Get("MCID").(syntax.Int); ok && int(v) >= 0 {
+				in.mcid = int(v)
 			}
 		}
 		if op == "BDC" {
@@ -440,21 +448,10 @@ func (in *Interpreter) apply(op string, operands []syntax.Object, resolve func(s
 			//（独立于 MCID 追踪，无 MCID 的 Span 也可声明；排版断词
 			// 的软连字符场景，poppler 的 beginActualText 同语义）。
 			var act *mcActualText
-			if len(operands) >= 2 {
-				var props syntax.Object
-				switch t := operands[1].(type) {
-				case *syntax.Dict:
-					props = t
-				case syntax.Name:
-					props = in.lookupProps(string(t))
-				case syntax.String:
-					props = in.lookupProps(string(t))
-				}
-				if pd, ok := props.(*syntax.Dict); ok {
-					if s, ok := pd.Get("ActualText").(syntax.String); ok {
-						if text := syntax.TextString(s); text != "" {
-							act = &mcActualText{text: text}
-						}
+			if pd != nil {
+				if s, ok := pd.Get("ActualText").(syntax.String); ok {
+					if text := syntax.TextString(s); text != "" {
+						act = &mcActualText{text: text}
 					}
 				}
 			}
@@ -615,10 +612,10 @@ func (in *Interpreter) showText(data []byte) {
 	endX := in.ctm[0]*endTm[4] + in.ctm[2]*endTm[5] + in.ctm[4]
 
 	size := in.currentSize()
-	// 标注内容 /ActualText（14.11.2.2）：最内层声明的替换文本由序列
-	// 首个产出字形承载、其余字形清空（几何推进保留——替换文本与
-	// 字形不必一一对应是机制本意，同结构树 /ActualText 的既有约定）。
-	for i := len(in.mcActual) - 1; i >= 0; i-- {
+	// 标注内容 /ActualText（ISO 32000-1 §14.9.4 / §14.11.2.2）：外层声明
+	// 替换其整个子树（含嵌套 BDC），由首个产出字形承载、其余清空（几何推进
+	// 保留，对齐 poppler ActualText 嵌套计数语义与结构树 /ActualText 约定）。
+	for i := 0; i < len(in.mcActual); i++ {
 		if act := in.mcActual[i]; act != nil {
 			if act.used {
 				text = ""

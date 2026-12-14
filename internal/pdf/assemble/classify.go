@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // Kind 为行的装配分类。
@@ -108,6 +109,9 @@ func Classify(pages [][]Line) [][]ClassifiedLine {
 			sizeOK := ln.Size >= baseSize*titleRatio
 			styledOK := styled && ln.Size >= baseSize*0.95
 			if (!sizeOK && !styledOK) || len([]rune(ln.Text)) > titleMaxRun {
+				continue
+			}
+			if isDisplayMathOrSymbolLine(ln.Text) {
 				continue
 			}
 			cands = append(cands, cand{pi, li, ln.Size})
@@ -348,4 +352,70 @@ func dominantBodyFont(pages [][]Line, baseSize float64) string {
 		}
 	}
 	return best
+}
+
+// eqNumTailRe 匹配行尾的独立公式编号（如 "(1)"、"(2.3)"、"[4]"）。
+var eqNumTailRe = regexp.MustCompile(`\s*(?:\(\d+(?:\.\d+)*\)|\[\d+(?:\.\d+)*\])$`)
+
+// isDisplayMathOrSymbolLine 保守过滤明显非标题的纯符号装饰行与独立数学
+// 公式行（display math），避免其以大字号/斜体样式被误判为标题或抢占
+// DocTitle 与字号档位。带显式小节编号的行一律豁免。
+func isDisplayMathOrSymbolLine(text string) bool {
+	s := strings.TrimSpace(text)
+	if s == "" {
+		return true
+	}
+	if headingNumberLevel(s) > 0 {
+		return false
+	}
+
+	var hasAlnum, hasStrongMathOp, hasCJKWord bool
+	latinRun, maxLatinWord, cjkRun := 0, 0, 0
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			hasAlnum = true
+		}
+		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') {
+			latinRun++
+			if latinRun > maxLatinWord {
+				maxLatinWord = latinRun
+			}
+		} else {
+			latinRun = 0
+		}
+		if unicode.Is(unicode.Han, r) {
+			cjkRun++
+			if cjkRun >= 2 {
+				hasCJKWord = true
+			}
+		} else {
+			cjkRun = 0
+		}
+		if isStrongMathOp(r) {
+			hasStrongMathOp = true
+		}
+	}
+	if !hasAlnum {
+		return true
+	}
+	if !hasStrongMathOp {
+		return false
+	}
+	// 含强数学算符且带公式尾号，或不含常规英文词（≥4 字母）与中文词（≥2 汉字）。
+	if eqNumTailRe.MatchString(s) {
+		return true
+	}
+	return !hasCJKWord && maxLatinWord < 4
+}
+
+func isStrongMathOp(r rune) bool {
+	switch r {
+	case '=', '≤', '≥', '≠', '≈', '≡',
+		'∈', '∉', '⊂', '⊆', '⊃', '⊇', '∪', '∩',
+		'∑', '∏', '∫', '∬', '∮', '∂', '∇',
+		'∀', '∃', '→', '←', '⇒', '⇐', '⇔',
+		'∞', '±', '∓', '√', '∝', '⊥', '∥', '⊗', '⊕':
+		return true
+	}
+	return false
 }

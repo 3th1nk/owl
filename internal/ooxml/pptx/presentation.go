@@ -1,8 +1,7 @@
-// Package pptx 提供 PPTX（PresentationML）的最小读取器：页序、
-// 幻灯片形状（占位符/文本/表格/图片）与演讲者备注。移植语义参照
+// Package pptx 提供 PPTX（PresentationML）的读取器：页序、幻灯片形状
+// （占位符/文本/表格/图片/图表/SmartArt）与演讲者备注。移植语义参照
 // craft-libs/craft-pptx（MIT OR Apache-2.0），见 NOTICE；不含
-// layout/master 占位符兜底继承、图表、动画与 SmartArt
-// （见仓库 AGENTS.md 欠账）。
+// layout/master 占位符兜底继承与动画（见仓库 AGENTS.md 欠账）。
 package pptx
 
 import (
@@ -18,14 +17,21 @@ type Slide struct {
 	Notes  string // 演讲者备注文本，空为无
 }
 
-// Shape 为页内形状：文本框、图片或表格。
+// Shape 为页内形状：文本框（含 SmartArt）、图片、表格或图表。
 type Shape struct {
 	PhType string // 占位符类型（p:ph@type），无占位符为空串
 	Idx    string // 占位符 idx
 	Name   string
-	Paras  []Para // 文本框段落
+	Paras  []Para // 文本框或 SmartArt 段落
 	Image  string // 图片的包内部件路径，非图片为空
 	Table  *Table // 表格，非表格为 nil
+	Chart  *Chart // 图表，非图表为 nil
+}
+
+// Chart 为内嵌图表（DrawingML Chart）的标题与数据表。
+type Chart struct {
+	Title string
+	Table *Table
 }
 
 // IsTitle 判断形状是否为标题占位符（Title | CtrTitle，craft is_title 语义）。

@@ -300,6 +300,16 @@ func simpleRune(encoding string, c byte) rune {
 		return winAnsiRune(c)
 	case "MacRomanEncoding":
 		return macRomanRune(c)
+	case "Symbol", "SymbolEncoding":
+		if r := symbolEncoding[c]; r != 0 {
+			return r
+		}
+		return standardRune(c)
+	case "ZapfDingbats", "ZapfDingbatsEncoding":
+		if r := zapfDingbatsEncoding[c]; r != 0 {
+			return r
+		}
+		return standardRune(c)
 	default: // StandardEncoding 或未声明
 		return standardRune(c)
 	}

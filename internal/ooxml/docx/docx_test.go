@@ -59,6 +59,18 @@ const documentXML = `<?xml version="1.0"?><doc xmlns:w="urn:test"><w:body>
 <w:sectPr><w:headerReference w:type="default" r:id="rH1"/></w:sectPr>
 </body></doc>`
 
+// 修订（接受修订的最终视图）：w:ins/w:moveTo 为正文，w:del/w:moveFrom 剔除；
+// 表格行/单元格级 del 同样剔除；行首 gridBefore 记入 TRow.GridBefore。
+const revisionXML = `<?xml version="1.0"?><doc xmlns:w="urn:test"><w:body>
+<w:p><w:ins><w:r><w:t>插入文本</w:t></w:r><w:del><w:r><w:delText>段内已删</w:delText></w:r></w:del><w:moveFrom><w:r><w:t>移走来</w:t></w:r></w:moveFrom><w:moveTo><w:r><w:t>移到此</w:t></w:r></w:moveTo></w:p>
+<w:p><w:r><w:t>保留段</w:t></w:r></w:p>
+<w:del><w:p><w:r><w:t>整段已删</w:t></w:r></w:p></w:del>
+<w:p><w:r><w:drawing><wps:txbx><w:txbxContent><w:p><w:del><w:r><w:t>框内已删</w:t></w:r></w:del></w:p><w:p><w:r><w:t>框内保留</w:t></w:r></w:p></w:txbxContent></wps:txbx></w:drawing></w:r></w:p>
+<w:tbl><w:tr><w:trPr><w:del/></w:trPr><w:tc><w:p><w:r><w:t>整行已删</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:trPr><w:gridBefore w:val="2"/></w:trPr><w:tc><w:p><w:r><w:t>缩进格</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:tcPr><w:cellDel/></w:tcPr><w:p><w:r><w:t>格已删</w:t></w:r></w:p></w:tc><w:tc><w:del><w:p><w:r><w:t>格内已删</w:t></w:r></w:p></w:del><w:p><w:r><w:t>格内保留</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+</body></doc>`
+
 func testPackage(t *testing.T) *ooxml.Package {
 	return buildDocx(t, map[string]string{
 		"_rels/.rels":                  relsXML,
@@ -144,6 +156,51 @@ func TestReadDocumentBlocks(t *testing.T) {
 	}
 	if len(dx.Footnotes) != 1 || dx.Footnotes[0] != "脚注文字" {
 		t.Errorf("脚注不符: %v", dx.Footnotes)
+	}
+}
+
+func TestReadDocumentRevisions(t *testing.T) {
+	dx, _, err := Read(buildDocx(t, map[string]string{
+		"_rels/.rels":       relsXML,
+		"word/document.xml": revisionXML,
+	}))
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	var texts []string
+	for _, b := range dx.Blocks {
+		if b.Para != nil {
+			texts = append(texts, b.Para.Text)
+		}
+	}
+	want := []string{
+		"插入文本移到此", // del/moveFrom 剔除，ins/moveTo 穿透
+		"保留段",
+		"", // 文本框宿主段落无文字
+		"", // 框内整段删除仅余空段（投影层跳过）
+		"框内保留",
+	}
+	if strings.Join(texts, "|") != strings.Join(want, "|") {
+		t.Errorf("修订段落 = %q, 期望 %q", texts, want)
+	}
+	// 表格：删除行剔除；gridBefore 行前导 2 列；cellDel 格剔除。
+	var tbl *Table
+	for _, b := range dx.Blocks {
+		if b.Table != nil {
+			tbl = b.Table
+		}
+	}
+	if tbl == nil {
+		t.Fatal("表格缺失")
+	}
+	if len(tbl.Rows) != 2 {
+		t.Fatalf("表格行数 = %d, 期望 2（删除行剔除）", len(tbl.Rows))
+	}
+	if tbl.Rows[0].GridBefore != 2 || len(tbl.Rows[0].Cells) != 1 || tbl.Rows[0].Cells[0].Text != "缩进格" {
+		t.Errorf("gridBefore 行不符: %+v", tbl.Rows[0])
+	}
+	if len(tbl.Rows[1].Cells) != 1 || tbl.Rows[1].Cells[0].Text != "格内保留" {
+		t.Errorf("cellDel 格应剔除: %+v", tbl.Rows[1].Cells)
 	}
 }
 

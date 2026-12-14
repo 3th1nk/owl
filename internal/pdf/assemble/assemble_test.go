@@ -130,3 +130,39 @@ func TestOrderColumnsSingleColumn(t *testing.T) {
 		t.Errorf("单栏布局不应重排")
 	}
 }
+
+func TestDisplayMathExcludedFromTitles(t *testing.T) {
+	pages := [][]Line{
+		{
+			lineAt(695, 20, 792, "—————", 1),                          // 纯装饰符号，不得抢占 DocTitle
+			lineAt(680, 18, 792, "f(x) = ∑ a_i x^i (1.2)", 1),         // display math 带公式尾号
+			lineAt(665, 18, 792, "∀x ∈ R, g(x) ≥ 0", 1),               // 纯公式行
+			lineAt(650, 18, 792, "On α-Convex Functions", 1),          // 含希腊字母的真实标题
+			lineAt(630, 14, 792, "2.1 Properties of L_p = Spaces", 1), // 显式编号标题豁免
+			lineAt(610, 14, 792, "C++ 内存模型", 1),                       // 普通中英文标题
+			lineAt(580, 10, 792, "Body text establishing base font size here.", 1),
+			lineAt(560, 10, 792, "Second body line establishing base font size.", 1),
+			lineAt(540, 10, 792, "Third body line establishing base font size.", 1),
+			lineAt(520, 10, 792, "Fourth body line establishing base font size.", 1),
+		},
+	}
+	out := Classify(pages)
+	if out[0][0].Kind == KindTitle {
+		t.Errorf("纯符号行不应判为标题: %+v", out[0][0])
+	}
+	if out[0][1].Kind == KindTitle {
+		t.Errorf("带公式尾号的等式行不应判为标题: %+v", out[0][1])
+	}
+	if out[0][2].Kind == KindTitle {
+		t.Errorf("纯公式行不应判为标题: %+v", out[0][2])
+	}
+	if out[0][3].Kind != KindTitle || !out[0][3].DocTitle {
+		t.Errorf("真实标题应获判 DocTitle: %+v", out[0][3])
+	}
+	if out[0][4].Kind != KindTitle || out[0][4].Level != 2 {
+		t.Errorf("显式编号标题应保留为 2 级标题: %+v", out[0][4])
+	}
+	if out[0][5].Kind != KindTitle {
+		t.Errorf("含 C++ 的常规标题应保留: %+v", out[0][5])
+	}
+}

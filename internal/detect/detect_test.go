@@ -93,6 +93,8 @@ func TestSniffImageMagic(t *testing.T) {
 	}{
 		{"photo.jpg", []byte("\xff\xd8\xff\xe0\x00\x10JFIF"), Image},
 		{"图.png", []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), Image},
+		{"anim.gif", []byte("GIF89a\x01\x00\x01\x00"), Image},
+		{"old.gif", []byte("GIF87a\x01\x00\x01\x00"), Image},
 		{"scan.bmp", bmp(0), Image},           // 长度场为 0 也算
 		{"scan2.bmp", bmp(uint32(66)), Image}, // 长度场与实际一致
 		{"page.tif", []byte("II*\x00\x08\x00\x00\x00"), Image},

@@ -34,7 +34,7 @@ func Sniff(name string, data []byte) Format {
 	}
 	switch ext {
 	case "pdf", "docx", "xlsx", "pptx", "html", "htm", "md", "markdown", "csv", "txt",
-		"jpg", "jpeg", "png", "bmp", "tif", "tiff", "webp":
+		"jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp":
 		return byExt(ext)
 	}
 	// 无魔数且扩展名不认识：若内容形如 HTML 仍识别为 HTML；
@@ -69,6 +69,8 @@ func byMagic(data []byte) Format {
 		return Image // JPEG
 	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
 		return Image // PNG
+	case bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")):
+		return Image // GIF
 	case len(data) >= 6 && data[0] == 'B' && data[1] == 'M' && bmpSizePlausible(data, len(data)):
 		return Image // BMP
 	case len(data) >= 8 && (bytes.HasPrefix(data, []byte("II*\x00")) || bytes.HasPrefix(data, []byte("MM\x00*"))):
@@ -106,7 +108,7 @@ func byExt(ext string) Format {
 		return Markdown
 	case "csv":
 		return CSV
-	case "jpg", "jpeg", "png", "bmp", "tif", "tiff", "webp":
+	case "jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp":
 		return Image
 	default:
 		return Text

@@ -6,23 +6,24 @@
 
 纯 Go 通用文档解析库：把主流文档格式解析为统一的树形结构化数据（IR），并提供 Markdown / JSON 等导出。
 
-> 消歧：本库与 W3C 的 OWL（Web Ontology Language）无关。吉祥物：戴圆框眼镜与学位帽、系领结的猫头鹰，站在一行文档上（品牌资产见 [docs/assets](docs/assets)）。
+> 吉祥物：戴圆框眼镜与学位帽、系领结的猫头鹰，站在一行文档上（品牌资产见 [docs/assets](docs/assets)）。
 
 ## 特性
 
 - 纯 Go、单二进制：`CGO_ENABLED=0`，无外部进程与服务依赖。
 - 一个 import 即用全部内置格式，自动探测并分发。
 - 统一 IR：导出、检索、分块等下游只需写一份代码。
-- `Parse` 接受 `context`：PDF 路径响应取消；输入带资源上限（解析嵌套深度、内容流操作数数量、OOXML 条目与部件体积、XLSX 输出总量）；不执行文档内脚本与宏，不落盘。
+- 内嵌纯 Go OCR 与表格结构识别权重（`ocr` 子包），支持 SIMD CPU 推理与 macOS 可选 Metal（`mps`）加速。
+- `Parse` 接受 `context` 响应取消；输入带资源上限（解析嵌套深度、流解压体积、内容流操作数、OOXML 条目与部件体积、XLSX 输出总量）；不执行文档内脚本与宏，不落盘。
 
 ## 状态
 
 开发中，尚未发布。
 
-- 轻格式已可用：HTML（Readability 正文抽取）、DOCX、XLSX、PPTX、TXT、CSV、Markdown。
-- PDF 数字版文本路径已可用：加密（R2–R6）、容错解析、字体编码、标题推断、列表、线框表格与多栏阅读顺序。
-- 扫描件 OCR（PP-OCRv6 small 三件套）与表格结构识别（SLANet-plus）随 `ocr` 子包提供：整页图像出文本行，表格区域裁剪图出逻辑网格（行列跨度）与逐格文本。
-- 未做：DOCX 修订/公式转 LaTeX、PPTX 图表与 SmartArt；PDF 页面渲染（图文混排扫描页的栅格化）属后续批次。
+- 轻格式与图片已可用：HTML（Readability 正文抽取）、DOCX（含编号/修订/内容控件/脚注批注）、XLSX（含数值格式/超链接批注）、PPTX（含分组/图表/SmartArt）、TXT、CSV、Markdown，以及原生图片（JPEG 含 EXIF 方向 / PNG / GIF / BMP / 多帧 TIFF / WebP，接入 OCR 引擎）。
+- PDF 数字版文本路径已可用：加密（R2–R6）、容错解析、字体与预定义 CMap/Base-14 度量、两段式词界、Tagged PDF 结构树（标题/列表/表格/跨页续表/Alt 替代文本）、书签层级锚定与校正、线框表格（含合并单元格）与多栏阅读顺序。
+- 扫描件 OCR（PP-OCRv6 small 三件套）与表格结构识别（SLANet-plus）随 `ocr` 子包提供：整页单图 PDF 与图片直接出文本，表格区域裁剪图出逻辑网格（行列跨度）与逐格文本。
+- 未做：DOCX 公式转 LaTeX、XLSX 字体样式；PDF 页面渲染（图文混排扫描页栅格化、CCITT/JBIG2/JPX 滤镜）与扫描件自动版面检测属后续批次。
 
 对拍基线见 [docs/benchmarks.md](docs/benchmarks.md)，设计与里程碑见 [docs/design.md](docs/design.md)。
 

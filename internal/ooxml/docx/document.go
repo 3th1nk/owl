@@ -32,7 +32,8 @@ type TCell struct {
 
 // TRow 为表格行。
 type TRow struct {
-	Cells []TCell
+	GridBefore int // trPr/gridBefore：行首跳过的网格列数
+	Cells      []TCell
 }
 
 // Table 为表格块。
@@ -170,9 +171,11 @@ func readBlocks(n *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docReader) []B
 			if content := c.Child("sdtContent"); content != nil {
 				blocks = append(blocks, readBlocks(content, rels, depth, r)...)
 			}
-		case "ins":
-			// 修订插入：内容视为正文，穿透。
+		case "ins", "moveTo":
+			// 修订插入与移动目标：接受修订视为正文，穿透。
 			blocks = append(blocks, readBlocks(c, rels, depth, r)...)
+		case "del", "moveFrom":
+			// 修订删除与移动来源：接受修订后不再属于最终正文，跳过。
 		}
 	}
 	return blocks
@@ -204,6 +207,8 @@ func textBoxes(n *ooxml.TreeNode) []*ooxml.TreeNode {
 			case "txbxContent":
 				// 不再下钻：嵌套文本框由其段落的 paraBlocks 递归收集。
 				out = append(out, c)
+			case "del", "moveFrom", "pPr", "rPr":
+				// 修订删除/移动来源及属性子树内的文本框不进入最终正文。
 			case "AlternateContent":
 				if alt := c.Child("Choice"); alt != nil {
 					walk(alt)
@@ -230,6 +235,10 @@ func readPara(n *ooxml.TreeNode, rels ooxml.Rels, r *docReader) *Para {
 		case "pPr":
 			readPPr(el, para)
 			return // 属性内的内容不进正文
+		case "rPr", "del", "moveFrom",
+			"pPrChange", "rPrChange", "sectPrChange", "tblPrChange", "trPrChange", "tcPrChange":
+			// 接受修订的最终视图：跳过删除/移动来源内容（含其内图片/链接/换行）与属性修订历史。
+			return
 		case "t":
 			text.WriteString(cleanText(el.Text.String()))
 			return
@@ -322,72 +331,95 @@ func readTable(n *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docReader) *Tab
 	return t
 }
 
-// collectRows 收集容器（tbl 或 sdtContent）内的行；行内 tc 同样
-// 穿透 sdt（任意包裹层级）。
+// collectRows 按文档顺序收集容器（tbl/sdtContent/ins/moveTo）内的行；
+// 跳过修订删除的行（trPr/del 或 del/moveFrom 包裹），行内 tc 同样穿透
+// sdt 与修订插入。
 func collectRows(t *Table, n *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docReader) {
-	for _, tr := range n.ChildrenOf("tr") {
-		row := TRow{}
-		collectCells(&row, tr, rels, depth, r)
-		if len(row.Cells) > 0 {
-			t.Rows = append(t.Rows, row)
-		}
-	}
-	// sdt 包裹的行集合：穿透到 sdtContent 继续收集行。
 	for _, c := range n.Children {
-		if c.Name == "sdt" {
+		switch c.Name {
+		case "tr":
+			row := TRow{}
+			if trPr := c.Child("trPr"); trPr != nil {
+				if trPr.Child("del") != nil {
+					continue // 整行修订删除
+				}
+				if gb := trPr.Child("gridBefore"); gb != nil {
+					if v, err := parseInt(gb.Attr("val")); err == nil && v > 0 {
+						if v > 63 {
+							v = 63
+						}
+						row.GridBefore = v
+					}
+				}
+			}
+			collectCells(&row, c, rels, depth, r)
+			if len(row.Cells) > 0 {
+				t.Rows = append(t.Rows, row)
+			}
+		case "sdt":
 			if content := c.Child("sdtContent"); content != nil {
 				collectRows(t, content, rels, depth, r)
 			}
+		case "ins", "moveTo":
+			collectRows(t, c, rels, depth, r)
+		case "del", "moveFrom":
+			// 跳过修订删除/移动来源的行。
 		}
 	}
 }
 
-// collectCells 收集容器（tr 或 sdtContent）内的单元格；cell 处理含
-// sdt 穿透（tc 直接子级或更深层包裹）。
+// collectCells 按文档顺序收集容器（tr/sdtContent/ins/moveTo）内的单元格；
+// 跳过修订删除的单元格（tcPr/cellDel 或 del/moveFrom 包裹）。
 func collectCells(row *TRow, n *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docReader) {
-	for _, tc := range n.ChildrenOf("tc") {
-		cell := TCell{Span: 1}
-		var text strings.Builder
-		var nested []string
-
-		if tcPr := tc.Child("tcPr"); tcPr != nil {
-			if span := tcPr.Child("gridSpan"); span != nil {
-				if v, err := parseInt(span.Attr("val")); err == nil && v > 1 {
-					if v > 63 {
-						v = 63
-					}
-					cell.Span = v
-				}
-			}
-			if vm := tcPr.Child("vMerge"); vm != nil {
-				if vm.Attr("val") == "restart" {
-					cell.VMerge = "restart"
-				} else {
-					cell.VMerge = "continue" // 缺省 val 即 continue
-				}
-			}
-		}
-		collectCellContent(tc, rels, depth, r, &text, &cell, &nested)
-		cell.Text = text.String()
-		if len(nested) > 0 {
-			if cell.Text != "" {
-				cell.Text += "\n"
-			}
-			cell.Text += strings.Join(nested, "\n")
-		}
-		row.Cells = append(row.Cells, cell)
-	}
-	// tr 内 sdt 包裹的 tc：穿透 sdtContent 继续收集单元格。
 	for _, c := range n.Children {
-		if c.Name == "sdt" {
+		switch c.Name {
+		case "tc":
+			cell := TCell{Span: 1}
+			var text strings.Builder
+			var nested []string
+
+			if tcPr := c.Child("tcPr"); tcPr != nil {
+				if tcPr.Child("cellDel") != nil {
+					continue // 单元格修订删除
+				}
+				if span := tcPr.Child("gridSpan"); span != nil {
+					if v, err := parseInt(span.Attr("val")); err == nil && v > 1 {
+						if v > 63 {
+							v = 63
+						}
+						cell.Span = v
+					}
+				}
+				if vm := tcPr.Child("vMerge"); vm != nil {
+					if vm.Attr("val") == "restart" {
+						cell.VMerge = "restart"
+					} else {
+						cell.VMerge = "continue" // 缺省 val 即 continue
+					}
+				}
+			}
+			collectCellContent(c, rels, depth, r, &text, &cell, &nested)
+			cell.Text = text.String()
+			if len(nested) > 0 {
+				if cell.Text != "" {
+					cell.Text += "\n"
+				}
+				cell.Text += strings.Join(nested, "\n")
+			}
+			row.Cells = append(row.Cells, cell)
+		case "sdt":
 			if content := c.Child("sdtContent"); content != nil {
 				collectCells(row, content, rels, depth, r)
 			}
+		case "ins", "moveTo":
+			collectCells(row, c, rels, depth, r)
+		case "del", "moveFrom":
+			// 跳过修订删除/移动来源的单元格。
 		}
 	}
 }
 
-// collectCellContent 收集单元格内容：段落、嵌套表格与 sdt 穿透。
+// collectCellContent 收集单元格内容：段落、嵌套表格、sdt 与修订穿透。
 func collectCellContent(tc *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docReader,
 	text *strings.Builder, cell *TCell, nested *[]string) {
 	for _, c := range tc.Children {
@@ -418,6 +450,10 @@ func collectCellContent(tc *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docRe
 			if content := c.Child("sdtContent"); content != nil {
 				collectCellContent(content, rels, depth, r, text, cell, nested)
 			}
+		case "ins", "moveTo":
+			collectCellContent(c, rels, depth, r, text, cell, nested)
+		case "del", "moveFrom":
+			// 跳过修订删除/移动来源的格内块。
 		}
 	}
 }

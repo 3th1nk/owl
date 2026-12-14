@@ -17,18 +17,19 @@ func ReadSlide(p *ooxml.Package, path string) *Slide {
 	root, _ := ooxml.ParseTree(data)
 
 	// 顶层 spTree 的直接形状；分组（grpSp）递归拍平为顺序形状。
+	rels := p.RelsOf(path)
 	for _, spTree := range root.Descendants("spTree") {
 		var walk func(el *ooxml.TreeNode)
 		walk = func(el *ooxml.TreeNode) {
 			switch el.Name {
 			case "sp":
-				s.Shapes = append(s.Shapes, readShape(el, p.RelsOf(path)))
+				s.Shapes = append(s.Shapes, readShape(el, rels))
 			case "pic":
-				if sh := readPic(el, p.RelsOf(path)); sh != nil {
+				if sh := readPic(el, rels); sh != nil {
 					s.Shapes = append(s.Shapes, *sh)
 				}
 			case "graphicFrame":
-				if sh := readFrame(el, p.RelsOf(path)); sh != nil {
+				if sh := readFrame(p, el, rels); sh != nil {
 					s.Shapes = append(s.Shapes, *sh)
 				}
 			case "grpSp":
@@ -90,8 +91,9 @@ func readPic(pic *ooxml.TreeNode, rels ooxml.Rels) *Shape {
 	return sh
 }
 
-// readFrame 解析表格框架（p:graphicFrame → a:tbl）。
-func readFrame(frame *ooxml.TreeNode, rels ooxml.Rels) *Shape {
+// readFrame 解析图形框架（p:graphicFrame）：表格（a:tbl）、图表（c:chart）
+// 与 SmartArt（dgm:relIds）。
+func readFrame(p *ooxml.Package, frame *ooxml.TreeNode, rels ooxml.Rels) *Shape {
 	graphic := frame.Child("graphic")
 	if graphic == nil {
 		return nil
@@ -100,11 +102,34 @@ func readFrame(frame *ooxml.TreeNode, rels ooxml.Rels) *Shape {
 	if data == nil {
 		return nil
 	}
-	tbl := data.Child("tbl")
-	if tbl == nil {
+	if tbl := data.Child("tbl"); tbl != nil {
+		return readTableFrame(tbl)
+	}
+	if chartRef := data.Child("chart"); chartRef != nil {
+		if id := chartRef.Attr("id"); id != "" {
+			if rel, ok := rels.ByID(id); ok && !rel.External {
+				if ch := readChart(p, rel.Target); ch != nil {
+					return &Shape{Chart: ch}
+				}
+			}
+		}
 		return nil
 	}
+	if relIds := data.Child("relIds"); relIds != nil {
+		if id := relIds.Attr("dm"); id != "" {
+			if rel, ok := rels.ByID(id); ok && !rel.External {
+				if paras := readSmartArt(p, rel.Target); len(paras) > 0 {
+					return &Shape{Paras: paras}
+				}
+			}
+		}
+		return nil
+	}
+	return nil
+}
 
+// readTableFrame 解析 a:tbl 元素为 Shape.Table。
+func readTableFrame(tbl *ooxml.TreeNode) *Shape {
 	sh := &Shape{Table: &Table{}}
 	for _, tr := range tbl.ChildrenOf("tr") {
 		row := TRow{}

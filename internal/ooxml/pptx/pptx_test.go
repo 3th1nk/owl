@@ -136,3 +136,83 @@ func TestReadNotes(t *testing.T) {
 		t.Errorf("无占位符备注不符: %q", got)
 	}
 }
+
+func TestReadChartAndSmartArt(t *testing.T) {
+	p := buildPptx(t, map[string]string{
+		"_rels/.rels":                     testEntries,
+		"[Content_Types].xml":             `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"ppt/presentation.xml":            `<?xml version="1.0"?><p:presentation xmlns:p="urn:p" xmlns:r="urn:r"><p:sldIdLst><p:sldId id="256" r:id="rS1"/></p:sldIdLst></p:presentation>`,
+		"ppt/_rels/presentation.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`,
+		"ppt/slides/slide1.xml": `<?xml version="1.0"?><p:sld xmlns:p="urn:p" xmlns:a="urn:a" xmlns:c="urn:c" xmlns:dgm="urn:dgm" xmlns:r="urn:r"><p:cSld><p:spTree>
+<p:graphicFrame><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rC1"/></a:graphicData></a:graphic></p:graphicFrame>
+<p:graphicFrame><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds r:dm="rD1"/></a:graphicData></a:graphic></p:graphicFrame>
+</p:spTree></p:cSld></p:sld>`,
+		"ppt/slides/_rels/slide1.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rC1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/>
+<Relationship Id="rD1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData" Target="../diagrams/data1.xml"/>
+</Relationships>`,
+		"ppt/charts/chart1.xml": `<?xml version="1.0"?><c:chartSpace xmlns:c="urn:c" xmlns:a="urn:a"><c:chart>
+<c:title><c:tx><c:rich><a:p><a:r><a:t>季度营收</a:t></a:r></a:p></c:rich></c:tx></c:title>
+<c:plotArea><c:barChart>
+<c:ser>
+  <c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>2025</c:v></c:pt></c:strCache></c:strRef></c:tx>
+  <c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt></c:strCache></c:strRef></c:cat>
+  <c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>100</c:v></c:pt><c:pt idx="1"><c:v>150</c:v></c:pt></c:numCache></c:numRef></c:val>
+</c:ser>
+<c:ser>
+  <c:tx><c:v>2026</c:v></c:tx>
+  <c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt></c:strCache></c:strRef></c:cat>
+  <c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>120</c:v></c:pt><c:pt idx="1"><c:v>180</c:v></c:pt></c:numCache></c:numRef></c:val>
+</c:ser>
+</c:barChart></c:plotArea></c:chart></c:chartSpace>`,
+		"ppt/diagrams/data1.xml": `<?xml version="1.0"?><dgm:dataModel xmlns:dgm="urn:dgm" xmlns:a="urn:a">
+<dgm:ptLst>
+  <dgm:pt modelId="doc0" type="doc"/>
+  <dgm:pt modelId="n2"><dgm:t><a:p><a:r><a:t>阶段二</a:t></a:r></a:p></dgm:t></dgm:pt>
+  <dgm:pt modelId="n1"><dgm:t><a:p><a:r><a:t>阶段一</a:t></a:r></a:p></dgm:t></dgm:pt>
+  <dgm:pt modelId="n1a"><dgm:t><a:p><a:r><a:t>子任务A</a:t></a:r></a:p></dgm:t></dgm:pt>
+  <dgm:pt modelId="p1" type="pres"><dgm:t><a:p><a:r><a:t>阶段一</a:t></a:r></a:p></dgm:t></dgm:pt>
+</dgm:ptLst>
+<dgm:cxnLst>
+  <dgm:cxn srcId="doc0" destId="n2" srcOrd="1"/>
+  <dgm:cxn srcId="doc0" destId="n1" srcOrd="0"/>
+  <dgm:cxn srcId="n1" destId="n1a" srcOrd="0"/>
+  <dgm:cxn type="presOf" srcId="n1" destId="p1" srcOrd="0"/>
+</dgm:cxnLst>
+</dgm:dataModel>`,
+	})
+
+	s := ReadSlide(p, "ppt/slides/slide1.xml")
+	if len(s.Shapes) != 2 {
+		t.Fatalf("形状数 = %d, 期望 2（图表 + SmartArt）", len(s.Shapes))
+	}
+	ch := s.Shapes[0].Chart
+	if ch == nil || ch.Title != "季度营收" || ch.Table == nil || len(ch.Table.Rows) != 3 {
+		t.Fatalf("图表解析不符: %+v", ch)
+	}
+	if ch.Table.Rows[0].Cells[1].Text != "2025" || ch.Table.Rows[0].Cells[2].Text != "2026" {
+		t.Errorf("图表表头不符: %+v", ch.Table.Rows[0].Cells)
+	}
+	if ch.Table.Rows[2].Cells[0].Text != "Q2" || ch.Table.Rows[2].Cells[1].Text != "150" || ch.Table.Rows[2].Cells[2].Text != "180" {
+		t.Errorf("图表末行不符: %+v", ch.Table.Rows[2].Cells)
+	}
+
+	// SmartArt：按 srcOrd 排序且带缩进层级，跳过 pres 展示副本不重复。
+	paras := s.Shapes[1].Paras
+	if len(paras) != 3 {
+		t.Fatalf("SmartArt 段落数 = %d, 期望 3: %+v", len(paras), paras)
+	}
+	want := []struct {
+		text  string
+		level int
+	}{
+		{"阶段一", 0},
+		{"子任务A", 1},
+		{"阶段二", 0},
+	}
+	for i, w := range want {
+		if paras[i].Text != w.text || paras[i].Level != w.level || !paras[i].Bullet {
+			t.Errorf("SmartArt[%d] = %+v, 期望 %+v", i, paras[i], w)
+		}
+	}
+}
