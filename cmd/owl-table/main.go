@@ -275,7 +275,8 @@ func buildHTML(res *ocr.TableResult) string {
 				fmt.Fprintf(&sb, ` colspan="%d"`, cell.ColSpan)
 			}
 			sb.WriteString(">")
-			sb.WriteString(htmlEscape(cell.Text))
+			// 转义后把格内换行渲染为 <br/>（GT 表格的格内换行即 br 节点）
+			sb.WriteString(strings.ReplaceAll(htmlEscape(cell.Text), "\n", "<br/>"))
 			sb.WriteString("</td>")
 		}
 		sb.WriteString("</tr>")

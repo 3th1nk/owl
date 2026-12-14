@@ -3,6 +3,7 @@ package pipeline
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/3th1nk/owl/internal/ocr/imops"
 	"github.com/3th1nk/owl/internal/ocr/onnx"
@@ -404,8 +405,8 @@ func MatchLines(cells []TableCell, polys [][4][2]float64, texts []string) map[in
 	return matched
 }
 
-// CellText 按 matched 把行文本合并进各 cell（多行空格连接，对齐
-// RapidTable get_pred_html 的多行合并口径）。
+// CellText 按 matched 把行文本合并进各 cell（多行 \n 连接保真，格内
+// 换行由导出层渲染：md 管道表转 <br/>，纯文本折空格）。
 func CellText(matched map[int][]int, texts []string) map[int]string {
 	out := map[int]string{}
 	for j, idxs := range matched {
@@ -417,19 +418,8 @@ func CellText(matched map[int][]int, texts []string) map[int]string {
 			parts = append(parts, texts[i])
 		}
 		if len(parts) > 0 {
-			out[j] = joinSpaces(parts)
+			out[j] = strings.Join(parts, "\n")
 		}
-	}
-	return out
-}
-
-func joinSpaces(parts []string) string {
-	out := ""
-	for i, p := range parts {
-		if i > 0 && len(out) > 0 && out[len(out)-1] != ' ' && p[0] != ' ' {
-			out += " "
-		}
-		out += p
 	}
 	return out
 }

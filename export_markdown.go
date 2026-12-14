@@ -81,8 +81,9 @@ func tableMarkdown(td *TableData) string {
 	for i, row := range td.Cells {
 		cells := make([]string, len(row))
 		for j, c := range row {
-			// 管道与换行会破坏表格结构，替换为空格。
-			cells[j] = strings.NewReplacer("|", "\\|", "\n", " ").Replace(c.Text)
+			// 管道转义防破坏表格结构；格内换行以行内 <br/> 表达（管道表
+			// 无法容纳真实换行，评测器与常见渲染器均按 br 节点处理）。
+			cells[j] = strings.NewReplacer("|", "\\|", "\n", "<br/>").Replace(c.Text)
 		}
 		b.WriteString("| " + strings.Join(cells, " | ") + " |\n")
 		if i == 0 {

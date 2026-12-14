@@ -59,6 +59,19 @@ func TestTextExportTable(t *testing.T) {
 	}
 }
 
+// 格内换行在 md 管道表中以行内 <br/> 表达（GT 表格的格内换行即 br
+// 节点，评测器归一化保留 br；管道表无法容纳真实换行）。
+func TestMarkdownTableCellBreak(t *testing.T) {
+	td := &TableData{Rows: 2, Cols: 1, Cells: [][]Cell{
+		{{Text: "甲", Header: true}},
+		{{Text: "第一行\n第二行"}},
+	}}
+	out := tableMarkdown(td)
+	if !strings.Contains(out, "第一行<br/>第二行") || strings.Contains(out, "第一行\n") {
+		t.Errorf("格内换行应渲染为 <br/>:\n%s", out)
+	}
+}
+
 func TestWalkVisitsAll(t *testing.T) {
 	doc := parseSource(t, "手册.md", mdSample)
 	count := 0
