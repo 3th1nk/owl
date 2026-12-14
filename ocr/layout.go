@@ -163,6 +163,7 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 		}
 	}
 	var cropLines []Line
+	vertical := 0
 	for _, ol := range lines {
 		inside := true
 		poly := ol.Poly
@@ -177,7 +178,42 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 		if !inside {
 			continue
 		}
+		// 方向统计：包围盒高 > 2×宽 的行计为竖行
+		minx, miny := math.Inf(1), math.Inf(1)
+		maxx, maxy := math.Inf(-1), math.Inf(-1)
+		for _, pt := range poly {
+			minx = math.Min(minx, pt[0])
+			miny = math.Min(miny, pt[1])
+			maxx = math.Max(maxx, pt[0])
+			maxy = math.Max(maxy, pt[1])
+		}
+		if (maxy-miny) > 2*(maxx-minx) {
+			vertical++
+		}
 		cropLines = append(cropLines, Line{Poly: poly, Text: ol.Text})
+	}
+	// 旋转表：区域内行以竖排为主时，裁剪顺时针转 90° 转正后识别——
+	// 网格语义（行/列/跨度/文本）不受旋转影响，无需坐标还原
+	if len(cropLines) > 0 && vertical*2 > len(cropLines) {
+		rot := make([]uint8, cw*ch*3)
+		for y := 0; y < ch; y++ {
+			for x := 0; x < cw; x++ {
+				src := (y*cw + x) * 3
+				dst := (x*ch + (ch - 1 - y)) * 3 // 顺时针 90°
+				rot[dst] = crop[src]
+				rot[dst+1] = crop[src+1]
+				rot[dst+2] = crop[src+2]
+			}
+		}
+		crop = rot
+		cw, ch = ch, cw
+		for i := range cropLines {
+			poly := cropLines[i].Poly
+			for j := range poly {
+				px, py := poly[j][0], poly[j][1]
+				poly[j][0], poly[j][1] = float64(ch)-1-py, px
+			}
+		}
 	}
 	res, err := e.RecognizeTable(&imops.Image{W: cw, H: ch, RGB: crop}, cropLines)
 	if err != nil || res == nil {
