@@ -164,6 +164,7 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 	}
 	var cropLines []Line
 	vertical := 0
+	sumV, sumH := 0.0, 0.0
 	for _, ol := range lines {
 		inside := true
 		poly := ol.Poly
@@ -178,7 +179,8 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 		if !inside {
 			continue
 		}
-		// 方向统计：包围盒高 > 2×宽 的行计为竖行
+		// 方向统计：包围盒高 > 2×宽 的行计为竖行；另累计两个方向的
+		// 总长度（sumV/sumH）供判据与调试使用
 		minx, miny := math.Inf(1), math.Inf(1)
 		maxx, maxy := math.Inf(-1), math.Inf(-1)
 		for _, pt := range poly {
@@ -187,10 +189,17 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 			maxx = math.Max(maxx, pt[0])
 			maxy = math.Max(maxy, pt[1])
 		}
-		if (maxy-miny) > 2*(maxx-minx) {
+		w, h := maxx-minx, maxy-miny
+		if h > 2*w {
 			vertical++
+			sumV += h
+		} else {
+			sumH += w
 		}
 		cropLines = append(cropLines, Line{Poly: poly, Text: ol.Text})
+	}
+	if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+		fmt.Fprintf(os.Stderr, "[dbg] 表格区域 %v 行=%d 竖行=%d sumV=%.0f sumH=%.0f\n", box, len(cropLines), vertical, sumV, sumH)
 	}
 	// 旋转表：区域内行以竖排为主时，裁剪顺时针转 90° 转正后识别——
 	// 网格语义（行/列/跨度/文本）不受旋转影响，无需坐标还原
@@ -208,10 +217,11 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 		crop = rot
 		cw, ch = ch, cw
 		for i := range cropLines {
-			poly := cropLines[i].Poly
-			for j := range poly {
-				px, py := poly[j][0], poly[j][1]
-				poly[j][0], poly[j][1] = float64(ch)-1-py, px
+			for j := range cropLines[i].Poly {
+				px, py := cropLines[i].Poly[j][0], cropLines[i].Poly[j][1]
+				// cw 换轴后即旧高度：顺时针 90° 下新 x = 旧高-1-旧 y。
+				// Poly 是定长数组，必须写回元素本身（局部拷贝改了等于没改）
+				cropLines[i].Poly[j][0], cropLines[i].Poly[j][1] = float64(cw)-1-py, px
 			}
 		}
 	}
