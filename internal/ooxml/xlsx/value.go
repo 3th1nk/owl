@@ -139,12 +139,38 @@ func builtinDateFmt(id uint64) bool {
 	return false
 }
 
-// Styles 为 styles.xml 中数值渲染所需的信息：cellXfs 各样式的数字格式。
+// FontStyle 为 styles.xml 中单个字体定义的排版属性。
+type FontStyle struct {
+	Name   string
+	Size   float64 // 单位 pt
+	Bold   bool
+	Italic bool
+}
+
+// Styles 为 styles.xml 中数值渲染与单元格字体样式所需的信息。
 type Styles struct {
-	Date1904 bool // 由 workbook 传入
-	numFmts  map[uint64]string
-	xfFmtIDs []uint64                // cellXfs 各 xf 的 numFmtId
-	formats  map[uint64]*excelFormat // numFmtId → 解析结果；nil 为 General/文本/不支持（输出原始数值）
+	Date1904  bool // 由 workbook 传入
+	numFmts   map[uint64]string
+	fonts     []FontStyle
+	xfFmtIDs  []uint64                // cellXfs 各 xf 的 numFmtId
+	xfFontIDs []int                   // cellXfs 各 xf 的 fontId（无对应字体为 -1）
+	formats   map[uint64]*excelFormat // numFmtId → 解析结果；nil 为 General/文本/不支持（输出原始数值）
+}
+
+// Font 返回单元格样式索引对应的只读字体样式；无字体定义或全零字段返回 nil。
+func (s *Styles) Font(styleIdx int) *FontStyle {
+	if s == nil || styleIdx < 0 || styleIdx >= len(s.xfFontIDs) {
+		return nil
+	}
+	fid := s.xfFontIDs[styleIdx]
+	if fid < 0 || fid >= len(s.fonts) {
+		return nil
+	}
+	f := &s.fonts[fid]
+	if f.Name == "" && f.Size == 0 && !f.Bold && !f.Italic {
+		return nil
+	}
+	return f
 }
 
 // ParseStyles 解析 styles.xml；部件缺失或损坏时返回空表（数值不做格式
@@ -154,8 +180,11 @@ func ParseStyles(data []byte, date1904 bool) *Styles {
 	if data == nil {
 		return s
 	}
+	inFonts, inFont := false, false
 	inCellXfs := false
+	var curFont FontStyle
 	var curFmtID uint64
+	curFontID := -1
 	_ = ooxml.DecodeXMLTokenize(data, func(_ *xml.Decoder, tok xml.Token) error {
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -164,23 +193,60 @@ func ParseStyles(data []byte, date1904 bool) *Styles {
 				if id, err := strconv.ParseUint(attrVal(t, "numFmtId"), 10, 64); err == nil {
 					s.numFmts[id] = attrVal(t, "formatCode")
 				}
+			case "fonts":
+				inFonts = true
+			case "font":
+				if inFonts {
+					inFont = true
+					curFont = FontStyle{}
+				}
+			case "name":
+				if inFont {
+					curFont.Name = attrVal(t, "val")
+				}
+			case "sz":
+				if inFont {
+					if v, err := strconv.ParseFloat(attrVal(t, "val"), 64); err == nil && v > 0 {
+						curFont.Size = v
+					}
+				}
+			case "b":
+				if inFont {
+					curFont.Bold = parseXMLBoolDefaultTrue(attrVal(t, "val"))
+				}
+			case "i":
+				if inFont {
+					curFont.Italic = parseXMLBoolDefaultTrue(attrVal(t, "val"))
+				}
 			case "cellStyleXfs":
 				inCellXfs = false
 			case "cellXfs":
 				inCellXfs = true
 			case "xf":
 				curFmtID = 0
+				curFontID = -1
 				if id, err := strconv.ParseUint(attrVal(t, "numFmtId"), 10, 64); err == nil {
 					curFmtID = id
+				}
+				if fid, err := strconv.Atoi(attrVal(t, "fontId")); err == nil && fid >= 0 {
+					curFontID = fid
 				}
 			}
 		case xml.EndElement:
 			switch t.Name.Local {
+			case "fonts":
+				inFonts = false
+			case "font":
+				if inFont {
+					s.fonts = append(s.fonts, curFont)
+					inFont = false
+				}
 			case "cellXfs":
 				inCellXfs = false
 			case "xf":
 				if inCellXfs {
 					s.xfFmtIDs = append(s.xfFmtIDs, curFmtID)
+					s.xfFontIDs = append(s.xfFontIDs, curFontID)
 				}
 			}
 		}
@@ -194,6 +260,15 @@ func ParseStyles(data []byte, date1904 bool) *Styles {
 		}
 	}
 	return s
+}
+
+// parseXMLBoolDefaultTrue 解析 OOXML 布尔属性（如 <b/> 缺省 val 为 true，
+// val="0"/"false" 为 false）。
+func parseXMLBoolDefaultTrue(v string) bool {
+	if v == "" {
+		return true
+	}
+	return v != "0" && !strings.EqualFold(v, "false")
 }
 
 // valueText 按单元格样式的数字格式渲染数值。渲染范围对齐 docling 的

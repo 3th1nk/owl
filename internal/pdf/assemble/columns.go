@@ -5,25 +5,25 @@ import (
 	"sort"
 )
 
-// 多栏阅读顺序：检测页内垂直空白带并按栏重排行序（xy-cut 简化版，
-// 最多一层检测）。参数为保守值：空白带 ≥ 页宽 8%、栏数 2–3、
-// 每栏 ≥3 行才生效，否则维持单栏原序。
+// 多栏阅读顺序：检测页内垂直空白带并按栏重排行序（xy-cut 简化版）。
+// 参数为保守值：空白带 ≥ 页宽 8%、单层栏数 2–4、每栏 ≥3 行才生效，
+// 否则维持单栏原序；栏内满足宽/行数守卫时继续递归子切。
 
 const (
 	columnGapRatio = 0.08 // 空白带最小宽度（页宽比例）
-	maxColumns     = 3
+	maxColumns     = 4
 	minLinesPerCol = 3
 )
 
 // OrderColumns 检测垂直空白带并按栏（左→右）重排行序。
-// 栏内递归子切（页→栏→子栏，深度封顶 2）——三栏/嵌套栏布局受益。
+// 栏内递归子切（深度封顶 4）——多栏与深层嵌套栏布局均受益。
 // 未满足分栏条件时原样返回（单栏假设）。
 func OrderColumns(lines []Line, pageWidth float64) []Line {
 	return orderColumnsRec(lines, pageWidth, 0)
 }
 
-// maxRecursionDepth 页→栏→子栏，封顶三层。
-const maxRecursionDepth = 2
+// maxRecursionDepth 最大递归分栏深度（窄栏与行数守卫自然中止浅层布局）。
+const maxRecursionDepth = 4
 
 func orderColumnsRec(lines []Line, width float64, depth int) []Line {
 	if depth >= maxRecursionDepth || len(lines) < minLinesPerCol*2 || width <= 0 {

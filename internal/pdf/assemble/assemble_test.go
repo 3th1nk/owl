@@ -166,3 +166,34 @@ func TestDisplayMathExcludedFromTitles(t *testing.T) {
 		t.Errorf("含 C++ 的常规标题应保留: %+v", out[0][5])
 	}
 }
+
+func TestOrderColumnsFourColsAndNested(t *testing.T) {
+	// 4 栏布局：页宽 1000，栏间隔 ≥ 80（8%），每栏 3 行（y 交错）。
+	mk := func(x0, x1, y float64, text string) Line {
+		return Line{Text: text, X0: x0, X1: x1, Y: y, Size: 10, Page: 1, PageWidth: 1000, PageHeight: 800}
+	}
+	var lines []Line
+	xs := [][2]float64{{20, 150}, {260, 390}, {500, 630}, {740, 870}}
+	names := []string{"c1", "c2", "c3", "c4"}
+	for r := 0; r < 3; r++ {
+		y := 700.0 - float64(r)*20
+		for ci, x := range xs {
+			lines = append(lines, mk(x[0], x[1], y, names[ci]+"-"+string(rune('a'+r))))
+		}
+	}
+	out := OrderColumns(lines, 1000)
+	want := []string{
+		"c1-a", "c1-b", "c1-c",
+		"c2-a", "c2-b", "c2-c",
+		"c3-a", "c3-b", "c3-c",
+		"c4-a", "c4-b", "c4-c",
+	}
+	if len(out) != len(want) {
+		t.Fatalf("行数 = %d, 期望 %d", len(out), len(want))
+	}
+	for i, w := range want {
+		if out[i].Text != w {
+			t.Errorf("4 栏重排[%d] = %q, 期望 %q", i, out[i].Text, w)
+		}
+	}
+}

@@ -262,3 +262,82 @@ func TestPDFStructAltGeometry(t *testing.T) {
 		t.Errorf("/Alt 应按阅读序先于下方正文行, 顺序: %v", order)
 	}
 }
+
+// TestPDFStructLayoutTableAndSpacerCols 布局表深判别与纯空 spacer 列裁剪：
+// ① 两列"空列 + 正文列"的布局表降回文本流（不成表、文字不丢）；
+// ② 真实 3 列表（含全空 spacer 中间列与全宽合并头）裁为 2 列且 ColSpan 同步收缩。
+func TestPDFStructLayoutTableAndSpacerCols(t *testing.T) {
+	// 1. 构造含两列单内容列布局表的 Tagged PDF，验证不产出 LabelTable 而回流正文。
+	content := "/TD<</MCID 0>>BDC BT /F1 10 Tf 180 700 Td (Layout para one) Tj ET EMC\n" +
+		"/TD<</MCID 1>>BDC BT /F1 10 Tf 180 680 Td (Layout para two) Tj ET EMC\n"
+	var buf bytes.Buffer
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	writeStream := func(num int, data []byte) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n<< /Length %d >>\nstream\n", num, len(data))
+		buf.Write(data)
+		buf.WriteString("\nendstream\nendobj\n")
+	}
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
+	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /StructParents 0 /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>`)
+	writeObj(4, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
+	writeStream(5, []byte(content))
+	writeObj(6, `<< /Type /StructTreeRoot /K [7 0 R] >>`)
+	writeObj(7, `<< /Type /StructElem /S /Table /P 6 0 R /K [8 0 R 9 0 R] >>`)
+	// 每行两格：左格空（无 MCID），右格持正文。
+	writeObj(8, `<< /Type /StructElem /S /TR /P 7 0 R /K [10 0 R 11 0 R] >>`)
+	writeObj(9, `<< /Type /StructElem /S /TR /P 7 0 R /K [12 0 R 13 0 R] >>`)
+	writeObj(10, `<< /Type /StructElem /S /TD /P 8 0 R >>`)
+	writeObj(11, `<< /Type /StructElem /S /TD /P 8 0 R /Pg 3 0 R /K 0 >>`)
+	writeObj(12, `<< /Type /StructElem /S /TD /P 9 0 R >>`)
+	writeObj(13, `<< /Type /StructElem /S /TD /P 9 0 R /Pg 3 0 R /K 1 >>`)
+	xref := buf.Len()
+	buf.WriteString("xref\n0 14\n0000000000 65535 f\r\n")
+	for n := 1; n <= 13; n++ {
+		fmt.Fprintf(&buf, "%010d 00000 n\r\n", offsets[n])
+	}
+	buf.WriteString("trailer\n<< /Size 14 /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
+
+	doc := parseSourceBytes(t, "layout-table.pdf", buf.Bytes())
+	var tables int
+	var texts []string
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable {
+			tables++
+		}
+		if n.Type == LabelText {
+			texts = append(texts, n.Text)
+		}
+		return true
+	})
+	if tables != 0 {
+		t.Errorf("单内容列布局表应降回文本流, 实际产出 %d 张表", tables)
+	}
+	if len(texts) < 2 || texts[0] != "Layout para one" || texts[1] != "Layout para two" {
+		t.Errorf("布局表降级后正文缺失: %v", texts)
+	}
+
+	// 2. stripSpacerCols：3 列中第 1 列为纯空 spacer 列，第 0 行跨全表 3 列 → 裁为 2 列且 ColSpan=2。
+	td := &TableData{
+		Rows: 3,
+		Cols: 3,
+		Cells: [][]Cell{
+			{{Text: "Title", ColSpan: 3, Header: true}, {}, {}},
+			{{Text: "K1"}, {}, {Text: "V1"}},
+			{{Text: "K2"}, {}, {Text: "V2"}},
+		},
+	}
+	stripSpacerCols(td)
+	if td.Cols != 2 || len(td.Cells[0]) != 2 || td.Cells[0][0].ColSpan != 2 {
+		t.Fatalf("spacer 列裁剪结果不符: Cols=%d Row0=%+v", td.Cols, td.Cells[0])
+	}
+	if td.Cells[1][0].Text != "K1" || td.Cells[1][1].Text != "V1" || td.Cells[2][1].Text != "V2" {
+		t.Errorf("裁剪后数据错位: %+v", td.Cells)
+	}
+}

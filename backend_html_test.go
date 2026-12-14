@@ -154,6 +154,20 @@ func TestParseHTMLReadabilityArticlePage(t *testing.T) {
 	if strings.Contains(out, "沙发") || strings.Contains(out, "版权信息") {
 		t.Errorf("页面家具未被剥离:\n%s", out)
 	}
+	// Readability 模式保留原文档树 DOM 路径（html>body>article>p[1]），
+	// 与 full 模式口径统一，而非抽取子树内的 div>div>… 路径。
+	var firstPPath string
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelText && strings.HasPrefix(n.Text, "这是正文第一段") &&
+			len(n.Prov) > 0 && len(n.Prov[0].Locators) > 0 {
+			firstPPath = n.Prov[0].Locators[0].Value
+			return false
+		}
+		return true
+	})
+	if firstPPath != "html>body>article>p[1]" {
+		t.Errorf("readability 溯源 DOM 路径 = %q, 期望 %q", firstPPath, "html>body>article>p[1]")
+	}
 }
 
 func TestParseHTMLFallbackToFull(t *testing.T) {

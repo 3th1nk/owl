@@ -72,14 +72,36 @@ func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 			}
 		}
 		if hasLink {
-			group.Attrs = Attrs{"xlsx.hasLinks": true}
+			if group.Attrs == nil {
+				group.Attrs = Attrs{}
+			}
+			group.Attrs["xlsx.hasLinks"] = true
 		}
 
 		tableID := doc.NewNode()
 		table := doc.Node(tableID)
 		table.Layer = LayerBody
 		table.Type = LabelTable
-		table.Table = buildSheetTable(sh)
+		table.Table = buildSheetTable(sh, styles)
+		if len(sh.Tables) > 0 {
+			tablesMeta := make([]map[string]any, 0, len(sh.Tables))
+			for _, tp := range sh.Tables {
+				m := map[string]any{
+					"name":        tp.Name,
+					"ref":         tp.Ref,
+					"header_rows": tp.HeaderRows,
+					"totals_rows": tp.TotalsRows,
+				}
+				if tp.DisplayName != "" {
+					m["display_name"] = tp.DisplayName
+				}
+				if len(tp.Columns) > 0 {
+					m["columns"] = append([]string(nil), tp.Columns...)
+				}
+				tablesMeta = append(tablesMeta, m)
+			}
+			table.Attrs = Attrs{"xlsx.tables": tablesMeta}
+		}
 		doc.AddChild(groupID, tableID)
 
 		// 批注 → 备注层（定位到 sheet + 单元格）。
@@ -152,16 +174,30 @@ func mustPart(pkg *ooxml.Package, name string) []byte {
 	return data
 }
 
-// buildSheetTable 把工作表转换为表格数据：补齐稀疏列、应用合并跨度、
-// 做表头启发式标记。
-func buildSheetTable(sh *xlsx.Sheet) *TableData {
+// buildSheetTable 把工作表转换为表格数据：补齐稀疏列、填充单元格字体样式、
+// 应用合并跨度、做表头标记（含独立表格部件显式表头行）。
+func buildSheetTable(sh *xlsx.Sheet, styles *xlsx.Styles) *TableData {
 	td := &TableData{}
+	styleCache := map[*xlsx.FontStyle]*Style{}
 
 	// 行按记录序放置，列补齐到全局最大列宽。
 	for _, row := range sh.Rows {
 		cells := make([]Cell, len(row.Cells))
 		for i, c := range row.Cells {
 			oc := Cell{Text: c.Text}
+			if fs := styles.Font(c.Style); fs != nil {
+				st, ok := styleCache[fs]
+				if !ok {
+					st = &Style{
+						FontName: fs.Name,
+						FontSize: fs.Size,
+						Bold:     fs.Bold,
+						Italic:   fs.Italic,
+					}
+					styleCache[fs] = st
+				}
+				oc.Style = st
+			}
 			if c.Formula != "" {
 				oc.Attrs = Attrs{"xlsx.formula": c.Formula}
 			}
@@ -193,7 +229,7 @@ func buildSheetTable(sh *xlsx.Sheet) *TableData {
 		}
 	}
 
-	// 先做表头启发式（基于原始数据），再应用合并补位。
+	// 先做表头启发式（基于原始数据），再应用独立表格部件显式表头行与合并补位。
 	var firstRow []xlsx.Cell
 	if len(sh.Rows) > 0 {
 		firstRow = sh.Rows[0].Cells
@@ -201,8 +237,45 @@ func buildSheetTable(sh *xlsx.Sheet) *TableData {
 	// 数值与日期按单元格类型判定，不看文本形态：显示文本可能是
 	// "6.2%"、"$1,234.50" 这类按数字格式渲染的结果。
 	markHeaderRowUnless(td, func(j int) bool { return j < len(firstRow) && firstRow[j].IsValue() })
+	applyTablePartHeaders(td, sh)
 	applyMerges(td, sh.Merges)
 	return td
+}
+
+// applyTablePartHeaders 按独立表格部件（ListObject）声明的 ref 与 headerRowCount
+// 标记显式表头单元格（按真实行号/列号对齐，兼容稀疏行工作表）。
+func applyTablePartHeaders(td *TableData, sh *xlsx.Sheet) {
+	if len(sh.Tables) == 0 {
+		return
+	}
+	rowIndexByNum := make(map[int]int, len(sh.Rows))
+	for i, row := range sh.Rows {
+		rowIndexByNum[row.Index] = i
+	}
+	for _, tp := range sh.Tables {
+		if tp.HeaderRows <= 0 {
+			continue
+		}
+		c0, r0, c1, r1, ok := parseRange(tp.Ref)
+		if !ok {
+			continue
+		}
+		hdrEnd := r0 + tp.HeaderRows - 1
+		if hdrEnd > r1 {
+			hdrEnd = r1
+		}
+		for r := r0; r <= hdrEnd; r++ {
+			ri, ok := rowIndexByNum[r]
+			if !ok || ri >= len(td.Cells) {
+				continue
+			}
+			for j, xc := range sh.Rows[ri].Cells {
+				if xc.Col >= c0 && xc.Col <= c1 && j < len(td.Cells[ri]) {
+					td.Cells[ri][j].Header = true
+				}
+			}
+		}
+	}
 }
 
 // applyMerges 把合并区域转换为左上格跨度，覆盖格置空占位。

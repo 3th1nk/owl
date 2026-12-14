@@ -4,6 +4,7 @@ package html
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 
 	xhtml "golang.org/x/net/html"
@@ -172,11 +173,27 @@ func createElement(tagName string) *xhtml.Node {
 
 // cloneNode 深拷贝节点（x/net/html 的 clone 未导出）。
 func cloneNode(n *xhtml.Node) *xhtml.Node {
+	return cloneNodeTrack(n, nil, nil)
+}
+
+// cloneNodeTrack 深拷贝节点并同步传递原文档 DOM 路径映射：
+// - dst != nil && src == nil：以 n 所在树为原树，对每个元素计算 DOMPath(n) 写入 dst[cp]；
+// - dst != nil && src != nil：把 src[n] 拷贝到 dst[cp]（降级重试的二次拷贝）。
+func cloneNodeTrack(n *xhtml.Node, src, dst map[*xhtml.Node]string) *xhtml.Node {
 	cp := *n
 	cp.Parent, cp.FirstChild, cp.LastChild, cp.PrevSibling, cp.NextSibling = nil, nil, nil, nil, nil
 	cp.Attr = append([]xhtml.Attribute(nil), n.Attr...)
+	if dst != nil && n.Type == xhtml.ElementNode {
+		if src != nil {
+			if p, ok := src[n]; ok {
+				dst[&cp] = p
+			}
+		} else {
+			dst[&cp] = DOMPath(n)
+		}
+	}
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		cc := cloneNode(c)
+		cc := cloneNodeTrack(c, src, dst)
 		cc.Parent = &cp
 		cc.PrevSibling = cp.LastChild
 		if cp.LastChild != nil {
@@ -187,6 +204,57 @@ func cloneNode(n *xhtml.Node) *xhtml.Node {
 		cp.LastChild = cc
 	}
 	return &cp
+}
+
+// DOMPath 构造从 html 到节点的标签路径，带同类兄弟序号（如 html>body>div[2]>p[1]）。
+func DOMPath(n *xhtml.Node) string {
+	var parts []string
+	for cur := n; cur != nil && cur.Type == xhtml.ElementNode; cur = cur.Parent {
+		part := cur.Data
+		if cur.Parent != nil && cur.Parent.Type == xhtml.ElementNode {
+			ordinal := 1
+			for s := cur.PrevSibling; s != nil; s = s.PrevSibling {
+				if s.Type == xhtml.ElementNode && s.Data == cur.Data {
+					ordinal++
+				}
+			}
+			if ordinal > 1 || countSucceeding(cur) > 0 {
+				part += "[" + strconv.Itoa(ordinal) + "]"
+			}
+		}
+		parts = append(parts, part)
+	}
+	for i, j := 0, len(parts)-1; i < j; i, j = i+1, j-1 {
+		parts[i], parts[j] = parts[j], parts[i]
+	}
+	return strings.Join(parts, ">")
+}
+
+// countSucceeding 统计节点之后同标签兄弟数。
+func countSucceeding(n *xhtml.Node) int {
+	count := 0
+	for s := n.NextSibling; s != nil; s = s.NextSibling {
+		if s.Type == xhtml.ElementNode && s.Data == n.Data {
+			count++
+		}
+	}
+	return count
+}
+
+// BuildDOMPaths 预先记录树中全部元素节点的原树 DOM 路径，供后续就地剪枝时保留稳定定位。
+func BuildDOMPaths(root *xhtml.Node) map[*xhtml.Node]string {
+	paths := map[*xhtml.Node]string{}
+	var walk func(*xhtml.Node)
+	walk = func(n *xhtml.Node) {
+		if n.Type == xhtml.ElementNode {
+			paths[n] = DOMPath(n)
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(root)
+	return paths
 }
 
 // setTag 原地改变元素标签名。x/net/html 的树操作只依赖链表指针，

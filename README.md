@@ -20,10 +20,10 @@
 
 开发中，尚未发布。
 
-- 轻格式与图片已可用：HTML（Readability 正文抽取）、DOCX（含编号/修订/内容控件/脚注批注）、XLSX（含数值格式/超链接批注）、PPTX（含分组/图表/SmartArt）、TXT、CSV、Markdown，以及原生图片（JPEG 含 EXIF 方向 / PNG / GIF / BMP / 多帧 TIFF / WebP，接入 OCR 引擎）。
+- 轻格式与图片已可用：HTML（Readability 正文抽取与原树 DOM 溯源）、DOCX（含编号/修订/OMML 公式转 LaTeX/内容控件/脚注批注）、XLSX（含数值格式/字体样式/独立表格部件/超链接批注）、PPTX（含分组/图表/SmartArt）、TXT、CSV、Markdown，以及原生图片（JPEG 含 EXIF 方向 / PNG / GIF / BMP / 多帧 TIFF / WebP，接入 OCR 引擎）。
 - PDF 数字版文本路径已可用：加密（R2–R6）、容错解析、字体与预定义 CMap/Base-14 度量、两段式词界、Tagged PDF 结构树（标题/列表/表格/跨页续表/Alt 替代文本）、书签层级锚定与校正、线框表格（含合并单元格）与多栏阅读顺序。
 - 扫描件 OCR（PP-OCRv6 small 三件套）与表格结构识别（SLANet-plus）随 `ocr` 子包提供：整页单图 PDF 与图片直接出文本，表格区域裁剪图出逻辑网格（行列跨度）与逐格文本。
-- 未做：DOCX 公式转 LaTeX、XLSX 字体样式；PDF 页面渲染（图文混排扫描页栅格化、CCITT/JBIG2/JPX 滤镜）与扫描件自动版面检测属后续批次。
+- 未做：PDF 无线框表格（stream 策略）、PDF 页面渲染（图文混排扫描页栅格化、CCITT/JBIG2/JPX 滤镜）与扫描件自动版面检测属后续批次。
 
 对拍基线见 [docs/benchmarks.md](docs/benchmarks.md)，设计与里程碑见 [docs/design.md](docs/design.md)。
 

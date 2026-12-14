@@ -159,6 +159,83 @@ func TestXLSXJSONRoundTrip(t *testing.T) {
 	}
 }
 
+// TestParseXLSXFontStyleAndTableParts 单元格字体样式（Cell.Style）与
+// 独立表格部件（tableParts / ListObject）端到端测试。
+func TestParseXLSXFontStyleAndTableParts(t *testing.T) {
+	data := buildZipGeneric(t, map[string]string{
+		"_rels/.rels":                `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+		"[Content_Types].xml":        `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"xl/workbook.xml":            `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="urn:r"><sheets><sheet name="明细" sheetId="1" r:id="rS1"/></sheets></workbook>`,
+		"xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+		"xl/styles.xml": `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<fonts count="3">
+  <font><sz val="11"/><name val="Calibri"/></font>
+  <font><b/><sz val="14"/><name val="Arial"/></font>
+  <font><b val="0"/><i/><sz val="10"/><name val="Times New Roman"/></font>
+</fonts>
+<cellStyleXfs><xf numFmtId="0" fontId="0"/></cellStyleXfs>
+<cellXfs>
+  <xf numFmtId="0" fontId="0"/>
+  <xf numFmtId="0" fontId="1"/>
+  <xf numFmtId="0" fontId="2"/>
+</cellXfs>
+</styleSheet>`,
+		"xl/worksheets/sheet1.xml": `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="urn:r"><sheetData>
+<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>季度报表</t></is></c></row>
+<row r="3"><c r="A3" s="1" t="inlineStr"><is><t>品名</t></is></c><c r="B3" s="1" t="inlineStr"><is><t>金额</t></is></c></row>
+<row r="4"><c r="A4" s="2" t="inlineStr"><is><t>服务费</t></is></c><c r="B4" s="0"><v>500</v></c></row>
+</sheetData><tableParts count="1"><tablePart r:id="rT1"/></tableParts></worksheet>`,
+		"xl/worksheets/_rels/sheet1.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rT1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>`,
+		"xl/tables/table1.xml": `<?xml version="1.0"?><table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Table1" displayName="SalesTable" ref="A3:B4" headerRowCount="1" totalsRowCount="0">
+<tableColumns count="2"><tableColumn id="1" name="品名"/><tableColumn id="2" name="金额"/></tableColumns>
+</table>`,
+	})
+
+	doc := parseSourceBytes(t, "样式表.xlsx", data)
+	var tblNode *Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable {
+			tblNode = n
+			return false
+		}
+		return true
+	})
+	if tblNode == nil || tblNode.Table == nil {
+		t.Fatal("表格节点缺失")
+	}
+	td := tblNode.Table
+	// A1（s=1）：Arial 14pt Bold
+	s0 := td.Cells[0][0].Style
+	if s0 == nil || s0.FontName != "Arial" || s0.FontSize != 14 || !s0.Bold || s0.Italic {
+		t.Errorf("A1 样式不符: %+v", s0)
+	}
+	// A4（s=2，稀疏行在 td.Cells[2][0]）：Times New Roman 10pt Italic（b val="0" 为 false）
+	s2 := td.Cells[2][0].Style
+	if s2 == nil || s2.FontName != "Times New Roman" || s2.FontSize != 10 || s2.Bold || !s2.Italic {
+		t.Errorf("A4 样式不符: %+v", s2)
+	}
+	// B4（s=0）：Calibri 11pt 常规
+	s3 := td.Cells[2][1].Style
+	if s3 == nil || s3.FontName != "Calibri" || s3.FontSize != 11 || s3.Bold || s3.Italic {
+		t.Errorf("B4 样式不符: %+v", s3)
+	}
+	// 独立表格部件：第 3 行（td.Cells[1]）因 A3:B4 headerRowCount=1 被标为表头。
+	if !td.Cells[1][0].Header || !td.Cells[1][1].Header {
+		t.Errorf("独立表格部件表头行未标记: %+v", td.Cells[1])
+	}
+	if td.Cells[2][0].Header {
+		t.Errorf("数据行不应标表头: %+v", td.Cells[2])
+	}
+	// 元数据挂载 + JSON 往返。
+	rawTables, ok := tblNode.Attrs["xlsx.tables"].([]map[string]any)
+	if !ok || len(rawTables) != 1 || rawTables[0]["name"] != "Table1" || rawTables[0]["ref"] != "A3:B4" {
+		t.Fatalf("xlsx.tables 元数据不符: %#v", tblNode.Attrs["xlsx.tables"])
+	}
+	if _, err := MarshalJSON(doc); err != nil {
+		t.Fatalf("MarshalJSON 失败: %v", err)
+	}
+}
+
 // TestXLSXNumberFormats 数值按样式的数字格式渲染（显示文本口径），被
 // 缩放或舍入的原始值留在 Attrs["xlsx.value"]；日期时间仍为 ISO；首行
 // 即数据时不因 "6.2%" 这类显示文本被误判为表头。

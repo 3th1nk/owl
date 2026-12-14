@@ -260,3 +260,39 @@ func TestDOCXTableGridBeforeAndVMerge(t *testing.T) {
 		t.Errorf("第 2 行不符: %+v", td.Cells[2])
 	}
 }
+
+// TestDOCXOMMLFormulas 端到端验证 DOCX OMML 公式：块级公式投影为
+// LabelFormula（Markdown 输出 $$...$$），行内公式以 $...$ 嵌入正文，
+// 格内公式正确转写，修订删除中的公式跳过。
+func TestDOCXOMMLFormulas(t *testing.T) {
+	data := buildZipGeneric(t, map[string]string{
+		"_rels/.rels":         `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
+		"[Content_Types].xml": `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"word/document.xml": `<?xml version="1.0"?><w:document xmlns:w="urn:test" xmlns:m="urn:m"><w:body>
+<w:p><w:r><w:t>行内能量公式 </w:t></w:r><m:oMath><m:r><m:t>E=m</m:t></m:r><m:sSup><m:e><m:r><m:t>c</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath><w:r><w:t> 成立。</w:t></w:r></w:p>
+<w:p><m:oMathPara><m:oMath><m:f><m:num><m:r><m:t>a+b</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath></m:oMathPara></w:p>
+<w:p><w:del><m:oMath><m:r><m:t>del=1</m:t></m:r></m:oMath></w:del></w:p>
+<w:tbl><w:tr><w:tc><w:p><m:oMath><m:rad><m:e><m:r><m:t>x</m:t></m:r></m:e></m:rad></m:oMath></w:p></w:tc></w:tr></w:tbl>
+</w:body></w:document>`,
+	})
+	doc := parseSourceBytes(t, "公式.docx", data)
+	var formula *Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelFormula {
+			formula = n
+		}
+		return true
+	})
+	if formula == nil || formula.Text != `\frac{a+b}{2}` {
+		t.Fatalf("块级公式节点不符: %+v", formula)
+	}
+	md := Markdown(doc)
+	for _, want := range []string{`行内能量公式 $E=mc^{2}$ 成立。`, `$$\frac{a+b}{2}$$`, `| $\sqrt{x}$ |`} {
+		if !strings.Contains(md, want) {
+			t.Errorf("Markdown 缺少 %q:\n%s", want, md)
+		}
+	}
+	if strings.Contains(md, "del=1") {
+		t.Errorf("w:del 内公式不应输出:\n%s", md)
+	}
+}

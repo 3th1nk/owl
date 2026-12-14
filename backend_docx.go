@@ -75,7 +75,6 @@ func (pj *docxProjector) para(p *docx.Para, index int) {
 		return
 	}
 
-	// 标题判定：样式大纲级别（0 基）→ IR Level 加一。
 	// 标题判定：样式大纲级别（0 基）→ IR Level 加一。带编号的标题把
 	// 标签并入标题文本（docling 同语义：编号是标题本体的一部分）。
 	if level := pj.styles.OutlineLevel(p.StyleID); level >= 0 {
@@ -83,6 +82,10 @@ func (pj *docxProjector) para(p *docx.Para, index int) {
 			text = p.Marker + " " + text
 		}
 		pj.heading(text, level+1, index)
+		return
+	}
+	if p.Formula && !p.IsListItem() {
+		pj.formulaBlock(text, index)
 		return
 	}
 	if p.IsListItem() {
@@ -149,6 +152,18 @@ func (pj *docxProjector) listItem(text string, level int, marker string, index i
 	}
 	n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: anchorAt(index)}}}}
 	pj.doc.AddChild(pj.currentList, id)
+}
+
+// formulaBlock 投影独立 OMML 公式段落为 LabelFormula 节点。
+func (pj *docxProjector) formulaBlock(latex string, index int) {
+	pj.currentList = 0
+	id := pj.doc.NewNode()
+	n := pj.doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelFormula
+	n.Text = latex
+	n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: anchorAt(index)}}}}
+	pj.doc.AddChild(pj.doc.Root, id)
 }
 
 // textBlock 投影正文段落（含图片）。

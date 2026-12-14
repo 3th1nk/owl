@@ -52,12 +52,12 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			}
 		}
 	}
-	// 结构树表格（1×1 降级：单格无表格语义，LO 类生成器把版面布局块
-	// 也标成 Table——整段正文进巨型单格对 RAG 有害，降回文本流）。
+	// 结构树表格过滤：1×1 单格与多列单内容列布局表（如 LO/Word 的
+	// "空白 spacer 列 + 正文列"版面块）对 RAG 无表格增益，降回文本流。
 	var structTables []*syntax.StructTable
 	if structData != nil {
 		for _, tbl := range structData.Tables {
-			if len(tbl.Rows) == 1 && len(tbl.Rows[0].Cells) == 1 {
+			if tableIsLayoutLike(tbl) {
 				continue
 			}
 			structTables = append(structTables, tbl)
@@ -382,9 +382,9 @@ type structTableOut struct {
 	bbox Rect
 }
 
-// tableIsLayoutLike 布局表判别：1×1 单格，或每一行至多 1 个带内容项
-// 的单元格（单内容列——内容恒在同一列的表对 RAG 无表格增益）。
-// 多列多内容（标签:值对、SAS 统计表）不命中。
+// tableIsLayoutLike 布局表判别：1×1 单格，或多列结构（至少一行 ≥2 格）中
+// 每一行至多 1 个带内容项的单元格（典型为"spacer 空列 + 正文列"布局表，
+// 降回文本流）。纯单列多行表与多列多内容真表（标签:值对、统计表）不命中。
 func tableIsLayoutLike(tbl *syntax.StructTable) bool {
 	if len(tbl.Rows) == 0 {
 		return true
@@ -392,7 +392,11 @@ func tableIsLayoutLike(tbl *syntax.StructTable) bool {
 	if len(tbl.Rows) == 1 && len(tbl.Rows[0].Cells) <= 1 {
 		return true
 	}
+	multiCol := false
 	for _, row := range tbl.Rows {
+		if len(row.Cells) >= 2 {
+			multiCol = true
+		}
 		n := 0
 		for _, c := range row.Cells {
 			if len(c.Marks) > 0 {
@@ -403,7 +407,7 @@ func tableIsLayoutLike(tbl *syntax.StructTable) bool {
 			return false
 		}
 	}
-	return true
+	return multiCol
 }
 
 // markGlyphIndex 页内字形按 (SP,MCID) 键索引。
@@ -600,7 +604,70 @@ func structTableGrid(markGlyphs map[int64][]interpret.Glyph, rows []*syntax.Stru
 			Header:  pl.cell.Header,
 		}
 	}
+	stripSpacerCols(td)
 	return td, Rect{X0: minX, Y0: h - maxY, X1: maxX, Y1: h - minY}, true
+}
+
+// stripSpacerCols 裁剪贯穿全表的纯空 spacer 列（常见于排版器用空列做列间距）：
+// 若某列所有行既无文本起点、也未被局部合并格（1 < ColSpan < td.Cols）覆盖，
+// 且裁剪后仍保留 ≥2 列，则删除该列并按比例收缩全表宽合并格的 ColSpan。
+func stripSpacerCols(td *TableData) {
+	if td == nil || td.Cols <= 2 || len(td.Cells) == 0 {
+		return
+	}
+	drop := make([]bool, td.Cols)
+	for c := 0; c < td.Cols; c++ {
+		drop[c] = true
+	}
+	for _, row := range td.Cells {
+		for c, cell := range row {
+			if strings.TrimSpace(cell.Text) != "" {
+				drop[c] = false
+			}
+			cs := cell.ColSpan
+			if cs > 1 {
+				drop[c] = false
+				if cs < td.Cols {
+					// 局部合并格覆盖的列保留，防破坏邻列对齐语义。
+					for k := c; k < c+cs && k < td.Cols; k++ {
+						drop[k] = false
+					}
+				}
+			}
+		}
+	}
+	keepCount := 0
+	for _, d := range drop {
+		if !d {
+			keepCount++
+		}
+	}
+	if keepCount == td.Cols || keepCount < 2 {
+		return
+	}
+	for r, row := range td.Cells {
+		next := make([]Cell, 0, keepCount)
+		for c, cell := range row {
+			if drop[c] {
+				continue
+			}
+			if cell.ColSpan > 1 {
+				removed := 0
+				for k := c + 1; k < c+cell.ColSpan && k < td.Cols; k++ {
+					if drop[k] {
+						removed++
+					}
+				}
+				cell.ColSpan -= removed
+				if cell.ColSpan <= 1 {
+					cell.ColSpan = 0
+				}
+			}
+			next = append(next, cell)
+		}
+		td.Cells[r] = next
+	}
+	td.Cols = keepCount
 }
 
 // table 投影线框表格：网格文本经坐标翻转到左上原点顺序填充。

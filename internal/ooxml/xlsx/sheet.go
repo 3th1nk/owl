@@ -48,7 +48,8 @@ func (c Cell) IsValue() bool {
 type Sheet struct {
 	Name   string
 	Rows   []Row
-	Merges []string // 合并区域，如 "A1:B2"
+	Merges []string    // 合并区域，如 "A1:B2"
+	Tables []TablePart // 独立表格部件（tableParts）
 }
 
 // Row 为一行单元格，按列序排列，稀疏列由投影层补齐。
@@ -105,6 +106,7 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 	}
 
 	hyper := hyperlinks(data, p, entry.Path)
+	var tablePartIDs []string
 	err = ooxml.DecodeXMLTokenize(data, func(_ *xml.Decoder, tok xml.Token) error {
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -138,6 +140,10 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 			case "mergeCell":
 				if ref := attrVal(t, "ref"); ref != "" {
 					sh.Merges = append(sh.Merges, ref)
+				}
+			case "tablePart":
+				if rid := attrVal(t, "id"); rid != "" {
+					tablePartIDs = append(tablePartIDs, rid)
 				}
 			}
 
@@ -179,6 +185,16 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 	})
 	if err != nil {
 		return nil, fmt.Errorf("xlsx: worksheet 解析失败: %w", err)
+	}
+	if len(tablePartIDs) > 0 {
+		rels := p.RelsOf(entry.Path)
+		for _, rid := range tablePartIDs {
+			if rel, ok := rels.ByID(rid); ok && !rel.External {
+				if tp := readTablePart(p, rel.Target); tp != nil {
+					sh.Tables = append(sh.Tables, *tp)
+				}
+			}
+		}
 	}
 	return sh, nil
 }

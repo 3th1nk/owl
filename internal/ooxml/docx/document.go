@@ -14,6 +14,7 @@ type Para struct {
 	NumID   int    // 编号定义 ID，-1 表示非列表项
 	Level   int    // 列表层级，缺省 0
 	Marker  string // 编号标签（"1."、"a)"、"1.1."），项目符号/无编号为空
+	Formula bool   // 整段为独立 OMML 公式（Text 为 LaTeX 源码，不含 $$ 定界符）
 	Images  []string
 	Links   []string
 }
@@ -162,6 +163,10 @@ func readBlocks(n *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docReader) []B
 		switch c.Name {
 		case "p":
 			blocks = append(blocks, paraBlocks(c, rels, depth, r)...)
+		case "oMathPara", "oMath":
+			if latex := ommlToLatex(c); latex != "" {
+				blocks = append(blocks, Block{Para: &Para{Text: latex, NumID: -1, Formula: true}})
+			}
 		case "tbl":
 			if t := readTable(c, rels, depth, r); t != nil {
 				blocks = append(blocks, Block{Table: t})
@@ -224,10 +229,12 @@ func textBoxes(n *ooxml.TreeNode) []*ooxml.TreeNode {
 	return out
 }
 
-// readPara 解析段落：pPr 最小集与行内内容收集。
+// readPara 解析段落：pPr 最小集与行内内容（含 OMML 公式）收集。
 func readPara(n *ooxml.TreeNode, rels ooxml.Rels, r *docReader) *Para {
 	para := &Para{NumID: -1}
 	var text strings.Builder
+	var nonMathText bool
+	var formulas []string
 
 	var walk func(*ooxml.TreeNode)
 	walk = func(el *ooxml.TreeNode) {
@@ -239,8 +246,18 @@ func readPara(n *ooxml.TreeNode, rels ooxml.Rels, r *docReader) *Para {
 			"pPrChange", "rPrChange", "sectPrChange", "tblPrChange", "trPrChange", "tcPrChange":
 			// 接受修订的最终视图：跳过删除/移动来源内容（含其内图片/链接/换行）与属性修订历史。
 			return
+		case "oMathPara", "oMath":
+			if latex := ommlToLatex(el); latex != "" {
+				formulas = append(formulas, latex)
+				text.WriteString("$" + latex + "$")
+			}
+			return
 		case "t":
-			text.WriteString(cleanText(el.Text.String()))
+			s := cleanText(el.Text.String())
+			if strings.TrimSpace(s) != "" {
+				nonMathText = true
+			}
+			text.WriteString(s)
 			return
 		case "tab":
 			text.WriteString("\t")
@@ -278,7 +295,14 @@ func readPara(n *ooxml.TreeNode, rels ooxml.Rels, r *docReader) *Para {
 	}
 	walk(n)
 
-	para.Text = text.String()
+	// 整段仅含 OMML 公式（无其它正文/图片/列表）：标记为独立块级公式，
+	// Text 保留裸 LaTeX（投影为 LabelFormula，由导出层加 $$ 定界符）。
+	if len(formulas) > 0 && !nonMathText && len(para.Images) == 0 && para.NumID < 0 {
+		para.Formula = true
+		para.Text = strings.Join(formulas, ` \\ `)
+	} else {
+		para.Text = text.String()
+	}
 	// 直接 numPr 之外沿样式链继承编号（numId 与 ilvl 独立，ilvl 缺省 0），
 	// 再按文档序推进计数器得到标签。
 	if para.NumID < 0 && para.StyleID != "" && r != nil && r.styles != nil {
@@ -433,12 +457,23 @@ func collectCellContent(tc *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docRe
 					if text.Len() > 0 {
 						text.WriteString("\n")
 					}
-					text.WriteString(blk.Para.Text)
+					if blk.Para.Formula {
+						text.WriteString("$" + blk.Para.Text + "$")
+					} else {
+						text.WriteString(blk.Para.Text)
+					}
 					cell.Images = append(cell.Images, blk.Para.Images...)
 					cell.Links = append(cell.Links, blk.Para.Links...)
 				case blk.Table != nil && depth < 8:
 					*nested = append(*nested, tableText(blk.Table))
 				}
+			}
+		case "oMathPara", "oMath":
+			if latex := ommlToLatex(c); latex != "" {
+				if text.Len() > 0 {
+					text.WriteString("\n")
+				}
+				text.WriteString("$" + latex + "$")
 			}
 		case "tbl":
 			if depth < 8 {

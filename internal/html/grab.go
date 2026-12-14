@@ -23,6 +23,7 @@ type Extractor struct {
 	body      *xhtml.Node
 	scores    map[*xhtml.Node]*score
 	dataTable map[*xhtml.Node]bool
+	origPaths map[*xhtml.Node]string
 	flags     int
 	attempts  []attempt
 }
@@ -31,10 +32,19 @@ type Extractor struct {
 // （独立 DIV）。失败返回 nil，由调用方回退到全文档转换。
 // root 应为 html.Parse 的返回值；抽取会在文档副本上进行，不影响 root。
 func Extract(root *xhtml.Node) *xhtml.Node {
+	content, _ := ExtractWithPaths(root)
+	return content
+}
+
+// ExtractWithPaths 同 Extract，额外返回副本元素节点到原文档 DOM 路径的映射，
+// 使下游在 readability 模式下也能产出与完整原树一致的溯源路径。
+func ExtractWithPaths(root *xhtml.Node) (*xhtml.Node, map[*xhtml.Node]string) {
+	paths := map[*xhtml.Node]string{}
 	e := &Extractor{
-		doc:       cloneNode(root),
+		doc:       cloneNodeTrack(root, nil, paths),
 		scores:    map[*xhtml.Node]*score{},
 		dataTable: map[*xhtml.Node]bool{},
+		origPaths: paths,
 		flags:     flagStripUnlikelys | flagWeightClasses | flagCleanConditionally,
 	}
 	if b := e.findByTag(e.doc, "body"); b != nil {
@@ -44,10 +54,10 @@ func Extract(root *xhtml.Node) *xhtml.Node {
 	e.prepDocument()
 	content := e.grabArticle()
 	if content == nil {
-		return nil
+		return nil, nil
 	}
 	e.postProcessContent(content)
-	return content
+	return content, e.origPaths
 }
 
 // findByTag 在子树中找第一个指定标签的元素。
@@ -132,7 +142,7 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 	}
 
 	// 缓存页面内容供降级重试时恢复；恢复用深拷贝避免与被搬移节点冲突。
-	pageCache := cloneChildren(page)
+	pageCache := e.cloneChildren(page)
 	var articleContent *xhtml.Node
 
 	for {
@@ -448,6 +458,9 @@ func (e *Extractor) normalizeDiv(node *xhtml.Node, elementsToScore []*xhtml.Node
 			}
 			if len(frag) > 0 {
 				p := createElement("p")
+				if op, ok := e.origPaths[node]; ok {
+					e.origPaths[p] = op
+				}
 				for _, f := range frag {
 					moveTo(p, f)
 				}
@@ -472,7 +485,7 @@ func (e *Extractor) normalizeDiv(node *xhtml.Node, elementsToScore []*xhtml.Node
 	return node, elementsToScore
 }
 
-// restoreChildren 用缓存副本恢复 page 的全部子节点。
+// restoreChildren 用缓存副本恢复 page 的全部子节点，并同步原树路径映射。
 func (e *Extractor) restoreChildren(page *xhtml.Node, cache *xhtml.Node) {
 	for c := page.FirstChild; c != nil; {
 		next := c.NextSibling
@@ -480,15 +493,15 @@ func (e *Extractor) restoreChildren(page *xhtml.Node, cache *xhtml.Node) {
 		c = next
 	}
 	for c := cache.FirstChild; c != nil; c = c.NextSibling {
-		page.AppendChild(cloneNode(c))
+		page.AppendChild(cloneNodeTrack(c, e.origPaths, e.origPaths))
 	}
 }
 
-// cloneChildren 深拷贝节点的全部子节点为一个临时容器。
-func cloneChildren(n *xhtml.Node) *xhtml.Node {
+// cloneChildren 深拷贝节点的全部子节点为一个临时容器，并同步原树路径映射。
+func (e *Extractor) cloneChildren(n *xhtml.Node) *xhtml.Node {
 	container := createElement("div")
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		container.AppendChild(cloneNode(c))
+		container.AppendChild(cloneNodeTrack(c, e.origPaths, e.origPaths))
 	}
 	return container
 }

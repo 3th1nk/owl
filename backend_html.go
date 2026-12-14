@@ -23,10 +23,13 @@ func parseHTML(doc *Document, data []byte) error {
 
 	h := &htmlParser{doc: doc}
 	var content *xhtml.Node
-	if extracted := htmlextract.Extract(parsed); extracted != nil {
+	if extracted, paths := htmlextract.ExtractWithPaths(parsed); extracted != nil {
 		content = extracted
 		h.mode = "readability"
+		h.originPaths = paths
 	} else {
+		// full 模式先记录未剪枝原树路径，与 readability 保持同一原树溯源口径。
+		h.originPaths = htmlextract.BuildDOMPaths(parsed)
 		content = fullDocumentContent(parsed)
 		h.mode = "full"
 	}
@@ -169,10 +172,13 @@ func truncateArticleTitle(s string) string {
 	return s[:locs[len(locs)-1][0]]
 }
 
-// htmlParser 持有单次 HTML 解析的上下文。
+// htmlParser 持有单次 HTML 解析的上下文。originPaths 仅 readability
+// 模式使用：把抽取副本中的节点映射回原文档 DOM 路径，使两种模式的
+// 溯源口径一致（均指向原文档树；映射不到的副本生成节点回落副本内路径）。
 type htmlParser struct {
-	doc  *Document
-	mode string
+	doc         *Document
+	mode        string
+	originPaths map[*xhtml.Node]string
 }
 
 // stripTags 为全文档模式需要整体剥除的元素：脚本样式与典型页面家具。
@@ -387,45 +393,23 @@ func (h *htmlParser) newBlockNode(parent NodeID, n *xhtml.Node) *Node {
 	id := h.doc.NewNode()
 	node := h.doc.Node(id)
 	node.Layer = LayerBody
-	node.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorDOM, Value: domPath(n)}}}}
+	node.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorDOM, Value: h.domPathOf(n)}}}}
 	h.doc.AddChild(parent, id)
 	return node
 }
 
-// domPath 构造从 html 到节点的标签路径，带同类序号。
-func domPath(n *xhtml.Node) string {
-	var parts []string
-	for cur := n; cur != nil && cur.Type == xhtml.ElementNode; cur = cur.Parent {
-		part := cur.Data
-		if cur.Parent != nil && cur.Parent.Type == xhtml.ElementNode {
-			ordinal := 1
-			for s := cur.PrevSibling; s != nil; s = s.PrevSibling {
-				if s.Type == xhtml.ElementNode && s.Data == cur.Data {
-					ordinal++
-				}
-			}
-			if ordinal > 1 || countSucceeding(cur) > 0 {
-				part += "[" + strconv.Itoa(ordinal) + "]"
+// domPathOf 返回节点的原树 DOM 路径：优先查原文档映射（缺失时向上找
+// 最近带映射的祖先），兜底副本内路径，保证 readability 与 full 两种模式
+// 的溯源口径统一为原 HTML 文档树。
+func (h *htmlParser) domPathOf(n *xhtml.Node) string {
+	if h.originPaths != nil {
+		for cur := n; cur != nil; cur = cur.Parent {
+			if p, ok := h.originPaths[cur]; ok {
+				return p
 			}
 		}
-		parts = append(parts, part)
 	}
-	// 反转。
-	for i, j := 0, len(parts)-1; i < j; i, j = i+1, j-1 {
-		parts[i], parts[j] = parts[j], parts[i]
-	}
-	return strings.Join(parts, ">")
-}
-
-// countSucceeding 统计节点之后同标签兄弟数。
-func countSucceeding(n *xhtml.Node) int {
-	count := 0
-	for s := n.NextSibling; s != nil; s = s.NextSibling {
-		if s.Type == xhtml.ElementNode && s.Data == n.Data {
-			count++
-		}
-	}
-	return count
+	return htmlextract.DOMPath(n)
 }
 
 // inlineText 提取行内内容的纯文本；图片节点另建 picture 挂到 owner 下。
