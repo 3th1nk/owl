@@ -128,7 +128,9 @@ Rust 到 Go 的移植要点：所有权与生命周期交给垃圾回收，trait
 
 ### 3.2 只借鉴思路、不搬代码
 
-PyMuPDF / pymupdf4llm、go-fitz、MinerU、DocLayout-YOLO（AGPL 系）；`smalot/pdfparser`（LGPL-3.0）；`fumiama/go-docx`（AGPL-3.0）。
+PyMuPDF / pymupdf4llm、go-fitz、DocLayout-YOLO（AGPL 系）；`smalot/pdfparser`（LGPL-3.0）；`fumiama/go-docx`（AGPL-3.0）。
+
+MinerU（2026-12-14 核对官方材料，最新开源 v4.4.6）：许可已变迁——3.0 及以前 AGPL-3.0（3.0 起移除 AGPL 模型 DocLayout-YOLO/MFD-YOLO 与 CC-BY-NC-SA 的 LayoutReader），3.1 起改为 "MinerU Open Source License"（Apache 2.0 基础 + 附加条款：合并口径 MAU > 1 亿或月收入 > 2000 万美元须另取商业授权）；本库对其维持"只借鉴思路、不搬代码"不变。三条对标事实更正：① **输入广度**——4.x 已覆盖 PDF/图片/doc(x)/ppt(x)/xls(x)/RTF/ODF/EPUB/OFD/HTML/MHTML/CSV/TSV（Office 等经 DocVortex 以 flash 档原生解析），"owl 独占全格式输入"不成立，owl 的差异化在解析深度（Office 编号/修订/批注/合并单元格/数值格式；PDF 字体解码/加密/损坏容错）；② **现役 pipeline 模型栈**——PP-DocLayoutV2（版面+阅读顺序）+ PP-OCRv6 + PP-FormulaNet（公式）+ RapidTable/TableStructureRec（表格），均为 PaddleOCR/RapidAI 系 Apache-2.0 权重，属本库可移植对象（OCR 章口径）；③ **档位形态**——flash（原生文本层）/basic（小模型，CPU 可跑）/standard/advanced（1.2B VLM）四档；VLM 路线 CPU 推理不可行（2026-12-13 已确认），owl 不设 VLM 档，档位=能力开关×模型档（O3）×执行后端（O5）。质量基准（OmniDocBench v1.6，官方榜单 vs owl 同基准自测）：MinerU-Pipeline 3.4.0 text Edit 0.055 / 阅读序 0.153 / table TEDS 81.88 / 公式 CDM 83.07，owl 0.3235 / 0.3899 / 0.0（版面模型未接）/ 无公式能力；标题层级 owl 反超（书签真值同口径命中条目层级精确一致 97.4% vs 37.4%，MinerU 两代后端 L2+ 标题全部压平）；数字见 docs/benchmarks.md。
 
 ### 3.3 可复用的底座与候选依赖
 

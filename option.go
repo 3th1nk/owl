@@ -7,10 +7,49 @@ type Option func(*options)
 // 符串）在 PDF 生成器中存在两种约定，无法静态判定。
 type options struct {
 	ocr        OCR
+	layout     LayoutEngine  // 版面检测引擎（扫描页区域路由与阅读序）
 	password   string        // 加密文档的密码
 	rtlDstMode string        // RTL 连字 dst 序："visual"（缺省）|"logical"；空串同缺省
 	store      ResourceStore // 媒体二进制外置存储；nil 时 Media.Ref 保持包内路径
 	noAltText  bool          // 关闭 Tagged PDF /Alt 替代文本的正文投影（缺省开）
+}
+
+// LayoutRegion 为版面模型检测出的区域。Box 为原图像素坐标（x1,y1,x2,y2），
+// OrderA/OrderB 为阅读序双 key（A 升序、B 降序字典序）。
+type LayoutRegion struct {
+	Class  string
+	Score  float64
+	Box    [4]float64
+	OrderA float64
+	OrderB float64
+}
+
+// LayoutEngine 为版面检测引擎接口，由可选的 ocr 子包提供实现（PP-DocLayoutV2，
+// 外部权重目录加载）。与 OCR 一同注入（owl.WithLayout）后，扫描页按区域装配。
+type LayoutEngine interface {
+	// RecognizeLayoutPage 识别整页图像的版面区域。rgb 为 8 位 RGB，行优先
+	// H×W×3，坐标与 w/h 同一像素坐标系。
+	RecognizeLayoutPage(w, h int, rgb []uint8) ([]LayoutRegion, error)
+}
+
+// WithLayout 注入版面检测引擎（扫描页区域路由、标题信号与阅读序）。
+func WithLayout(le LayoutEngine) Option {
+	return func(o *options) { o.layout = le }
+}
+
+// LayoutTableCell 为版面表格区域识别出的逻辑单元格（0 基起点，跨度 ≥1）。
+type LayoutTableCell struct {
+	Row, Col         int
+	RowSpan, ColSpan int
+	Text             string
+}
+
+// TableRecognizer 为可选的表格结构识别能力：版面模型圈定表格区域后，
+// 裁剪区域图交表格结构模型（SLANet）出逻辑网格。lines 为落在该区域内的
+// OCR 行（图像像素坐标），供单元格文本匹配。由 ocr.Engine 实现，解析
+// 流程按此可选接口断言。
+type TableRecognizer interface {
+	RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lines []OCRLine) ([]LayoutTableCell, error)
 }
 
 // RTL dst 序模式常量，供 WithRTLDstOrder 使用。

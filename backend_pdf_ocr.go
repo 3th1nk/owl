@@ -10,6 +10,7 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"math"
+	"sort"
 	"strings"
 
 	"github.com/3th1nk/owl/internal/pdf/assemble"
@@ -250,14 +251,108 @@ func ocrLinesToAssembly(ols []OCRLine, pw, ph float64, iw, ih int, page int) []a
 	return out
 }
 
-// ocrLine 投影 OCR 识别行到正文层，溯源标记 pdf.part=ocr。
-func (p *pdfProjector) ocrLine(ln assemble.Line) {
+// ocrLine 投影 OCR 识别行到正文层，溯源标记 pdf.part=ocr。class 为版面
+// 区域类别（空串 = 未注入版面模型）：家具类进 furniture 层，标题类升
+// LabelTitle（doc_title L1 / paragraph_title L2），其余正文。
+func (p *pdfProjector) ocrLine(ln assemble.Line, class string) {
 	id := p.doc.NewNode()
 	n := p.doc.Node(id)
 	n.Layer = LayerBody
 	n.Type = LabelText
+	switch class {
+	case "header", "footer", "number", "aside_text", "header_image", "footer_image":
+		n.Layer = LayerFurniture
+	case "doc_title":
+		n.Type = LabelTitle
+		n.Level = 1
+	case "paragraph_title":
+		n.Type = LabelTitle
+		n.Level = 2
+	}
 	n.Text = ln.Text
 	n.Attrs = Attrs{"pdf.part": "ocr"}
+	if class != "" {
+		n.Attrs["layout.class"] = class
+	}
 	n.Prov = p.prov(ln)
 	p.doc.AddChild(p.doc.Root, id)
+}
+
+// ocrAssembleRegions 把 OCR 行按版面区域归类并按阅读序双 key 排序。
+// 返回与行平行的类别切片（空串 = 未匹配区域）。行有未被任何区域覆盖时
+// 整页回退原行序（保留类别路由），区域阅读序仅在全覆盖时启用——
+// 版面模型对文本页近乎全覆盖，未覆盖页多为图表页，行序退化安全。
+func ocrAssembleRegions(ols []OCRLine, regions []LayoutRegion, pw, ph float64, iw, ih int, page int) ([]assemble.Line, []string, []int) {
+	lines := ocrLinesToAssembly(ols, pw, ph, iw, ih, page)
+	classes := make([]string, len(lines))
+	regionIdx := make([]int, len(lines))
+	if len(regions) == 0 || len(lines) == 0 {
+		return lines, classes, regionIdx
+	}
+	// 行中心（图像像素坐标）→ 区域匹配；行 i 的图像中心由 OCRLine 多边形取均值
+	type hit struct {
+		class        string
+		orderA, ordB float64
+	}
+	hits := make([]hit, len(lines))
+	covered := 0
+	for li, ol := range ols {
+		if li >= len(lines) || ol.Text == "" {
+			continue
+		}
+		cx, cy := 0.0, 0.0
+		for _, pt := range ol.Poly {
+			cx += pt[0]
+			cy += pt[1]
+		}
+		cx /= float64(len(ol.Poly))
+		cy /= float64(len(ol.Poly))
+		for ri, r := range regions {
+			if cx >= r.Box[0] && cx <= r.Box[2] && cy >= r.Box[1] && cy <= r.Box[3] {
+				hits[li] = hit{r.Class, r.OrderA, r.OrderB}
+				classes[li] = r.Class
+				regionIdx[li] = ri
+				covered++
+				break
+			}
+		}
+	}
+	if covered < len(lines) {
+		return lines, classes, regionIdx // 未全覆盖：保留原行序（类别路由仍生效）
+	}
+	// 区域组排序：(orderA 升序, orderB 降序)，同组保持原行序
+	type group struct {
+		orderA, ordB float64
+		idx          []int
+	}
+	groups := map[[2]float64]*group{}
+	var keyOrder [][2]float64
+	for i, hh := range hits {
+		k := [2]float64{hh.orderA, hh.ordB}
+		g := groups[k]
+		if g == nil {
+			g = &group{orderA: k[0], ordB: k[1]}
+			groups[k] = g
+			keyOrder = append(keyOrder, k)
+		}
+		g.idx = append(g.idx, i)
+	}
+	sort.Slice(keyOrder, func(a, b int) bool {
+		x, y := keyOrder[a], keyOrder[b]
+		if x[0] != y[0] {
+			return x[0] < y[0]
+		}
+		return x[1] > y[1]
+	})
+	out := make([]assemble.Line, 0, len(lines))
+	outClass := make([]string, 0, len(lines))
+	outRegion := make([]int, 0, len(lines))
+	for _, k := range keyOrder {
+		for _, i := range groups[k].idx {
+			out = append(out, lines[i])
+			outClass = append(outClass, classes[i])
+			outRegion = append(outRegion, regionIdx[i])
+		}
+	}
+	return out, outClass, outRegion
 }

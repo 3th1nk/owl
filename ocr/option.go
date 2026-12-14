@@ -9,6 +9,10 @@ package ocr
 type Options struct {
 	ModelDir string
 
+	// LayoutModelDir 为版面模型（PP-DocLayoutV2 官方 ONNX，204MB 不内嵌）
+	// 所在目录，文件名 layout.onnx。设置后引擎实现 owl.LayoutEngine。
+	LayoutModelDir string
+
 	TextlineOrientation bool
 
 	DetLimitSideLen  int
@@ -54,6 +58,12 @@ func defaultOptions() Options {
 
 // Option 为引擎构造选项。
 type Option func(*Options)
+
+// WithLayoutModelDir 指定版面模型目录(含 layout.onnx)。设置后 RecognizePage
+// 所在引擎可经 owl.WithLayout 注入解析流程。
+func WithLayoutModelDir(dir string) Option {
+	return func(o *Options) { o.LayoutModelDir = dir }
+}
 
 // WithModelDir 指定外部模型目录(含 det.onnx/rec.onnx/cls.onnx/dict.txt),
 // 加载其它档位;缺省用内嵌 small 三件套。

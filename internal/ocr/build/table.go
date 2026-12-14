@@ -28,10 +28,11 @@ func CompileTableEncoder(backend compute.Backend, m *onnx.Model, opts Options, o
 	b := &builder{m: m, opts: opts, include: nodeSet(nodes)}
 	exec := model.MustNewExec(backend, model.NewStore(), func(scope *model.Scope, x *graph.Node) *graph.Node {
 		b.g = x.Graph()
-		feat, err := b.run(x)
+		outs, err := b.run([]*graph.Node{x})
 		if err != nil {
 			panic(err) // MustNewExec 的回调以 panic 传播建图错误
 		}
+		feat := outs[0]
 		wn, err := b.constNode(projW)
 		if err != nil {
 			panic(err)

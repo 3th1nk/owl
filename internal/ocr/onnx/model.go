@@ -214,6 +214,23 @@ func (t *Tensor) Int32s() []int32 {
 	return t.Int32Data
 }
 
+// Bools 以 []bool 返回张量内容（raw_data 每元素 1 字节，或 int64_data 非零）。
+func (t *Tensor) Bools() []bool {
+	if t.Raw != nil {
+		out := make([]bool, len(t.Raw))
+		for i, b := range t.Raw {
+			out[i] = b != 0
+		}
+		return out
+	}
+	v := t.Int64Data
+	out := make([]bool, len(v))
+	for i, x := range v {
+		out[i] = x != 0
+	}
+	return out
+}
+
 func f32le(b []byte) float32 {
 	return math.Float32frombits(u32le(b))
 }

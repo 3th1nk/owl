@@ -7,6 +7,7 @@ import (
 	"github.com/3th1nk/owl/internal/ocr/onnx"
 	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/gomlx/core/graph"
+	"github.com/gomlx/gomlx/core/tensors"
 )
 
 // batchNorm 推理期折叠：BN(x) = x·scale' + bias'，
@@ -42,16 +43,13 @@ func (b *builder) batchNorm(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	return graph.Add(graph.Mul(x, scNode), biNode), nil
 }
 
-// broadcastToEnd 把低秩节点广播到目标形状（原轴保持在末位，前导轴插入扩展）。
+// broadcastToEnd 把节点广播到目标形状（numpy 右对齐语义：低秩补前导 1 维，
+// 同秩不同维按 1 扩展；原轴保持在末位）。
 func (b *builder) broadcastToEnd(v *graph.Node, phys []int) *graph.Node {
 	if v.Rank() == len(phys) && sameDims(v.Shape().Dimensions, phys) {
 		return v
 	}
-	expanded := make([]int, len(phys)-v.Rank())
-	for i := range expanded {
-		expanded[i] = i
-	}
-	return graph.ExpandAndBroadcast(v, phys, expanded)
+	return b.broadcastTo(v, phys)
 }
 
 // hardSigmoid：y = clamp(alpha·x + beta, 0, 1)。alpha/beta 取属性（opset ≤15）
@@ -90,7 +88,40 @@ func (b *builder) hardSwish(n *onnx.Node) (*graph.Node, error) {
 // gomlx ConvertDType；其余建图期不支持（SLANet 主图 Cast 全在形状域）。
 func (b *builder) cast(n *onnx.Node) (*graph.Node, error) {
 	to := attrInt(n, "to", 0)
+	if f, ok := b.constF[n.Inputs[0]]; ok {
+		switch to {
+		case int64(onnx.Float):
+			for _, o := range n.Outputs {
+				b.constF[o] = append([]float32{}, f...)
+			}
+			return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(f, len(f))), nil
+		case int64(onnx.Int64), int64(onnx.Int32):
+			iv := make([]int64, len(f))
+			for i, v := range f {
+				iv[i] = int64(v)
+			}
+			for _, o := range n.Outputs {
+				b.constVals[o] = iv
+			}
+			return graph.Const(b.g, iv), nil
+		}
+		return nil, fmt.Errorf("cast 浮点常量到 dtype %d 不支持", to)
+	}
 	if cv, ok := b.constVals[n.Inputs[0]]; ok {
+		if to == int64(onnx.Float) {
+			// 浮点常量域（后续形状算术经 constBinop 续算）；秩随声明
+			f := make([]float32, len(cv))
+			for i, v := range cv {
+				f[i] = float32(v)
+			}
+			for _, o := range n.Outputs {
+				b.constF[o] = append([]float32{}, f...)
+			}
+			if vd, ok := b.viDims(n.Outputs[0]); ok && productOfInts(vd) == len(f) {
+				return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(f, vd...)), nil
+			}
+			return graph.Const(b.g, f), nil
+		}
 		if to != int64(onnx.Int64) && to != int64(onnx.Int32) {
 			return nil, fmt.Errorf("cast 常量到 dtype %d 不支持", to)
 		}
@@ -123,8 +154,16 @@ func (b *builder) cast(n *onnx.Node) (*graph.Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	if to == int64(onnx.Float) {
+	switch to {
+	case int64(onnx.Float):
 		return graph.ConvertDType(x, dtypes.Float32), nil
+	case int64(onnx.Int32):
+		return graph.ConvertDType(x, dtypes.Int32), nil
+	case int64(onnx.Int64):
+		return graph.ConvertDType(x, dtypes.Int64), nil
+	case int64(onnx.Bool):
+		// ONNX 语义：非零为 true
+		return graph.NotEqual(x, graph.ScalarZero(b.g, x.DType())), nil
 	}
 	return nil, fmt.Errorf("cast 非常量输入到 dtype %d 不支持", to)
 }

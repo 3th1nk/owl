@@ -43,7 +43,8 @@ type Engine struct {
 	clsExec    *build.Compiled
 	tableW     *pipeline.TableWeights // 表格结构识别(SLANet),惰性加载
 	tableChars []string
-	tableExec  *build.Compiled // encoder(输入固定 488;非 488 输入为模型分布外,见台账)
+	tableExec  *build.Compiled       // encoder(输入固定 488;非 488 输入为模型分布外,见台账)
+	layoutExec *build.LayoutCompiled // 版面检测(PP-DocLayoutV2,外部目录惰性加载)
 }
 
 // New 按选项构造引擎并加载模型,校验非法值返回错误。

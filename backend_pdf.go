@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -88,6 +89,10 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	consumed := make([]map[int]bool, len(pages))
 	annotTexts := make([][]string, len(pages))
 	ocrLines := make([][]assemble.Line, len(pages))
+	ocrClasses := make([][]string, len(pages))
+	ocrRegion := make([][]int, len(pages))
+	ocrTableSkip := make([][]bool, len(pages)) // 版面表格区域已出表的行：文本流剔除
+	ocrTables := make([][]*assemble.Table, len(pages))
 	var ag []interpret.Glyph
 	for pi, pageDict := range pages {
 		if err := pdf.Context().Err(); err != nil {
@@ -110,7 +115,72 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 				if err != nil {
 					return fmt.Errorf("pdf: 第 %d 页 OCR: %w", pi+1, err)
 				}
-				ocrLines[pi] = ocrLinesToAssembly(ols, w, h, iw, ih, pi+1)
+				// 版面模型（WithLayout 注入）：区域路由与阅读序
+				var regions []LayoutRegion
+				if opts.layout != nil {
+					regions, err = opts.layout.RecognizeLayoutPage(iw, ih, rgb)
+					if err != nil {
+						return fmt.Errorf("pdf: 第 %d 页版面: %w", pi+1, err)
+					}
+				}
+				ocrLines[pi], ocrClasses[pi], ocrRegion[pi] = ocrAssembleRegions(ols, regions, w, h, iw, ih, pi+1)
+				// 版面表格区域 → SLANet 逻辑网格（owl.TableRecognizer 可选接口）
+				if tr, ok := opts.layout.(TableRecognizer); ok {
+					sx0, sy0 := w/float64(iw), h/float64(ih)
+					emitted := map[int]bool{}
+					for ri, r := range regions {
+						if r.Class != "table" || r.Box[2]-r.Box[0] < 80 || r.Box[3]-r.Box[1] < 80 {
+							continue
+						}
+						if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+							fmt.Println("[dbg] 表格区域触发", r.Box, "ols", len(ols))
+						}
+						cells, err := tr.RecognizeTableRegion(iw, ih, rgb, r.Box, ols)
+						if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+							fmt.Println("[dbg] 表格识别 cells", len(cells), "err", err)
+						}
+						if err != nil || len(cells) == 0 {
+							continue
+						}
+						rows, cols := 0, 0
+						for _, c := range cells {
+							if c.Row+c.RowSpan > rows {
+								rows = c.Row + c.RowSpan
+							}
+							if c.Col+c.ColSpan > cols {
+								cols = c.Col + c.ColSpan
+							}
+						}
+						if rows == 0 || cols == 0 || rows > 200 || cols > 200 {
+							continue
+						}
+						grid := make([][]assemble.TableCell, rows)
+						for i := range grid {
+							grid[i] = make([]assemble.TableCell, cols)
+						}
+						for _, c := range cells {
+							grid[c.Row][c.Col] = assemble.TableCell{Text: c.Text, RowSpan: c.RowSpan, ColSpan: c.ColSpan}
+						}
+						bx := r.Box
+						ocrTables[pi] = append(ocrTables[pi], &assemble.Table{
+							X0: float64(bx[0]) * sx0, X1: float64(bx[2]) * sx0,
+							Y0: h - float64(bx[3])*sy0, Y1: h - float64(bx[1])*sy0,
+							Cells: grid,
+						})
+						emitted[ri] = true
+					}
+					if len(emitted) > 0 {
+						skip := make([]bool, len(ocrLines[pi]))
+						for li, ri := range ocrRegion[pi] {
+							if emitted[ri] {
+								skip[li] = true
+							} else if li < len(ocrClasses[pi]) && ocrClasses[pi][li] == "table" {
+								ocrClasses[pi][li] = "" // 表格区域未出表：行回退正文
+							}
+						}
+						ocrTableSkip[pi] = skip
+					}
+				}
 			}
 		}
 		lines := assemble.OrderColumns(assemble.GroupLines(glyphs, pi+1, w, h), w)
@@ -134,6 +204,9 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			unclaimed = lines
 		}
 		pageTables[pi], consumed[pi] = assemble.DetectTables(paths, glyphs, unclaimed, w, h)
+		// OCR 版面表格区域块并入（扫描页无矢量路径，DetectTables 恒空；
+		// 合并须在其后，否则被整体覆盖）
+		pageTables[pi] = append(pageTables[pi], ocrTables[pi]...)
 		// 表格消耗的行不参与后续分类。
 		var rest []assemble.Line
 		for i, ln := range unclaimed {
@@ -218,9 +291,16 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		}
 		proj.pageNum = pi + 1
 		proj.lineNum = 0
-		for _, ln := range ocrLines[pi] {
+		for li, ln := range ocrLines[pi] {
+			if li < len(ocrTableSkip[pi]) && ocrTableSkip[pi][li] {
+				continue // 已按表格块投影
+			}
 			proj.lineNum++
-			proj.ocrLine(ln)
+			cls := ""
+			if li < len(ocrClasses[pi]) {
+				cls = ocrClasses[pi][li]
+			}
+			proj.ocrLine(ln, cls)
 		}
 	}
 	for pi, lines := range classified {

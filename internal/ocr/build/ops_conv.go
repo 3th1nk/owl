@@ -228,6 +228,10 @@ func (b *builder) broadcast(op string, nx string, x *graph.Node, ny string, y *g
 		return graph.Sub(x, y), nil
 	case "Div":
 		return graph.Div(x, y), nil
+	case "Max":
+		return graph.Max(x, y), nil
+	case "Min":
+		return graph.Min(x, y), nil
 	}
 	return nil, fmt.Errorf("未知逐元素算子 %s", op)
 }
