@@ -13,8 +13,9 @@ import (
 // 前后处理语义对齐 RapidTable 的 TablePreprocess / TableLabelDecode /
 // TableMatch（参照取行为不取代码）。
 
-// TABLE_SIDE 为输入上限边长（官方 488）。
-const TABLE_SIDE = 488
+// TableSideLen 为输入上限边长（官方缺省 488；窄长表格在更高输入下
+// 结构识别显著改善，见 M5-b 与 TEDS 量化批的尺寸扫描实验）。
+const TableSideLen = 488
 
 // tableMaxSteps 为解码步数上限：Loop 迭代上限 1024，但 token/bbox 缓冲
 // 501 长（写满后丢弃），输出至多 501 步。
@@ -99,7 +100,12 @@ func NewTableWeights(m *onnx.Model) (*TableWeights, error) {
 // 右/下补零到方形，返回 NHWC 数据（建图器输入布局）与有效宽高。
 // 语义对齐 RapidTable TablePreprocess（resize_image + normalize + pad_img）。
 func TablePreprocess(im *imops.Image) (data []float32, rw, rh int) {
-	ratio := float64(TABLE_SIDE) / math.Max(float64(im.W), float64(im.H))
+	return TablePreprocessSide(im, TableSideLen)
+}
+
+// TablePreprocessSide 同 TablePreprocess,输入上限边长显式指定。
+func TablePreprocessSide(im *imops.Image, side int) (data []float32, rw, rh int) {
+	ratio := float64(side) / math.Max(float64(im.W), float64(im.H))
 	rw, rh = int(float64(im.W)*ratio), int(float64(im.H)*ratio)
 	if rw < 1 {
 		rw = 1
@@ -108,11 +114,11 @@ func TablePreprocess(im *imops.Image) (data []float32, rw, rh int) {
 		rh = 1
 	}
 	f := imops.ResizeF32(im, rw, rh)
-	data = make([]float32, TABLE_SIDE*TABLE_SIDE*3)
+	data = make([]float32, side*side*3)
 	for y := 0; y < rh; y++ {
 		for x := 0; x < rw; x++ {
 			src := (y*rw + x) * 3
-			dst := (y*TABLE_SIDE + x) * 3
+			dst := (y*side + x) * 3
 			for c := 0; c < 3; c++ {
 				data[dst+c] = (f[src+c]/255 - DET_MEAN[c]) / DET_STD[c]
 			}

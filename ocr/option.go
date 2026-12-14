@@ -26,6 +26,10 @@ type Options struct {
 	RecBatchSize   int
 	ClsBatchSize   int
 
+	// TableSideLen 为表格结构识别的输入上限边长(官方缺省 488;窄长
+	// 表格在更高输入下结构识别改善,代价为 encoder 前向与编译变慢)。
+	TableSideLen int
+
 	Threads int
 	Backend string
 }

@@ -48,7 +48,7 @@ func TestTableReferenceCompare(t *testing.T) {
 	for i := range nchw {
 		nchw[i] = math.Float32frombits(binary.LittleEndian.Uint32(raw[4*i:]))
 	}
-	const b, c, hh, w = 1, 3, pipeline.TABLE_SIDE, pipeline.TABLE_SIDE
+	const b, c, hh, w = 1, 3, pipeline.TableSideLen, pipeline.TableSideLen
 	nhwc := make([]float32, len(nchw))
 	for bb := 0; bb < b; bb++ {
 		for cc := 0; cc < c; cc++ {

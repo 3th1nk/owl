@@ -8,6 +8,10 @@ package ocr
 // gomlx 前向；解码头是 ONNX Loop 自回归 GRU，静态图不可表达，由
 // pipeline.TableDecode 按权重手写。后处理（结构 token → 逻辑网格、
 // 文本行 → cell 匹配）语义对齐 RapidTable。
+//
+// 输入边长固定 488（官方口径）。非 488 输入属模型分布外——2026-12-14
+// 以同一份预处理数据对拍 onnxruntime 严格验证：ort 与本引擎在 768 下
+// 同样输出全 sos（501 步无 EOS），488 是唯一可靠档（见台账）。
 
 import (
 	"fmt"
@@ -82,7 +86,7 @@ func (e *Engine) loadTable() error {
 	}
 	exec, err := build.CompileTableEncoder(e.backend, m, build.Options{
 		BatchSize: 1,
-		InputNCHW: []int{1, 3, pipeline.TABLE_SIDE, pipeline.TABLE_SIDE},
+		InputNCHW: []int{1, 3, pipeline.TableSideLen, pipeline.TableSideLen},
 		DwGrouped: e.dwGrouped,
 	}, tableEncoderOut, tableProjName)
 	if err != nil {
@@ -102,7 +106,7 @@ func (e *Engine) RecognizeTable(im *imops.Image, lines []Line) (*TableResult, er
 	e.mu.Lock()
 	exec := e.tableExec
 	e.mu.Unlock()
-	out := exec.MustRun(tensors.FromFlatDataAndDimensions(data, 1, pipeline.TABLE_SIDE, pipeline.TABLE_SIDE, 3))
+	out := exec.MustRun(tensors.FromFlatDataAndDimensions(data, 1, pipeline.TableSideLen, pipeline.TableSideLen, 3))
 	f, err := flatF32(out)
 	if err != nil {
 		return nil, err
