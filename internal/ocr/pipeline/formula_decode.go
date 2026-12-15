@@ -17,6 +17,8 @@ package pipeline
 import (
 	"fmt"
 	"math"
+	"runtime"
+	"sync"
 
 	"github.com/3th1nk/owl/internal/ocr/onnx"
 )
@@ -285,22 +287,22 @@ func vecMat(x, w, bias, out []float32) {
 		if oEnd > outN {
 			oEnd = outN
 		}
-		var acc [blk]float64
+		var acc [blk]float32
 		for o := o0; o < oEnd; o++ {
-			acc[o-o0] = float64(out[o])
+			acc[o-o0] = out[o]
 		}
 		for i := 0; i < in; i++ {
-			xi := float64(x[i])
+			xi := x[i]
 			if xi == 0 {
 				continue
 			}
 			row := w[i*outN+o0 : i*outN+oEnd]
 			for k, wv := range row {
-				acc[k] += xi * float64(wv)
+				acc[k] += xi * wv
 			}
 		}
 		for o := o0; o < oEnd; o++ {
-			out[o] = float32(acc[o-o0])
+			out[o] = acc[o-o0]
 		}
 	}
 	if bias != nil {
@@ -308,6 +310,61 @@ func vecMat(x, w, bias, out []float32) {
 			out[o] += bias[o]
 		}
 	}
+}
+
+// vecMatRange 计算 [in]×W[in][outN] 的输出列区间 [lo,hi) + bias 区间 → out 区间。
+// 与 vecMat 数学等价（列子块），供多核分片：各 worker 独占输出区间互不竞争。
+func vecMatRange(x, w []float32, outN, lo, hi int, bias, out []float32) {
+	for o := lo; o < hi; o++ {
+		out[o] = 0
+	}
+	for i := 0; i < len(x); i++ {
+		xi := x[i]
+		if xi == 0 {
+			continue
+		}
+		row := w[i*outN+lo : i*outN+hi]
+		for k, wv := range row {
+			out[lo+k] += xi * wv
+		}
+	}
+	if bias != nil {
+		for o := lo; o < hi; o++ {
+			out[o] += bias[o]
+		}
+	}
+}
+
+// vecMatWorkers 为大输出矩阵乘的多核分片阈值（输出元素数）。
+const vecMatWorkersThreshold = 1 << 16
+
+// vecMatParallel 输出 ≥64k 元素时按列分片多 goroutine（lm_head 级）。
+func vecMatParallel(x, w, bias, out []float32) {
+	n := runtime.GOMAXPROCS(0)
+	if n > 8 {
+		n = 8
+	}
+	if n <= 1 || len(out) < vecMatWorkersThreshold {
+		vecMat(x, w, bias, out)
+		return
+	}
+	chunk := (len(out) + n - 1) / n
+	var wg sync.WaitGroup
+	for c := 0; c < n; c++ {
+		lo, hi := c*chunk, (c+1)*chunk
+		if lo >= len(out) {
+			break
+		}
+		if hi > len(out) {
+			hi = len(out)
+		}
+		wg.Add(1)
+		go func(lo, hi int) {
+			defer wg.Done()
+			vecMatRange(x, w, len(out), lo, hi, bias, out)
+		}(lo, hi)
+	}
+	wg.Wait()
 }
 
 // layerNorm 在末轴归一化。
@@ -492,9 +549,9 @@ func (d *FormulaDecoder) Step(token, pos int) []float32 {
 			h[i] = x[i] + o[i]
 		}
 	}
-	// 尾部 LN + lm_head
+	// 尾部 LN + lm_head（[512]×[512,50000]，多核分片）
 	layerNorm(h, w.lnFinalW, w.lnFinalB)
-	vecMat(h, w.lmHead, nil, d.logits)
+	vecMatParallel(h, w.lmHead, nil, d.logits)
 	return d.logits
 }
 
