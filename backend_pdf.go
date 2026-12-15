@@ -247,6 +247,27 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			unclaimed = lines
 		}
 		pageTables[pi], consumed[pi] = assemble.DetectTables(paths, glyphs, unclaimed, w, h)
+		// 无线框表格（stream 对齐）：线框未消耗的行做列对齐检测
+		//（保守护栏见 assemble/tables_stream.go；语义变更随攒批量化）。
+		{
+			var remaining []assemble.Line
+			remIdx := map[int]int{}
+			for i, ln := range unclaimed {
+				if consumed[pi][i] {
+					continue
+				}
+				remIdx[len(remaining)] = i
+				remaining = append(remaining, ln)
+			}
+			if streamTables, streamConsumed := assemble.DetectStreamTables(remaining, glyphs, w, h); len(streamTables) > 0 {
+				for i, c := range streamConsumed {
+					if c {
+						consumed[pi][remIdx[i]] = true
+					}
+				}
+				pageTables[pi] = append(pageTables[pi], streamTables...)
+			}
+		}
 		// OCR 版面表格区域块并入（扫描页无矢量路径，DetectTables 恒空；
 		// 合并须在其后，否则被整体覆盖）
 		pageTables[pi] = append(pageTables[pi], ocrTables[pi]...)

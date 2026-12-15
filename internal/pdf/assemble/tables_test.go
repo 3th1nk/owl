@@ -185,3 +185,84 @@ func TestShortSegmentsFiltered(t *testing.T) {
 		t.Errorf("短线段不应成表: %d", len(tables))
 	}
 }
+
+// glyphSeg 构造一个文本段（流式检测的输入粒度）。
+func glyphSeg(text string, x0, y, size float64) interpret.Glyph {
+	w := float64(len([]rune(text))) * size * 0.55
+	return interpret.Glyph{Text: text, X: x0, X1: x0 + w, Y: y, Size: size}
+}
+
+// TestDetectStreamTable 无线框表格：3 行 × 2 列的列对齐行组（无格线），
+// 走廊在 90–130 之间；组外的两栏页半侧行与整行正文不得误判。
+func TestDetectStreamTable(t *testing.T) {
+	var lines []Line
+	var glyphs []interpret.Glyph
+	// 表格行（Y 降序）：3 行，走廊 [90,130]。
+	rows := []struct {
+		left, right string
+		y           float64
+	}{
+		{"名称", "值", 600},
+		{"甲", "1", 570},
+		{"乙", "2", 540},
+	}
+	for _, r := range rows {
+		l := glyphSeg(r.left, 40, r.y, 12)
+		rr := glyphSeg(r.right, 140, r.y, 12)
+		lines = append(lines, Line{Text: r.left + "  " + r.right, X0: 40, X1: 140 + float64(len([]rune(r.right)))*12*0.55, Y: r.y, Size: 12, PageHeight: 792})
+		glyphs = append(glyphs, l, rr)
+	}
+	// 干扰 1：双栏页的半侧行（Y 在表格行之间穿插——左栏只有左侧内容）。
+	lines = append(lines, Line{Text: "左栏正文没有右侧内容", X0: 40, X1: 200, Y: 585, Size: 12, PageHeight: 792})
+	glyphs = append(glyphs, glyphSeg("左栏正文没有右侧内容", 40, 585, 12))
+	// 干扰 2：整行正文（Y 更低，与表格行不连续）。
+	lines = append(lines, Line{Text: "这是普通正文段落文字足够长一些", X0: 40, X1: 400, Y: 480, Size: 12, PageHeight: 792})
+	glyphs = append(glyphs, glyphSeg("这是普通正文段落文字足够长一些", 40, 480, 12))
+
+	tables, consumed := DetectStreamTables(lines, glyphs, 612, 792)
+	if len(tables) != 1 {
+		t.Fatalf("流式表格数 = %d, 期望 1", len(tables))
+	}
+	tb := tables[0]
+	cols := len(tb.Cells[0])
+	if cols != 2 {
+		t.Fatalf("列数 = %d, 期望 2", cols)
+	}
+	if len(tb.Cells) < 3 {
+		t.Fatalf("行数 = %d, 期望 ≥3", len(tb.Cells))
+	}
+	if tb.Cells[0][0].Text != "名称" || tb.Cells[0][1].Text != "值" {
+		t.Errorf("表头格不符: %q / %q", tb.Cells[0][0].Text, tb.Cells[0][1].Text)
+	}
+	if tb.Cells[2][1].Text != "2" {
+		t.Errorf("数据格不符: %q", tb.Cells[2][1].Text)
+	}
+	// 消耗行：表格 3 行被消耗，干扰行不被消耗。
+	consumedCount := 0
+	for _, c := range consumed {
+		if c {
+			consumedCount++
+		}
+	}
+	if consumedCount != 3 {
+		t.Errorf("消耗行 %d, 期望 3", consumedCount)
+	}
+}
+
+// TestDetectStreamRejectsParagraph 缩进段落与散列行不成表：无常驻走廊
+// 时必须返回空（防多栏/缩进误判的核心护栏）。
+func TestDetectStreamRejectsParagraph(t *testing.T) {
+	var lines []Line
+	var glyphs []interpret.Glyph
+	// 整行正文：右侧参差，无一致内部走廊。
+	for i, y := range []float64{600, 570, 540} {
+		text := []string{"这是一段很长的正文内容第一行", "正文第二行内容不同长度", "第三行又不一样"}[i]
+		l := glyphSeg(text, 40, y, 12)
+		lines = append(lines, Line{Text: text, X0: 40, X1: 40 + float64(len([]rune(text)))*12*0.55, Y: y, Size: 12, PageHeight: 792})
+		glyphs = append(glyphs, l)
+	}
+	tables, _ := DetectStreamTables(lines, glyphs, 612, 792)
+	if len(tables) != 0 {
+		t.Fatalf("段落误判为流式表 %d 个，期望 0", len(tables))
+	}
+}
