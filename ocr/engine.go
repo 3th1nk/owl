@@ -107,6 +107,11 @@ func New(opts ...Option) (*Engine, error) {
 
 // Recognize 识别一张图,返回排序后的文本行。
 func (e *Engine) Recognize(im *imops.Image) ([]Line, error) {
+	// ---- 倾斜矫正（WithDeskew）：小角度扫描页旋回水平后再检测 ----
+	if e.opts.Deskew {
+		im, _ = imops.Deskew(im)
+	}
+
 	// ---- 检测 ----
 	in, err := pipeline.DetPreprocess(im)
 	if err != nil {

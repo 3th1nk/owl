@@ -15,6 +15,12 @@ type Options struct {
 
 	TextlineOrientation bool
 
+	// Deskew 开关扫描页小角度倾斜矫正（投影法，±5° 内检测、达 0.3°
+	// 才旋转）。缺省关——PaddleOCR 官方管线不做整页 deskew，开启属
+	// 质量增强（斜扫描件 det 行框更稳），对平直扫描页零收益还付一次
+	// 全图旋转的成本。
+	Deskew bool
+
 	DetLimitSideLen  int
 	DetLimitType     string // "min" | "max"
 	DetMaxSideLimit  int
@@ -74,6 +80,11 @@ func WithModelDir(dir string) Option {
 // WithTextlineOrientation 开关文本行方向分类(官方 use_textline_orientation)。
 func WithTextlineOrientation(v bool) Option {
 	return func(o *Options) { o.TextlineOrientation = v }
+}
+
+// WithDeskew 开关扫描页小角度倾斜矫正（投影法）。
+func WithDeskew(v bool) Option {
+	return func(o *Options) { o.Deskew = v }
 }
 
 // WithDetLimitSideLen 设置检测缩放的基准边(官方 text_det_limit_side_len)。
