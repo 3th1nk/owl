@@ -521,7 +521,11 @@ func (c *docxCtx) table(n *Node, b *strings.Builder) {
 						}
 					}
 				}
-				b.WriteString("</w:p></w:tc>")
+				b.WriteString("</w:p>")
+				for _, nt := range cell.NestedTables { // 真嵌套：格内子表（Word 原生形态）
+					b.WriteString(docxNestedTableXML(nt))
+				}
+				b.WriteString("</w:tc>")
 			}
 			b.WriteString("</w:tr>\n")
 		}
@@ -533,6 +537,73 @@ func (c *docxCtx) table(n *Node, b *strings.Builder) {
 	b.WriteString("</w:tbl>\n")
 	// 表后补空段（Word 相邻表格会粘连）。
 	b.WriteString("<w:p/>\n")
+}
+
+// docxNestedTableXML 把嵌套 TableData 渲染为格内 w:tbl（递归含更深嵌套）。
+func docxNestedTableXML(td *TableData) string {
+	cols := td.Cols
+	if cols <= 0 {
+		for _, row := range td.Cells {
+			if len(row) > cols {
+				cols = len(row)
+			}
+		}
+	}
+	if cols <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(`<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr>`)
+	b.WriteString("<w:tblGrid>")
+	for i := 0; i < cols; i++ {
+		b.WriteString(`<w:gridCol w:w="3000"/>`)
+	}
+	b.WriteString("</w:tblGrid>")
+	for _, row := range td.Cells {
+		b.WriteString("<w:tr>")
+		for ci := 0; ci < cols; ci++ {
+			var cell Cell
+			if ci < len(row) {
+				cell = row[ci]
+			}
+			rs, cs := cell.RowSpan, cell.ColSpan
+			if rs < 1 {
+				rs = 1
+			}
+			if cs < 1 {
+				cs = 1
+			}
+			tcPr := ""
+			if rs > 1 {
+				tcPr += fmt.Sprintf(`<w:vMerge w:val="restart"/>`)
+			}
+			if cs > 1 {
+				tcPr += fmt.Sprintf(`<w:gridSpan w:val="%d"/>`, cs)
+			}
+			if tcPr != "" {
+				tcPr = "<w:tcPr>" + tcPr + "</w:tcPr>"
+			}
+			b.WriteString("<w:tc>" + tcPr + "<w:p>")
+			if cell.Text != "" {
+				for i, line := range strings.Split(cell.Text, "\n") {
+					if i > 0 {
+						b.WriteString(`<w:br/>`)
+					}
+					if line != "" {
+						b.WriteString(`<w:r><w:t xml:space="preserve">` + escapeHTML(line) + `</w:t></w:r>`)
+					}
+				}
+			}
+			b.WriteString("</w:p>")
+			for _, nt := range cell.NestedTables {
+				b.WriteString(docxNestedTableXML(nt))
+			}
+			b.WriteString("</w:tc>")
+		}
+		b.WriteString("</w:tr>\n")
+	}
+	b.WriteString("</w:tbl><w:p/>\n")
+	return b.String()
 }
 
 // picture 输出内联图片（宽高取 Prov 包围盒 pt→EMU，缺省 320×240pt）；

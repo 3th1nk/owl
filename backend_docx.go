@@ -219,6 +219,22 @@ func (pj *docxProjector) picture(ref string, parent NodeID) {
 // 嵌套内容已在单元格文本中。
 func (pj *docxProjector) table(t *docx.Table, index int) {
 	pj.currentList = 0
+	td := projectNested(t)
+	applyVMerges(td, t)
+	markHeaderRow(td)
+
+	id := pj.doc.NewNode()
+	n := pj.doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelTable
+	n.Table = td
+	n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: anchorAt(index)}}}}
+	pj.doc.AddChild(pj.doc.Root, id)
+}
+
+// projectNested 把 docx.Table 投影为 TableData（网格/跨度/嵌套递归）。
+// applyVMerges 与 markHeaderRow 由调用方对返回值补齐。
+func projectNested(t *docx.Table) *TableData {
 	td := &TableData{}
 	for _, row := range t.Rows {
 		cells := make([]Cell, row.GridBefore+len(row.Cells))
@@ -226,6 +242,12 @@ func (pj *docxProjector) table(t *docx.Table, index int) {
 			oc := Cell{Text: c.Text}
 			if c.Span > 1 {
 				oc.ColSpan = c.Span
+			}
+			for _, nt := range c.Nested {
+				nc := projectNested(nt)
+				applyVMerges(nc, nt)
+				markHeaderRow(nc)
+				oc.NestedTables = append(oc.NestedTables, nc)
 			}
 			cells[row.GridBefore+i] = oc
 		}
@@ -237,16 +259,7 @@ func (pj *docxProjector) table(t *docx.Table, index int) {
 			td.Cols = len(row)
 		}
 	}
-	applyVMerges(td, t)
-	markHeaderRow(td)
-
-	id := pj.doc.NewNode()
-	n := pj.doc.Node(id)
-	n.Layer = LayerBody
-	n.Type = LabelTable
-	n.Table = td
-	n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: anchorAt(index)}}}}
-	pj.doc.AddChild(pj.doc.Root, id)
+	return td
 }
 
 // applyVMerges 沿 restart/continue 标记现算垂直合并跨度，continue 格置空占位。

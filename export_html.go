@@ -178,7 +178,11 @@ func tableHTML(td *TableData) string {
 				if cs > 1 {
 					attrs += fmt.Sprintf(` colspan="%d"`, cs)
 				}
-				b.WriteString("<" + tag + attrs + ">" + cellHTMLText(cell.Text) + "</" + tag + ">")
+				b.WriteString("<" + tag + attrs + ">" + cellHTMLText(cell.Text))
+				for _, nt := range cell.NestedTables { // 真嵌套：格内子表（docling 同款形态）
+					b.WriteString("\n" + tableHTML(nt))
+				}
+				b.WriteString("</" + tag + ">")
 			}
 			b.WriteString("</tr>\n")
 		}

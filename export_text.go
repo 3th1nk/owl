@@ -43,12 +43,19 @@ func tableText(td *TableData) string {
 		return ""
 	}
 	var b strings.Builder
-	for _, row := range td.Cells {
-		cells := make([]string, len(row))
-		for j, c := range row {
-			cells[j] = strings.ReplaceAll(c.Text, "\n", " ")
+	var nest func(td *TableData)
+	nest = func(td *TableData) {
+		for _, row := range td.Cells {
+			cells := make([]string, len(row))
+			for j, c := range row {
+				cells[j] = strings.ReplaceAll(c.Text, "\n", " ")
+				for _, nt := range c.NestedTables { // 嵌套平铺保持文本形态（旧行为）
+					nest(nt)
+				}
+			}
+			b.WriteString(strings.Join(cells, "\t") + "\n")
 		}
-		b.WriteString(strings.Join(cells, "\t") + "\n")
 	}
+	nest(td)
 	return strings.TrimRight(b.String(), "\n")
 }

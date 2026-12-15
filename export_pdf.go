@@ -395,18 +395,25 @@ func pdfTableText(n *Node) string {
 		return ""
 	}
 	var rows []string
-	for _, row := range td.Cells {
-		cells := make([]string, len(row))
-		for j, cell := range row {
-			cells[j] = strings.ReplaceAll(cell.Text, "\n", " ")
-		}
-		for len(cells) > 0 && cells[len(cells)-1] == "" {
-			cells = cells[:len(cells)-1]
-		}
-		if len(cells) > 0 {
-			rows = append(rows, strings.Join(cells, "  "))
+	var walk func(td *TableData)
+	walk = func(td *TableData) {
+		for _, row := range td.Cells {
+			cells := make([]string, len(row))
+			for j, cell := range row {
+				cells[j] = strings.ReplaceAll(cell.Text, "\n", " ")
+				for _, nt := range cell.NestedTables { // 嵌套平铺保持文本形态
+					walk(nt)
+				}
+			}
+			for len(cells) > 0 && cells[len(cells)-1] == "" {
+				cells = cells[:len(cells)-1]
+			}
+			if len(cells) > 0 {
+				rows = append(rows, strings.Join(cells, "  "))
+			}
 		}
 	}
+	walk(td)
 	return strings.Join(rows, "\n")
 }
 

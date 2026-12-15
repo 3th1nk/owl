@@ -15,4 +15,9 @@ type Cell struct {
 	Header  bool   `json:"header,omitempty"`  // 是否为表头单元格
 	Style   *Style `json:"style,omitempty"`   // 单元格级样式，如 XLSX
 	Attrs   Attrs  `json:"attrs,omitempty"`   // 单元格级补充信息，如公式缓存值
+
+	// NestedTables 为格内嵌套表格（真嵌套语义，docling 同款：格为富
+	// 容器持有子表；DOCX 格内 w:tbl 来源）。Text 不含嵌套表内容，
+	// 消费方按需组合。
+	NestedTables []*TableData `json:"nested_tables,omitempty"`
 }

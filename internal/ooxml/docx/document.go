@@ -29,6 +29,7 @@ type TCell struct {
 	VMerge string
 	Images []string
 	Links  []string
+	Nested []*Table // 嵌套表格（格内 w:tbl，真嵌套语义；文本平铺已移除）
 }
 
 // TRow 为表格行。
@@ -400,7 +401,6 @@ func collectCells(row *TRow, n *ooxml.TreeNode, rels ooxml.Rels, depth int, r *d
 		case "tc":
 			cell := TCell{Span: 1}
 			var text strings.Builder
-			var nested []string
 
 			if tcPr := c.Child("tcPr"); tcPr != nil {
 				if tcPr.Child("cellDel") != nil {
@@ -422,14 +422,8 @@ func collectCells(row *TRow, n *ooxml.TreeNode, rels ooxml.Rels, depth int, r *d
 					}
 				}
 			}
-			collectCellContent(c, rels, depth, r, &text, &cell, &nested)
+			collectCellContent(c, rels, depth, r, &text, &cell)
 			cell.Text = text.String()
-			if len(nested) > 0 {
-				if cell.Text != "" {
-					cell.Text += "\n"
-				}
-				cell.Text += strings.Join(nested, "\n")
-			}
 			row.Cells = append(row.Cells, cell)
 		case "sdt":
 			if content := c.Child("sdtContent"); content != nil {
@@ -445,7 +439,7 @@ func collectCells(row *TRow, n *ooxml.TreeNode, rels ooxml.Rels, depth int, r *d
 
 // collectCellContent 收集单元格内容：段落、嵌套表格、sdt 与修订穿透。
 func collectCellContent(tc *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docReader,
-	text *strings.Builder, cell *TCell, nested *[]string) {
+	text *strings.Builder, cell *TCell) {
 	for _, c := range tc.Children {
 		switch c.Name {
 		case "p":
@@ -465,7 +459,7 @@ func collectCellContent(tc *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docRe
 					cell.Images = append(cell.Images, blk.Para.Images...)
 					cell.Links = append(cell.Links, blk.Para.Links...)
 				case blk.Table != nil && depth < 8:
-					*nested = append(*nested, tableText(blk.Table))
+					cell.Nested = append(cell.Nested, blk.Table) // 文本框内表格同入结构化嵌套
 				}
 			}
 		case "oMathPara", "oMath":
@@ -478,15 +472,15 @@ func collectCellContent(tc *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docRe
 		case "tbl":
 			if depth < 8 {
 				if nested_t := readTable(c, rels, depth+1, r); nested_t != nil {
-					*nested = append(*nested, tableText(nested_t))
+					cell.Nested = append(cell.Nested, nested_t)
 				}
 			}
 		case "sdt":
 			if content := c.Child("sdtContent"); content != nil {
-				collectCellContent(content, rels, depth, r, text, cell, nested)
+				collectCellContent(content, rels, depth, r, text, cell)
 			}
 		case "ins", "moveTo":
-			collectCellContent(c, rels, depth, r, text, cell, nested)
+			collectCellContent(c, rels, depth, r, text, cell)
 		case "del", "moveFrom":
 			// 跳过修订删除/移动来源的格内块。
 		}

@@ -83,7 +83,25 @@ func tableMarkdown(td *TableData) string {
 		for j, c := range row {
 			// 管道转义防破坏表格结构；格内换行以行内 <br/> 表达（管道表
 			// 无法容纳真实换行，评测器与常见渲染器均按 br 节点处理）。
-			cells[j] = strings.NewReplacer("|", "\\|", "\n", "<br/>").Replace(c.Text)
+			// 嵌套表（真嵌套语义）平铺为转义管道行以 <br/> 连接——文本
+			// 不丢失且不破坏外层管道结构。
+			cellText := c.Text
+			if len(c.NestedTables) > 0 {
+				var nb strings.Builder
+				for _, nt := range c.NestedTables {
+					for _, nrow := range tableMarkdownNestedRows(nt) {
+						if nb.Len() > 0 {
+							nb.WriteString("<br/>")
+						}
+						nb.WriteString(nrow)
+					}
+				}
+				if cellText != "" {
+					nb.WriteString("<br/>")
+				}
+				cellText += nb.String()
+			}
+			cells[j] = strings.NewReplacer("|", "\\|", "\n", "<br/>").Replace(cellText)
 		}
 		b.WriteString("| " + strings.Join(cells, " | ") + " |\n")
 		if i == 0 {
@@ -91,6 +109,22 @@ func tableMarkdown(td *TableData) string {
 		}
 	}
 	return b.String()
+}
+
+// tableMarkdownNestedRows 把嵌套表平铺为转义管道行（md 格内 <br/> 连接用）。
+func tableMarkdownNestedRows(td *TableData) []string {
+	var rows []string
+	for _, row := range td.Cells {
+		cells := make([]string, len(row))
+		for j, c := range row {
+			cells[j] = strings.NewReplacer("|", "\\|", "\n", "<br/>").Replace(c.Text)
+			for _, nt := range c.NestedTables { // 递归平铺更深嵌套
+				cells[j] += "<br/>" + strings.Join(tableMarkdownNestedRows(nt), "<br/>")
+			}
+		}
+		rows = append(rows, strings.Join(cells, " | "))
+	}
+	return rows
 }
 
 // mediaRefURL 返回图片节点的引用地址，无引用时返回空串。
