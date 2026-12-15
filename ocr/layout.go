@@ -201,33 +201,38 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 	if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
 		fmt.Fprintf(os.Stderr, "[dbg] 表格区域 %v 行=%d 竖行=%d sumV=%.0f sumH=%.0f\n", box, len(cropLines), vertical, sumV, sumH)
 	}
-	// 旋转表：区域内行以竖排为主时，裁剪顺时针转 90° 转正后识别——
-	// 网格语义（行/列/跨度/文本）不受旋转影响，无需坐标还原
+	// 旋转表：区域内行以竖排为主时，顺/逆时针各试一次转正后识别——
+	// 方向取严格匹配行数高者（方向正确时行落格率高，错误方向竖条与
+	// 横格交叠接近零），平局取顺时针。网格语义（行/列/跨度/文本）不受
+	// 旋转影响，无需坐标还原。对齐 MinerU 的 0/90/270° 支持口径
+	var res *TableResult
 	if len(cropLines) > 0 && vertical*2 > len(cropLines) {
-		rot := make([]uint8, cw*ch*3)
-		for y := 0; y < ch; y++ {
-			for x := 0; x < cw; x++ {
-				src := (y*cw + x) * 3
-				dst := (x*ch + (ch - 1 - y)) * 3 // 顺时针 90°
-				rot[dst] = crop[src]
-				rot[dst+1] = crop[src+1]
-				rot[dst+2] = crop[src+2]
+		bestScore := -1
+		var dbgScores [2]int
+		for di, cwDir := range [2]bool{true, false} {
+			rc, rw, rh := rotCrop(crop, cw, ch, cwDir)
+			rl := rotLines(cropLines, cw, ch, cwDir)
+			r2, err := e.RecognizeTable(&imops.Image{W: rw, H: rh, RGB: rc}, rl)
+			if err != nil || r2 == nil {
+				continue
+			}
+			dbgScores[di] = rotMatchScore(r2.Cells, rl)
+			if dbgScores[di] > bestScore {
+				res, bestScore = r2, dbgScores[di]
 			}
 		}
-		crop = rot
-		cw, ch = ch, cw
-		for i := range cropLines {
-			for j := range cropLines[i].Poly {
-				px, py := cropLines[i].Poly[j][0], cropLines[i].Poly[j][1]
-				// cw 换轴后即旧高度：顺时针 90° 下新 x = 旧高-1-旧 y。
-				// Poly 是定长数组，必须写回元素本身（局部拷贝改了等于没改）
-				cropLines[i].Poly[j][0], cropLines[i].Poly[j][1] = float64(cw)-1-py, px
-			}
+		if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+			fmt.Fprintf(os.Stderr, "[dbg] 旋转试选 cw=%d ccw=%d\n", dbgScores[0], dbgScores[1])
+		}
+	} else {
+		var err error
+		res, err = e.RecognizeTable(&imops.Image{W: cw, H: ch, RGB: crop}, cropLines)
+		if err != nil {
+			return nil, err
 		}
 	}
-	res, err := e.RecognizeTable(&imops.Image{W: cw, H: ch, RGB: crop}, cropLines)
-	if err != nil || res == nil {
-		return nil, err
+	if res == nil {
+		return nil, nil
 	}
 	out := make([]owl.LayoutTableCell, 0, len(res.Cells))
 	for _, c := range res.Cells {
@@ -239,4 +244,92 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 		})
 	}
 	return out, nil
+}
+
+// rotCrop 裁剪图旋转 90°：cwDir=顺时针（新 row=x、col=旧高-1-y），
+// 否则逆时针（新 row=旧宽-1-x、col=y）；新图宽高恒为 (旧高, 旧宽)。
+func rotCrop(crop []uint8, cw, ch int, cwDir bool) ([]uint8, int, int) {
+	rot := make([]uint8, len(crop))
+	for y := 0; y < ch; y++ {
+		for x := 0; x < cw; x++ {
+			src := (y*cw + x) * 3
+			var dst int
+			if cwDir {
+				dst = (x*ch + (ch - 1 - y)) * 3
+			} else {
+				dst = ((cw-1-x)*ch + y) * 3
+			}
+			rot[dst] = crop[src]
+			rot[dst+1] = crop[src+1]
+			rot[dst+2] = crop[src+2]
+		}
+	}
+	return rot, ch, cw
+}
+
+// rotLines 行框随裁剪同向旋转。Poly 是定长数组，先逐行值拷贝再改
+// （直接改会污染原切片，第二个方向会拿到已旋转的坐标）。
+func rotLines(lines []Line, cw, ch int, cwDir bool) []Line {
+	out := make([]Line, len(lines))
+	for i := range lines {
+		out[i] = lines[i]
+		for j := range out[i].Poly {
+			px, py := out[i].Poly[j][0], out[i].Poly[j][1]
+			if cwDir {
+				out[i].Poly[j][0], out[i].Poly[j][1] = float64(ch)-1-py, px
+			} else {
+				out[i].Poly[j][0], out[i].Poly[j][1] = py, float64(cw)-1-px
+			}
+		}
+	}
+	return out
+}
+
+// rotMatchScore 严格匹配行数：行 AABB 与某单元格 Box（裁剪图原尺寸
+// 系）IoU ≥ 0.5 计一格。抗虚假匹配：虚假对齐只能给出低 IoU 的部分
+// 交叠，达不到了 0.5。
+func rotMatchScore(cells []TableCell, lines []Line) int {
+	n := 0
+	for _, ln := range lines {
+		minx, miny := math.Inf(1), math.Inf(1)
+		maxx, maxy := math.Inf(-1), math.Inf(-1)
+		for _, pt := range ln.Poly {
+			minx = math.Min(minx, pt[0])
+			miny = math.Min(miny, pt[1])
+			maxx = math.Max(maxx, pt[0])
+			maxy = math.Max(maxy, pt[1])
+		}
+		la := [4]float64{minx, miny, maxx, maxy}
+		for _, c := range cells {
+			if iouAABB(la, boxAABB(c.Box)) >= 0.5 {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
+// boxAABB 四角点取包围盒。
+func boxAABB(b [8]float64) [4]float64 {
+	minx, miny := math.Inf(1), math.Inf(1)
+	maxx, maxy := math.Inf(-1), math.Inf(-1)
+	for i := 0; i < 8; i += 2 {
+		minx = math.Min(minx, b[i])
+		maxx = math.Max(maxx, b[i])
+		miny = math.Min(miny, b[i+1])
+		maxy = math.Max(maxy, b[i+1])
+	}
+	return [4]float64{minx, miny, maxx, maxy}
+}
+
+// iouAABB 两个包围盒的 IoU。
+func iouAABB(a, b [4]float64) float64 {
+	iw := math.Min(a[2], b[2]) - math.Max(a[0], b[0])
+	ih := math.Min(a[3], b[3]) - math.Max(a[1], b[1])
+	if iw <= 0 || ih <= 0 {
+		return 0
+	}
+	inter := iw * ih
+	return inter / ((a[2]-a[0])*(a[3]-a[1]) + (b[2]-b[0])*(b[3]-b[1]) - inter)
 }
