@@ -974,3 +974,29 @@ owl 全管线（OCR 行 + SLANet 结构识别），与 GT 表格 html 算 TEDS
 - 工程备注：后台跑批任务有 2 小时硬上限（SIGKILL），长跑批须逐条落盘
   断点续跑（`cmd/owl-table -jsonl`）；`anno_id` 是页内编号跨页不唯一，
   配对与断点键一律用 (pdf 基名, anno_id) 复合键。
+
+## olmOCR-Bench（2026-12-15 首跑，owl main，SIMD，-format md -ocr）
+
+AI2 的 olmOCR-Bench（HF `allenai/olmOCR-bench`，ModelScope 镜像拉取）：
+7 类 jsonl + 1403 份单页 PDF。owl 用作 CI 防回归门（每类通过占比，
+总评 = 已实现类别均分）。评测器 `cmd/owlbench`（Go），判定语义对齐
+`olmocr/bench/tests.py`；partial_ratio 以 Levenshtein 自由起点 DP 等价
+实现（原版 rapidfuzz 基于 Indel 距离，替换计 2 分——分数口径以 owl
+自身基线做回归门，不与官方榜单横向比对）。
+
+| 类别 | 通过/总数 | 分数 |
+|---|---|---|
+| headers_footers（absent+baseline） | 122/760 | 0.161 |
+| long_tiny_text（present） | 442/442 | 1.000 |
+| multi_column（order） | 99/884 | 0.112 |
+| old_scans（present/order/absent） | 307/526 | 0.584 |
+| table_tests（table+baseline） | 256/1022 | 0.250 |
+| **总评（5 类平均，math 两类不计）** | | **0.421** |
+
+- math 两类（arxiv_math 2927 + old_scans_math 458 条）需 KaTeX 渲染
+  比对，Go 不实现，不计分（口径见 docs/olmocr-bench.md）。
+- multi_column 0.112 与 headers_footers 0.161 是已知弱项的直接量化
+  （栏边界阅读序、页眉页脚抑制），与 OmniDocBench 阅读序 0.2409 的
+  定位一致；基线随迭代更新。
+- 工具与口径详见 docs/olmocr-bench.md；CI：
+  `.github/workflows/olmocr-bench.yml`（每周一定时 + 手动，回归门 0.40）。

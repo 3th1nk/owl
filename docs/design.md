@@ -321,6 +321,7 @@ owl/
 │
 ├── ocr/                      # 唯一的公开子包：纯 Go OCR，重依赖，按需引入（引擎构造、选项面、Capabilities）
 ├── cmd/owl/                  # CLI：解析、导出、调试
+├── cmd/owlbench/             # olmOCR-Bench 评测运行器（Go 判定实现，math 类型不实现）
 ├── tools/                    # 维护脚本（拉取语料与模型），构建时忽略
 └── testdata/                 # 自建回归样本
 ```

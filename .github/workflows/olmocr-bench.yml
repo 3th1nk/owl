@@ -1,0 +1,103 @@
+# olmOCR-Bench 评测（AI2 OCR 基准，owl 自跑防回归）
+# 语义：对语料中每份单页 PDF 跑 owl 抽取（md），按测试用例判定，
+# 输出逐类与总评分。math 两类（KaTeX 渲染比对）不实现、不计分，
+# 评分按已实现 5 类平均（口径见 docs/benchmarks.md）。
+# 触发：每周定时 + 手动；语料走 ModelScope 镜像（GitHub runner 对
+# HF 直连通常可达，但镜像统一口径避免双源漂移），结果上传 artifact。
+name: olmocr-bench
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # 每周一 06:00 UTC
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "每类最多跑多少个 PDF（0 = 全部）"
+        default: "0"
+      gate:
+        description: "总评分回归门（低于此值失败）"
+        default: "0.40"
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+
+      - name: Build owl（SIMD）
+        run: |
+          GOEXPERIMENT=simd go build -o /usr/local/bin/owl ./cmd/owl
+          GOEXPERIMENT=simd go build -o /usr/local/bin/owlbench ./cmd/owlbench
+          owl --help 2>&1 | head -1 || true
+
+      - name: Download corpus（ModelScope 镜像，带跳过已下载）
+        run: |
+          mkdir -p /tmp/olmocr-bench/bench_data/pdfs
+          for cat in arxiv_math headers_footers long_tiny_text multi_column old_scans old_scans_math table_tests; do
+            curl -sL --retry 3 --max-time 120 \
+              "https://hf-mirror.com/datasets/allenai/olmOCR-bench/resolve/main/bench_data/${cat}.jsonl" \
+              -o /tmp/olmocr-bench/bench_data/${cat}.jsonl
+          done
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.parse, concurrent.futures
+          root = "/tmp/olmocr-bench/bench_data"
+          cats = ["arxiv_math", "headers_footers", "long_tiny_text", "multi_column", "old_scans", "old_scans_math", "table_tests"]
+          jobs = []
+          for cat in cats:
+              with open(os.path.join(root, f"{cat}.jsonl")) as f:
+                  for line in f:
+                      d = json.loads(line)
+                      jobs.append(d["pdf"])
+          jobs = sorted(set(jobs))
+          print(f"PDFs: {len(jobs)}")
+          def fetch(p):
+              dest = os.path.join(root, "pdfs", p)
+              if os.path.exists(dest) and os.path.getsize(dest) > 0:
+                  return 0
+              os.makedirs(os.path.dirname(dest), exist_ok=True)
+              url = ("https://modelscope.cn/api/v1/datasets/allenai/olmOCR-bench/repo"
+                     f"?Revision=master&FilePath=bench_data/pdfs/{urllib.parse.quote(p)}")
+              try:
+                  urllib.request.urlretrieve(url, dest)
+                  return 0
+              except Exception as e:
+                  print(f"FAIL {p}: {e}")
+                  return 1
+          with concurrent.futures.ThreadPoolExecutor(8) as ex:
+              fails = sum(ex.map(fetch, jobs))
+          if fails:
+              raise SystemExit(f"{fails} 个 PDF 下载失败")
+          PY
+
+      - name: Run bench
+        run: |
+          owlbench -bench /tmp/olmocr-bench/bench_data -P 4 \
+            -limit "${{ github.event.inputs.limit || '0' }}" \
+            -out /tmp/olmocr-results.json | tee /tmp/olmocr-summary.txt
+          cat /tmp/olmocr-summary.txt
+
+      - name: Regression gate
+        run: |
+          score=$(grep -oP 'OVERALL.*= \K[0-9.]+' /tmp/olmocr-summary.txt || echo 0)
+          echo "overall=$score"
+          gate="${{ github.event.inputs.gate || '0.60' }}"
+          if python3 -c "exit(0 if float('$score') >= float('$gate') else 1)"; then
+            echo "总评分 $score ≥ 门 $gate：通过"
+          else
+            echo "总评分 $score < 门 $gate：回归告警" >&2
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: olmocr-bench-results
+          path: |
+            /tmp/olmocr-results.json
+            /tmp/olmocr-summary.txt
+          retention-days: 90
