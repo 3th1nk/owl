@@ -20,6 +20,7 @@ type options struct {
 	store      ResourceStore // 媒体二进制外置存储；nil 时 Media.Ref 保持包内路径
 	noAltText  bool          // 关闭 Tagged PDF /Alt 替代文本的正文投影（缺省开）
 	pdfMedia   bool          // 提取 PDF 内嵌图片（须配 store；缺省关）
+	mediaDir   string        // 媒体根目录：库托管按文档隔离的子目录
 }
 
 // LayoutRegion 为版面模型检测出的区域。Box 为原图像素坐标（x1,y1,x2,y2），
@@ -81,8 +82,20 @@ func WithRTLDstOrder(mode string) Option {
 // WithResourceStore 设置媒体二进制的外置存储：DOCX/PPTX 的图片
 // 部件写入 store 后 Media.Ref 回填为 store 返回的引用名（并补全
 // Name/MIME/Size/SHA256）；未设置时 Media.Ref 保持包内部件路径。
+// 这是高级出口：命名与多文档隔离由实现方负责（并发解析多份文档
+// 共享同一存储时须自行按文档分桶或内容寻址）。多数场景用
+// WithMediaDir 即可，库托管子目录。
 func WithResourceStore(store ResourceStore) Option {
 	return func(o *options) { o.store = store }
+}
+
+// WithMediaDir 设置媒体根目录（友好模式）：库在其下按文档托管子
+// 目录 "<root>/<净化文档名>-<内容摘要前8位>/"——多文档并发解析互
+// 不干扰，同一文件重复解析落同一子目录（幂等）。与 WithResourceStore
+// 同时设置时后者优先（更明确的意图）。PDF 图片提取（WithPDFMedia）
+// 与 DOCX/PPTX 图片落盘均经此目录。
+func WithMediaDir(root string) Option {
+	return func(o *options) { o.mediaDir = root }
 }
 
 // WithPassword 设置加密文档的密码（空密码文档传空串即可自动处理）。

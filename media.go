@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"path"
 	"strings"
+	"unicode"
 )
 
 // MediaRef 为节点对媒体资源的引用，二进制内容不进入 IR。
@@ -79,4 +80,42 @@ func storeMedia(ctx context.Context, store ResourceStore, m *Media, ref string, 
 	if newRef, err := store.Put(ctx, m.Name, bytes.NewReader(data)); err == nil {
 		m.Ref = newRef
 	}
+}
+
+// mediaScope 计算媒体子目录作用域名："<净化文档名>-<内容摘要前8>"。
+// 净化保留字母/数字/CJK 与 _-.，其余字符替换为下划线并裁掉首尾分隔
+// 字符、截断到 64 rune；文档名为空时用 "doc"。内容摘要后缀保证不同
+// 文件不碰撞、同一文件重复解析落同一目录（幂等）。
+func mediaScope(src *Source) string {
+	base := path.Base(strings.ReplaceAll(src.Name, "\\", "/"))
+	if base == "." || base == "/" || base == "" {
+		base = "doc"
+	}
+	if ext := path.Ext(base); ext != "" && ext != base {
+		base = strings.TrimSuffix(base, ext)
+	}
+	var b strings.Builder
+	n := 0
+	for _, r := range base {
+		if n >= 64 {
+			break
+		}
+		switch {
+		case r >= 0x80, unicode.IsLetter(r), unicode.IsDigit(r), r == '-', r == '_':
+			b.WriteRune(r)
+			n++
+		default:
+			b.WriteByte('_')
+			n++
+		}
+	}
+	stem := strings.Trim(b.String(), "._-")
+	if stem == "" {
+		stem = "doc"
+	}
+	hash := src.SHA256
+	if len(hash) > 8 {
+		hash = hash[:8]
+	}
+	return stem + "-" + hash
 }

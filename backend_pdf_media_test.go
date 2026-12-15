@@ -12,6 +12,9 @@ import (
 	"image/color"
 	"image/jpeg"
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -239,5 +242,70 @@ func TestAssociateTableCaptions(t *testing.T) {
 	// 图片 caption 属性只在图片节点：文本行未被改写。
 	if above.Text != "表 1 各地区统计" || far.Text != "正文段落" {
 		t.Errorf("正文行被改写")
+	}
+}
+
+// TestMediaDirScopedStore WithMediaDir 托管模式：文件落在
+// <root>/<净化文档名>-<摘要前8>/ 子目录，多文档不碰撞、同文件幂等。
+func TestMediaDirScopedStore(t *testing.T) {
+	root := t.TempDir()
+	pdf := buildMediaPDF(t)
+	doc, err := Parse(t.Context(), NewSource("统计 报告.pdf", bytes.NewReader(pdf)), WithMediaDir(root), WithPDFMedia(true))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	scope := mediaScope(&doc.Source)
+	if scope == "" || scope == "统计 报告" {
+		t.Fatalf("作用域名未净化或无摘要后缀: %q", scope)
+	}
+	wantDir := filepath.Join(root, scope)
+	if doc.Media[0].Ref != filepath.Join(wantDir, "img-5.jpg") {
+		t.Errorf("Ref 不在托管子目录下: %q", doc.Media[0].Ref)
+	}
+	if _, err := os.Stat(filepath.Join(wantDir, "img-5.jpg")); err != nil {
+		t.Errorf("落盘文件缺失: %v", err)
+	}
+	// 不同内容同文档名 → 不同子目录（摘要区分）。
+	doc2, err := Parse(t.Context(), NewSource("统计 报告.pdf", bytes.NewReader(buildTestPDF(t))), WithMediaDir(root))
+	if err != nil {
+		t.Fatalf("Parse(第二文档): %v", err)
+	}
+	if s2 := mediaScope(&doc2.Source); s2 == scope {
+		t.Errorf("不同内容同名字档撞目录: %q", s2)
+	}
+	// 同一文件重复解析 → 同一子目录（幂等）。
+	doc3, err := Parse(t.Context(), NewSource("统计 报告.pdf", bytes.NewReader(pdf)), WithMediaDir(root), WithPDFMedia(true))
+	if err != nil {
+		t.Fatalf("Parse(重复): %v", err)
+	}
+	if mediaScope(&doc3.Source) != scope {
+		t.Errorf("同文件重复解析作用域漂移: %q vs %q", mediaScope(&doc3.Source), scope)
+	}
+}
+
+// TestMediaScopeSanitize 作用域名净化：剥离扩展名、替换分隔字符、
+// 路径穿越安全、空名兜底、摘要后缀恒在。
+func TestMediaScopeSanitize(t *testing.T) {
+	mk := func(name string) *Source {
+		s := NewSource(name, bytes.NewReader([]byte("x")))
+		if _, err := s.ReadAll(); err != nil {
+			t.Fatalf("ReadAll: %v", err)
+		}
+		return s
+	}
+	if s := mediaScope(mk("report.pdf")); s != "report-"+mk("report.pdf").SHA256[:8] {
+		t.Errorf("常规名不符: %q", s)
+	}
+	for _, name := range []string{`../../etc/passwd.pdf`, `a/b/c 报告.docx`, string(make([]byte, 0))} {
+		s := mediaScope(mk(name))
+		if strings.ContainsAny(s, "/\\") || strings.Contains(s, "..") {
+			t.Errorf("作用域名含路径敏感字符: %q (name=%q)", s, name)
+		}
+		if !strings.Contains(s, "-") || len(s) < 9 {
+			t.Errorf("作用域名缺摘要后缀: %q (name=%q)", s, name)
+		}
+	}
+	if s := mediaScope(mk("")); !strings.HasPrefix(s, "doc-") {
+		t.Errorf("空名应兜底 doc-: %q", s)
 	}
 }

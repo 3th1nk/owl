@@ -3,6 +3,7 @@ package owl
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 
 	"github.com/3th1nk/owl/internal/detect"
 )
@@ -24,6 +25,11 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	var o options
 	for _, opt := range opts {
 		opt(&o)
+	}
+	// 媒体根目录（WithMediaDir）：库托管按文档隔离的子目录。显式的
+	// WithResourceStore 优先（高级出口，命名由实现方负责）。
+	if o.store == nil && o.mediaDir != "" {
+		o.store = &DirStore{Dir: filepath.Join(o.mediaDir, mediaScope(src))}
 	}
 
 	if err := ctxErr(ctx); err != nil {
