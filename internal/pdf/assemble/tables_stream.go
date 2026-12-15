@@ -103,7 +103,7 @@ func DetectStreamTables(lines []Line, glyphs []interpret.Glyph, pageWidth, pageH
 		if len(cs) < 1 {
 			continue
 		}
-		tbl, lineConsumed := buildStreamTable(grp, idx, cs, lines, segByLine)
+		tbl, lineConsumed := buildStreamTable(grp, idx, cs, lines, segByLine, pageWidth)
 		if tbl == nil {
 			continue
 		}
@@ -214,7 +214,10 @@ func corridorsFor(grp []int, lines []Line, segByLine [][]interpret.Glyph, size f
 
 // buildStreamTable 由行组与走廊构建表格：每行按走廊拆格（段中点归格），
 // 行内格按 x 序拼接段文本。
-func buildStreamTable(grp []int, idx []int, corridors [][2]float64, lines []Line, segByLine [][]interpret.Glyph) (*Table, []int) {
+func buildStreamTable(grp []int, idx []int, corridors [][2]float64, lines []Line, segByLine [][]interpret.Glyph, pageWidth float64) (*Table, []int) {
+	// 守卫：格文本长度——双栏布局的"格"是整栏正文（数百字符），
+	// 真表格格内容通常很短；超长格说明是布局误判。
+	const maxCellLen = 300
 	// 列边界：左沿、走廊中点、右沿。
 	var colX []float64
 	left, right := 1e308, -1e308
@@ -251,6 +254,7 @@ func buildStreamTable(grp []int, idx []int, corridors [][2]float64, lines []Line
 		sort.Slice(segments, func(a, b int) bool { return segments[a].X < segments[b].X })
 		cells[i] = make([]TableCell, cols)
 		var cellTexts = make([]strings.Builder, cols)
+		var lastX1 = make([]float64, cols)
 		for _, g := range segments {
 			mid := (g.X + g.X1) / 2
 			col := -1
@@ -263,12 +267,36 @@ func buildStreamTable(grp []int, idx []int, corridors [][2]float64, lines []Line
 			if col < 0 {
 				continue
 			}
+			if cellTexts[col].Len() > 0 && lastX1[col] > 0 && g.X-lastX1[col] > 0.3*lines[grp[i]].Size {
+				cellTexts[col].WriteByte(' ')
+			}
 			cellTexts[col].WriteString(g.Text)
+			lastX1[col] = g.X1
 		}
+		multiCol := 0
 		for k := 0; k < cols; k++ {
-			cells[i][k] = TableCell{Text: strings.TrimSpace(cellTexts[k].String()), RowSpan: 1, ColSpan: 1}
+			txt := strings.TrimSpace(cellTexts[k].String())
+			if len([]rune(txt)) > maxCellLen {
+				return nil, nil // 格文本过长：布局误判（双栏整栏正文）
+			}
+			if txt != "" {
+				multiCol++
+			}
+			cells[i][k] = TableCell{Text: txt, RowSpan: 1, ColSpan: 1}
+		}
+		if multiCol < 2 {
+			return nil, nil // 行内容未分布到 ≥2 格：双栏布局而非表格
 		}
 		consumed = append(consumed, li)
+	}
+
+	// 宽度守卫：流式表占满全文本区宽（>60% 页宽）时大概率是双栏布局
+	// 而非表格——双栏栏间隙恰好构成走廊、全宽标题满足两侧检查（实踩：
+	// highlights.pdf 双栏论文被误判为 2 列表格，文本被重切为格后全部
+	// 乱串）。真内联表格通常 ≤60% 页宽。
+	tblW := colX[cols] - colX[0]
+	if tblW > pageWidth*0.6 {
+		return nil, nil
 	}
 
 	x0, x1 := colX[0], colX[cols]
