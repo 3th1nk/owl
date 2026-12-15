@@ -122,10 +122,8 @@ func TestDOCXRoundTrip(t *testing.T) {
 			if td.Cells[1][1].Text != "乙" {
 				t.Errorf("单元格文本不符: %q", td.Cells[1][1].Text)
 			}
-		case LabelText:
-			if strings.Contains(n.Text, "$$a") {
-				sawFormula++
-			}
+		case LabelFormula:
+			sawFormula++ // OMML 内嵌经读方向 omml.go 还原为 latex
 		case LabelPicture:
 			sawPic++
 		}

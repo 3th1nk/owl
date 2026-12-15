@@ -90,8 +90,13 @@ func htmlNode(doc *Document, id NodeID, b *strings.Builder) {
 		}
 		b.WriteString(`<p><img src="` + escapeHTML(mediaRefURL(doc, n.Media)) + `" alt="` + escapeHTML(alt) + `"/></p>` + "\n")
 	case LabelFormula:
-		// 公式内容保留 latex 原文（转义会破坏对齐符等语义）。
-		b.WriteString(`<p class="formula">$$` + n.Text + `$$</p>` + "\n")
+		// 公式：MathML 显示（解析失败降级 latex 原文——转义会破坏对
+		// 齐符等语义）。
+		if mml := LatexToMathML(n.Text); mml != "" {
+			b.WriteString(`<p class="formula">` + mml + `</p>` + "\n")
+		} else {
+			b.WriteString(`<p class="formula">$$` + n.Text + `$$</p>` + "\n")
+		}
 	case LabelGroup:
 		if n.Group != nil && n.Group.Kind == GroupList {
 			tag := "ul"

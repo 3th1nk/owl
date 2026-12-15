@@ -289,8 +289,11 @@ func epubBody(doc *Document, id NodeID, b *strings.Builder, mediaBy map[int]int,
 		}
 		b.WriteString(`<p><img src="` + href + `"` + alt + `/></p>` + "\n")
 	case LabelFormula:
-		// 公式 latex 转义写入（& 对齐符裸写会破坏 XHTML 解析）。
-		if n.Text != "" {
+		// 公式：MathML 显示（EPUB 3 允许；片段自带 xmlns 声明），解析
+		// 失败降级为转义 latex 文本。
+		if mml := LatexToMathML(n.Text); mml != "" {
+			b.WriteString(`<p class="formula">` + mml + `</p>` + "\n")
+		} else if n.Text != "" {
 			b.WriteString(`<p class="formula">$$` + escapeHTML(n.Text) + `$$</p>` + "\n")
 		}
 	case LabelGroup:

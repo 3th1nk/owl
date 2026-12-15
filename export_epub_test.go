@@ -125,7 +125,7 @@ func TestEPUBStructure(t *testing.T) {
 	content := string(mustZipFile(zr, "OEBPS/content.xhtml"))
 	for _, want := range []string{
 		`<h1 id="h-1">`, `<li>步骤甲</li>`, `<td>甲</td>`,
-		`$$a &amp;\\ b = c$$`, // 公式 & 转义
+		`<math xmlns="http://www.w3.org/1998/Math/MathML">`, // 公式 MathML 内嵌
 		`src="images/img-0.jpg"`,
 	} {
 		if !strings.Contains(content, want) {

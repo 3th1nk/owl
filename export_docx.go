@@ -16,6 +16,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/3th1nk/owl/internal/ooxml/docx"
 )
 
 // docxEpoch 为固定时间戳（导出字节确定性，同 EPUB 口径）。
@@ -90,7 +92,8 @@ func DOCX(doc *Document, w io.Writer, opts ...Option) error {
 		`xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ` +
 		`xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ` +
 		`xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ` +
-		`xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">` + "\n<w:body>\n")
+		`xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" ` +
+		`xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">` + "\n<w:body>\n")
 	docxBody(c, doc.Root, &b)
 	b.WriteString(`</w:body>
 </w:document>
@@ -364,8 +367,15 @@ func (c *docxCtx) body(n *Node, b *strings.Builder) {
 	case LabelPicture:
 		c.picture(n, b)
 	case LabelFormula:
-		// 公式：latex 文本段落（OMML 嵌入随 MathML 批次）。
-		if n.Text != "" {
+		// 公式：latex→OMML 内嵌（读方向 omml.go 镜像）；解析失败降级
+		// 为 latex 文本段落。
+		if omml := docx.LatexToOMML(n.Text); omml != "" {
+			// m:oMathPara 是与 w:p 平级的 body 块级元素（ECMA-376 §22.1.1.1，
+			// Word 显示公式即此形态），不得嵌进 w:p——读方向只扫 body
+			// 直接子级。
+			b.WriteString(`<m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:oMath>` +
+				omml + `</m:oMath></m:oMathPara>` + "\n")
+		} else if n.Text != "" {
 			b.WriteString(`<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve">$$` + escapeHTML(n.Text) + `$$</w:t></w:r></w:p>` + "\n")
 		}
 	case LabelGroup:
