@@ -1280,26 +1280,26 @@ func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.Fon
 	in.SetContext(pdf.Context())
 	in.SetForms(formResolver(pdf, res, fonts, opts))
 	if altHook != nil || mediaHook != nil {
-		// 图像放置 → 资源名 → XObject 对象号（/Alt 经 OBJR /Obj 关联；
-		// Media 提取按对象号取流）。
-		var xoDict *syntax.Dict
+		// 图像放置 → 对象号取流（/Alt 经 OBJR /Obj 关联；Media 提取按
+		// 对象号取流）。名字→对象号由解释器按当前流解析：页面级在此
+		// 注入，Form 内图像随 runForm 换装用 Form 自己的 XObject 字典
+		// （tracemonkey 类全图在 Form 内的版面，页面级字典解析不到）。
 		if res != nil {
-			xoDict, _ = pdf.Resolve(res.Get("XObject")).(*syntax.Dict)
+			if xoDict, ok := pdf.Resolve(res.Get("XObject")).(*syntax.Dict); ok {
+				in.SetXObjectRefs(func(n string) (syntax.Ref, bool) {
+					r, ok := xoDict.Get(n).(syntax.Ref)
+					return r, ok
+				})
+			}
 		}
-		if xoDict != nil {
-			in.SetImagePlacement(func(name string, bbox [4]float64) {
-				ref, ok := xoDict.Get(name).(syntax.Ref)
-				if !ok {
-					return
-				}
-				if altHook != nil {
-					altHook(ref.Num, bbox)
-				}
-				if mediaHook != nil {
-					mediaHook(ref.Num, bbox)
-				}
-			})
-		}
+		in.SetImagePlacement(func(name string, bbox [4]float64, ref syntax.Ref) {
+			if altHook != nil {
+				altHook(ref.Num, bbox)
+			}
+			if mediaHook != nil {
+				mediaHook(ref.Num, bbox)
+			}
+		})
 	}
 	if track {
 		in.SetStructParents(spOf)
@@ -1365,10 +1365,10 @@ func formResolver(pdf *syntax.Document, res *syntax.Dict, pageFonts interpret.Fo
 // 的资源解析（对齐 pdf.js 资源栈），否则同名嵌套链会错误回落到
 // 页面级名字（issue19484_1 的 Fm0 三层同名链即此）。
 func xobjectProvider(pdf *syntax.Document, xoDict *syntax.Dict, pageFonts interpret.FontResolver, opts parseOptions) interpret.FormProvider {
-	return func(name string) ([]byte, [6]float64, interpret.FontProvider, interpret.FormProvider, any, bool) {
+	return func(name string) ([]byte, [6]float64, interpret.FontProvider, interpret.FormProvider, func(name string) (syntax.Ref, bool), any, bool) {
 		stm, ok := pdf.Resolve(xoDict.Get(name)).(*syntax.Stream)
 		if !ok || stm.Subtype() != "Form" {
-			return nil, [6]float64{}, nil, nil, nil, false
+			return nil, [6]float64{}, nil, nil, nil, nil, false
 		}
 		// /Matrix 缺省单位矩阵；/Resources 缺失继承页面字体与名字空间。
 		matrix := [6]float64{1, 0, 0, 1, 0, 0}
@@ -1379,6 +1379,7 @@ func xobjectProvider(pdf *syntax.Document, xoDict *syntax.Dict, pageFonts interp
 		}
 		localFonts := pageFonts
 		var child interpret.FormProvider
+		var xoRef func(name string) (syntax.Ref, bool)
 		if localRes, ok := pdf.Resolve(stm.Dict.Get("Resources")).(*syntax.Dict); ok {
 			if fd, ok := pdf.Resolve(localRes.Get("Font")).(*syntax.Dict); ok {
 				table := map[string]*font.Font{}
@@ -1405,9 +1406,13 @@ func xobjectProvider(pdf *syntax.Document, xoDict *syntax.Dict, pageFonts interp
 			}
 			if xod, ok := pdf.Resolve(localRes.Get("XObject")).(*syntax.Dict); ok {
 				child = xobjectProvider(pdf, xod, localFonts, opts)
+				xoRef = func(n string) (syntax.Ref, bool) {
+					r, ok := xod.Get(n).(syntax.Ref)
+					return r, ok
+				}
 			}
 		}
-		return pdf.ReadStreamData(stm), matrix, localFonts, child, stm, true
+		return pdf.ReadStreamData(stm), matrix, localFonts, child, xoRef, stm, true
 	}
 }
 

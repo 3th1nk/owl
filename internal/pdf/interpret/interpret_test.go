@@ -147,11 +147,11 @@ func TestFormXObjectRecursion(t *testing.T) {
 		return nil
 	}
 	// Form 内容：局部字体在 (50, 80) 画 "FORM"；/Matrix 平移 (10, 5)。
-	in.forms = func(name string) ([]byte, [6]float64, FontProvider, FormProvider, any, bool) {
+	in.forms = func(name string) ([]byte, [6]float64, FontProvider, FormProvider, func(string) (syntax.Ref, bool), any, bool) {
 		if name == "Form1" {
-			return []byte("BT /Fx1 8 Tf 50 80 Td (FORM) Tj ET"), [6]float64{1, 0, 0, 1, 10, 5}, localFonts, nil, "Form1", true
+			return []byte("BT /Fx1 8 Tf 50 80 Td (FORM) Tj ET"), [6]float64{1, 0, 0, 1, 10, 5}, localFonts, nil, nil, "Form1", true
 		}
-		return nil, [6]float64{}, nil, nil, nil, false
+		return nil, [6]float64{}, nil, nil, nil, nil, false
 	}
 	// 页面流引用 Form；缺失引用 (Missing) 跳过。
 	in.Run([]byte("BT /F1 10 Tf 0 0 Td <41424243> Tj ET /Form1 Do /Missing Do ET"), nil)
@@ -200,14 +200,14 @@ func TestParseOperandStrayDelimiter(t *testing.T) {
 func TestFormCycle(t *testing.T) {
 	// Form 环引用 A→B→A：深度限不限度广度，曾经指数展开事实挂死；
 	// activeForms 环剪枝后有界终止。
-	forms := func(name string) ([]byte, [6]float64, FontProvider, FormProvider, any, bool) {
+	forms := func(name string) ([]byte, [6]float64, FontProvider, FormProvider, func(string) (syntax.Ref, bool), any, bool) {
 		switch name {
 		case "A":
-			return []byte("/B Do"), [6]float64{1, 0, 0, 1, 0, 0}, nil, nil, "A", true
+			return []byte("/B Do"), [6]float64{1, 0, 0, 1, 0, 0}, nil, nil, nil, "A", true
 		case "B":
-			return []byte("/A Do (X) Tj"), [6]float64{1, 0, 0, 1, 0, 0}, nil, nil, "B", true
+			return []byte("/A Do (X) Tj"), [6]float64{1, 0, 0, 1, 0, 0}, nil, nil, nil, "B", true
 		}
-		return nil, [6]float64{}, nil, nil, nil, false
+		return nil, [6]float64{}, nil, nil, nil, nil, false
 	}
 	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 1000)
 	in.SetForms(forms)
@@ -244,17 +244,17 @@ func TestNestedSameNameForms(t *testing.T) {
 		}
 		return nil
 	}
-	leaf := func(string) ([]byte, [6]float64, FontProvider, FormProvider, any, bool) {
-		return []byte("BT /Fx1 8 Tf (DEEP) Tj ET"), [6]float64{1, 0, 0, 1, 0, 0}, fonts, nil, "leaf", true
+	leaf := func(string) ([]byte, [6]float64, FontProvider, FormProvider, func(string) (syntax.Ref, bool), any, bool) {
+		return []byte("BT /Fx1 8 Tf (DEEP) Tj ET"), [6]float64{1, 0, 0, 1, 0, 0}, fonts, nil, nil, "leaf", true
 	}
-	mid := func(string) ([]byte, [6]float64, FontProvider, FormProvider, any, bool) {
-		return []byte("/Fm0 Do"), [6]float64{1, 0, 0, 1, 0, 0}, fonts, leaf, "mid", true
+	mid := func(string) ([]byte, [6]float64, FontProvider, FormProvider, func(string) (syntax.Ref, bool), any, bool) {
+		return []byte("/Fm0 Do"), [6]float64{1, 0, 0, 1, 0, 0}, fonts, leaf, nil, "mid", true
 	}
-	top := func(name string) ([]byte, [6]float64, FontProvider, FormProvider, any, bool) {
+	top := func(name string) ([]byte, [6]float64, FontProvider, FormProvider, func(string) (syntax.Ref, bool), any, bool) {
 		if name == "Fm0" {
-			return []byte("/Fm0 Do"), [6]float64{1, 0, 0, 1, 0, 0}, fonts, mid, "top", true
+			return []byte("/Fm0 Do"), [6]float64{1, 0, 0, 1, 0, 0}, fonts, mid, nil, "top", true
 		}
-		return nil, [6]float64{}, nil, nil, nil, false
+		return nil, [6]float64{}, nil, nil, nil, nil, false
 	}
 	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 1000)
 	in.SetForms(top)
@@ -279,11 +279,11 @@ func TestFormSameObjectReentry(t *testing.T) {
 		return nil
 	}
 	var self FormProvider
-	self = func(name string) ([]byte, [6]float64, FontProvider, FormProvider, any, bool) {
-		return []byte("(X) Tj /Fm0 Do"), [6]float64{1, 0, 0, 1, 0, 0}, fonts, self, "self", true
+	self = func(name string) ([]byte, [6]float64, FontProvider, FormProvider, func(string) (syntax.Ref, bool), any, bool) {
+		return []byte("(X) Tj /Fm0 Do"), [6]float64{1, 0, 0, 1, 0, 0}, fonts, self, nil, "self", true
 	}
 	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 100)
-	in.SetForms(func(name string) ([]byte, [6]float64, FontProvider, FormProvider, any, bool) {
+	in.SetForms(func(name string) ([]byte, [6]float64, FontProvider, FormProvider, func(string) (syntax.Ref, bool), any, bool) {
 		return self(name)
 	})
 	in.Run([]byte("/Fm0 Do"), nil)
@@ -377,8 +377,8 @@ func TestMarkedContentFormBoundary(t *testing.T) {
 		return 1
 	})
 	in.SetIdentity("page")
-	in.SetForms(func(name string) ([]byte, [6]float64, FontProvider, FormProvider, any, bool) {
-		return []byte("/P<</MCID 4>>BDC (in) Tj EMC"), [6]float64{1, 0, 0, 1, 0, 0}, nil, nil, "form", true
+	in.SetForms(func(name string) ([]byte, [6]float64, FontProvider, FormProvider, func(string) (syntax.Ref, bool), any, bool) {
+		return []byte("/P<</MCID 4>>BDC (in) Tj EMC"), [6]float64{1, 0, 0, 1, 0, 0}, nil, nil, nil, "form", true
 	})
 	content := "/P<</MCID 0>>BDC (out) Tj /Fm0 Do (after) Tj EMC"
 	in.Run([]byte(content), nil)
@@ -452,5 +452,43 @@ func TestMarkedContentActualTextNestedAndBMC(t *testing.T) {
 	// (tail) 在外层 EMC 之后，MCID 应恢复 -1。
 	if len(gs) != 5 || gs[3].MCID != 7 || gs[4].MCID != -1 {
 		t.Errorf("BMC 配对后 MCID 状态不符: %+v", gs)
+	}
+}
+
+// TestFormImagePlacement 图像放置回调的名字解析随 Form 换装：页面级
+// 图像走页面 XObject 字典，Form 内图像走 Form 自己的资源字典
+// （tracemonkey 类全图在 Form 内的版面，页面级解析不到即漏提）。
+func TestFormImagePlacement(t *testing.T) {
+	forms := func(name string) ([]byte, [6]float64, FontProvider, FormProvider, func(string) (syntax.Ref, bool), any, bool) {
+		if name == "Fm0" {
+			child := func(string) ([]byte, [6]float64, FontProvider, FormProvider, func(string) (syntax.Ref, bool), any, bool) {
+				return nil, [6]float64{}, nil, nil, nil, nil, false
+			}
+			xo := func(n string) (syntax.Ref, bool) {
+				if n == "ImForm" {
+					return syntax.Ref{Num: 2}, true
+				}
+				return syntax.Ref{}, false
+			}
+			return []byte("/ImForm Do"), [6]float64{1, 0, 0, 1, 0, 0}, nil, child, xo, "Fm0", true
+		}
+		return nil, [6]float64{}, nil, nil, nil, nil, false
+	}
+	in := New([6]float64{1, 0, 0, 1, 0, 0}, nil, 1000)
+	in.SetForms(forms)
+	in.SetXObjectRefs(func(n string) (syntax.Ref, bool) {
+		if n == "ImPage" {
+			return syntax.Ref{Num: 1}, true
+		}
+		return syntax.Ref{}, false
+	})
+	var got []string
+	in.SetImagePlacement(func(name string, _ [4]float64, ref syntax.Ref) {
+		got = append(got, name, string(rune('0'+ref.Num)))
+	})
+	in.Run([]byte("/ImPage Do q 1 0 0 1 10 0 cm /Fm0 Do Q"), nil)
+	// 两个都回调：页面级 ImPage→对象 1，Form 内 ImForm→对象 2。
+	if len(got) != 4 || got[0] != "ImPage" || got[1] != "1" || got[2] != "ImForm" || got[3] != "2" {
+		t.Fatalf("图像回调与对象号不符: %v", got)
 	}
 }

@@ -403,3 +403,70 @@ func TestParsePDFPageSelection(t *testing.T) {
 		t.Errorf("越界选择应报错")
 	}
 }
+
+// TestParsePDFMediaFormImage 图像绘在 Form XObject 内：名字在 Form
+// 自己的资源字典里，页面级 XObject 字典解析不到（tracemonkey 类
+// 版面）——提取须随 runForm 换装命中。
+func TestParsePDFMediaFormImage(t *testing.T) {
+	store := &mapStore{}
+	jpegBytes := buildTinyJPEG(t)
+	pageContent := "BT /F2 10 Tf 60 250 Td (Body text line) Tj ET\n/Fm0 Do\n"
+	formContent := "q 80 0 0 60 60 400 cm /Im0 Do Q\n"
+
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.7\n")
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	writeStream := func(num int, dict string, data []byte) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nstream\n", num, dict)
+		buf.Write(data)
+		buf.WriteString("\nendstream\nendobj\n")
+	}
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
+	// 页面资源只有 Fm0；Im0 在 Form 的 /Resources/XObject 里。
+	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 500] /Resources << /Font << /F2 4 0 R >> /XObject << /Fm0 8 0 R >> >> /Contents 7 0 R >>`)
+	writeObj(4, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
+	writeStream(5, "<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length "+fmt.Sprint(len(jpegBytes))+" >>", jpegBytes)
+	writeStream(7, "<< /Length "+fmt.Sprint(len(pageContent))+" >>", []byte(pageContent))
+	writeStream(8, "<< /Type /XObject /Subtype /Form /BBox [0 0 200 500] /Resources << /XObject << /Im0 5 0 R >> >> /Length "+fmt.Sprint(len(formContent))+" >>", []byte(formContent))
+
+	xref := buf.Len()
+	buf.WriteString("xref\n0 9\n0000000000 65535 f\r\n")
+	for n := 1; n <= 8; n++ {
+		fmt.Fprintf(&buf, "%010d 00000 n\r\n", offsets[n])
+	}
+	buf.WriteString("trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
+
+	doc, err := Parse(t.Context(), NewSource("formimg.pdf", bytes.NewReader(buf.Bytes())),
+		WithResourceStore(store), WithPDFMedia(true))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(store.files) != 1 || len(store.files["img-5.jpg"]) == 0 {
+		t.Fatalf("Form 内图像未提取: %v", keysOf(store.files))
+	}
+	// JPEG 字节透传。
+	if store.files["img-5.jpg"][0] != 0xFF || store.files["img-5.jpg"][1] != 0xD8 {
+		t.Fatalf("JPEG 未透传原始字节: %x", store.files["img-5.jpg"][:2])
+	}
+	var pics []*Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelPicture {
+			pics = append(pics, n)
+		}
+		return true
+	})
+	if len(pics) != 1 {
+		t.Fatalf("图片节点 %d 个，期望 1 个", len(pics))
+	}
+	bb := pics[0].Prov[0].BBox
+	if bb.X0 != 60 || bb.X1 != 140 || bb.Y0 != 40 || bb.Y1 != 100 {
+		t.Errorf("包围盒不符: %+v", bb)
+	}
+}

@@ -60,9 +60,10 @@ type FontResolver = FontProvider
 // FormProvider 按资源名返回 Form XObject 的内容流、变换矩阵、局部
 // 字体表、对象身份（id 参与环检测，须对同一对象稳定，如解析缓存里
 // 的 *Stream 指针）与子级 provider（该 Form 自己的 /Resources/XObject，
-// 嵌套 Do 用它解析；nil 表示无子级 XObject）。ok 为 false 表示引用
-// 缺失（Do 跳过）。
-type FormProvider func(name string) (content []byte, matrix [6]float64, fonts FontProvider, child FormProvider, id any, ok bool)
+// 嵌套 Do 用它解析；nil 表示无子级 XObject）。xoRef 为同一子级字典的
+// 图像资源名→对象号解析（图像放置回调按它取流；nil 时保留外层）。
+// ok 为 false 表示引用缺失（Do 跳过）。
+type FormProvider func(name string) (content []byte, matrix [6]float64, fonts FontProvider, child FormProvider, xoRef func(name string) (syntax.Ref, bool), id any, ok bool)
 
 // Interpreter 解释单页内容流（可多段拼接）。
 type Interpreter struct {
@@ -88,14 +89,15 @@ type Interpreter struct {
 	depth       int // Form 嵌套深度
 	maxOut      int
 
-	spResolver     func(id any) int                       // 对象身份 → /StructParents；nil 为不追踪标记内容
-	propsRes       func(id any, name string) *syntax.Dict // /Properties 资源解析（DP 与带名 BDC）
-	imagePlacement func(name string, bbox [4]float64)     // 图像放置回调；nil 为不追踪
-	curID          any                                    // 当前内容流的对象身份（页面字典或 Form 流）
-	sp             int                                    // 当前流 /StructParents，-1 未标记
-	mcid           int                                    // 当前生效 MCID（最内层带 MCID 的 BDC），-1 无
-	mcidPrev       []int                                  // 标注内容嵌套栈：BDC 压旧值，EMC 弹出
-	mcActual       []*mcActualText                        // 标注内容 ActualText 栈：BDC 压入（各层），EMC 弹出
+	spResolver     func(id any) int                                   // 对象身份 → /StructParents；nil 为不追踪标记内容
+	propsRes       func(id any, name string) *syntax.Dict             // /Properties 资源解析（DP 与带名 BDC）
+	xoRef          func(name string) (syntax.Ref, bool)               // 当前流 XObject 资源名→对象号；nil 为不解析
+	imagePlacement func(name string, bbox [4]float64, ref syntax.Ref) // 图像放置回调；nil 为不追踪
+	curID          any                                                // 当前内容流的对象身份（页面字典或 Form 流）
+	sp             int                                                // 当前流 /StructParents，-1 未标记
+	mcid           int                                                // 当前生效 MCID（最内层带 MCID 的 BDC），-1 无
+	mcidPrev       []int                                              // 标注内容嵌套栈：BDC 压旧值，EMC 弹出
+	mcActual       []*mcActualText                                    // 标注内容 ActualText 栈：BDC 压入（各层），EMC 弹出
 
 	path      []pathPoint // 当前路径的点（构造中）
 	pathRect  *[4]float64 // re 构造的矩形（x y w h），非矩形路径为 nil
@@ -152,12 +154,18 @@ func (in *Interpreter) SetIdentity(id any) {
 }
 
 // SetImagePlacement 注册图像放置回调：Do 引用的 XObject 未被解析为
-// Form（即图像/非 Form 对象）时，以资源名与单元方经 CTM 变换后的
-// 页面包围盒回调（Tagged PDF /Alt 经 OBJR /Obj 关联图像后可按几何
-// 参与阅读排序）。
-func (in *Interpreter) SetImagePlacement(fn func(name string, bbox [4]float64)) {
+// Form（即图像/非 Form 对象）且能在当前流资源里解析出对象号时，以
+// 资源名与单元方经 CTM 变换后的页面包围盒回调（Tagged PDF /Alt 经
+// OBJR /Obj 关联图像后可按几何参与阅读排序；Media 提取按对象号取
+// 流）。Form XObject 内的图像由 runForm 随子级 provider 换装后同样
+// 回调——名字在 Form 自己的资源字典里，页面级字典解析不到。
+func (in *Interpreter) SetImagePlacement(fn func(name string, bbox [4]float64, ref syntax.Ref)) {
 	in.imagePlacement = fn
 }
+
+// SetXObjectRefs 设置页面级 XObject 资源名→对象号解析；Form 进入时
+// 由 runForm 换装为其 /Resources/XObject 的解析。
+func (in *Interpreter) SetXObjectRefs(fn func(name string) (syntax.Ref, bool)) { in.xoRef = fn }
 
 // SetContext 注入时间预算：Run/Do 循环检查取消，提前退出并保留已
 // 收集的 Glyph/Paths（页面降级，design.md G4）。
@@ -402,6 +410,8 @@ func (in *Interpreter) apply(op string, operands []syntax.Object, resolve func(s
 				if !in.runForm(string(name)) && in.imagePlacement != nil {
 					// 非 Form XObject（图像）：单元方经 CTM 变换为页面
 					// 包围盒回调。bbox = [x0, y0, x1, y1]（用户空间）。
+					// 名字须能在当前流资源里解析出对象号（页面级
+					// SetXObjectRefs 或 Form 子级换装），否则跳过。
 					a := in.transform(0, 0)
 					b := in.transform(1, 1)
 					c := in.transform(0, 1)
@@ -410,7 +420,11 @@ func (in *Interpreter) apply(op string, operands []syntax.Object, resolve func(s
 					maxX := math.Max(math.Max(a.x, b.x), math.Max(c.x, d.x))
 					minY := math.Min(math.Min(a.y, b.y), math.Min(c.y, d.y))
 					maxY := math.Max(math.Max(a.y, b.y), math.Max(c.y, d.y))
-					in.imagePlacement(string(name), [4]float64{minX, minY, maxX, maxY})
+					if in.xoRef != nil {
+						if ref, ok := in.xoRef(string(name)); ok {
+							in.imagePlacement(string(name), [4]float64{minX, minY, maxX, maxY}, ref)
+						}
+					}
 				}
 			}
 		}
@@ -522,7 +536,7 @@ func (in *Interpreter) emitPath(stroke, fillRect bool) {
 // 其子级 provider（Form 自己的 /Resources/XObject，对齐 pdf.js 的
 // 资源栈语义），退出恢复。
 func (in *Interpreter) runForm(name string) bool {
-	content, matrix, fonts, child, id, ok := in.forms(name)
+	content, matrix, fonts, child, xoRef, id, ok := in.forms(name)
 	if !ok || len(content) == 0 {
 		return false
 	}
@@ -531,11 +545,14 @@ func (in *Interpreter) runForm(name string) bool {
 	}
 	in.activeForms[id] = true
 	defer delete(in.activeForms, id)
-	savedForms := in.forms
+	savedForms, savedXO := in.forms, in.xoRef
 	if child != nil {
 		in.forms = child
+		if xoRef != nil {
+			in.xoRef = xoRef
+		}
 	}
-	defer func() { in.forms = savedForms }()
+	defer func() { in.forms, in.xoRef = savedForms, savedXO }()
 	// 保存当前状态：CTM、文本矩阵、字体、标记内容状态。
 	savedCTM, savedTM, savedTLM, savedTmSet := in.ctm, in.tm, in.tlm, in.tmSet
 	savedTF, savedTFSize, savedFonts := in.tf, in.tfSize, in.fonts
