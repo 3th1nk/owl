@@ -74,7 +74,9 @@ func TestParseHTMLTableSpans(t *testing.T) {
 		t.Fatal("未找到表格节点")
 	}
 	td := tableNode.Table
-	if td == nil || td.Rows != 3 || td.Cols != 2 {
+	// 逻辑网格口径：宽格落在列 1 跨 2 列（列 1-2），第三列真实存在；
+	// 被上方 rowspan 覆盖的格以零值占位，格下标即列下标。
+	if td == nil || td.Rows != 3 || td.Cols != 3 {
 		t.Fatalf("表格规模不符: %+v", td)
 	}
 	if !td.Cells[0][0].Header || !td.Cells[0][1].Header {
@@ -83,7 +85,10 @@ func TestParseHTMLTableSpans(t *testing.T) {
 	if td.Cells[1][0].RowSpan != 2 {
 		t.Errorf("rowspan = %d, 期望 2", td.Cells[1][0].RowSpan)
 	}
-	if td.Cells[2][0].ColSpan != 2 || td.Cells[2][0].Text != "宽格" {
+	if td.Cells[2][0].Text != "" {
+		t.Errorf("被 rowspan 覆盖的格应为零值占位: %+v", td.Cells[2][0])
+	}
+	if td.Cells[2][1].ColSpan != 2 || td.Cells[2][1].Text != "宽格" {
 		t.Errorf("colspan 单元格不符: %+v", td.Cells[2])
 	}
 }

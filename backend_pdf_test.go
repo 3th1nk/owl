@@ -341,9 +341,9 @@ func TestParsePDFTableDetection(t *testing.T) {
 	if !bodyOutside {
 		t.Error("表格外正文应正常投影")
 	}
-	// Markdown 导出含管道表格。
+	// Markdown 导出含内嵌 HTML 表格（HTML-in-md 投影）。
 	md := Markdown(doc)
-	if !strings.Contains(md, "| Name Value |") {
+	if !strings.Contains(md, "<td>Name Value</td>") {
 		t.Errorf("Markdown 缺少表格:\n%s", md)
 	}
 }

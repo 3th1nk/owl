@@ -32,8 +32,10 @@ func TestMarkdownExportRoundTrip(t *testing.T) {
 		"- 步骤甲",
 		"- 步骤乙",
 		"```go\nprintln(\"hi\")\n```",
-		"| 名称 | 值 |",
-		"| 甲 | 1 |",
+		// 表格 HTML-in-md：官方评测口径（表头进 thead/th，数据行 tbody/td）。
+		"<table>",
+		"<th>名称</th>",
+		"<td>甲</td>",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("导出缺少 %q。\n完整输出:\n%s", want, out)
@@ -59,14 +61,14 @@ func TestTextExportTable(t *testing.T) {
 	}
 }
 
-// 格内换行在 md 管道表中以行内 <br/> 表达（GT 表格的格内换行即 br
-// 节点，评测器归一化保留 br；管道表无法容纳真实换行）。
+// 格内换行在 md 内嵌 HTML 表中以行内 <br/> 表达（GT 表格的格内换行即
+// br 节点，评测器归一化保留 br；cellHTMLText 统一转义 + 换行转 br）。
 func TestMarkdownTableCellBreak(t *testing.T) {
 	td := &TableData{Rows: 2, Cols: 1, Cells: [][]Cell{
 		{{Text: "甲", Header: true}},
 		{{Text: "第一行\n第二行"}},
 	}}
-	out := tableMarkdown(td)
+	out := tableHTML(td)
 	if !strings.Contains(out, "第一行<br/>第二行") || strings.Contains(out, "第一行\n") {
 		t.Errorf("格内换行应渲染为 <br/>:\n%s", out)
 	}

@@ -343,17 +343,27 @@ func hasHTMLBlockChild(n *xhtml.Node) bool {
 	return false
 }
 
-// table 把 HTML 表格转换为 IR 表格节点，th 与 rowspan/colspan 精确保留。
+// table 把 HTML 表格转换为 IR 表格节点：th 与 rowspan/colspan 精确保留
+// 为 Cell.Header/RowSpan/ColSpan，被跨度覆盖的格以零值 Cell 占位补齐
+// 行宽——格下标即列下标（tableHTML 的跨度占用与 DOCX vMerge 写出均按
+// 逻辑网格口径；HTML 实测 rowspan 短行曾致导出丢格）。
 func (h *htmlParser) table(n *xhtml.Node, parent NodeID) {
 	node := h.newBlockNode(parent, n)
 	node.Type = LabelTable
 
 	td := &TableData{}
+	spanLeft := map[int]int{} // 列 → 上方 rowspan 尚未走完的剩余行数
 	for _, tr := range htmlextract.CollectByTag(n, "tr") {
-		var row []Cell
+		row := []Cell{}
+		col := 0
 		for _, cell := range htmlextract.ElementChildren(tr) {
 			if cell.Data != "td" && cell.Data != "th" {
 				continue
+			}
+			for spanLeft[col] > 0 { // 先落被上方跨度覆盖的占位格
+				row = append(row, Cell{})
+				spanLeft[col]--
+				col++
 			}
 			c := Cell{Text: strings.TrimSpace(htmlextract.TextContent(cell))}
 			if cell.Data == "th" {
@@ -370,6 +380,15 @@ func (h *htmlParser) table(n *xhtml.Node, parent NodeID) {
 				}
 			}
 			row = append(row, c)
+			if rs := maxInt(c.RowSpan, 1); rs > 1 {
+				spanLeft[col] = rs - 1
+			}
+			col += maxInt(c.ColSpan, 1)
+		}
+		// 行尾被上方跨度覆盖的剩余列补占位格（短行 + 活跃跨行的场景）。
+		for c := col; spanLeft[c] > 0; c++ {
+			row = append(row, Cell{})
+			spanLeft[c]--
 		}
 		if len(row) > 0 {
 			td.Cells = append(td.Cells, row)

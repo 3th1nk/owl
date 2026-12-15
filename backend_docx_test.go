@@ -287,7 +287,7 @@ func TestDOCXOMMLFormulas(t *testing.T) {
 		t.Fatalf("块级公式节点不符: %+v", formula)
 	}
 	md := Markdown(doc)
-	for _, want := range []string{`行内能量公式 $E=mc^{2}$ 成立。`, `$$\frac{a+b}{2}$$`, `| $\sqrt{x}$ |`} {
+	for _, want := range []string{`行内能量公式 $E=mc^{2}$ 成立。`, `$$\frac{a+b}{2}$$`, `<td>$\sqrt{x}$</td>`} {
 		if !strings.Contains(md, want) {
 			t.Errorf("Markdown 缺少 %q:\n%s", want, md)
 		}

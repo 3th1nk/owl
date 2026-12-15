@@ -101,7 +101,7 @@ func TestParsePPTXProjection(t *testing.T) {
 	if !strings.Contains(md, "# 项目评审") || !strings.Contains(md, "# 第二页标题") {
 		t.Errorf("Markdown 导出缺标题:\n%s", md)
 	}
-	if !strings.Contains(md, "| 指标 | 数值 |") {
+	if !strings.Contains(md, "<td>指标</td>") || !strings.Contains(md, "<td>数值</td>") {
 		t.Errorf("Markdown 导出缺表格:\n%s", md)
 	}
 }
@@ -254,7 +254,7 @@ func TestPPTXChartAndSmartArtEndToEnd(t *testing.T) {
 
 	doc := parseSourceBytes(t, "图表.pptx", data)
 	md := Markdown(doc)
-	for _, want := range []string{"份额分布", "|  | 占比 |", "| A | 60 |", "| B | 40 |", "- 输入", "- 输出"} {
+	for _, want := range []string{"份额分布", "<th></th><th>占比</th>", "<td>A</td><td>60</td>", "<td>B</td><td>40</td>", "- 输入", "- 输出"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("Markdown 缺少 %q:\n%s", want, md)
 		}
