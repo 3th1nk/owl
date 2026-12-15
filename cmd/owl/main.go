@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -14,7 +15,7 @@ import (
 )
 
 func main() {
-	format := flag.String("format", "text", "导出格式：text | md | html | content_list | json")
+	format := flag.String("format", "text", "导出格式：text | md | html | epub | content_list | json")
 	out := flag.String("o", "", "输出文件（缺省为标准输出）")
 	password := flag.String("password", "", "加密文档的密码")
 	rtlDst := flag.String("rtl-dst", "visual", "RTL 连字 dst 序：visual（跟随 poppler 反转）| logical（规范逻辑序直出，修复 lam-alef 颠倒）")
@@ -27,7 +28,7 @@ func main() {
 	deskew := flag.Bool("deskew", false, "扫描页小角度倾斜矫正（投影法，±5° 内检测，达 0.3° 才旋转）")
 	pages := flag.String("pages", "", "PDF 页码选择（1,3-5 形式，1 基原文档页码；只解析选中页，IR 页码不重排）")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owl：纯 Go 通用文档解析库的命令行工具\n\n用法：owl [-format text|md|html|content_list|json] [-password 密码] [-rtl-dst visual|logical] [-ocr] [-o 输出文件] <输入文件>\n\n格式：\n  text          纯文本投影（缺省）\n  md            Markdown 投影\n  html          语义 HTML 投影\n  content_list  MinerU 兼容块级 JSON（type+bbox）\n  json          IR 序列化\n")
+		fmt.Fprintf(os.Stderr, "owl：纯 Go 通用文档解析库的命令行工具\n\n用法：owl [-format text|md|html|epub|content_list|json] [-password 密码] [-rtl-dst visual|logical] [-ocr] [-o 输出文件] <输入文件>\n\n格式：\n  text          纯文本投影（缺省）\n  md            Markdown 投影\n  html          语义 HTML 投影\n  epub          EPUB 3 容器（媒体内嵌，配合 -media-dir 使用）\n  content_list  MinerU 兼容块级 JSON（type+bbox）\n  json          IR 序列化\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -94,6 +95,13 @@ func main() {
 		data = []byte(owl.Markdown(doc))
 	case "html":
 		data = []byte(owl.HTML(doc))
+	case "epub":
+		var buf bytes.Buffer
+		if err := owl.EPUB(doc, &buf); err != nil {
+			fmt.Fprintf(os.Stderr, "owl: EPUB 导出失败: %v\n", err)
+			os.Exit(1)
+		}
+		data = buf.Bytes()
 	case "content_list":
 		data, err = owl.ContentList(doc)
 		if err != nil {
@@ -114,7 +122,7 @@ func main() {
 			}
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "owl: 未知格式 %q（可选 text|md|html|content_list|json）\n", *format)
+		fmt.Fprintf(os.Stderr, "owl: 未知格式 %q（可选 text|md|html|epub|content_list|json）\n", *format)
 		os.Exit(2)
 	}
 

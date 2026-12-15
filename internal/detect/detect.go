@@ -33,7 +33,7 @@ func Sniff(name string, data []byte) Format {
 		return f
 	}
 	switch ext {
-	case "pdf", "docx", "xlsx", "pptx", "html", "htm", "md", "markdown", "csv", "txt",
+	case "pdf", "docx", "xlsx", "pptx", "html", "htm", "xhtml", "md", "markdown", "csv", "txt",
 		"jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp":
 		return byExt(ext)
 	}
@@ -102,7 +102,7 @@ func byExt(ext string) Format {
 		return XLSX
 	case "pptx":
 		return PPTX
-	case "html", "htm":
+	case "html", "htm", "xhtml":
 		return HTML
 	case "md", "markdown":
 		return Markdown

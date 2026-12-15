@@ -22,6 +22,8 @@ type options struct {
 	pdfMedia   bool          // 提取 PDF 内嵌图片（须配 store；缺省关）
 	mediaDir   string        // 媒体根目录：库托管按文档隔离的子目录
 	pages      string        // PDF 页码选择表达式（"1,3-5"；空 = 全部页）
+
+	mediaSource func(ref string) ([]byte, error) // 写出方向按 Media.Ref 取媒体字节；nil = 从磁盘路径读
 }
 
 // LayoutRegion 为版面模型检测出的区域。Box 为原图像素坐标（x1,y1,x2,y2），
@@ -88,6 +90,13 @@ func WithRTLDstOrder(mode string) Option {
 // WithMediaDir 即可，库托管子目录。
 func WithResourceStore(store ResourceStore) Option {
 	return func(o *options) { o.store = store }
+}
+
+// WithMediaSource 设置写出方向（EPUB/DOCX/PDF 导出）的媒体字节读取
+// 源：按 Media.Ref 返回内容。缺省从磁盘路径读（WithMediaDir 模式下
+// Ref 即文件路径）；自定义存储（S3 等）注入此函数。
+func WithMediaSource(fn func(ref string) ([]byte, error)) Option {
+	return func(o *options) { o.mediaSource = fn }
 }
 
 // WithPages 设置 PDF 页码选择（仅 PDF 后端生效）："1,3-5"（1 基原
