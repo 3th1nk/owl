@@ -77,9 +77,14 @@ func contentListWalk(doc *Document, id NodeID, out *[]map[string]any) {
 			}
 		}
 	case LabelTable:
+		caption, _ := n.Attrs["pdf.table_caption"].(string)
+		tc := []string{}
+		if caption != "" {
+			tc = append(tc, caption)
+		}
 		*out = append(*out, provBlock(n, map[string]any{
 			"type":           "table",
-			"table_caption":  []string{},
+			"table_caption":  tc,
 			"table_footnote": []string{},
 			"table_body":     tableHTML(n.Table),
 		}))

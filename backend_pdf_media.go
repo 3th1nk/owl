@@ -133,51 +133,76 @@ func (p *pdfProjector) picture(mn mediaNode) {
 	p.doc.AddChild(p.doc.Root, id)
 }
 
-// associateCaptions 关联图片说明（WithPDFMedia）：紧贴图片下缘、水平
-// 重叠过半、未被其他图片消费的首个正文行视为说明文本，记入图片节点
-// 的 pdf.caption（content_list 的 image_caption 读取）。正文流保持
-// 原样不挪动（文本对拍口径不变）。
+// associateCaptions 图表说明关联（投影后全树一遍）：
+//   - 图片（WithPDFMedia 产出，无图片节点时自然为空）：紧贴下缘的首个
+//     正文行 → pdf.caption（content_list image_caption 读取）；
+//   - 表格（线框/结构树/版面表格，常开——纯元数据不动正文流，对拍
+//     零影响）：紧贴上缘的首个正文行 → pdf.table_caption（MinerU 的
+//     table_caption 口径，表题在表上方）。
+//
+// 正文流保持原样；同一正文行只归属一个图表（图片先认领）。
 func associateCaptions(doc *Document) {
-	const maxCaptionGap = 16.0 // pt，图片下缘与说明行顶边的最大间距
-	var pics []*Node
+	const (
+		maxImageGap = 16.0 // pt，图片下缘与说明行顶边的最大间距
+		maxTableGap = 10.0 // pt，表格上缘与表题行底边的最大间距
+		edgeOverlap = 2.0  // pt，容贴边重叠
+	)
+	var pics, tables []*Node
 	texts := map[*Node]bool{}
 	Walk(doc, func(n *Node) bool {
 		switch n.Layer {
 		case LayerFurniture, LayerBackground, LayerInvisible, LayerNotes:
 			return false
 		}
-		if n.Type == LabelPicture && len(n.Prov) > 0 && n.Prov[0].BBox != nil {
-			pics = append(pics, n)
+		if len(n.Prov) == 0 || n.Prov[0].BBox == nil {
+			return true
 		}
-		if (n.Type == LabelText || n.Type == LabelUnknown) && n.Layer == LayerBody &&
-			n.Text != "" && len(n.Prov) > 0 && n.Prov[0].BBox != nil {
-			texts[n] = true
+		switch n.Type {
+		case LabelPicture:
+			pics = append(pics, n)
+		case LabelTable:
+			tables = append(tables, n)
+		case LabelText, LabelUnknown:
+			if n.Layer == LayerBody && n.Text != "" {
+				texts[n] = true
+			}
 		}
 		return true
 	})
-	for _, pic := range pics {
-		pb := pic.Prov[0].BBox
-		best, bestGap := (*Node)(nil), math.Inf(1)
-		for n := range texts {
-			tb := n.Prov[0].BBox
-			gap := tb.Y0 - pb.Y1
-			if gap < -2 || gap > maxCaptionGap { // 容 2pt 贴边重叠
-				continue
+	// nearestClaim 在候选说明行中找与图表 bbox 贴合最近的一行并认领。
+	nearestClaim := func(blocks []*Node, attr string, maxGap float64, above bool) {
+		for _, blk := range blocks {
+			bb := blk.Prov[0].BBox
+			best, bestGap := (*Node)(nil), math.Inf(1)
+			for n := range texts {
+				tb := n.Prov[0].BBox
+				// 水平重叠须过半（说明行横跨图表主体，非边栏文字）。
+				ov := math.Min(bb.X1, tb.X1) - math.Max(bb.X0, tb.X0)
+				if ov < 0.5*(tb.X1-tb.X0) {
+					continue
+				}
+				var gap float64
+				if above { // 表题：表格上缘 − 行底边
+					gap = bb.Y0 - tb.Y1
+				} else { // 图注：行顶边 − 图片下缘
+					gap = tb.Y0 - bb.Y1
+				}
+				if gap < -edgeOverlap || gap > maxGap {
+					continue
+				}
+				if gap < bestGap {
+					best, bestGap = n, gap
+				}
 			}
-			ov := math.Min(pb.X1, tb.X1) - math.Max(pb.X0, tb.X0)
-			if ov < 0.5*(tb.X1-tb.X0) {
-				continue
+			if best != nil {
+				if blk.Attrs == nil {
+					blk.Attrs = Attrs{}
+				}
+				blk.Attrs[attr] = best.Text
+				delete(texts, best) // 一行说明只归属一个图表
 			}
-			if gap < bestGap {
-				best, bestGap = n, gap
-			}
-		}
-		if best != nil {
-			if pic.Attrs == nil {
-				pic.Attrs = Attrs{}
-			}
-			pic.Attrs["pdf.caption"] = best.Text
-			delete(texts, best) // 一行说明只归属一张图
 		}
 	}
+	nearestClaim(pics, "pdf.caption", maxImageGap, false)
+	nearestClaim(tables, "pdf.table_caption", maxTableGap, true)
 }

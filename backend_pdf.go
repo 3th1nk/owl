@@ -392,10 +392,9 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			ai++
 		}
 	}
-	// 图片说明关联（紧贴下缘的正文行 → pdf.caption）。
-	if opts.pdfMedia && opts.store != nil {
-		associateCaptions(doc)
-	}
+	// 图表说明关联：图片 caption（WithPDFMedia 时有图片节点）与表格
+	// 表题（常开，纯元数据不动正文流）。
+	associateCaptions(doc)
 	return nil
 }
 

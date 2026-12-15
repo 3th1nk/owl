@@ -206,3 +206,38 @@ func keysOf(m map[string][]byte) []string {
 	}
 	return out
 }
+
+// TestAssociateTableCaptions 表题关联：紧贴表格上缘、水平重叠过半的
+// 首个正文行认领为 pdf.table_caption；下方行不认领，远距行不认领。
+func TestAssociateTableCaptions(t *testing.T) {
+	doc := &Document{Schema: SchemaVersion, Root: 0, Nodes: []*Node{{ID: 0, Type: LabelGroup, Group: &Group{Kind: GroupRoot}}}}
+	mkText := func(text string, y0, y1 float64) *Node {
+		id := doc.NewNode()
+		n := doc.Node(id)
+		n.Layer, n.Type, n.Text = LayerBody, LabelText, text
+		n.Prov = []Provenance{{Page: 1, BBox: &Rect{X0: 50, Y0: y0, X1: 200, Y1: y1}}}
+		doc.AddChild(doc.Root, id)
+		return n
+	}
+	above := mkText("表 1 各地区统计", 80, 90) // 表上缘上方 2pt
+	far := mkText("正文段落", 55, 65)        // 距上缘 27pt，超限
+	mkText("表注：数据来源", 155, 165)          // 表下方，不在认领方向
+	tbl := doc.NewNode()
+	tn := doc.Node(tbl)
+	tn.Layer, tn.Type = LayerBody, LabelTable
+	tn.Table = &TableData{Rows: 2, Cols: 2, Cells: [][]Cell{{{Text: "a"}, {Text: "b"}}, {{Text: "1"}, {Text: "2"}}}}
+	tn.Prov = []Provenance{{Page: 1, BBox: &Rect{X0: 50, Y0: 92, X1: 200, Y1: 150}}}
+	doc.AddChild(doc.Root, tbl)
+
+	associateCaptions(doc)
+	if got, _ := tn.Attrs["pdf.table_caption"].(string); got != "表 1 各地区统计" {
+		t.Errorf("表题关联不符: %q", got)
+	}
+	if _, has := above.Attrs["pdf.table_caption"]; has {
+		t.Errorf("正文行不应带表题属性")
+	}
+	// 图片 caption 属性只在图片节点：文本行未被改写。
+	if above.Text != "表 1 各地区统计" || far.Text != "正文段落" {
+		t.Errorf("正文行被改写")
+	}
+}
