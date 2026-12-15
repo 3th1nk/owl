@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"crypto/md5"
+	"fmt"
 	"os"
 	"runtime"
 	"testing"
@@ -34,9 +36,21 @@ func TestBenchEncoder(t *testing.T) {
 	}
 	in := tensors.FromFlatDataAndDimensions(im, 1, 384, 384, 1)
 	comp.MustRunFormula(in) // 预热(惰性编译)
-	t0 := time.Now()
-	comp.MustRunFormula(in)
-	t.Logf("encoder 前向: %v", time.Since(t0))
-	// det 侧对照:版面模型同测(单线程也受阈值影响的同类 CNN)
+	for r := 0; r < 3; r++ {
+		t0 := time.Now()
+		outs := comp.MustRunFormula(in)
+		dt := time.Since(t0)
+		h := md5.New()
+		cnt := 0
+		for _, o := range outs {
+			o.ConstFlatData(func(v any) {
+				for _, f := range v.([]float32) {
+					fmt.Fprintf(h, "%v\n", f)
+					cnt++
+				}
+			})
+		}
+		t.Logf("run%d: %v elems=%d md5=%x", r, dt, cnt, h.Sum(nil))
+	}
 	t.Logf("GOMAXPROCS=%d", runtime.GOMAXPROCS(0))
 }

@@ -18,3 +18,5 @@ require (
 	golang.org/x/text v0.35.0 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
 )
+
+replace github.com/gomlx/compute => /tmp/compute-fork
