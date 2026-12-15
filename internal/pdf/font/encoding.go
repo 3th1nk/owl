@@ -281,3 +281,19 @@ func GlyphNameRune(name string) rune {
 	}
 	return -1
 }
+
+// WinAnsiRunes 返回 WinAnsiEncoding（CP1252）的 0–255 码位 → rune
+// 表（写出方向用：rune 反查码位再取字宽/写内容流）。表与解码路径
+// 同源（winAnsiDiff + Latin-1 缺省），0 号位为 0。
+func WinAnsiRunes() *[256]rune {
+	var arr [256]rune
+	for c := 0; c < 256; c++ {
+		if c < 0x20 || c == 0x7F {
+			continue
+		}
+		if r := winAnsiRune(byte(c)); r > 0 {
+			arr[c] = r
+		}
+	}
+	return &arr
+}

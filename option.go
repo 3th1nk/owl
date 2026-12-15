@@ -24,6 +24,7 @@ type options struct {
 	pages      string        // PDF 页码选择表达式（"1,3-5"；空 = 全部页）
 
 	mediaSource func(ref string) ([]byte, error) // 写出方向按 Media.Ref 取媒体字节；nil = 从磁盘路径读
+	pdfFontPath string                           // PDF 导出 CJK 嵌入字体（TrueType 路径）
 }
 
 // LayoutRegion 为版面模型检测出的区域。Box 为原图像素坐标（x1,y1,x2,y2），
@@ -90,6 +91,13 @@ func WithRTLDstOrder(mode string) Option {
 // WithMediaDir 即可，库托管子目录。
 func WithResourceStore(store ResourceStore) Option {
 	return func(o *options) { o.store = store }
+}
+
+// WithPDFFont 设置 PDF 导出的 CJK 嵌入字体（TrueType 单字体文件路
+// 径）：文档含非拉丁文本时必须提供，否则导出报错。整字体嵌入不做
+// 子集。西文走 base14 标准字体零嵌入。
+func WithPDFFont(path string) Option {
+	return func(o *options) { o.pdfFontPath = path }
 }
 
 // WithMediaSource 设置写出方向（EPUB/DOCX/PDF 导出）的媒体字节读取
