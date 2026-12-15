@@ -1,7 +1,8 @@
 // Package onnx 提供轻量的 ONNX 模型读取：直接解析 protobuf，
 // 取图结构（节点、属性、输入输出形状）与权重张量，供建图器按已知模型建前向图。
 //
-// 不是通用 ONNX 运行时：不做算子语义校验、不支持子图（OCR 三个模型不含）。
+// 不是通用 ONNX 运行时：不做算子语义校验；子图（属性 g，Loop/If 循环体）
+// 仅解析供权重与结构探测，静态建图不支持子图执行。
 // 设计见 docs/design.md 8.2。
 package onnx
 
@@ -59,6 +60,10 @@ type Graph struct {
 	ValueInfos   []ValueInfo // 中间张量的形状声明，可缺省
 	Initializers []*Tensor
 }
+
+// CollectConstants 把子图的 Constant 节点拉平为 initializer（decoder 手写
+// 解码提取子图常量链用）。
+func (g *Graph) CollectConstants() { g.collectConstants() }
 
 // Initializer 按名取权重张量；不存在返回 nil。
 func (g *Graph) Initializer(name string) *Tensor {
@@ -120,6 +125,7 @@ const (
 	KindInts
 	KindFloats
 	KindStrings
+	KindGraph
 )
 
 // Attribute 为节点属性。值按出现的字段收集（ONNX 属性是 oneof，通常只有一个）。
@@ -133,6 +139,7 @@ type Attribute struct {
 	Ints    []int64
 	Floats  []float32
 	Strings []string
+	G       *Graph // g 属性（子图：Loop/If 的循环体）
 }
 
 // Tensor 为权重或常量张量。Raw 对解析缓冲的切片引用，持锁者不得释放底层缓冲；

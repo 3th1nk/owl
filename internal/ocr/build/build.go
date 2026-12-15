@@ -126,6 +126,8 @@ func checkOpsNodes(nodes []*onnx.Node) error {
 		"ReduceSum": true, "Split": true, "TopK": true,
 		"GatherND": true, "GatherElements": true, "ScatterND": true,
 		"ScatterElements": true, "GridSample": true, "Einsum": true,
+		// 公式模型批（PP-FormulaNet encoder）
+		"ConstantOfShape": true, "Pad": true,
 	}
 	for _, n := range nodes {
 		if !supported[n.OpType] {
@@ -150,6 +152,9 @@ type builder struct {
 	constVals map[string][]int64
 	// constF 浮点常量域（Cast-to-Float 起的形状算术链），与 constVals 互斥。
 	constF map[string][]float32
+	// constDims 记录 constVals 常量的声明形状（const 域丢秩后 Transpose 等
+	// 形状敏感算子回查用；torch 导出的 shape 元数据链）。
+	constDims map[string][]int
 	// include 限定执行的节点集合（nil = 全量）；截断编译（如表格模型只建
 	// encoder）用。闭包外的节点连同其后代一概跳过。
 	include map[string]bool
@@ -166,6 +171,7 @@ func (b *builder) run(inputs []*graph.Node) ([]*graph.Node, error) {
 	b.layouts = map[string]string{}
 	b.constVals = map[string][]int64{}
 	b.constF = map[string][]float32{}
+	b.constDims = map[string][]int{}
 	b.byOut = map[string]*onnx.Node{}
 	for _, n := range b.m.Graph.Nodes {
 		for _, o := range n.Outputs {
@@ -206,6 +212,11 @@ func (b *builder) run(inputs []*graph.Node) ([]*graph.Node, error) {
 		}
 		if init.DataType == onnx.Int64 {
 			b.constVals[init.Name] = init.Int64s()
+			idims := make([]int, len(init.Dims))
+			for i, d := range init.Dims {
+				idims[i] = int(d)
+			}
+			b.constDims[init.Name] = idims
 		}
 		if init.DataType == onnx.Float && init.NumElements() <= 4 {
 			b.constF[init.Name] = init.Floats()
@@ -552,6 +563,10 @@ func (b *builder) node(n *onnx.Node) (out *graph.Node, err error) {
 		return b.scatterElements(n)
 	case "GridSample":
 		return b.gridSample(n)
+	case "ConstantOfShape":
+		return b.constantOfShape(n)
+	case "Pad":
+		return b.padOp(n)
 	case "Einsum":
 		x, err := in(0)
 		if err != nil {
@@ -714,7 +729,7 @@ func (b *builder) inferLayout(n *onnx.Node) string {
 		"Not", "Less", "LessOrEqual", "GreaterOrEqual", "Greater", "Equal",
 		"NotEqual", "ArgMax", "Split", "TopK",
 		"GatherND", "GatherElements", "ScatterND", "ScatterElements",
-		"GridSample", "Einsum":
+		"GridSample", "Einsum", "ConstantOfShape":
 		return "logical"
 	default:
 		// 逐元素、激活等：matchLayout 混合布局时双方都提升为 nhwc，故任一

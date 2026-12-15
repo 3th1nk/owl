@@ -27,6 +27,7 @@ cmd/owl/owl
 /owl-bench
 /owl-table
 /owlcmp
+/owlbench
 
 # Python 字节码缓存(tools/*.py 被导入时生成)
 __pycache__/

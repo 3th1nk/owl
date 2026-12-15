@@ -13,6 +13,11 @@ type Options struct {
 	// 所在目录，文件名 layout.onnx。设置后引擎实现 owl.LayoutEngine。
 	LayoutModelDir string
 
+	// FormulaModelDir 为公式识别模型（PP-FormulaNet_plus-M ONNX，591MB 不内嵌）
+	// 所在目录，文件名 formula.onnx 与 tokenizer.json。设置后引擎实现
+	// owl.FormulaEngine。
+	FormulaModelDir string
+
 	TextlineOrientation bool
 
 	// Deskew 开关扫描页小角度倾斜矫正（投影法，±5° 内检测、达 0.3°
@@ -69,6 +74,13 @@ type Option func(*Options)
 // 所在引擎可经 owl.WithLayout 注入解析流程。
 func WithLayoutModelDir(dir string) Option {
 	return func(o *Options) { o.LayoutModelDir = dir }
+}
+
+// WithFormulaModelDir 指定公式识别模型目录(含 formula.onnx 与 tokenizer.json,
+// 提取方式见 AGENTS.local.md 公式识别批)。设置后引擎实现 owl.FormulaEngine,
+// 版面检出的 display_formula 区域可交其识别。
+func WithFormulaModelDir(dir string) Option {
+	return func(o *Options) { o.FormulaModelDir = dir }
 }
 
 // WithModelDir 指定外部模型目录(含 det.onnx/rec.onnx/cls.onnx/dict.txt),

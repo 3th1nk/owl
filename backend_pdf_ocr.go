@@ -394,3 +394,26 @@ func ocrAssembleRegions(ols []OCRLine, regions []LayoutRegion, pw, ph float64, i
 	}
 	return out, outClass, outRegion
 }
+
+// formulaRegion 投影版面公式区域为 LabelFormula 节点。box 为图像像素坐标，
+// 换算到用户空间（Y 翻转，左上原点，与 BBox 口径一致），LaTeX 存 Node.Text。
+func (p *pdfProjector) formulaRegion(box [4]float64, latex string, iw, ih int) {
+	page := p.curPage
+	sx, sy := page.Width/float64(iw), page.Height/float64(ih)
+	id := p.doc.NewNode()
+	n := p.doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelFormula
+	n.Text = latex
+	n.Attrs = Attrs{"pdf.part": "ocr", "layout.class": "display_formula"}
+	n.Prov = []Provenance{{
+		Page: p.pageNum,
+		BBox: &Rect{
+			X0: box[0] * sx,
+			Y0: box[1] * sy,
+			X1: box[2] * sx,
+			Y1: box[3] * sy,
+		},
+	}}
+	p.doc.AddChild(p.doc.Root, id)
+}

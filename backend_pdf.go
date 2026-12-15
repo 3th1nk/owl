@@ -135,6 +135,14 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	ocrClasses := make([][]string, len(pages))
 	ocrRegion := make([][]int, len(pages))
 	ocrTableSkip := make([][]bool, len(pages)) // 版面表格区域已出表的行：文本流剔除
+	type ocrFormula struct {
+		box   [4]float64 // 图像像素坐标
+		latex string
+	}
+	ocrFormulas := make([][]ocrFormula, len(pages)) // 版面公式区域识别结果
+	ocrFormulaSkip := make([][]bool, len(pages))    // 公式区域内的行：文本流剔除
+	pageIW := make([]int, len(pages))               // OCR 页的整页图尺寸（公式区域换算用）
+	pageIH := make([]int, len(pages))
 	ocrTables := make([][]*assemble.Table, len(pages))
 	var ag []interpret.Glyph
 	for pi, pageDict := range pages {
@@ -166,6 +174,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 						return fmt.Errorf("pdf: 第 %d 页版面: %w", pageNums[pi], err)
 					}
 				}
+				pageIW[pi], pageIH[pi] = iw, ih
 				ocrLines[pi], ocrClasses[pi], ocrRegion[pi] = ocrAssembleRegions(ols, regions, w, h, iw, ih, pageNums[pi])
 				// 版面表格区域 → SLANet 逻辑网格（owl.TableRecognizer 可选接口）
 				if tr, ok := opts.layout.(TableRecognizer); ok {
@@ -222,6 +231,45 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 							}
 						}
 						ocrTableSkip[pi] = skip
+					}
+				}
+				// 版面公式区域 → 公式识别（owl.FormulaRecognizer 可选接口）：
+				// LaTeX 文本按区域 bbox 生成 LabelFormula 节点，区域内行剔除
+				if _, ok := opts.formula.(FormulaRecognizer); ok && opts.formula != nil {
+					fSkip := make([]bool, len(ocrLines[pi]))
+					anyF := false
+					for _, r := range regions {
+						if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+							fmt.Println("[dbg] 公式候选", r.Class, r.Score, r.Box)
+						}
+						if r.Class != "display_formula" || r.Score < 0.4 {
+							continue
+						}
+						bw, bh := r.Box[2]-r.Box[0], r.Box[3]-r.Box[1]
+						if bw < 24 || bh < 12 {
+							continue
+						}
+						latex, err := opts.formula.RecognizeFormulaRegion(iw, ih, rgb, r.Box)
+						if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+							latexShort := latex
+							if len(latexShort) > 60 {
+								latexShort = latexShort[:60] + ".."
+							}
+							fmt.Println("[dbg] 公式识别", err, len(latex), latexShort)
+						}
+						if err != nil || latex == "" {
+							continue // 识别失败：区域行保留正文兜底
+						}
+						ocrFormulas[pi] = append(ocrFormulas[pi], ocrFormula{box: r.Box, latex: latex})
+						anyF = true
+						for li, ri := range ocrRegion[pi] {
+							if ri >= 0 && ri < len(regions) && regions[ri].Class == "display_formula" {
+								fSkip[li] = true
+							}
+						}
+					}
+					if anyF {
+						ocrFormulaSkip[pi] = fSkip
 					}
 				}
 			}
@@ -356,9 +404,16 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		proj.pageNum = pageNums[pi]
 		proj.curPage = pageSizes[pi]
 		proj.lineNum = 0
+		// 版面公式区域 → LabelFormula 节点(与文本行混排)
+		for _, f := range ocrFormulas[pi] {
+			proj.formulaRegion(f.box, f.latex, pageIW[pi], pageIH[pi])
+		}
 		for li, ln := range ocrLines[pi] {
 			if li < len(ocrTableSkip[pi]) && ocrTableSkip[pi][li] {
 				continue // 已按表格块投影
+			}
+			if li < len(ocrFormulaSkip[pi]) && ocrFormulaSkip[pi][li] {
+				continue // 已按公式块投影
 			}
 			proj.lineNum++
 			cls := ""

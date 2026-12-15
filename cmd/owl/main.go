@@ -23,6 +23,7 @@ func main() {
 	ocrModelDir := flag.String("ocr-model-dir", "", "OCR 模型目录（含 det.onnx/rec.onnx/cls.onnx/dict.txt；缺省用内嵌 small 权重）")
 	ocrBackend := flag.String("ocr-backend", "", "OCR 推理后端（compute 注册名，如 mps；缺省 go=gobackend CPU）")
 	layoutModelDir := flag.String("layout-model-dir", "", "版面模型目录（含 layout.onnx，PP-DocLayoutV2 官方 ONNX；设置后扫描页按版面区域装配）")
+	formulaModelDir := flag.String("formula-model-dir", "", "公式识别模型目录（含 formula.onnx 与 tokenizer.json，PP-FormulaNet_plus-M；须配 -layout-model-dir，display_formula 区域出 LaTeX）")
 	altText := flag.Bool("alt", true, "Tagged PDF /Alt 替代文本（图像/公式的可读描述）作为正文产出")
 	mediaDir := flag.String("media-dir", "", "媒体根目录（设置后启用 PDF 图片提取；库托管 <root>/<文档名>-<摘要前8>/ 子目录隔离多文档）")
 	deskew := flag.Bool("deskew", false, "扫描页小角度倾斜矫正（投影法，±5° 内检测，达 0.3° 才旋转）")
@@ -62,6 +63,9 @@ func main() {
 		if *deskew {
 			engOpts = append(engOpts, ocr.WithDeskew(true))
 		}
+		if *formulaModelDir != "" {
+			engOpts = append(engOpts, ocr.WithFormulaModelDir(*formulaModelDir))
+		}
 		engine, err := ocr.New(engOpts...)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "owl: OCR 引擎初始化失败: %v\n", err)
@@ -71,6 +75,9 @@ func main() {
 		opts = append(opts, owl.WithOCR(engine))
 		if *layoutModelDir != "" {
 			opts = append(opts, owl.WithLayout(engine))
+		}
+		if *formulaModelDir != "" {
+			opts = append(opts, owl.WithFormula(engine))
 		}
 	}
 	if *rtlDst == "logical" {

@@ -103,6 +103,7 @@ func (b *builder) reshape(n *onnx.Node) (*graph.Node, error) {
 		}
 		for _, o := range n.Outputs {
 			b.constVals[o] = append([]int64{}, cv...)
+			b.constDims[o] = outDims
 		}
 		return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(cv, outDims...)), nil
 	}
@@ -124,6 +125,11 @@ func (b *builder) reshape(n *onnx.Node) (*graph.Node, error) {
 
 // sliceParams 提取 Slice 的 starts/ends/axes（opset 9 属性或 opset 11+ 输入）。
 func (b *builder) sliceParams(n *onnx.Node, starts, ends, axes *[]int64) {
+	b.sliceParamsSteps(n, starts, ends, axes, nil)
+}
+
+// sliceParamsSteps 同上，steps（第 5 输入）可选返回（torch 导出常带 -1 反向）。
+func (b *builder) sliceParamsSteps(n *onnx.Node, starts, ends, axes, steps *[]int64) {
 	if a := n.Attr("starts"); a != nil {
 		*starts, *ends, *axes = a.Ints, n.Attr("ends").Ints, n.Attr("axes").Ints
 		return
@@ -131,7 +137,10 @@ func (b *builder) sliceParams(n *onnx.Node, starts, ends, axes *[]int64) {
 	for _, idx := range []struct {
 		pos int
 		dst *[]int64
-	}{{1, starts}, {2, ends}, {3, axes}} {
+	}{{1, starts}, {2, ends}, {3, axes}, {4, steps}} {
+		if idx.dst == nil || idx.pos >= len(n.Inputs) || n.Inputs[idx.pos] == "" {
+			continue
+		}
 		if t := b.m.Graph.Initializer(n.Inputs[idx.pos]); t != nil {
 			if len(t.Dims) == 0 {
 				// 标量参数 → 单元素
@@ -160,36 +169,70 @@ func (b *builder) slice(n *onnx.Node) (*graph.Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 形状域：输入为 int64 常量时 Go 侧求值（1D 形状向量，值序列取 [start:end) 下标）
+	// 形状域：输入为 int64 常量时 Go 侧求值。有声明形状时按轴语义切片（torch
+	// 导出的 shape 元数据链会切 2D 常量的行、带 -1 反向步长）；缺形状时按扁平
+	// 元素级取段。
 	if cv, ok := b.constVals[n.Inputs[0]]; ok {
-		var starts, ends, axes []int64
-		b.sliceParams(n, &starts, &ends, &axes)
+		var starts, ends, axes, steps []int64
+		b.sliceParamsSteps(n, &starts, &ends, &axes, &steps)
+		inDims := b.constDimsOf(n.Inputs[0])
+		if len(inDims) > 0 && len(starts) == len(axes) && productOfInts(inDims) == len(cv) {
+			outDims := append([]int(nil), inDims...)
+			ranges := make([]sliceRange, len(inDims))
+			for i := range ranges {
+				ranges[i] = sliceRange{0, inDims[i], 1}
+			}
+			for i := range starts {
+				ax := int(axes[i])
+				if ax < 0 {
+					ax += len(inDims)
+				}
+				if ax < 0 || ax >= len(inDims) {
+					continue
+				}
+				step := int64(1)
+				if i < len(steps) {
+					step = steps[i]
+				}
+				sz := inDims[ax]
+				var r sliceRange
+				if step < 0 {
+					// 反向（torch 导出哨兵 end 的观测语义：全轴倒序取到头部）
+					sv := sliceClampStart(int(starts[i]), sz)
+					r = sliceRange{sv, -1, -1}
+					outDims[ax] = sv + 1
+				} else {
+					sv := sliceClampStart(int(starts[i]), sz)
+					ev := sliceClampEnd(int(ends[i]), sz)
+					r = sliceRange{sv, ev, 1}
+					outDims[ax] = ev - sv
+				}
+				ranges[ax] = r
+			}
+			out := constSliceValues(cv, inDims, ranges)
+			for _, o := range n.Outputs {
+				b.constVals[o] = out
+				b.constDims[o] = outDims
+			}
+			return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(out, outDims...)), nil
+		}
 		out := make([]int64, 0, len(cv))
 		for i := range starts {
 			sz := len(cv)
-			sv, ev := int(starts[i]), int(ends[i])
-			if sv < 0 {
-				sv += sz
-			}
-			if ev < 0 {
-				ev += sz
-			}
-			if sv < 0 {
-				sv = 0
-			}
-			if ev > sz {
-				ev = sz
-			}
+			sv := sliceClampStart(int(starts[i]), sz)
+			ev := sliceClampEnd(int(ends[i]), sz)
 			out = append(out, cv[sv:ev]...)
 		}
 		if vd, ok := b.viDims(n.Outputs[0]); ok && productOfInts(vd) == len(out) {
 			for _, o := range n.Outputs {
 				b.constVals[o] = out
+				b.constDims[o] = vd
 			}
 			return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(out, vd...)), nil
 		}
 		for _, o := range n.Outputs {
 			b.constVals[o] = out
+			b.constDims[o] = []int{len(out)}
 		}
 		return graph.Const(b.g, out), nil
 	}
@@ -206,9 +249,19 @@ func (b *builder) slice(n *onnx.Node) (*graph.Node, error) {
 		specs[i] = graph.AxisRangeToEnd(0) // 缺省全保留
 	}
 	for i := range starts {
-		ax := int(axes[i]) // 已转逻辑域，轴原样
+		ax := int(axes[i])
+		if ax < 0 {
+			ax += rank // ONNX 负轴
+		}
 		s, e := int(starts[i]), int(ends[i])
 		size := logical[ax]
+		// torch 导出哨兵：大负数 start/end 表示"从头/到尾"（ends=−INT64_MAX 形态）
+		if s < -(1 << 62) {
+			s = 0
+		}
+		if e < -(1 << 62) {
+			e = size
+		}
 		if s < 0 {
 			s += size
 		}
@@ -218,12 +271,26 @@ func (b *builder) slice(n *onnx.Node) (*graph.Node, error) {
 		if s < 0 {
 			s = 0
 		}
+		if e < 0 {
+			e = 0
+		}
 		if e > size {
 			e = size
 		}
 		specs[ax] = graph.AxisRange(s, e)
 	}
 	return graph.Slice(x, specs...), nil
+}
+
+// constDimsOf 查 const 常量的声明形状（constDims 优先，缺回退 viDims）。
+func (b *builder) constDimsOf(name string) []int {
+	if d, ok := b.constDims[name]; ok {
+		return d
+	}
+	if d, ok := b.viDims(name); ok {
+		return d
+	}
+	return nil
 }
 
 // allConst 报告全部输入是否为已登记的 int64 常量并返回其值。
@@ -253,11 +320,13 @@ func (b *builder) concat(n *onnx.Node) (*graph.Node, error) {
 		if vd, ok := b.viDims(n.Outputs[0]); ok && productOfInts(vd) == len(out) && len(vd) != 1 {
 			for _, o := range n.Outputs {
 				b.constVals[o] = out
+				b.constDims[o] = vd
 			}
 			return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(out, vd...)), nil
 		}
 		for _, o := range n.Outputs {
 			b.constVals[o] = out
+			b.constDims[o] = []int{len(out)}
 		}
 		return graph.Const(b.g, out), nil
 	}
@@ -279,7 +348,6 @@ func (b *builder) transpose(n *onnx.Node) (*graph.Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	x = b.toLogical(n.Inputs[0], x)
 	rank := x.Rank()
 	perm := attrInts(n, "perm")
 	if len(perm) == 0 {
@@ -288,6 +356,71 @@ func (b *builder) transpose(n *onnx.Node) (*graph.Node, error) {
 			perm[i] = int64(rank - 1 - i)
 		}
 	}
+	// 形状域：int64 常量按声明形状 permute（torch 导出的 shape 元数据链）
+	if cv, ok := b.constVals[n.Inputs[0]]; ok && len(perm) > 1 {
+		dims := b.constDimsOf(n.Inputs[0])
+		if len(dims) == 0 {
+			// 输出声明原始形状（容忍符号维，仅取秩与正维）
+			if vi, ok2 := b.viByName[n.Outputs[0]]; ok2 && len(vi.Shape) == len(perm) {
+				dims = make([]int, len(vi.Shape))
+				valid := true
+				for i, d := range vi.Shape {
+					if d.Param != "" || d.Value <= 0 {
+						valid = false
+						break
+					}
+					dims[i] = int(d.Value)
+				}
+				if !valid {
+					dims = nil
+				}
+			}
+		}
+		if len(dims) == len(perm) {
+			p := make([]int, len(perm))
+			for i, v := range perm {
+				p[i] = int(v)
+			}
+			outDims := make([]int, len(dims))
+			for i, pi := range p {
+				outDims[i] = dims[pi]
+			}
+			out := make([]int64, len(cv))
+			// 输入 strides
+			strides := make([]int, len(dims))
+			s := 1
+			for i := len(dims) - 1; i >= 0; i-- {
+				strides[i] = s
+				s *= dims[i]
+			}
+			idx := make([]int, len(dims))
+			for k := range out {
+				// 输出坐标 → 输入线性位置（perm[i] = 该输出轴对应的输入轴）
+				pos := 0
+				for i := range outDims {
+					pos += idx[i] * strides[perm[i]]
+				}
+				out[k] = cv[pos]
+				for i := len(idx) - 1; i >= 0; i-- {
+					idx[i]++
+					if idx[i] < outDims[i] {
+						break
+					}
+					idx[i] = 0
+				}
+			}
+			for _, o := range n.Outputs {
+				b.constVals[o] = out
+				b.constDims[o] = outDims
+			}
+			if os.Getenv("OWL_PAD_DEBUG") != "" {
+				fmt.Printf("[tr] %s dims=%v perm=%v in=%v out=%v\n", n.Name, dims, perm, cv, out)
+			}
+			return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(out, outDims...)), nil
+		}
+	}
+	x = b.toLogical(n.Inputs[0], x)
+	rank = x.Rank()
 	p := make([]int, rank)
 	for i, v := range perm {
 		p[i] = int(v)
@@ -598,4 +731,267 @@ func (b *builder) gatherRuntime(n *onnx.Node, x *graph.Node) (*graph.Node, error
 		g = graph.TransposeAllDims(g, perm2...)
 	}
 	return g, nil
+}
+
+// constantOfShape：形状常量 → 全填充张量。value 属性张量的 dtype 决定输出
+// 类型；int64 输出登记 constVals（torch 导出的 pads/mask 生成链下游折叠用）。
+func (b *builder) constantOfShape(n *onnx.Node) (*graph.Node, error) {
+	dims, ok := b.constVals[n.Inputs[0]]
+	if !ok {
+		if t := b.m.Graph.Initializer(n.Inputs[0]); t != nil {
+			dims = t.Int64s()
+			ok = true
+		}
+	}
+	if !ok {
+		return nil, fmt.Errorf("ConstantOfShape 形状 %s 非常量", n.Inputs[0])
+	}
+	shape := make([]int, len(dims))
+	for i, d := range dims {
+		if d < 0 {
+			return nil, fmt.Errorf("ConstantOfShape 负维度 %d", d)
+		}
+		shape[i] = int(d)
+	}
+	ne := 1
+	for _, d := range shape {
+		ne *= d
+	}
+	a := n.Attr("value")
+	if a == nil || a.T == nil {
+		// 缺省 0.0（float）
+		f := make([]float32, ne)
+		return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(f, shape...)), nil
+	}
+	switch a.T.DataType {
+	case onnx.Int64:
+		v := int64(0)
+		if iv := a.T.Int64s(); len(iv) > 0 {
+			v = iv[0]
+		}
+		data := make([]int64, ne)
+		for i := range data {
+			data[i] = v
+		}
+		for _, o := range n.Outputs {
+			b.constVals[o] = append([]int64{}, data...)
+		}
+		return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(data, shape...)), nil
+	case onnx.Float:
+		v := float32(0)
+		if fv := a.T.Floats(); len(fv) > 0 {
+			v = fv[0]
+		}
+		data := make([]float32, ne)
+		for i := range data {
+			data[i] = v
+		}
+		return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(data, shape...)), nil
+	case onnx.Bool:
+		v := false
+		if bv := a.T.Bools(); len(bv) > 0 {
+			v = bv[0]
+		}
+		data := make([]bool, ne)
+		for i := range data {
+			data[i] = v
+		}
+		if v && ne == 1 {
+			return graph.Const(b.g, []bool{true}), nil
+		}
+		return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(data, shape...)), nil
+	default:
+		return nil, fmt.Errorf("ConstantOfShape value dtype %d 不支持", a.T.DataType)
+	}
+}
+
+// padOp：ONNX Pad（opset 13，pads/constant_value 为输入；opset 2/3 pads 为属性）。
+// 仅支持 constant 模式。逐维前后拼接零/值块；pads 全零时短路返回输入（torch
+// 导出把动态 pad(h%2) 特化为常量的常见形态）。
+func (b *builder) padOp(n *onnx.Node) (*graph.Node, error) {
+	mode := "constant"
+	if a := n.Attr("mode"); a != nil {
+		mode = a.S
+	}
+	if mode != "constant" {
+		return nil, fmt.Errorf("Pad mode %s 不支持", mode)
+	}
+	x, err := b.input(n, 0)
+	if err != nil {
+		return nil, err
+	}
+	// pads：输入 1（常量链）或旧 opset 属性
+	var pads []int64
+	if len(n.Inputs) >= 2 && n.Inputs[1] != "" {
+		if cv, ok := b.constVals[n.Inputs[1]]; ok {
+			pads = cv
+		} else if t := b.m.Graph.Initializer(n.Inputs[1]); t != nil {
+			pads = t.Int64s()
+		} else if f, ok := b.constF[n.Inputs[1]]; ok {
+			for _, v := range f {
+				pads = append(pads, int64(v))
+			}
+		}
+	}
+	if pads == nil {
+		pads = attrInts(n, "pads")
+	}
+	if pads == nil {
+		return nil, fmt.Errorf("Pad 缺 pads")
+	}
+	rank := x.Rank()
+	if len(pads) > 2*rank {
+		return nil, fmt.Errorf("Pad pads 长度 %d > 2×rank(%d)", len(pads), rank)
+	}
+	// torch 导出的动态 pad 链可能产出短 pads（ort 宽容补零）；尾部全为 0
+	for len(pads) < 2*rank {
+		pads = append(pads, 0)
+	}
+	// constant_value：输入 2 常量
+	var fill float64
+	if len(n.Inputs) >= 3 && n.Inputs[2] != "" {
+		if v, _, ok := b.constScalar(n.Inputs[2]); ok {
+			fill = v
+		}
+	}
+	zero := true
+	for _, p := range pads {
+		if p != 0 {
+			zero = false
+			break
+		}
+	}
+	if os.Getenv("OWL_PAD_DEBUG") != "" {
+		fmt.Printf("[pad] %s pads=%v fill=%v zero=%v rank=%d dims=%v layout=%s\n", n.Name, pads, fill, zero, rank, x.Shape().Dimensions, b.layoutOf(n.Inputs[0], x))
+	}
+	if zero && fill == 0 {
+		return x, nil
+	}
+	// 原地 pad：物理布局不变（NHWC 输入把逻辑 NCHW 轴映射到物理轴），输出
+	// 布局与输入一致（inferLayout 对 Pad 按继承处理）
+	if x.Rank() == 4 && b.layoutOf(n.Inputs[0], x) == "nhwc" {
+		phys := make([]int64, 2*rank)
+		for a := 0; a < rank; a++ {
+			pa := map[int]int{0: 0, 1: 3, 2: 1, 3: 2}[a]
+			phys[pa] = pads[a]
+			phys[rank+pa] = pads[rank+a]
+		}
+		pads = phys
+	}
+	var g *graph.Node = x
+	for ax := 0; ax < rank; ax++ {
+		begin, end := pads[ax], pads[rank+ax]
+		if begin < 0 || end < 0 {
+			return nil, fmt.Errorf("Pad 负 pads 不支持（轴 %d: %d,%d）", ax, begin, end)
+		}
+		if begin == 0 && end == 0 {
+			continue
+		}
+		d := g.Shape().Dimensions[ax]
+		parts := make([]*graph.Node, 0, 3)
+		// 填充块 dtype 跟随数据（constant_value 常为 int64 标量而数据是 float），
+		// 秩与形状对齐（除 pad 轴外取 g 的维度）
+		dataIsFloat := g.DType() == dtypes.Float32
+		mkFill := func(n2 int) *graph.Node {
+			fdims := append([]int(nil), g.Shape().Dimensions...)
+			fdims[ax] = n2
+			n := 1
+			for _, d := range fdims {
+				n *= d
+			}
+			if dataIsFloat {
+				data := make([]float32, n)
+				for i := range data {
+					data[i] = float32(fill)
+				}
+				return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(data, fdims...))
+			}
+			data := make([]int64, n)
+			for i := range data {
+				data[i] = int64(fill)
+			}
+			return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(data, fdims...))
+		}
+		if begin > 0 {
+			parts = append(parts, mkFill(int(begin)))
+		}
+		specs := make([]graph.SliceAxisSpec, rank)
+		for k := range specs {
+			specs[k] = graph.AxisRangeToEnd(0)
+		}
+		specs[ax] = graph.AxisRange(0, d)
+		parts = append(parts, graph.Slice(g, specs...))
+		if end > 0 {
+			parts = append(parts, mkFill(int(end)))
+		}
+		if len(parts) == 1 {
+			continue
+		}
+		g = graph.Concatenate(parts, ax)
+	}
+	return g, nil
+}
+
+// sliceClampStart 规范化 Slice 的 start：大负数哨兵（torch 导出"从头"）为 0，
+// 一般负值加长度，clamp 到 [0, sz]。
+func sliceClampStart(v, sz int) int {
+	if v < -(1 << 62) {
+		return 0
+	}
+	if v < 0 {
+		v += sz
+	}
+	if v < 0 {
+		v = 0
+	}
+	if v > sz {
+		v = sz
+	}
+	return v
+}
+
+// sliceClampEnd 规范化 Slice 的 end：大负数哨兵（torch 导出"到尾"，−INT64_MAX
+// 形态）为 sz，一般负值加长度，clamp 到 [0, sz]。
+func sliceClampEnd(v, sz int) int {
+	if v < -(1 << 62) {
+		return sz
+	}
+	if v < 0 {
+		v += sz
+	}
+	if v < 0 {
+		v = 0
+	}
+	if v > sz {
+		v = sz
+	}
+	return v
+}
+
+// sliceRange 为一维切片区间（含步长；end 为 -1 表示反向遍历到 0，含 0）。
+type sliceRange struct{ start, end, step int }
+
+// constSliceValues 按轴区间提取 int64 常量的子块（行优先，支持反向步长）。
+func constSliceValues(cv []int64, dims []int, ranges []sliceRange) []int64 {
+	if len(cv) == 0 {
+		return nil
+	}
+	var out []int64
+	var walk func(dim int, offset int)
+	walk = func(dim int, offset int) {
+		if dim == len(dims) {
+			out = append(out, cv[offset])
+			return
+		}
+		s := 1
+		for _, d := range dims[dim+1:] {
+			s *= d
+		}
+		r := ranges[dim]
+		for i := r.start; i != r.end; i += r.step {
+			walk(dim+1, offset+i*s)
+		}
+	}
+	walk(0, 0)
+	return out
 }

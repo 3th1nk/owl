@@ -281,6 +281,17 @@ func decodeAttribute(c *cursor) (Attribute, error) {
 			}
 			a.Strings = append(a.Strings, string(s))
 			a.Kind = KindStrings
+		case num == 6 && wire == wireBytes: // g（子图）
+			sub, err := c.sub()
+			if err != nil {
+				return a, err
+			}
+			sg, err := decodeGraph(sub)
+			if err != nil {
+				return a, fmt.Errorf("attr %q 子图: %w", a.Name, err)
+			}
+			sg.collectConstants()
+			a.G, a.Kind = sg, KindGraph
 		default:
 			if err := c.skip(wire); err != nil {
 				return a, err

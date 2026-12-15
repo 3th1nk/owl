@@ -14,14 +14,15 @@ type Option func(*options)
 // 符串）在 PDF 生成器中存在两种约定，无法静态判定。
 type options struct {
 	ocr        OCR
-	layout     LayoutEngine  // 版面检测引擎（扫描页区域路由与阅读序）
-	password   string        // 加密文档的密码
-	rtlDstMode string        // RTL 连字 dst 序："visual"（缺省）|"logical"；空串同缺省
-	store      ResourceStore // 媒体二进制外置存储；nil 时 Media.Ref 保持包内路径
-	noAltText  bool          // 关闭 Tagged PDF /Alt 替代文本的正文投影（缺省开）
-	pdfMedia   bool          // 提取 PDF 内嵌图片（须配 store；缺省关）
-	mediaDir   string        // 媒体根目录：库托管按文档隔离的子目录
-	pages      string        // PDF 页码选择表达式（"1,3-5"；空 = 全部页）
+	layout     LayoutEngine      // 版面检测引擎（扫描页区域路由与阅读序）
+	formula    FormulaRecognizer // 公式识别引擎（版面 display_formula 区域）
+	password   string            // 加密文档的密码
+	rtlDstMode string            // RTL 连字 dst 序："visual"（缺省）|"logical"；空串同缺省
+	store      ResourceStore     // 媒体二进制外置存储；nil 时 Media.Ref 保持包内路径
+	noAltText  bool              // 关闭 Tagged PDF /Alt 替代文本的正文投影（缺省开）
+	pdfMedia   bool              // 提取 PDF 内嵌图片（须配 store；缺省关）
+	mediaDir   string            // 媒体根目录：库托管按文档隔离的子目录
+	pages      string            // PDF 页码选择表达式（"1,3-5"；空 = 全部页）
 
 	mediaSource func(ref string) ([]byte, error) // 写出方向按 Media.Ref 取媒体字节；nil = 从磁盘路径读
 	pdfFontPath string                           // PDF 导出 CJK 嵌入字体（TrueType 路径）
@@ -63,6 +64,19 @@ type LayoutTableCell struct {
 // 流程按此可选接口断言。
 type TableRecognizer interface {
 	RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lines []OCRLine) ([]LayoutTableCell, error)
+}
+
+// FormulaRecognizer 为可选的公式识别能力：版面模型圈定 display_formula
+// 区域后，裁剪区域图交公式识别模型（PP-FormulaNet）出 LaTeX。由 ocr.Engine
+// 实现（owl.WithFormulaModelDir 配置），解析流程按此可选接口断言。rgb 为
+// 8 位 RGB，行优先 H×W×3，box 为该区域在原图中的像素坐标。
+type FormulaRecognizer interface {
+	RecognizeFormulaRegion(w, h int, rgb []uint8, box [4]float64) (string, error)
+}
+
+// WithFormula 注入公式识别引擎（版面 display_formula 区域 → LaTeX）。
+func WithFormula(fr FormulaRecognizer) Option {
+	return func(o *options) { o.formula = fr }
 }
 
 // RTL dst 序模式常量，供 WithRTLDstOrder 使用。
