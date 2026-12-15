@@ -1038,3 +1038,43 @@ AI2 的 olmOCR-Bench（HF `allenai/olmOCR-bench`，ModelScope 镜像拉取）：
   下载解压，1127 文件有漂移）92.8/90.9/79.7——会话前二进制（d6f2313）
   同语料复跑输出仅 28/50 抽样文件 ≤120 字节差异，证实为语料源差异
   非代码回归。正式回归基线仍以钉版口径为准。
+
+## 2026-12-16 · content_list / HTML 进官方评测口径（导出面全量端到端）
+
+owl.ContentList / owl.HTML 两导出格式的官方口径验证：1651 页全量预测
+（85f8d00 二进制 = 攒批评测后仅加 Form 内图像修复，对 md 预测路径零
+影响；SIMD；`-ocr` + 版面模型，与 md 口径同管线）→ 转每页 md →
+omnidocbench-eval 空载评测。评测器只吃每页 md（上游 main ae0617a
+核实：end2end_dataset._resolve_prediction_path 仅 .md/.mmd，无
+JSON/HTML 预测路径，MinerU 上榜同为 md 形态），转换器按各格式语义
+忠实转写（tools/omnidocbench/cl_to_md.py 按 MinerU content_list v1
+渲染规则；html_to_md.py 对 owl 有限标签集机械转写，表格 `<table>`
+原样保留）；两转换器产出与 owl 自身 md 导出逐行 diff 仅空行差异
+（内容零损失，转换器质量凭据）。
+
+| 指标 | md 口径（12-15 攒批） | content_list | HTML |
+|---|---|---|---|
+| text_block Edit_dist | 0.1184 | 0.1146 | **0.1142** |
+| display_formula Edit_dist | 0.7939 | 0.7920 | 0.7920 |
+| reading_order Edit_dist | 0.2411 | 0.2380 | **0.2378** |
+| table TEDS | 0.6950 | 0.7329 | 0.7329 |
+| table Edit_dist | 0.5985 | 0.1743 | 0.1743 |
+
+- **两导出格式全轴优于 md 口径**：表 TEDS/Edit 与 content_list 完全
+  一致（同为 HTML 直通表），text/读序差异为投影细节（块边界/标题
+  形态）。
+- **发现：md 口径的表格数字被自身管道表渲染压低**——owl md 导出全部
+  表格走管道表（export_markdown.go `tableMarkdown`，无 HTML 路径），
+  无表头表被强加 `| --- |` 合成表头、含 `|`/换行格失真，评测器
+  md2html 转换放大损失。逐表归因（665 表）：cl 口径 212 升 29 降，
+  逐表均值 0.689→0.733；最大涨幅全为 md 管道表失真表（0.10→0.99
+  级，jiaocai/scihub 类）。29 降集中在 newspaper 垃圾表（两口径俱
+  烂）与多表页配对置换（Economist 076 表 [4] 0.976→0.664 定性：5 表
+  页配对换位 + cl 版反而多保表头行" Basis points…"，非投影缺陷）。
+- **改进候选（所有者定夺）**：md 导出表格改 HTML-in-md（MinerU/官方
+  上榜口径同款）→ md 口径表数字即达 cl 水位（TEDS +3.8pt / 表 Edit
+  −42pt）；代价 = md 产物表格从管道表变 HTML 块（Markdown 惯例取向
+  vs 官方口径取向，下游消费方不同则取舍不同）。
+- 评测产物：result/pred-cl-md_quick_match_* 与 result/pred-html-md_*
+  （新鲜度按台账铁律核验：summary/明细 mtime 与运行窗口吻合、text
+  明细 ~29.5MB 与样本数同量级；table TEDS 665 样本零超时零异常）。

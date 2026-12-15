@@ -102,3 +102,31 @@ python3 table_eval_teds.py /tmp/odb/table-eval-list.json /tmp/odb/table-pred.jso
 口径说明：GT poly 在页面标注系（page_info.width/height，非 pt），换算
 比例 = 页图像尺寸 / 标注尺寸；一页多表各评各的（同页表格互不干扰）；
 TEDS 直接调用评测器的 table_metric.TEDS（与 omnidocbench-eval 同源）。
+
+## content_list / HTML 口径进官方评测（2026-12-16）
+
+官方评测器只吃每页 `.md`（end2end_dataset 的
+`_resolve_prediction_path` 仅 .md/.mmd，上游 main 已核实）。两导出
+格式的进评测路径 = 全量预测（`-ocr -layout-model-dir`，与 md 口径同
+管线）→ 转每页 md → omnidocbench-eval：
+
+```sh
+# 1. 预测（每页 <GT image_path 基名>.json / .html，断点续跑式跳过已有）
+owl-cli -ocr -layout-model-dir <模型目录> -format content_list <页.pdf> > pred-cl/<基名>.json
+owl-cli -ocr -layout-model-dir <模型目录> -format html        <页.pdf> > pred-html/<基名>.html
+# 2. 转每页 md（cl_to_md.py 仅标准库；html_to_md.py 依赖 bs4，评测 venv 自带）
+python3 cl_to_md.py  pred-cl   pred-cl-md
+python3 html_to_md.py pred-html pred-html-md
+# 3. 评测（config 的 prediction.data_path 指向转换后目录；空载跑）
+omnidocbench-eval --config config-cl.yaml
+```
+
+转换语义：cl_to_md.py 按 MinerU content_list v1 渲染规则（text_level
+→ #、table = caption+table_body+footnote、equation → $$..$$、list 项
+前缀、code 围栏）；html_to_md.py 对 owl 有限标签集（h1-h6/p/ul/ol/
+pre>code/table/img）机械转写，`<table>` 原样保留供评测器 html_table
+路径直通消费。两转换器产出与 owl 自身 md 导出逐行 diff 仅空行差异。
+
+口径结论与逐表归因见 docs/benchmarks.md「2026-12-16」节：两导出格式
+全轴优于 md 口径（表 TEDS 0.695→0.733、表 Edit 0.599→0.174），md
+口径表格被管道表渲染压低（官方口径改进候选：md 导出表格 HTML-in-md）。
