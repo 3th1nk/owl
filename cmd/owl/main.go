@@ -25,6 +25,7 @@ func main() {
 	altText := flag.Bool("alt", true, "Tagged PDF /Alt 替代文本（图像/公式的可读描述）作为正文产出")
 	mediaDir := flag.String("media-dir", "", "媒体根目录（设置后启用 PDF 图片提取；库托管 <root>/<文档名>-<摘要前8>/ 子目录隔离多文档）")
 	deskew := flag.Bool("deskew", false, "扫描页小角度倾斜矫正（投影法，±5° 内检测，达 0.3° 才旋转）")
+	pages := flag.String("pages", "", "PDF 页码选择（1,3-5 形式，1 基原文档页码；只解析选中页，IR 页码不重排）")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "owl：纯 Go 通用文档解析库的命令行工具\n\n用法：owl [-format text|md|html|content_list|json] [-password 密码] [-rtl-dst visual|logical] [-ocr] [-o 输出文件] <输入文件>\n\n格式：\n  text          纯文本投影（缺省）\n  md            Markdown 投影\n  html          语义 HTML 投影\n  content_list  MinerU 兼容块级 JSON（type+bbox）\n  json          IR 序列化\n")
 		flag.PrintDefaults()
@@ -75,6 +76,9 @@ func main() {
 	}
 	if *mediaDir != "" {
 		opts = append(opts, owl.WithMediaDir(*mediaDir), owl.WithPDFMedia(true))
+	}
+	if *pages != "" {
+		opts = append(opts, owl.WithPages(*pages))
 	}
 	doc, err := owl.Parse(context.Background(), owl.NewSource(input, f), opts...)
 	if err != nil {

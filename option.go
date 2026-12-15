@@ -21,6 +21,7 @@ type options struct {
 	noAltText  bool          // 关闭 Tagged PDF /Alt 替代文本的正文投影（缺省开）
 	pdfMedia   bool          // 提取 PDF 内嵌图片（须配 store；缺省关）
 	mediaDir   string        // 媒体根目录：库托管按文档隔离的子目录
+	pages      string        // PDF 页码选择表达式（"1,3-5"；空 = 全部页）
 }
 
 // LayoutRegion 为版面模型检测出的区域。Box 为原图像素坐标（x1,y1,x2,y2），
@@ -87,6 +88,14 @@ func WithRTLDstOrder(mode string) Option {
 // WithMediaDir 即可，库托管子目录。
 func WithResourceStore(store ResourceStore) Option {
 	return func(o *options) { o.store = store }
+}
+
+// WithPages 设置 PDF 页码选择（仅 PDF 后端生效）："1,3-5"（1 基原
+// 文档页码，逗号分隔，段可用连字符）。选中的页整页解析、未选中的页
+// 连同 OCR 推理一并跳过；IR 页码保持原文档页码不重排（RAG 溯源口
+// 径），书签与结构树页定位不受影响。非法表达式返回错误。
+func WithPages(spec string) Option {
+	return func(o *options) { o.pages = spec }
 }
 
 // WithMediaDir 设置媒体根目录（友好模式）：库在其下按文档托管子

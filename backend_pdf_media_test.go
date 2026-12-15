@@ -309,3 +309,97 @@ func TestMediaScopeSanitize(t *testing.T) {
 		t.Errorf("空名应兜底 doc-: %q", s)
 	}
 }
+
+// buildNPagePDF 构造 N 页 PDF：每页一行文本 (PAGE-<序号>)，WinAnsi 直书。
+func buildNPagePDF(t *testing.T, n int) []byte {
+	t.Helper()
+	names := []string{"PAGE-ONE", "PAGE-TWO", "PAGE-THREE", "PAGE-FOUR"}
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.7\n")
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	writeStream := func(num int, dict string, data []byte) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nstream\n", num, dict)
+		buf.Write(data)
+		buf.WriteString("\nendstream\nendobj\n")
+	}
+	kids := make([]string, n)
+	pageObj := make([]int, n)
+	for i := 0; i < n; i++ {
+		pageObj[i] = 3 + i
+		kids[i] = fmt.Sprintf("%d 0 R", pageObj[i])
+	}
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R >>`)
+	writeObj(2, fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", strings.Join(kids, " "), n))
+	for i := 0; i < n; i++ {
+		writeObj(pageObj[i], fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << /Font << /F2 %d 0 R >> >> /Contents %d 0 R >>", 3+n, 3+n+i+1))
+	}
+	writeObj(3+n, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
+	for i := 0; i < n; i++ {
+		name := names[i]
+		if i >= len(names) {
+			name = fmt.Sprintf("PAGE-%d", i+1)
+		}
+		content := fmt.Sprintf("BT /F2 10 Tf 60 250 Td (%s) Tj ET\n", name)
+		writeStream(3+n+i+1, "<< /Length "+fmt.Sprint(len(content))+" >>", []byte(content))
+	}
+	total := 3 + n + 1 + n
+	xref := buf.Len()
+	fmt.Fprintf(&buf, "xref\n0 %d\n0000000000 65535 f\r\n", total+1)
+	for obj := 1; obj < total; obj++ {
+		if offsets[obj] == 0 {
+			continue
+		}
+		fmt.Fprintf(&buf, "%010d 00000 n\r\n", offsets[obj])
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", total+1, xref)
+	return buf.Bytes()
+}
+
+// TestParsePDFPageSelection 页码选择：只产出选中页，IR 页码保持原
+// 文档页码（1 与 3，不重排），未选中页内容不出现。
+func TestParsePDFPageSelection(t *testing.T) {
+	doc, err := Parse(t.Context(), NewSource("multi.pdf", bytes.NewReader(buildNPagePDF(t, 3))), WithPages("1,3"))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	out := Text(doc)
+	if strings.Contains(out, "PAGE-TWO") {
+		t.Errorf("未选中页内容泄漏:\n%s", out)
+	}
+	if !strings.Contains(out, "PAGE-ONE") || !strings.Contains(out, "PAGE-THREE") {
+		t.Fatalf("选中页内容缺失:\n%s", out)
+	}
+	pages := map[int]bool{}
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelText && n.Prov != nil && n.Prov[0].Page > 0 {
+			pages[n.Prov[0].Page] = true
+		}
+		return true
+	})
+	if len(pages) != 2 || !pages[1] || !pages[3] {
+		t.Errorf("IR 页码应保持原文档页码 {1,3}: %v", pages)
+	}
+	if len(doc.Pages) != 2 {
+		t.Errorf("页面事实应只含选中页: %d", len(doc.Pages))
+	}
+	// 全部页（不选）基线：三页俱全。
+	full, err := Parse(t.Context(), NewSource("multi.pdf", bytes.NewReader(buildNPagePDF(t, 3))))
+	if err != nil {
+		t.Fatalf("Parse(全页): %v", err)
+	}
+	if !strings.Contains(Text(full), "PAGE-TWO") {
+		t.Errorf("全页基线缺第二页")
+	}
+	// 非法表达式报错；越界选择报错。
+	if _, err := Parse(t.Context(), NewSource("multi.pdf", bytes.NewReader(buildNPagePDF(t, 3))), WithPages("2-1")); err == nil {
+		t.Errorf("非法段应报错")
+	}
+	if _, err := Parse(t.Context(), NewSource("multi.pdf", bytes.NewReader(buildNPagePDF(t, 3))), WithPages("99")); err == nil {
+		t.Errorf("越界选择应报错")
+	}
+}

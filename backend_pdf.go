@@ -35,6 +35,32 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	if len(pages) == 0 {
 		return fmt.Errorf("pdf: 无页面")
 	}
+	// 页码选择（WithPages）：只解析选中的页（含跳过其 OCR 推理），
+	// IR 页码保持原文档页码不重排（RAG 溯源口径）。书签与结构树
+	// /Pg 的页定位索引按原始页序构建，须在过滤前留底。
+	origPages := pages
+	pageNums := make([]int, len(pages))
+	for i := range pageNums {
+		pageNums[i] = i + 1
+	}
+	if opts.pages != "" {
+		sel, err := parsePageSpec(opts.pages)
+		if err != nil {
+			return err
+		}
+		var filtered []*syntax.Dict
+		pageNums = pageNums[:0]
+		for i, pd := range origPages {
+			if sel[i+1] {
+				filtered = append(filtered, pd)
+				pageNums = append(pageNums, i+1)
+			}
+		}
+		if len(filtered) == 0 {
+			return fmt.Errorf("pdf: 页码选择 %q 未命中任何页（共 %d 页）", opts.pages, len(origPages))
+		}
+		pages = filtered
+	}
 	// Tagged PDF 结构树（若有）：结构标题标记供装配层锚定层级，
 	// 解释器同步开启标记内容追踪（Glyph 携带 SP/MCID）。
 	structData := pdf.StructTree()
@@ -130,17 +156,17 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			if iw, ih, rgb, ok := pageFullImage(pdf, pageDict); ok {
 				ols, err := opts.ocr.RecognizePage(iw, ih, rgb)
 				if err != nil {
-					return fmt.Errorf("pdf: 第 %d 页 OCR: %w", pi+1, err)
+					return fmt.Errorf("pdf: 第 %d 页 OCR: %w", pageNums[pi], err)
 				}
 				// 版面模型（WithLayout 注入）：区域路由与阅读序
 				var regions []LayoutRegion
 				if opts.layout != nil {
 					regions, err = opts.layout.RecognizeLayoutPage(iw, ih, rgb)
 					if err != nil {
-						return fmt.Errorf("pdf: 第 %d 页版面: %w", pi+1, err)
+						return fmt.Errorf("pdf: 第 %d 页版面: %w", pageNums[pi], err)
 					}
 				}
-				ocrLines[pi], ocrClasses[pi], ocrRegion[pi] = ocrAssembleRegions(ols, regions, w, h, iw, ih, pi+1)
+				ocrLines[pi], ocrClasses[pi], ocrRegion[pi] = ocrAssembleRegions(ols, regions, w, h, iw, ih, pageNums[pi])
 				// 版面表格区域 → SLANet 逻辑网格（owl.TableRecognizer 可选接口）
 				if tr, ok := opts.layout.(TableRecognizer); ok {
 					sx0, sy0 := w/float64(iw), h/float64(ih)
@@ -200,7 +226,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 				}
 			}
 		}
-		lines := assemble.OrderColumns(assemble.GroupLines(glyphs, pi+1, w, h), w)
+		lines := assemble.OrderColumns(assemble.GroupLines(glyphs, pageNums[pi], w, h), w)
 		// 结构树表格行先行认领（≥半覆盖）：不进线框检测与文本流。
 		var unclaimed []assemble.Line
 		if tableMarks != nil {
@@ -269,7 +295,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	}
 	pageAltNodes := make([][]altNode, len(pages))
 	if structData != nil && !opts.noAltText {
-		idx := pageIndexOf(pages)
+		idx := pageIndexOf(origPages)
 		for _, it := range structData.AltItems {
 			if it.Pg == nil {
 				continue
@@ -298,15 +324,16 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		assemble.ApplyStructLevels(classified, structData.Headings)
 		assemble.ApplyStructLists(classified, structData.Lists)
 	}
-	if items := pdf.Outline(pageIndexOf(pages)); len(items) > 0 {
+	if items := pdf.Outline(pageIndexOf(origPages)); len(items) > 0 {
 		assemble.ApplyOutlineLevels(classified, items)
 	}
 	proj := &pdfProjector{doc: doc, sizes: pageSizes}
 	for pi := range pages {
 		for _, text := range annotTexts[pi] {
-			proj.annotation(text, pi+1)
+			proj.annotation(text, pageNums[pi])
 		}
-		proj.pageNum = pi + 1
+		proj.pageNum = pageNums[pi]
+		proj.curPage = pageSizes[pi]
 		proj.lineNum = 0
 		for li, ln := range ocrLines[pi] {
 			if li < len(ocrTableSkip[pi]) && ocrTableSkip[pi][li] {
@@ -329,11 +356,12 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			if len(ocrLines[pi]) > 0 {
 				continue
 			}
-			pageMediaNodes[pi] = extractPageMedia(doc, pdf, ctx, pageMediaPlacements[pi], opts.store, sharedMedia, pi+1, pageSizes[pi].Height)
+			pageMediaNodes[pi] = extractPageMedia(doc, pdf, ctx, pageMediaPlacements[pi], opts.store, sharedMedia, pageNums[pi], pageSizes[pi].Height)
 		}
 	}
 	for pi, lines := range classified {
-		proj.pageNum = pi + 1
+		proj.pageNum = pageNums[pi]
+		proj.curPage = pageSizes[pi]
 		proj.lineNum = 0
 		proj.list = 0 // 列表容器按页断开
 		for _, tb := range pageTables[pi] {
@@ -354,7 +382,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			}
 			alts := pageAltNodes[pi]
 			for ai < len(alts) && alts[ai].bbox != nil && alts[ai].bbox.Y0 <= lineTop {
-				proj.altText(alts[ai].text, pi+1, alts[ai].bbox)
+				proj.altText(alts[ai].text, pageNums[pi], alts[ai].bbox)
 				ai++
 			}
 			for mi < len(pageMediaNodes[pi]) && pageMediaNodes[pi][mi].bbox.Y0 <= lineTop {
@@ -387,7 +415,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		// 无几何 Alt 页尾兜底（有几何的已在阅读序插入）。
 		for ai < len(pageAltNodes[pi]) {
 			if an := pageAltNodes[pi][ai]; an.bbox == nil {
-				proj.altText(an.text, pi+1, nil)
+				proj.altText(an.text, pageNums[pi], nil)
 			}
 			ai++
 		}
@@ -396,6 +424,38 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	// 表题（常开，纯元数据不动正文流）。
 	associateCaptions(doc)
 	return nil
+}
+
+// parsePageSpec 解析页码选择表达式 "1,3-5"（1 基原文档页码，逗号
+// 分隔，段可用连字符，允许乱序与重叠），返回选中页集合。
+func parsePageSpec(spec string) (map[int]bool, error) {
+	sel := map[int]bool{}
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if a, b, ok := strings.Cut(part, "-"); ok && strings.TrimSpace(a) != "" && strings.TrimSpace(b) != "" {
+			from, err1 := strconv.Atoi(strings.TrimSpace(a))
+			to, err2 := strconv.Atoi(strings.TrimSpace(b))
+			if err1 != nil || err2 != nil || from < 1 || to < from {
+				return nil, fmt.Errorf("pdf: 页码段非法 %q（页码从 1 起）", part)
+			}
+			for p := from; p <= to; p++ {
+				sel[p] = true
+			}
+			continue
+		}
+		p, err := strconv.Atoi(part)
+		if err != nil || p < 1 {
+			return nil, fmt.Errorf("pdf: 页码非法 %q（页码从 1 起）", part)
+		}
+		sel[p] = true
+	}
+	if len(sel) == 0 {
+		return nil, fmt.Errorf("pdf: 页码选择为空 %q", spec)
+	}
+	return sel, nil
 }
 
 // pageIndexOf 构造页字典指针 → 1 基页码表（文档序），供书签目标解析。
@@ -411,14 +471,15 @@ func pageIndexOf(pages []*syntax.Dict) map[*syntax.Dict]int {
 type pdfProjector struct {
 	doc     *Document
 	sizes   []Page
-	pageNum int
+	pageNum int  // IR 页码（WithPages 下为原文档页码，不重排）
+	curPage Page // 当前页尺寸（prov/table 翻 Y 用；页码选择下与 sizes 下标解耦）
 	lineNum int
 	list    NodeID // 当前连续列表容器，0 为无
 }
 
 // prov 构造行的溯源：页码、翻转后的行矩形与行号。
 func (p *pdfProjector) prov(ln assemble.Line) []Provenance {
-	page := p.sizes[p.pageNum-1]
+	page := p.curPage
 	return []Provenance{{
 		Page: p.pageNum,
 		BBox: &Rect{
@@ -812,7 +873,7 @@ func (p *pdfProjector) table(tb *assemble.Table) {
 	n.Layer = LayerBody
 	n.Type = LabelTable
 	n.Table = td
-	page := p.sizes[p.pageNum-1]
+	page := p.curPage
 	n.Prov = []Provenance{{
 		Page: p.pageNum,
 		BBox: &Rect{
