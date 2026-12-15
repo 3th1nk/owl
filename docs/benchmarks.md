@@ -1078,3 +1078,10 @@ JSON/HTML 预测路径，MinerU 上榜同为 md 形态），转换器按各格�
 - 评测产物：result/pred-cl-md_quick_match_* 与 result/pred-html-md_*
   （新鲜度按台账铁律核验：summary/明细 mtime 与运行窗口吻合、text
   明细 ~29.5MB 与样本数同量级；table TEDS 665 样本零超时零异常）。
+
+**后续落地（2026-12-16，da096ca）**：所有者定夺缺省切换——md 导出表格
+改 tableHTML（与 content_list/HTML 导出同渲染器），md 口径自此达 cl
+水位（未来 -format md 全量跑的表 TEDS/Edit 即 0.7329/0.1743 水平）；
+上文 md 列的 0.6950/0.5985 为旧管道表口径存档。切换暴露并修复 HTML
+读侧 rowspan 短行缺陷（行无跨度占位格 → tableHTML 占用表跳格丢真实
+内容；改网格展开零值占位，与 DOCX 读侧 vMerge 口径一致）。
