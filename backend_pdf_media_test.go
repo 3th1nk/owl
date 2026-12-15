@@ -1,0 +1,208 @@
+package owl
+
+// PDF 内嵌图片提取（WithPDFMedia）的合成夹具测试：JPEG 透传、Flate
+// 位图转 PNG、共享去重、阅读序投影与说明文本关联。
+
+import (
+	"bytes"
+	"compress/zlib"
+	"context"
+	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"io"
+	"testing"
+)
+
+// mapStore 捕获写入的桩存储。
+type mapStore struct {
+	files map[string][]byte
+}
+
+func (s *mapStore) Put(ctx context.Context, name string, r ReadSeeker) (string, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return "", err
+	}
+	if s.files == nil {
+		s.files = map[string][]byte{}
+	}
+	s.files[name] = data
+	return "stored/" + name, nil
+}
+
+// buildMediaPDF 构造含 JPEG 与 Flate RGB 位图各一张的单页 PDF
+// （MediaBox 200×500）：JPEG 图画在用户空间 (60,400)-(140,460)，其
+// 下缘 12pt 处放说明行；Flate 图画在 (60,300)-(100,340)，远离正文。
+func buildMediaPDF(t *testing.T) []byte {
+	t.Helper()
+	jpegBytes := buildTinyJPEG(t)
+	pix := make([]byte, 4*4*3)
+	for i := range pix {
+		pix[i] = byte(i * 7)
+	}
+	var comp bytes.Buffer
+	zw := zlib.NewWriter(&comp)
+	zw.Write(pix)
+	zw.Close()
+
+	content := "q 80 0 0 60 60 400 cm /Im0 Do Q\n" +
+		"q 40 0 0 40 60 300 cm /Im1 Do Q\n" +
+		"BT /F2 10 Tf 60 388 Td (Figure 1 caption) Tj ET\n" +
+		"BT /F2 10 Tf 60 250 Td (Body text line) Tj ET\n"
+
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.7\n")
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	writeStream := func(num int, dict string, data []byte) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nstream\n", num, dict)
+		buf.Write(data)
+		buf.WriteString("\nendstream\nendobj\n")
+	}
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
+	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 500] /Resources << /Font << /F2 4 0 R >> /XObject << /Im0 5 0 R /Im1 6 0 R >> >> /Contents 7 0 R >>`)
+	writeObj(4, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
+	writeStream(5, "<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length "+fmt.Sprint(len(jpegBytes))+" >>", jpegBytes)
+	writeStream(6, "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length "+fmt.Sprint(comp.Len())+" >>", comp.Bytes())
+	writeStream(7, "<< /Length "+fmt.Sprint(len(compBytes(content)))+" /Filter /FlateDecode >>", compBytes(content))
+
+	xref := buf.Len()
+	buf.WriteString("xref\n0 8\n0000000000 65535 f\r\n")
+	for n := 1; n <= 7; n++ {
+		fmt.Fprintf(&buf, "%010d 00000 n\r\n", offsets[n])
+	}
+	buf.WriteString("trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
+	return buf.Bytes()
+}
+
+// compBytes 压缩内容流（与位图压缩同助手形态）。
+func compBytes(s string) []byte {
+	var buf bytes.Buffer
+	zw := zlib.NewWriter(&buf)
+	zw.Write([]byte(s))
+	zw.Close()
+	return buf.Bytes()
+}
+
+// buildTinyJPEG 编码 8×8 渐变 JPEG。
+func buildTinyJPEG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	for y := 0; y < 8; y++ {
+		for x := 0; x < 8; x++ {
+			img.SetRGBA(x, y, color.RGBA{uint8(x * 30), uint8(y * 30), 128, 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatalf("jpeg encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestParsePDFMediaExtract(t *testing.T) {
+	store := &mapStore{}
+	doc, err := Parse(t.Context(), NewSource("media.pdf", bytes.NewReader(buildMediaPDF(t))),
+		WithResourceStore(store), WithPDFMedia(true))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(store.files) != 2 {
+		t.Fatalf("落盘文件 %d 个，期望 2 个: %v", len(store.files), keysOf(store.files))
+	}
+	jpgName, pngName := "img-5.jpg", "img-6.png"
+	if len(store.files[jpgName]) == 0 || len(store.files[pngName]) == 0 {
+		t.Fatalf("落盘文件名不符: %v", keysOf(store.files))
+	}
+	if len(doc.Media) != 2 {
+		t.Fatalf("Media 条目 %d 个，期望 2 个", len(doc.Media))
+	}
+	if doc.Media[0].MIMEType != "image/jpeg" || doc.Media[1].MIMEType != "image/png" {
+		t.Errorf("MIME 不符: %q / %q", doc.Media[0].MIMEType, doc.Media[1].MIMEType)
+	}
+	if doc.Media[0].Ref != "stored/"+jpgName || doc.Media[1].Ref != "stored/"+pngName {
+		t.Errorf("Ref 不符: %q / %q", doc.Media[0].Ref, doc.Media[1].Ref)
+	}
+	if doc.Media[0].SHA256 == "" || doc.Media[0].Size == 0 {
+		t.Errorf("JPEG Media 元数据缺失: %+v", doc.Media[0])
+	}
+	// JPEG 字节透传：落盘字节以 JPEG 魔数开头（FF D8）。
+	if len(store.files[jpgName]) < 2 || store.files[jpgName][0] != 0xFF || store.files[jpgName][1] != 0xD8 {
+		t.Fatalf("JPEG 未透传原始字节: %x", store.files[jpgName][:2])
+	}
+
+	// 图片节点：2 个，JPEG 图包围盒翻转正确（用户空间 (60,400)-(140,460)
+	// → 顶原点 (60,40)-(140,100)），说明行紧贴下缘被关联。
+	var pics []*Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelPicture {
+			pics = append(pics, n)
+		}
+		return true
+	})
+	if len(pics) != 2 {
+		t.Fatalf("图片节点 %d 个，期望 2 个", len(pics))
+	}
+	bb := pics[0].Prov[0].BBox
+	if bb.X0 != 60 || bb.X1 != 140 || bb.Y0 != 40 || bb.Y1 != 100 {
+		t.Errorf("JPEG 图包围盒不符: %+v", bb)
+	}
+	if cap := pics[0].Attrs["pdf.caption"]; cap != "Figure 1 caption" {
+		t.Errorf("说明关联不符: %q", cap)
+	}
+	if cap, _ := pics[1].Attrs["pdf.caption"].(string); cap != "" {
+		t.Errorf("远离正文不应关联说明: %q", cap)
+	}
+	// 未开启提取时不产出图片节点。
+	doc2, err := Parse(t.Context(), NewSource("media.pdf", bytes.NewReader(buildMediaPDF(t))))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	Walk(doc2, func(n *Node) bool {
+		if n.Type == LabelPicture {
+			t.Errorf("未开启提取仍产出图片节点")
+		}
+		return true
+	})
+}
+
+// TestContentListImageCaption content_list 的 image 块携带关联说明。
+func TestContentListImageCaption(t *testing.T) {
+	store := &mapStore{}
+	doc, err := Parse(t.Context(), NewSource("media.pdf", bytes.NewReader(buildMediaPDF(t))),
+		WithResourceStore(store), WithPDFMedia(true))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	data, err := ContentList(doc)
+	if err != nil {
+		t.Fatalf("ContentList: %v", err)
+	}
+	out := string(data)
+	for _, want := range []string{
+		`"type": "image"`,
+		`"img_path": "stored/img-5.jpg"`,
+		`"image_caption": [`,
+		`"Figure 1 caption"`,
+	} {
+		if !bytes.Contains(data, []byte(want)) {
+			t.Errorf("content_list 缺少 %q。\n完整输出:\n%s", want, out)
+		}
+	}
+}
+
+func keysOf(m map[string][]byte) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}

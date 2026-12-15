@@ -1,5 +1,12 @@
 package owl
 
+import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+)
+
 // Option 为 Parse 的可选项。
 type Option func(*options)
 
@@ -12,6 +19,7 @@ type options struct {
 	rtlDstMode string        // RTL 连字 dst 序："visual"（缺省）|"logical"；空串同缺省
 	store      ResourceStore // 媒体二进制外置存储；nil 时 Media.Ref 保持包内路径
 	noAltText  bool          // 关闭 Tagged PDF /Alt 替代文本的正文投影（缺省开）
+	pdfMedia   bool          // 提取 PDF 内嵌图片（须配 store；缺省关）
 }
 
 // LayoutRegion 为版面模型检测出的区域。Box 为原图像素坐标（x1,y1,x2,y2），
@@ -95,6 +103,39 @@ func WithOCR(engine OCR) Option {
 // 对文本保真敏感的下游可关闭。
 func WithAltText(enabled bool) Option {
 	return func(o *options) { o.noAltText = !enabled }
+}
+
+// WithPDFMedia 控制 PDF 内嵌图片的提取（缺省关）：图像 XObject 经
+// ResourceStore 落盘（JPEG 字节透传，其余已解滤镜位图转 PNG），按
+// 放置位置产出图片节点参与阅读序，紧贴下缘的正文行关联为说明文本
+// （Attrs pdf.caption，content_list 的 image_caption 读取）。须与
+// WithResourceStore 一同注入，未设置存储时不提取。对齐 MinerU 的
+// img_path 形态（content_list 的 image 块）。
+func WithPDFMedia(enabled bool) Option {
+	return func(o *options) { o.pdfMedia = enabled }
+}
+
+// DirStore 为基于目录的 ResourceStore：Put 把内容写入 <dir>/<name>
+// （取 name 基名防路径穿越），返回该路径作为引用名。
+type DirStore struct {
+	Dir string
+}
+
+// Put 实现 ResourceStore：内容写入目录文件。
+func (s *DirStore) Put(ctx context.Context, name string, r ReadSeeker) (string, error) {
+	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
+		return "", err
+	}
+	path := filepath.Join(s.Dir, filepath.Base(name))
+	f, err := os.Create(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := io.Copy(f, r); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 // OCRLine 为 OCR 识别出的一行文本。Poly 为四角点（原图像素坐标），

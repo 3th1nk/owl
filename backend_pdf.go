@@ -53,6 +53,23 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			}
 		}
 	}
+	// PDF 内嵌图片提取（WithPDFMedia + ResourceStore 注入时启用）：
+	// 图像 Do 放置（对象号 → 包围盒）按页收集，第二遍投影时提取落盘
+	// 并按阅读序产出图片节点。同对象同页去重（平铺水印类只记首处）。
+	pageMediaPlacements := make([][]mediaPlacement, len(pages))
+	mediaHook := func(pi int) func(int, [4]float64) {
+		if !opts.pdfMedia || opts.store == nil {
+			return nil
+		}
+		return func(refNum int, bbox [4]float64) {
+			for _, mp := range pageMediaPlacements[pi] {
+				if mp.refNum == refNum {
+					return
+				}
+			}
+			pageMediaPlacements[pi] = append(pageMediaPlacements[pi], mediaPlacement{refNum: refNum, bbox: bbox})
+		}
+	}
 	// 结构树表格过滤：1×1 单格与多列单内容列布局表（如 LO/Word 的
 	// "空白 spacer 列 + 正文列"版面块）对 RAG 无表格增益，降回文本流。
 	var structTables []*syntax.StructTable
@@ -101,7 +118,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		w, h := pageBox(pdf, pageDict)
 		pageSizes[pi] = Page{Width: w, Height: h}
 		fonts := pageFonts(pdf, pageDict, opts)
-		glyphs, paths := pageGlyphs(pdf, pageDict, fonts, opts, structData != nil, spOf, propsOf, altHook(pi))
+		glyphs, paths := pageGlyphs(pdf, pageDict, fonts, opts, structData != nil, spOf, propsOf, altHook(pi), mediaHook(pi))
 		// /ActualText 替换文本在注释字形合并前应用（注释字形不带标记）。
 		if structData != nil && len(structData.ActualTexts) > 0 {
 			applyActualText(glyphs, structData.ActualTexts)
@@ -303,6 +320,18 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			proj.ocrLine(ln, cls)
 		}
 	}
+	// 图片提取预跑（WithPDFMedia）：解码/落盘并构造阅读序载荷；OCR
+	// 路径的页跳过（整页图已按文本行产出）。
+	sharedMedia := map[int]mediaNode{}
+	pageMediaNodes := make([][]mediaNode, len(pages))
+	if opts.pdfMedia && opts.store != nil {
+		for pi := range pages {
+			if len(ocrLines[pi]) > 0 {
+				continue
+			}
+			pageMediaNodes[pi] = extractPageMedia(doc, pdf, ctx, pageMediaPlacements[pi], opts.store, sharedMedia, pi+1, pageSizes[pi].Height)
+		}
+	}
 	for pi, lines := range classified {
 		proj.pageNum = pi + 1
 		proj.lineNum = 0
@@ -313,7 +342,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		// 结构树表格与 Alt 图像按阅读序插入：当前行的顶边越过其顶边
 		// 时先投影（bug2014080 实测：表格上方的说明文字被后置，编辑
 		// 距离相似度 68%→17%）。顶边同用翻转后的页面坐标。
-		sti, ai := 0, 0
+		sti, ai, mi := 0, 0, 0
 		for _, cl := range lines {
 			lineTop := 0.0
 			if page := proj.sizes[pi]; page.Height > 0 {
@@ -327,6 +356,10 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			for ai < len(alts) && alts[ai].bbox != nil && alts[ai].bbox.Y0 <= lineTop {
 				proj.altText(alts[ai].text, pi+1, alts[ai].bbox)
 				ai++
+			}
+			for mi < len(pageMediaNodes[pi]) && pageMediaNodes[pi][mi].bbox.Y0 <= lineTop {
+				proj.picture(pageMediaNodes[pi][mi])
+				mi++
 			}
 			proj.lineNum++
 			switch {
@@ -346,6 +379,11 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			proj.dataTable(pageStructTables[pi][sti].td, pageStructTables[pi][sti].bbox)
 			sti++
 		}
+		// 图片节点尾部兜底（顶边低于最后一行的图）。
+		for mi < len(pageMediaNodes[pi]) {
+			proj.picture(pageMediaNodes[pi][mi])
+			mi++
+		}
 		// 无几何 Alt 页尾兜底（有几何的已在阅读序插入）。
 		for ai < len(pageAltNodes[pi]) {
 			if an := pageAltNodes[pi][ai]; an.bbox == nil {
@@ -353,6 +391,10 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			}
 			ai++
 		}
+	}
+	// 图片说明关联（紧贴下缘的正文行 → pdf.caption）。
+	if opts.pdfMedia && opts.store != nil {
+		associateCaptions(doc)
 	}
 	return nil
 }
@@ -1077,7 +1119,7 @@ func parseFontEncoding(pdf *syntax.Document, fd *syntax.Dict) (string, map[byte]
 // track 为 true 时开启标记内容追踪（Tagged PDF：Glyph 携带 SP/MCID，
 // Form 进入由 FormProvider 的对象身份自动换装）。
 // 单页故障隔离：解释期 panic（语料坏内容触发）降级为空页，不炸整份文档。
-func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions, track bool, spOf func(any) int, propsOf func(any, string) *syntax.Dict, altHook func(refNum int, bbox [4]float64)) (glyphs []interpret.Glyph, paths []interpret.Seg) {
+func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions, track bool, spOf func(any) int, propsOf func(any, string) *syntax.Dict, altHook func(refNum int, bbox [4]float64), mediaHook func(refNum int, bbox [4]float64)) (glyphs []interpret.Glyph, paths []interpret.Seg) {
 	defer func() {
 		if recover() != nil {
 			glyphs, paths = nil, nil
@@ -1101,16 +1143,24 @@ func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.Fon
 	in := interpret.New([6]float64{1, 0, 0, 1, 0, 0}, fonts, 200_000)
 	in.SetContext(pdf.Context())
 	in.SetForms(formResolver(pdf, res, fonts, opts))
-	if altHook != nil {
-		// 图像放置 → 资源名 → XObject 对象号（/Alt 经 OBJR /Obj 关联）。
+	if altHook != nil || mediaHook != nil {
+		// 图像放置 → 资源名 → XObject 对象号（/Alt 经 OBJR /Obj 关联；
+		// Media 提取按对象号取流）。
 		var xoDict *syntax.Dict
 		if res != nil {
 			xoDict, _ = pdf.Resolve(res.Get("XObject")).(*syntax.Dict)
 		}
 		if xoDict != nil {
 			in.SetImagePlacement(func(name string, bbox [4]float64) {
-				if ref, ok := xoDict.Get(name).(syntax.Ref); ok {
+				ref, ok := xoDict.Get(name).(syntax.Ref)
+				if !ok {
+					return
+				}
+				if altHook != nil {
 					altHook(ref.Num, bbox)
+				}
+				if mediaHook != nil {
+					mediaHook(ref.Num, bbox)
 				}
 			})
 		}

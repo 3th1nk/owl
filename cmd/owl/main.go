@@ -23,6 +23,7 @@ func main() {
 	ocrBackend := flag.String("ocr-backend", "", "OCR 推理后端（compute 注册名，如 mps；缺省 go=gobackend CPU）")
 	layoutModelDir := flag.String("layout-model-dir", "", "版面模型目录（含 layout.onnx，PP-DocLayoutV2 官方 ONNX；设置后扫描页按版面区域装配）")
 	altText := flag.Bool("alt", true, "Tagged PDF /Alt 替代文本（图像/公式的可读描述）作为正文产出")
+	mediaDir := flag.String("media-dir", "", "PDF 内嵌图片提取目录（设置后启用提取：JPEG 透传/位图转 PNG 落盘，图片节点进阅读序）")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "owl：纯 Go 通用文档解析库的命令行工具\n\n用法：owl [-format text|md|html|content_list|json] [-password 密码] [-rtl-dst visual|logical] [-ocr] [-o 输出文件] <输入文件>\n\n格式：\n  text          纯文本投影（缺省）\n  md            Markdown 投影\n  html          语义 HTML 投影\n  content_list  MinerU 兼容块级 JSON（type+bbox）\n  json          IR 序列化\n")
 		flag.PrintDefaults()
@@ -67,6 +68,9 @@ func main() {
 	}
 	if *rtlDst == "logical" {
 		opts = append(opts, owl.WithRTLDstOrder(owl.RTLDstLogical))
+	}
+	if *mediaDir != "" {
+		opts = append(opts, owl.WithResourceStore(&owl.DirStore{Dir: *mediaDir}), owl.WithPDFMedia(true))
 	}
 	doc, err := owl.Parse(context.Background(), owl.NewSource(input, f), opts...)
 	if err != nil {
