@@ -178,3 +178,17 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    编译走 gomlx，解码头（ONNX Loop 自回归 GRU）按权重手写解码；
    文件级 SHA-256 见 ATTRIBUTION.md 运行时数据表。
    登记日期：2026-12-13
+15. CCITT 传真码表（数据移植）
+   来源：pdf.js（src/core/ccitt.js 的 CCITTFaxDecoder 码表：T.4/T.6
+   白/黑终止与 makeup 码、二维模式码，谱系为 xpdf → pdf.js 移植；
+   码表数据本体为 ITU-T T.4/T.6 规范码字全集）
+   地址：https://github.com/mozilla/pdf.js
+   许可：Apache License 2.0
+   移植基点：v5.4.149 tag（2026-12-15 提取；该文件已由工具
+   tools/gen-ccitt.py 生成 internal/pdf/syntax/ccitt_tables.go，
+   生成前自检码字全集与前缀自由性）
+   用法：internal/pdf/syntax/ccitt.go 的 CCITTFaxDecode 解码器按
+   其解码流程与容错语义重写为 Go（极性、EndOfBlock 缺省、行字节
+   补齐、RTC/ELR 同步）；行尾流尽的剩余字节冲刷为本库对 pdf.js
+   纯 JS 版截断缺陷的修正。
+   登记日期：2026-12-15

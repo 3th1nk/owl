@@ -84,3 +84,76 @@ func TestWalkVisitsAll(t *testing.T) {
 		t.Errorf("遍历节点数 = %d, 偏少", count)
 	}
 }
+
+func TestHTMLExport(t *testing.T) {
+	doc := parseSource(t, "手册.md", mdSample)
+	out := HTML(doc)
+	for _, want := range []string{
+		"<title>使用手册</title>",
+		"<h1>使用手册</h1>",
+		"<h2>快速开始</h2>",
+		"<p>安装后直接调用。</p>",
+		"<ul>", "<li>步骤甲</li>", "<li>步骤乙</li>",
+		"<pre><code class=\"language-go\">println(&quot;hi&quot;)</code></pre>",
+		"<table>", "<th>名称</th>", "<td>甲</td>",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("HTML 导出缺少 %q。\n完整输出:\n%s", want, out)
+		}
+	}
+}
+
+func TestHTMLTableHeadSpan(t *testing.T) {
+	doc := &Document{Schema: SchemaVersion, Root: 0, Nodes: []*Node{{ID: 0, Type: LabelGroup, Group: &Group{Kind: GroupRoot}}}}
+	root := doc.Root
+	tbl := doc.NewNode()
+	doc.Node(tbl).Type = LabelTable
+	doc.Node(tbl).Table = &TableData{
+		Rows: 2, Cols: 3,
+		Cells: [][]Cell{
+			{{Text: "名称", Header: true, ColSpan: 2}, {}, {Text: "值", Header: true}},
+			{{Text: "甲", RowSpan: 2}, {Text: "乙"}, {Text: "1"}},
+			{{}, {Text: "丙"}, {Text: "2"}},
+		},
+	}
+	doc.AddChild(root, tbl)
+	out := HTML(doc)
+	for _, want := range []string{
+		"<thead>",
+		`<th colspan="2">名称</th>`,
+		"<th>值</th>",
+		`<td rowspan="2">甲</td>`,
+		"</thead>",
+		"<tbody>",
+		"<td>丙</td>",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("HTML 表格导出缺少 %q。\n完整输出:\n%s", want, out)
+		}
+	}
+	// 被跨度覆盖的零值格不得再产出单元格（乙/1/丙/2 共 4 个实体格）。
+	if strings.Count(out, "<td>") != 4 {
+		t.Errorf("覆盖格被重复产出:\n%s", out)
+	}
+}
+
+func TestContentListExport(t *testing.T) {
+	doc := parseSource(t, "手册.md", mdSample)
+	data, err := ContentList(doc)
+	if err != nil {
+		t.Fatalf("ContentList: %v", err)
+	}
+	out := string(data)
+	for _, want := range []string{
+		`"type": "text"`,
+		`"text_level": 1`,
+		`"type": "list"`,
+		`"list_items"`,
+		`"type": "table"`,
+		`"table_body": "<table>`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("content_list 缺少 %q。\n完整输出:\n%s", want, out)
+		}
+	}
+}

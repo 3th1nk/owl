@@ -10,9 +10,9 @@ import (
 )
 
 // decodeFilters 按 /Filter 链解码流数据。支持 FlateDecode、LZWDecode、
-// ASCIIHexDecode、ASCII85Decode 与 RunLengthDecode；DCT 与未知滤镜
-// 原样返回（文本路径可继续容忍）。/Crypt 不做数据变换：解密已在
-// fillStreamData 完成（见 cryptFilterParms），这里只跳过。
+// ASCIIHexDecode、ASCII85Decode、RunLengthDecode 与 CCITTFaxDecode；
+// DCT 与未知滤镜原样返回（文本路径可继续容忍）。/Crypt 不做数据变换：
+// 解密已在 fillStreamData 完成（见 cryptFilterParms），这里只跳过。
 // limits.MaxStream 为解压输出上限（压缩炸弹防御，超限截断）。
 func decodeFilters(raw []byte, dict *Dict, resolve func(Object) Object, limits Limits) []byte {
 	maxOut := limits.MaxStream
@@ -21,7 +21,7 @@ func decodeFilters(raw []byte, dict *Dict, resolve func(Object) Object, limits L
 	}
 	filters := filterNames(dict, resolve)
 	out := raw
-	for _, f := range filters {
+	for i, f := range filters {
 		switch f {
 		case "Crypt":
 		case "FlateDecode", "Fl":
@@ -34,6 +34,8 @@ func decodeFilters(raw []byte, dict *Dict, resolve func(Object) Object, limits L
 			out = runLengthDecode(out, maxOut)
 		case "LZWDecode", "LZW":
 			out = lzwDecode(out, true, maxOut)
+		case "CCITTFaxDecode", "CCF":
+			out = ccittFaxDecode(out, ccittParmsOf(dict, resolve, i), maxOut)
 		case "DCTDecode", "DCT":
 			// JPEG 数据：文本路径不解码像素，原样保留供渲染层使用。
 			return out
@@ -212,30 +214,49 @@ func asciiHexDecode(raw []byte) []byte {
 	return out
 }
 
+// filterParmDict 取滤镜链第 idx 个滤镜对应的 /DecodeParms 字典：单滤镜
+// 可为单字典，多滤镜时数组按位置对齐。resolve 为 nil 时间接引用解不出，
+// 返回 nil（消费方按缺省参数处理）。
+func filterParmDict(dict *Dict, resolve func(Object) Object, idx int) *Dict {
+	v := dict.Get("DecodeParms")
+	if resolve != nil {
+		v = resolve(v)
+	}
+	switch p := v.(type) {
+	case *Dict:
+		if idx == 0 {
+			return p
+		}
+	case Array:
+		if idx < len(p) {
+			item := p[idx]
+			if resolve != nil {
+				item = resolve(item)
+			}
+			d, _ := item.(*Dict)
+			return d
+		}
+	}
+	return nil
+}
+
+// boolOf 宽容取布尔值。
+func boolOf(v Object) bool {
+	b, _ := v.(bool)
+	return b
+}
+
 // applyPredictor 按 /DecodeParms 的 Predictor 字段对解压后的数据做
 // 差分还原。支持 Predictor 2（TIFF）与 10–15（PNG 子集）。
 func applyPredictor(data []byte, dict *Dict, resolve func(Object) Object) []byte {
 	predictor := 1
 	colors, bpc, columns := 1, 8, 1
-	v := dict.Get("DecodeParms")
-	if resolve != nil {
-		v = resolve(v)
-	}
-	switch parms := v.(type) {
-	case *Dict:
+	parms := filterParmDict(dict, resolve, 0)
+	if parms != nil {
 		predictor = int(toInt(parms.Get("Predictor")))
 		colors = intOrDefault(parms.Get("Colors"), 1)
 		bpc = intOrDefault(parms.Get("BitsPerComponent"), 8)
 		columns = intOrDefault(parms.Get("Columns"), 1)
-	case Array:
-		if len(parms) > 0 {
-			if p0, ok := parms[0].(*Dict); ok && p0 != nil {
-				predictor = int(toInt(p0.Get("Predictor")))
-				colors = intOrDefault(p0.Get("Colors"), 1)
-				bpc = intOrDefault(p0.Get("BitsPerComponent"), 8)
-				columns = intOrDefault(p0.Get("Columns"), 1)
-			}
-		}
 	}
 	if predictor <= 1 || data == nil {
 		return data

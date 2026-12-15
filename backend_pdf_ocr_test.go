@@ -116,3 +116,77 @@ func TestParsePDFOCRNotConfigured(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 }
+
+// buildCCITTScanPDF 构造 CCITTFaxDecode 1bpp 整页图像的扫描 PDF：
+// 16×2 位图，两行均为白4 黑4 白8（G4 二维码流），MediaBox 320×40。
+func buildCCITTScanPDF(t *testing.T) []byte {
+	t.Helper()
+	// 行码流：H + 白4 + 黑4 + V0（收尾白 8）；行 2 = V0×3 复制。
+	// 位写入器：MSB 在前（与 G4 码流一致）。
+	var raw []byte
+	var cur byte
+	var n int
+	put := func(bits, cw int) {
+		for i := bits - 1; i >= 0; i-- {
+			cur = cur<<1 | byte((cw>>uint(i))&1)
+			n++
+			if n == 8 {
+				raw = append(raw, cur)
+				cur, n = 0, 0
+			}
+		}
+	}
+	put(3, 0b001)  // H
+	put(4, 0b1011) // 白 4
+	put(3, 0b011)  // 黑 4
+	for i := 0; i < 4; i++ {
+		put(1, 0b1) // V0：行 1 收尾 1 个 + 行 2 复制 3 个
+	}
+	if n > 0 {
+		raw = append(raw, cur<<(8-uint(n)))
+	}
+
+	var buf bytes.Buffer
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	writeStream := func(num int, dict string, data []byte) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nstream\n", num, dict)
+		buf.Write(data)
+		buf.WriteString("\nendstream\nendobj\n")
+	}
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
+	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 40] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>`)
+	writeStream(4, `<< /Length 8 >>`, []byte("0 0 0 rg\n"))
+	imgDict := "<< /Type /XObject /Subtype /Image /Width 16 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 16 >> /Length " + fmt.Sprint(len(raw)) + " >>"
+	writeStream(5, imgDict, raw)
+
+	xref := buf.Len()
+	buf.WriteString("xref\n0 6\n0000000000 65535 f\r\n")
+	for n := 1; n <= 5; n++ {
+		fmt.Fprintf(&buf, "%010d 00000 n\r\n", offsets[n])
+	}
+	buf.WriteString("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
+	return buf.Bytes()
+}
+
+// CCITT 传真扫描页进入 OCR 路径：1bpp 位图按极性展开为灰度。
+func TestParsePDFOCRCCITTScan(t *testing.T) {
+	stub := &stubOCR{}
+	doc, err := Parse(t.Context(), NewSource("fax.pdf", bytes.NewReader(buildCCITTScanPDF(t))), WithOCR(stub))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if stub.calls != 1 {
+		t.Fatalf("OCR 调用 %d 次，期望 1 次", stub.calls)
+	}
+	if stub.imgW != 16 || stub.imgH != 2 {
+		t.Errorf("图像尺寸 %dx%d，期望 16x2", stub.imgW, stub.imgH)
+	}
+	_ = doc
+}

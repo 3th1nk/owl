@@ -171,7 +171,7 @@ OmniDocBench 的总分公式（取自其 README）：`Overall = ((1 − 文本�
 ```
 业务方调用
    │
-L5 导出层     Markdown / PlainText / JSON / Docling JSON 适配
+L5 导出层     Markdown / PlainText / HTML / content_list JSON / IR JSON
 L4 增强层     标题归一、页眉页脚判定、阅读顺序、表格修补；可选的 OCR / 版面模型 / 大模型钩子
 L3 结构层     IR：节点树 + 页面事实 + 媒体引用 + 格式扩展
 L2 事实层     页面尺寸、字符与词与行框、字体、矢量路径、位图放置、单元格、DOM 节点
@@ -398,7 +398,7 @@ PDF 引擎的输出是**页面事实**，对单页包含：页面尺寸、字符
 | 子模块 | 职责 | 参照实现 |
 |---|---|---|
 | 对象层 | xref 表、增量更新、对象流、间接对象、损坏修复、加密（RC4、AES-128/256） | hayro-syntax；pdfminer（psparser、pdfparser、pdftypes、pdfdocument）；pdf.js（parser、xref、crypto） |
-| 过滤器 | Flate、LZW、ASCIIHex、ASCII85、RunLength、CCITT、DCT、JBIG2、JPX | hayro-ccitt、hayro-jbig2、hayro-jpeg2000；x/image |
+| 过滤器 | Flate、LZW、ASCIIHex、ASCII85、RunLength、CCITT（2026-12-15 交付，pdf.js 码表谱系）、DCT；JBIG2/JPX 随渲染器批次 | hayro-ccitt、hayro-jbig2、hayro-jpeg2000；x/image |
 | 字体层 | 简单字体编码、复合字体与 CMap、ToUnicode、Type1/CFF/TrueType 嵌入字体、度量 | hayro-font、hayro-cmap；pdfminer（pdffont、cmapdb、encodingdb 及两张数据表）；go-text/typesetting |
 | 内容流解释器 | 词法、算子表、图形状态栈、Form XObject 递归、Type3 字形程序、异常恢复 | hayro-interpret；pdfminer（pdfinterp、converter）；pdf.js（evaluator、operator_list） |
 | 几何 | 字符矩形、行与词聚合、书写方向、旋转页 | hayro；pdfminer（layout，LAParams 参数体系） |
@@ -453,7 +453,7 @@ S0-b 的可行性与选型已经过入场探测（引擎实测、权重来源闭
 | 检测后处理（DB） | thresh 0.3、box_thresh 0.6、unclip_ratio 1.5、max_candidates 3000、不膨胀；findContours → minAreaRect → 框内均值过滤 → 多边形外扩 → 再取最小外接矩形；按左上角 y、x 排序，同行阈值 10 px | 阈值以 `OCR.yaml` 为准（它覆盖模型自带 inference.yml 的 0.2/0.45/1.4）；`max_candidates` 取模型级配置 |
 | 裁剪与方向 | 最小外接矩形裁剪 + 透视变换；宽高比 ≥ 1.5 时转 90° 后送方向分类（80×160，argmax 决定旋转） | — |
 | 识别 | 输入 `[3,48,320]`，批大小 6，批内按宽高比升序排序、补零到最宽（上限 3200）；`(px/255 − 0.5)/0.5`；CTC 贪心解码去重复去 blank 加字典，置信度取均值，score_thresh 0.0 | — |
-| PDF 接入 | S0-b 只做"整页单图"（JPEG/Flate） | CCITT/JBIG2/JPX 与图文混排留给渲染器批次（P3）（O6） |
+| PDF 接入 | S0-b 只做"整页单图"（JPEG/Flate；CCITT 已自 P3 拆出提前交付，2026-12-15） | JBIG2/JPX 与图文混排留给渲染器批次（P3）（O6） |
 | 验收 | 数值：det/rec/cls 整模型输出对 onnxruntime 最大绝对差 ≤ 1e-3、CTC 解码完全一致。管线（O7，2026-12-13 起为方案 B 容差口径）：IoU ≥ 0.5 配对，配对率 ≥ 0.95，配对框 IoU 均值 ≥ 0.84，行文本 ≤1 编辑距离占比 ≥ 0.95、平均 NED ≥ 0.96 | 管线验收细则为 O7，参照由同权重 onnxruntime 跑出；阈值取 gomlx 输出污染（根因见 8.2 darwin 条目）与并行归约非确定的波动下界（`e2e_test.go` 现行断言），上游修复并提供确定性执行后收紧至配对 ≥ 0.99 / IoU 均值 ≥ 0.9967 / ≤1 编辑距离 ≥ 0.99 / NED ≥ 0.995。原判据（IoU 均值 ≥ 0.99、完全一致率 ≥ 99.9%、未配对 < 0.1%）在污染修复前不可稳定测量，2026-12-13 仓库所有者确认改容差口径 |
 | 表格结构 | SLANet-plus（`table.onnx`，约 7.6MB，O4 四件套之 table；ModelScope RapidAI/RapidTable v2.0.0，SHA 与其清单一致）：给定表格区域裁剪图输出 cell 结构（逻辑网格 + 行列跨度）与四角框，文本由调用方按 cell 匹配。encoder（CNN）截断编译走 gomlx，解码头是 ONNX Loop 自回归 GRU（注意力 + GRU 门 [r,z,n] + token/bbox 双头，EOS=49 终止，缓冲 501 步），静态图不可表达，按 Loop 载荷权重在 Go 侧手写解码；前后处理对齐 RapidTable（等比缩放 488 上限 + ImageNet 归一 + 补零方形；token→逻辑网格的跨度占用推进、行→cell 的 IoU+L1 匹配）。 | 数值对拍：整模型端到端对 onnxruntime bbox 最大差 2.4e-06、softmax 概率最大差 1.2e-06、token 逐步一致。结构验收：GT 定位裁剪的 OmniDocBench 表页（7×5 参数表）行列与全部 35 格文本与 GT 一致。引擎 API `Engine.RecognizeTable(区域图, 文本行)`；数字版 PDF 的接入见欠账（字形栅格化路线被实验证伪，见 AGENTS.md 表格识别批条目），扫描件的表格区域定位（layout 检测）属二期 |
 

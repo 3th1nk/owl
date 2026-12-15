@@ -1,5 +1,5 @@
-// owl 命令行工具：解析文档并导出文本、Markdown 或 JSON。
-// 用法：owl [-format text|md|json] [-password 密码] [-o 输出文件] <输入文件>
+// owl 命令行工具：解析文档并导出文本、Markdown、HTML、content_list 或 JSON。
+// 用法：owl [-format text|md|html|content_list|json] [-password 密码] [-o 输出文件] <输入文件>
 package main
 
 import (
@@ -14,7 +14,7 @@ import (
 )
 
 func main() {
-	format := flag.String("format", "text", "导出格式：text | md | json")
+	format := flag.String("format", "text", "导出格式：text | md | html | content_list | json")
 	out := flag.String("o", "", "输出文件（缺省为标准输出）")
 	password := flag.String("password", "", "加密文档的密码")
 	rtlDst := flag.String("rtl-dst", "visual", "RTL 连字 dst 序：visual（跟随 poppler 反转）| logical（规范逻辑序直出，修复 lam-alef 颠倒）")
@@ -24,7 +24,7 @@ func main() {
 	layoutModelDir := flag.String("layout-model-dir", "", "版面模型目录（含 layout.onnx，PP-DocLayoutV2 官方 ONNX；设置后扫描页按版面区域装配）")
 	altText := flag.Bool("alt", true, "Tagged PDF /Alt 替代文本（图像/公式的可读描述）作为正文产出")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owl：纯 Go 通用文档解析库的命令行工具\n\n用法：owl [-format text|md|json] [-password 密码] [-rtl-dst visual|logical] [-ocr] [-o 输出文件] <输入文件>\n\n格式：\n  text  纯文本投影（缺省）\n  md    Markdown 投影\n  json  IR 序列化\n")
+		fmt.Fprintf(os.Stderr, "owl：纯 Go 通用文档解析库的命令行工具\n\n用法：owl [-format text|md|html|content_list|json] [-password 密码] [-rtl-dst visual|logical] [-ocr] [-o 输出文件] <输入文件>\n\n格式：\n  text          纯文本投影（缺省）\n  md            Markdown 投影\n  html          语义 HTML 投影\n  content_list  MinerU 兼容块级 JSON（type+bbox）\n  json          IR 序列化\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -80,6 +80,14 @@ func main() {
 		data = []byte(owl.Text(doc))
 	case "md":
 		data = []byte(owl.Markdown(doc))
+	case "html":
+		data = []byte(owl.HTML(doc))
+	case "content_list":
+		data, err = owl.ContentList(doc)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "owl: content_list 序列化失败: %v\n", err)
+			os.Exit(1)
+		}
 	case "json":
 		data, err = owl.MarshalJSON(doc)
 		if err != nil {
@@ -94,7 +102,7 @@ func main() {
 			}
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "owl: 未知格式 %q（可选 text|md|json）\n", *format)
+		fmt.Fprintf(os.Stderr, "owl: 未知格式 %q（可选 text|md|html|content_list|json）\n", *format)
 		os.Exit(2)
 	}
 

@@ -19,9 +19,10 @@ import (
 
 // pageFullImage 提取页内像素数最大的图像 XObject 并解码为 RGB（行优先
 // H×W×3）。O6 范围：DCTDecode（JPEG，标准库解码，含其 CMYK/Gray 输出
-// 的转换）与 FlateDecode 等已解滤镜的原始位图（组件数 1/3 或 Indexed）。
-// ImageMask、位深非 8、CMYK 位图与其余色彩空间返回 false，页面优雅
-// 跳过；CCITT/JBIG2/JPX 滤镜本就未被滤镜层解出，同在此列。
+// 的转换）与 FlateDecode 等已解滤镜的原始位图（组件数 1/3 或 Indexed），
+// 1bpp 位图（CCITT 传真扫描件，滤镜层已解出）按位展开。ImageMask、
+// CMYK 位图与其余色彩空间返回 false，页面优雅跳过；JBIG2/JPX 滤镜
+// 未被滤镜层解出，同在此列。
 func pageFullImage(pdf *syntax.Document, pageDict *syntax.Dict) (w, h int, rgb []uint8, ok bool) {
 	res, _ := pdf.Resolve(pageDict.Get("Resources")).(*syntax.Dict)
 	if res == nil {
@@ -45,7 +46,7 @@ func pageFullImage(pdf *syntax.Document, pageDict *syntax.Dict) (w, h int, rgb [
 			continue // 上限约 268M 像素，防病态声明
 		}
 		bpc := int(toFloat(stm.Dict.Get("BitsPerComponent")))
-		if bpc != 8 {
+		if bpc != 8 && bpc != 1 {
 			continue
 		}
 		data, ok2 := decodePageImage(pdf, stm, iw, ih)
@@ -58,8 +59,8 @@ func pageFullImage(pdf *syntax.Document, pageDict *syntax.Dict) (w, h int, rgb [
 	return w, h, rgb, ok
 }
 
-// decodePageImage 解码图像流为 RGB：JPEG 走标准库，其余按已解滤镜产出
-// 的原始像素按色彩空间组装。
+// decodePageImage 解码图像流为 RGB：JPEG 走标准库，1bpp 按 MSB 在前
+// 的位序展开，其余按已解滤镜产出的原始像素按色彩空间组装。
 func decodePageImage(pdf *syntax.Document, stm *syntax.Stream, iw, ih int) ([]uint8, bool) {
 	data := pdf.ReadStreamData(stm)
 	if len(data) == 0 {
@@ -71,6 +72,13 @@ func decodePageImage(pdf *syntax.Document, stm *syntax.Stream, iw, ih int) ([]ui
 			return nil, false
 		}
 		return imageToRGB(img)
+	}
+	if int(toFloat(stm.Dict.Get("BitsPerComponent"))) == 1 {
+		rowBytes := (iw + 7) / 8
+		if len(data) < ih*rowBytes {
+			return nil, false
+		}
+		return oneBitToRGB(data, iw, ih, oneBitIsWhite(pdf, stm.Dict)), true
 	}
 	comps, pal := colorSpaceComponents(pdf, stm.Dict)
 	switch {
@@ -166,6 +174,36 @@ func filterHasDCT(dict *syntax.Dict) bool {
 		}
 	}
 	return false
+}
+
+// oneBitIsWhite 判断 1bpp 样本值 1 是否为白。滤镜层已按 BlackIs1 归一
+// （缺省 0=黑 1=白），/Decode 数组前两项为 1、0 时再整体对调。
+func oneBitIsWhite(pdf *syntax.Document, dict *syntax.Dict) bool {
+	white := !syntax.BlackIs1(dict, pdf.Resolve)
+	if arr, ok := pdf.Resolve(dict.Get("Decode")).(syntax.Array); ok && len(arr) >= 2 && toFloat(arr[0]) != 0 {
+		white = !white
+	}
+	return white
+}
+
+// oneBitToRGB 展开 1bpp 位图（MSB 在前，行按字节补齐）为 RGB。
+func oneBitToRGB(data []byte, w, h int, oneIsWhite bool) []uint8 {
+	rowBytes := (w + 7) / 8
+	out := make([]uint8, w*h*3)
+	j := 0
+	for y := 0; y < h; y++ {
+		base := y * rowBytes
+		for x := 0; x < w; x++ {
+			bit := data[base+x/8] >> (7 - uint(x%8)) & 1
+			var g uint8
+			if (bit == 1) == oneIsWhite {
+				g = 255
+			}
+			out[j], out[j+1], out[j+2] = g, g, g
+			j += 3
+		}
+	}
+	return out
 }
 
 // imageToRGB 把标准库解码结果统一转为 H×W×3 RGB。
