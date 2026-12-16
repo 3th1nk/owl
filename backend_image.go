@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"image"
 	"io"
-	"math"
 	"strconv"
 	"strings"
 
@@ -25,6 +24,8 @@ import (
 	_ "golang.org/x/image/bmp"
 	"golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
+
+	"github.com/3th1nk/owl/internal/pdf/assemble"
 )
 
 // maxTIFFPages 限制多帧 TIFF 的最大页数，防止畸形或环状 IFD 耗尽资源。
@@ -38,7 +39,8 @@ type imageFrame struct {
 
 // parseImage 解码图片并经 OCR 产出文档（多帧 TIFF 产出多页，其余单页）。
 // 页面尺寸单位为像素；溯源 BBox 为像素坐标（原点左上），与 PDF 路径的底部
-// 原点用户空间不同。
+// 原点用户空间不同。注入版面模型（owl.WithLayout）后按版面区域路由类别、
+// 标题与阅读序，并接入表格结构识别与公式识别——与 PDF 扫描页同款能力。
 func parseImage(ctx context.Context, doc *Document, data []byte, o parseOptions) error {
 	if o.ocr == nil {
 		return fmt.Errorf("owl: 图片格式需要 OCR 引擎（经 owl.WithOCR 注入）")
@@ -61,41 +63,242 @@ func parseImage(ctx context.Context, doc *Document, data []byte, o parseOptions)
 		w, h, rgb = orientRGB(w, h, rgb, fr.orient)
 		doc.Pages = append(doc.Pages, Page{Width: float64(w), Height: float64(h)})
 
-		lines, err := o.ocr.RecognizePage(w, h, rgb)
+		ols, err := o.ocr.RecognizePage(w, h, rgb)
 		if err != nil {
 			return fmt.Errorf("owl: 图片 OCR: %w", err)
 		}
 		pageNum := pageIdx + 1
+
+		// 版面模型：区域路由、标题升级与阅读序
+		var regions []LayoutRegion
+		if o.layout != nil {
+			regions, err = o.layout.RecognizeLayoutPage(w, h, rgb)
+			if err != nil {
+				return fmt.Errorf("owl: 图片版面: %w", err)
+			}
+		}
+		lines, olsIdx := ocrLinesToAssemblyPix(ols, pageNum, w, h)
+		classes, regionIdx, orderA, orderB, covered := ocrRouteRegions(ols, olsIdx, regions)
+		if covered > 0 && covered == len(lines) {
+			lines, classes, regionIdx, olsIdx = ocrOrderLines(lines, classes, regionIdx, olsIdx, orderA, orderB)
+		}
+
+		// 版面表格区域 → 表格结构识别（SLANet）
+		tables, tableRegions := imageTables(o, regions, w, h, rgb, ols)
+		// 版面公式区域 → 公式识别（独立公式块 + 行内公式替换）
+		forms, formRegions := imageFormulas(o, regions, w, h, rgb, ols, olsIdx, lines)
+
+		// 投影：块（公式/表格）与文本行按顶边混排
+		blocks := ocrPageBlocks(forms, tables, float64(h), h, true)
+		bi := 0
 		lineNum := 0
-		for _, ol := range lines {
-			text := strings.TrimSpace(ol.Text)
-			if text == "" {
-				continue
+		for li, ln := range lines {
+			ri := regionIdx[li]
+			if ri >= 0 && (tableRegions[ri] || formRegions[ri]) {
+				continue // 已按表格/公式块投影
+			}
+			if ri >= 0 && ri < len(regions) && regions[ri].Class == "table" {
+				classes[li] = "" // 表格区域未出表：行回退正文
+			}
+			lineTop := ln.Y - ln.Size*0.8
+			for bi < len(blocks) && blocks[bi].top <= lineTop {
+				projectImageBlock(doc, blocks[bi], pageNum)
+				bi++
 			}
 			lineNum++
-			x0, x1 := math.Inf(1), math.Inf(-1)
-			y0, y1 := math.Inf(1), math.Inf(-1)
-			for _, pt := range ol.Poly {
-				x0 = math.Min(x0, pt[0])
-				x1 = math.Max(x1, pt[0])
-				y0 = math.Min(y0, pt[1])
-				y1 = math.Max(y1, pt[1])
+			cls := ""
+			if li < len(classes) {
+				cls = classes[li]
 			}
-			id := doc.NewNode()
-			n := doc.Node(id)
-			n.Layer = LayerBody
-			n.Type = LabelText
-			n.Text = text
-			n.Attrs = Attrs{"image.part": "ocr"}
-			n.Prov = []Provenance{{
-				Page:     pageNum,
-				BBox:     &Rect{X0: x0, Y0: y0, X1: x1, Y1: y1},
-				Locators: []Locator{{Kind: LocatorLine, Value: strconv.Itoa(lineNum)}},
-			}}
-			doc.AddChild(doc.Root, id)
+			projectImageLine(doc, ln, cls, ols[olsIdx[li]], pageNum, lineNum)
+		}
+		for ; bi < len(blocks); bi++ {
+			projectImageBlock(doc, blocks[bi], pageNum)
 		}
 	}
 	return nil
+}
+
+// imageTables 识别版面表格区域的逻辑网格。返回表格块与"已出表的区域下标"
+// 集合（集合内的行不进文本流）。
+func imageTables(o parseOptions, regions []LayoutRegion, w, h int, rgb []uint8, ols []OCRLine) ([]*assemble.Table, map[int]bool) {
+	out := map[int]bool{}
+	tr, ok := o.layout.(TableRecognizer)
+	if !ok {
+		return nil, out
+	}
+	var tables []*assemble.Table
+	for ri, r := range regions {
+		if r.Class != "table" || r.Box[2]-r.Box[0] < 80 || r.Box[3]-r.Box[1] < 80 {
+			continue
+		}
+		cells, err := tr.RecognizeTableRegion(w, h, rgb, r.Box, ols)
+		if err != nil || len(cells) == 0 {
+			continue
+		}
+		rows, cols := 0, 0
+		for _, c := range cells {
+			if c.Row+c.RowSpan > rows {
+				rows = c.Row + c.RowSpan
+			}
+			if c.Col+c.ColSpan > cols {
+				cols = c.Col + c.ColSpan
+			}
+		}
+		if rows == 0 || cols == 0 || rows > 200 || cols > 200 {
+			continue
+		}
+		grid := make([][]assemble.TableCell, rows)
+		for i := range grid {
+			grid[i] = make([]assemble.TableCell, cols)
+		}
+		for _, c := range cells {
+			grid[c.Row][c.Col] = assemble.TableCell{Text: c.Text, RowSpan: c.RowSpan, ColSpan: c.ColSpan}
+		}
+		tables = append(tables, &assemble.Table{
+			X0: r.Box[0], X1: r.Box[2], Y0: r.Box[1], Y1: r.Box[3], Cells: grid,
+		})
+		out[ri] = true
+	}
+	return tables, out
+}
+
+// imageFormulas 识别版面公式区域：独立公式块（display_formula）与行内公式
+// （inline_formula 写回行文本）。返回公式块与"已出公式的区域下标"集合。
+func imageFormulas(o parseOptions, regions []LayoutRegion, w, h int, rgb []uint8, ols []OCRLine, olsIdx []int, lines []assemble.Line) ([]ocrFormula, map[int]bool) {
+	out := map[int]bool{}
+	fr, ok := o.formula.(FormulaRecognizer)
+	if !ok || o.formula == nil {
+		return nil, out
+	}
+	var forms []ocrFormula
+	for ri, r := range regions {
+		if r.Class != "display_formula" || r.Score < 0.4 {
+			continue
+		}
+		if r.Box[2]-r.Box[0] < 24 || r.Box[3]-r.Box[1] < 12 {
+			continue
+		}
+		latex, err := fr.RecognizeFormulaRegion(w, h, rgb, r.Box)
+		if err != nil || latex == "" {
+			continue // 识别失败：区域行保留正文兜底
+		}
+		// 相容性守卫：识别结果与画面字符无关（模型幻觉）时保留原 OCR 文本
+		if tr, ok := o.ocr.(TextRegionRecognizer); ok {
+			if ftext, terr := tr.RecognizeTextRegion(w, h, rgb, r.Box); terr == nil && ftext != "" {
+				if !formulaConsistent(ftext, latex) {
+					continue
+				}
+			}
+		}
+		forms = append(forms, ocrFormula{box: r.Box, latex: latex})
+		out[ri] = true
+	}
+	// 行内公式：公式 LaTeX 写回行文本中该区域的字符
+	if tr, ok := o.ocr.(TextRegionRecognizer); ok {
+		ocrInlineFormula(inlineFormulaCtx{
+			ols: ols, olsIdx: olsIdx, lines: lines,
+			regions: regions, w: w, h: h, rgb: rgb,
+			formula: o.formula, text: tr,
+		})
+	}
+	return forms, out
+}
+
+// projectImageLine 投影图片页的 OCR 行为节点：家具类进家具层，标题类升
+// 标题，其余正文。溯源 BBox 为像素坐标（原点左上）。
+func projectImageLine(doc *Document, ln assemble.Line, class string, ol OCRLine, pageNum, lineNum int) {
+	text := strings.TrimSpace(ln.Text)
+	if text == "" {
+		return
+	}
+	id := doc.NewNode()
+	n := doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelText
+	switch class {
+	case "header", "footer", "number", "aside_text", "header_image", "footer_image":
+		n.Layer = LayerFurniture
+	case "doc_title":
+		n.Type = LabelTitle
+		n.Level = 1
+	case "paragraph_title":
+		n.Type = LabelTitle
+		n.Level = 2
+	}
+	n.Text = text
+	n.Attrs = Attrs{"image.part": "ocr"}
+	if class != "" {
+		n.Attrs["layout.class"] = class
+	}
+	x0, x1, y0, y1 := polyBBox(ol.Poly)
+	n.Prov = []Provenance{{
+		Page:     pageNum,
+		BBox:     &Rect{X0: x0, Y0: y0, X1: x1, Y1: y1},
+		Locators: []Locator{{Kind: LocatorLine, Value: strconv.Itoa(lineNum)}},
+	}}
+	doc.AddChild(doc.Root, id)
+}
+
+// projectImageBlock 投影图片页的块级节点：公式区域出 LabelFormula，表格
+// 区域出 LabelTable。溯源 BBox 为像素坐标（原点左上）。
+func projectImageBlock(doc *Document, b ocrBlock, pageNum int) {
+	switch {
+	case b.form != nil:
+		id := doc.NewNode()
+		n := doc.Node(id)
+		n.Layer = LayerBody
+		n.Type = LabelFormula
+		n.Text = b.form.latex
+		n.Attrs = Attrs{"image.part": "ocr", "layout.class": "display_formula"}
+		n.Prov = []Provenance{{
+			Page: pageNum,
+			BBox: &Rect{X0: b.form.box[0], Y0: b.form.box[1], X1: b.form.box[2], Y1: b.form.box[3]},
+		}}
+		doc.AddChild(doc.Root, id)
+	case b.table != nil:
+		id := doc.NewNode()
+		n := doc.Node(id)
+		n.Layer = LayerBody
+		n.Type = LabelTable
+		n.Table = tableData(b.table.Cells)
+		n.Prov = []Provenance{{
+			Page: pageNum,
+			BBox: &Rect{X0: b.table.X0, Y0: b.table.Y0, X1: b.table.X1, Y1: b.table.Y1},
+		}}
+		doc.AddChild(doc.Root, id)
+	}
+}
+
+// ocrLinesToAssemblyPix 把 OCR 识别行转为装配行，坐标留在图像像素空间
+// （Y 向下，原点左上）——原生图片路径的页面坐标即像素，与 PDF 用户空间
+// （Y 向上）不同。
+func ocrLinesToAssemblyPix(ols []OCRLine, page, pw, ph int) ([]assemble.Line, []int) {
+	out := make([]assemble.Line, 0, len(ols))
+	idx := make([]int, 0, len(ols))
+	for i, ol := range ols {
+		text := strings.TrimSpace(ol.Text)
+		if text == "" {
+			continue
+		}
+		x0, x1, y0, y1 := polyBBox(ol.Poly)
+		size := y1 - y0
+		if size <= 0 {
+			size = 1
+		}
+		out = append(out, assemble.Line{
+			Text:       text,
+			X0:         x0,
+			X1:         x1,
+			Y:          (y0 + y1) / 2,
+			Size:       size,
+			Page:       page,
+			PageWidth:  float64(pw),
+			PageHeight: float64(ph),
+		})
+		idx = append(idx, i)
+	}
+	return out, idx
 }
 
 // decodeImageFrames 解码单帧或多帧（TIFF）图像，并返回子格式名与每帧方向。

@@ -255,11 +255,13 @@ func indexedToRGB(data []uint8, pal []uint8) []uint8 {
 }
 
 // ocrLinesToAssembly 把 OCR 识别行转为装配行：像素坐标按图像/页面尺寸
-// 比例映射到用户空间（原点左下），Y 取行中心。
-func ocrLinesToAssembly(ols []OCRLine, pw, ph float64, iw, ih int, page int) []assemble.Line {
+// 比例映射到用户空间（原点左下），Y 取行中心。空文本行被跳过，故同时返回
+// 每个装配行对应的 ols 下标（供行内公式按原始行框定位）。
+func ocrLinesToAssembly(ols []OCRLine, pw, ph float64, iw, ih int, page int) ([]assemble.Line, []int) {
 	sx, sy := pw/float64(iw), ph/float64(ih)
 	out := make([]assemble.Line, 0, len(ols))
-	for _, ol := range ols {
+	idx := make([]int, 0, len(ols))
+	for i, ol := range ols {
 		text := strings.TrimSpace(ol.Text)
 		if text == "" {
 			continue
@@ -285,8 +287,9 @@ func ocrLinesToAssembly(ols []OCRLine, pw, ph float64, iw, ih int, page int) []a
 			Page:      page,
 			PageWidth: pw, PageHeight: ph,
 		})
+		idx = append(idx, i)
 	}
-	return out
+	return out, idx
 }
 
 // ocrLine 投影 OCR 识别行到正文层，溯源标记 pdf.part=ocr。class 为版面
@@ -317,27 +320,38 @@ func (p *pdfProjector) ocrLine(ln assemble.Line, class string) {
 }
 
 // ocrAssembleRegions 把 OCR 行按版面区域归类并按阅读序双 key 排序。
-// 返回与行平行的类别切片（空串 = 未匹配区域）。行有未被任何区域覆盖时
-// 整页回退原行序（保留类别路由），区域阅读序仅在全覆盖时启用——
-// 版面模型对文本页近乎全覆盖，未覆盖页多为图表页，行序退化安全。
-func ocrAssembleRegions(ols []OCRLine, regions []LayoutRegion, pw, ph float64, iw, ih int, page int) ([]assemble.Line, []string, []int) {
-	lines := ocrLinesToAssembly(ols, pw, ph, iw, ih, page)
-	classes := make([]string, len(lines))
-	regionIdx := make([]int, len(lines))
-	if len(regions) == 0 || len(lines) == 0 {
-		return lines, classes, regionIdx
+// 返回与行平行的类别切片（空串 = 未匹配区域）、区域下标，以及每个装配行
+// 对应的原始 OCR 行下标。行有未被任何区域覆盖时整页回退原行序（保留类别
+// 路由），区域阅读序仅在全覆盖时启用——版面模型对文本页近乎全覆盖，未覆盖
+// 页多为图表页，行序退化安全。
+func ocrAssembleRegions(ols []OCRLine, regions []LayoutRegion, pw, ph float64, iw, ih int, page int) ([]assemble.Line, []string, []int, []int) {
+	lines, olsIdx := ocrLinesToAssembly(ols, pw, ph, iw, ih, page)
+	classes, regionIdx, orderA, orderB, covered := ocrRouteRegions(ols, olsIdx, regions)
+	if covered < len(lines) {
+		return lines, classes, regionIdx, olsIdx // 未全覆盖：保留原行序（类别路由仍生效）
 	}
-	// 行中心（图像像素坐标）→ 区域匹配；行 i 的图像中心由 OCRLine 多边形取均值
-	type hit struct {
-		class        string
-		orderA, ordB float64
+	out, outClass, outRegion, outIdx := ocrOrderLines(lines, classes, regionIdx, olsIdx, orderA, orderB)
+	return out, outClass, outRegion, outIdx
+}
+
+// ocrRouteRegions 按行中心（图像像素坐标）匹配版面区域：行的中心落在哪个
+// 区域就归哪个区域。返回每行的区域类别、区域下标、该区域的阅读序双 key，
+// 以及被区域覆盖的行数。
+func ocrRouteRegions(ols []OCRLine, olsIdx []int, regions []LayoutRegion) (classes []string, regionIdx []int, orderA, orderB []float64, covered int) {
+	n := len(olsIdx)
+	classes = make([]string, n)
+	regionIdx = make([]int, n)
+	orderA = make([]float64, n)
+	orderB = make([]float64, n)
+	// 未匹配区域的行：区域下标为 -1（缺省 0 会把未匹配行误算进 0 号区域）
+	for i := range regionIdx {
+		regionIdx[i] = -1
 	}
-	hits := make([]hit, len(lines))
-	covered := 0
-	for li, ol := range ols {
-		if li >= len(lines) || ol.Text == "" {
-			continue
-		}
+	if len(regions) == 0 {
+		return
+	}
+	for li := 0; li < n; li++ {
+		ol := ols[olsIdx[li]]
 		cx, cy := 0.0, 0.0
 		for _, pt := range ol.Poly {
 			cx += pt[0]
@@ -347,26 +361,29 @@ func ocrAssembleRegions(ols []OCRLine, regions []LayoutRegion, pw, ph float64, i
 		cy /= float64(len(ol.Poly))
 		for ri, r := range regions {
 			if cx >= r.Box[0] && cx <= r.Box[2] && cy >= r.Box[1] && cy <= r.Box[3] {
-				hits[li] = hit{r.Class, r.OrderA, r.OrderB}
 				classes[li] = r.Class
 				regionIdx[li] = ri
+				orderA[li] = r.OrderA
+				orderB[li] = r.OrderB
 				covered++
 				break
 			}
 		}
 	}
-	if covered < len(lines) {
-		return lines, classes, regionIdx // 未全覆盖：保留原行序（类别路由仍生效）
-	}
-	// 区域组排序：(orderA 升序, orderB 降序)，同组保持原行序
+	return
+}
+
+// ocrOrderLines 按区域阅读序双 key 重排行：(orderA 升序, orderB 降序)，
+// 同组保持原行序。
+func ocrOrderLines(lines []assemble.Line, classes []string, regionIdx, olsIdx []int, orderA, orderB []float64) ([]assemble.Line, []string, []int, []int) {
 	type group struct {
 		orderA, ordB float64
 		idx          []int
 	}
 	groups := map[[2]float64]*group{}
 	var keyOrder [][2]float64
-	for i, hh := range hits {
-		k := [2]float64{hh.orderA, hh.ordB}
+	for i := range lines {
+		k := [2]float64{orderA[i], orderB[i]}
 		g := groups[k]
 		if g == nil {
 			g = &group{orderA: k[0], ordB: k[1]}
@@ -385,14 +402,84 @@ func ocrAssembleRegions(ols []OCRLine, regions []LayoutRegion, pw, ph float64, i
 	out := make([]assemble.Line, 0, len(lines))
 	outClass := make([]string, 0, len(lines))
 	outRegion := make([]int, 0, len(lines))
+	outIdx := make([]int, 0, len(lines))
 	for _, k := range keyOrder {
 		for _, i := range groups[k].idx {
 			out = append(out, lines[i])
 			outClass = append(outClass, classes[i])
 			outRegion = append(outRegion, regionIdx[i])
+			outIdx = append(outIdx, olsIdx[i])
 		}
 	}
-	return out, outClass, outRegion
+	return out, outClass, outRegion, outIdx
+}
+
+// tableData 把装配表格的逻辑网格转成 IR 表格数据（格内换行折为空格）。
+func tableData(cells [][]assemble.TableCell) *TableData {
+	td := &TableData{Rows: len(cells), Cols: 0}
+	for r, row := range cells {
+		if len(row) > td.Cols {
+			td.Cols = len(row)
+		}
+		td.Cells = append(td.Cells, make([]Cell, len(row)))
+		for c, tc := range row {
+			td.Cells[r][c] = Cell{
+				Text:    strings.ReplaceAll(tc.Text, "\n", " "),
+				RowSpan: tc.RowSpan,
+				ColSpan: tc.ColSpan,
+			}
+		}
+	}
+	return td
+}
+
+// ocrFormula 为版面公式区域的识别结果：图像像素坐标的框 + LaTeX 文本。
+type ocrFormula struct {
+	box   [4]float64
+	latex string
+}
+
+// ocrBlock 为 OCR 路径的块级载荷：版面公式区域或版面表格区域。top 为 Y 向
+// 下的页面坐标顶边，用于与文本行按阅读序混排。
+type ocrBlock struct {
+	top   float64
+	form  *ocrFormula
+	table *assemble.Table
+}
+
+// ocrPageBlocks 汇总一页的公式块与表格块，按顶边排序（稳定）。表格坐标为
+// PDF 用户空间（Y 向上）时按 pageH-Y1 换算为顶边；yDown 为真时表格坐标已是
+// Y 向下的像素坐标（原生图片路径），直接取 Y0。
+func ocrPageBlocks(forms []ocrFormula, tables []*assemble.Table, pageH float64, ih int, yDown bool) []ocrBlock {
+	out := make([]ocrBlock, 0, len(forms)+len(tables))
+	for i := range forms {
+		f := &forms[i]
+		top := 0.0
+		if ih > 0 {
+			top = f.box[1] * pageH / float64(ih)
+		}
+		out = append(out, ocrBlock{top: top, form: f})
+	}
+	for _, tb := range tables {
+		top := pageH - tb.Y1
+		if yDown {
+			top = tb.Y0
+		}
+		out = append(out, ocrBlock{top: top, table: tb})
+	}
+	sort.SliceStable(out, func(a, b int) bool { return out[a].top < out[b].top })
+	return out
+}
+
+// ocrBlock 投影一个 OCR 路径的块：公式区域出 LabelFormula 节点，表格区域
+// 出表格节点。
+func (p *pdfProjector) ocrBlock(b ocrBlock, iw, ih int) {
+	switch {
+	case b.form != nil:
+		p.formulaRegion(b.form.box, b.form.latex, iw, ih)
+	case b.table != nil:
+		p.table(b.table)
+	}
 }
 
 // formulaRegion 投影版面公式区域为 LabelFormula 节点。box 为图像像素坐标，

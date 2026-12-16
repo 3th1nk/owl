@@ -74,6 +74,15 @@ type FormulaRecognizer interface {
 	RecognizeFormulaRegion(w, h int, rgb []uint8, box [4]float64) (string, error)
 }
 
+// TextRegionRecognizer 为可选的区域文字识别能力：版面模型圈定
+// inline_formula 区域后，对该区域单独再识别一次文字，用于定位行文本中
+// 公式所在的字符区间（把该段字符替换为公式 LaTeX）。由 ocr.Engine 实现，
+// 解析流程按此可选接口断言——未注入时行内公式退化为不替换（保留原 OCR
+// 文本）。rgb 与 box 口径同 FormulaRecognizer。
+type TextRegionRecognizer interface {
+	RecognizeTextRegion(w, h int, rgb []uint8, box [4]float64) (string, error)
+}
+
 // WithFormula 注入公式识别引擎（版面 display_formula 区域 → LaTeX）。
 func WithFormula(fr FormulaRecognizer) Option {
 	return func(o *options) { o.formula = fr }

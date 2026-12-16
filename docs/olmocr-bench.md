@@ -45,7 +45,8 @@ GOEXPERIMENT=simd go build -o /tmp/owlbench ./cmd/owlbench
 
 `.github/workflows/olmocr-bench.yml`：每周一定时 + 手动；语料走
 ModelScope 镜像按 jsonl 引用拉取（runner 直连通常可达，不依赖本机）；
-SIMD 构建；回归门缺省 0.60（首跑基线后校准入册）。
+SIMD 构建；回归门缺省 0.40（同 workflow_dispatch 的缺省输入；2026-12-16
+修正——原为 0.60，与首跑基线 0.421 冲突导致定时触发必红）。
 
 ## 基线（2026-12-15 首跑，owl main @ 2026-12-15，SIMD，-format md -ocr）
 

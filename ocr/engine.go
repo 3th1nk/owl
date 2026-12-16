@@ -75,7 +75,7 @@ func New(opts ...Option) (*Engine, error) {
 		}
 		b, err = gobackendNew(cfg)
 	} else {
-		b, err = compute.NewWithConfig(o.Backend)
+		b, err = newComputeBackend(o.Backend)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("ocr: 推理后端: %w", err)
@@ -297,6 +297,19 @@ func backendName(s string) string {
 		return s[:i]
 	}
 	return s
+}
+
+// newComputeBackend 按注册名构造 compute 后端。compute.NewWithConfig 在后端
+// 未注册时直接 panic(如 linux 上未导入 mps),此处转为错误返回:后端名由业务方
+// 指定,不可因配置错误让进程崩掉。
+func newComputeBackend(config string) (b compute.Backend, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			b = nil
+			err = fmt.Errorf("ocr: 推理后端 %q: %v", config, r)
+		}
+	}()
+	return compute.NewWithConfig(config)
 }
 
 func parseDict(data []byte) ([]string, error) {

@@ -85,7 +85,9 @@ jobs:
         run: |
           score=$(grep -oP 'OVERALL.*= \K[0-9.]+' /tmp/olmocr-summary.txt || echo 0)
           echo "overall=$score"
-          gate="${{ github.event.inputs.gate || '0.60' }}"
+          # 门值缺省须与 workflow_dispatch 的缺省一致（0.40）——定时触发时
+          # inputs 为空，取 '0.60' 会与首跑基线 0.421 冲突导致每周必红。
+          gate="${{ github.event.inputs.gate || '0.40' }}"
           if python3 -c "exit(0 if float('$score') >= float('$gate') else 1)"; then
             echo "总评分 $score ≥ 门 $gate：通过"
           else

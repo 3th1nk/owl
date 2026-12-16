@@ -220,6 +220,11 @@ type FormulaDecoder struct {
 	attn            []float32 // [heads×encT 或 cache pos]
 	attOut          []float32
 	ffn             []float32
+	// 单步内的临时缓冲：残差快照 / 投影输出 / 本步 K/V（避免每步堆分配）
+	resid []float32 // [hidden]
+	proj  []float32 // [hidden]
+	kNew  []float32 // [heads×headDim]
+	vNew  []float32 // [heads×headDim]
 	// 对拍快照（Step 内留痕，测试用）
 	snapSelfLN, snapQ []float32
 }
@@ -241,6 +246,10 @@ func NewFormulaDecoder(w *FormulaDecoderWeights, encT int, cross []float32) (*Fo
 		tmp2:   make([]float32, formulaHidden),
 		logits: make([]float32, 50000),
 		q:      make([]float32, formulaHeads*formulaHeadDim),
+		resid:  make([]float32, formulaHidden),
+		proj:   make([]float32, formulaHidden),
+		kNew:   make([]float32, formulaHeads*formulaHeadDim),
+		vNew:   make([]float32, formulaHeads*formulaHeadDim),
 	}
 	per := formulaHeads * encT * formulaHeadDim
 	// 输入布局 [head][token][dim](head 主序)重排为 [token][head][dim](token 主序,
@@ -336,9 +345,15 @@ func vecMatRange(x, w []float32, outN, lo, hi int, bias, out []float32) {
 }
 
 // vecMatWorkers 为大输出矩阵乘的多核分片阈值（输出元素数）。
-const vecMatWorkersThreshold = 1 << 16
+// lm_head 输出 50000 元素——阈值须 ≤50000 才分片（旧阈值 1<<16=65536 使
+// 分片路径永不触发，实测 lm_head 串行占单步耗时的绝大部分）。实测阈值降到
+// 1024 让 FFN 的 fc1/fc2（输出 2048）也分片并无收益（分片开销抵消），故
+// 只让 lm_head 分片。
+const vecMatWorkersThreshold = 1 << 13
 
-// vecMatParallel 输出 ≥64k 元素时按列分片多 goroutine（lm_head 级）。
+// vecMatParallel 输出 ≥阈值元素时按列分片多 goroutine（lm_head 级）。
+// 各 worker 独占输出列区间，每个输出元素的累加顺序与串行一致（逐输入维
+// 递增），结果与 vecMat 逐位相同。
 func vecMatParallel(x, w, bias, out []float32) {
 	n := runtime.GOMAXPROCS(0)
 	if n > 8 {
@@ -402,7 +417,8 @@ func (d *FormulaDecoder) Step(token, pos int) []float32 {
 	for l := 0; l < formulaLayers; l++ {
 		lw := &w.layers[l]
 		// --- self-attention ---
-		x := append([]float32(nil), h...)
+		x := d.resid
+		copy(x, h)
 		layerNorm(h, lw.selfLNW, lw.selfLNB)
 		if l == 0 {
 			d.snapSelfLN = append([]float32(nil), h...)
@@ -412,8 +428,8 @@ func (d *FormulaDecoder) Step(token, pos int) []float32 {
 			d.snapQ = append([]float32(nil), d.q...)
 		}
 		var kk, vv []float32
-		knew := make([]float32, formulaHeads*formulaHeadDim)
-		vnew := make([]float32, formulaHeads*formulaHeadDim)
+		knew := d.kNew
+		vnew := d.vNew
 		vecMat(h, lw.selfKW, lw.selfKB, knew)
 		vecMat(h, lw.selfVW, lw.selfVB, vnew)
 		c := &d.cache[l]
@@ -472,13 +488,14 @@ func (d *FormulaDecoder) Step(token, pos int) []float32 {
 				}
 			}
 		}
-		o := make([]float32, formulaHidden)
+		o := d.proj
 		vecMat(ctx, lw.selfOW, lw.selfOB, o)
 		for i := range h {
 			h[i] = x[i] + o[i]
 		}
 		// --- cross-attention ---
-		x = append([]float32(nil), h...)
+		x = d.resid
+		copy(x, h)
 		layerNorm(h, lw.encLNW, lw.encLNB)
 		vecMat(h, lw.encQW, lw.encQB, d.q)
 		ck := d.cross[l].k
@@ -529,13 +546,14 @@ func (d *FormulaDecoder) Step(token, pos int) []float32 {
 				}
 			}
 		}
-		o = make([]float32, formulaHidden)
+		o = d.proj
 		vecMat(ctx, lw.encOW, lw.encOB, o)
 		for i := range h {
 			h[i] = x[i] + o[i]
 		}
 		// --- FFN ---
-		x = append([]float32(nil), h...)
+		x = d.resid
+		copy(x, h)
 		layerNorm(h, lw.finalLNW, lw.finalLNB)
 		f := d.tmp1[:2048]
 		vecMat(h, lw.fc1W, lw.fc1B, f)

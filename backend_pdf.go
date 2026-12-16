@@ -134,11 +134,8 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	ocrLines := make([][]assemble.Line, len(pages))
 	ocrClasses := make([][]string, len(pages))
 	ocrRegion := make([][]int, len(pages))
-	ocrTableSkip := make([][]bool, len(pages)) // 版面表格区域已出表的行：文本流剔除
-	type ocrFormula struct {
-		box   [4]float64 // 图像像素坐标
-		latex string
-	}
+	ocrLineOls := make([][]int, len(pages))         // 每个装配行对应的原始 OCR 行下标
+	ocrTableSkip := make([][]bool, len(pages))      // 版面表格区域已出表的行：文本流剔除
 	ocrFormulas := make([][]ocrFormula, len(pages)) // 版面公式区域识别结果
 	ocrFormulaSkip := make([][]bool, len(pages))    // 公式区域内的行：文本流剔除
 	pageIW := make([]int, len(pages))               // OCR 页的整页图尺寸（公式区域换算用）
@@ -175,7 +172,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 					}
 				}
 				pageIW[pi], pageIH[pi] = iw, ih
-				ocrLines[pi], ocrClasses[pi], ocrRegion[pi] = ocrAssembleRegions(ols, regions, w, h, iw, ih, pageNums[pi])
+				ocrLines[pi], ocrClasses[pi], ocrRegion[pi], ocrLineOls[pi] = ocrAssembleRegions(ols, regions, w, h, iw, ih, pageNums[pi])
 				// 版面表格区域 → SLANet 逻辑网格（owl.TableRecognizer 可选接口）
 				if tr, ok := opts.layout.(TableRecognizer); ok {
 					sx0, sy0 := w/float64(iw), h/float64(ih)
@@ -224,7 +221,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 					if len(emitted) > 0 {
 						skip := make([]bool, len(ocrLines[pi]))
 						for li, ri := range ocrRegion[pi] {
-							if emitted[ri] {
+							if ri >= 0 && emitted[ri] {
 								skip[li] = true
 							} else if li < len(ocrClasses[pi]) && ocrClasses[pi][li] == "table" {
 								ocrClasses[pi][li] = "" // 表格区域未出表：行回退正文
@@ -238,7 +235,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 				if _, ok := opts.formula.(FormulaRecognizer); ok && opts.formula != nil {
 					fSkip := make([]bool, len(ocrLines[pi]))
 					anyF := false
-					for _, r := range regions {
+					for ri, r := range regions {
 						if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
 							fmt.Println("[dbg] 公式候选", r.Class, r.Score, r.Box)
 						}
@@ -260,16 +257,45 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 						if err != nil || latex == "" {
 							continue // 识别失败：区域行保留正文兜底
 						}
+						// 相容性守卫：公式模型对过小/被截断的裁剪图会幻觉出与
+						// 画面无关的 LaTeX（实测 "BC" → "\frac{12}{5}=..."），
+						// 此时保留原 OCR 文本更稳（区域二次识别作参照）。
+						if tr, ok := opts.ocr.(TextRegionRecognizer); ok {
+							if ftext, terr := tr.RecognizeTextRegion(iw, ih, rgb, r.Box); terr == nil && ftext != "" {
+								if !formulaConsistent(ftext, latex) {
+									if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+										fmt.Println("[dbg] 公式否决 画面:", ftext, "| 识别:", latex)
+									}
+									continue
+								}
+							}
+						}
 						ocrFormulas[pi] = append(ocrFormulas[pi], ocrFormula{box: r.Box, latex: latex})
 						anyF = true
-						for li, ri := range ocrRegion[pi] {
-							if ri >= 0 && ri < len(regions) && regions[ri].Class == "display_formula" {
+						// 行剔除只针对本区域：此前按区域类别扫全表，任一公式
+						// 识别成功即剔除全部 display_formula 区域行，与上面的
+						// "识别失败：区域行保留正文兜底"自相矛盾。
+						for li, rIdx := range ocrRegion[pi] {
+							if rIdx == ri {
 								fSkip[li] = true
 							}
 						}
 					}
 					if anyF {
 						ocrFormulaSkip[pi] = fSkip
+					}
+					// 版面 inline_formula 区域 → 行内公式：公式 LaTeX 写回行
+					// 文本中该区域的字符（"$LaTeX$"，与真值/评测契约同款）。
+					// 需区域二次识别能力（TextRegionRecognizer）定位字符区间。
+					if tr, ok := opts.ocr.(TextRegionRecognizer); ok {
+						n := ocrInlineFormula(inlineFormulaCtx{
+							ols: ols, olsIdx: ocrLineOls[pi], lines: ocrLines[pi],
+							regions: regions, w: iw, h: ih, rgb: rgb,
+							formula: opts.formula, text: tr,
+						})
+						if os.Getenv("OWL_LAYOUT_DEBUG") != "" && n > 0 {
+							fmt.Println("[dbg] 行内公式改写行数", n)
+						}
 					}
 				}
 			}
@@ -316,9 +342,9 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 				pageTables[pi] = append(pageTables[pi], streamTables...)
 			}
 		}
-		// OCR 版面表格区域块并入（扫描页无矢量路径，DetectTables 恒空；
-		// 合并须在其后，否则被整体覆盖）
-		pageTables[pi] = append(pageTables[pi], ocrTables[pi]...)
+		// OCR 版面表格区域块不进 pageTables：扫描页无矢量路径，DetectTables
+		// 恒空；表格块与文本行的混排在 OCR 投影段按顶边完成（此前排在全文
+		// 正文之后，读序错位）。
 		// 表格消耗的行不参与后续分类。
 		var rest []assemble.Line
 		for i, ln := range unclaimed {
@@ -404,10 +430,10 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		proj.pageNum = pageNums[pi]
 		proj.curPage = pageSizes[pi]
 		proj.lineNum = 0
-		// 版面公式区域 → LabelFormula 节点(与文本行混排)
-		for _, f := range ocrFormulas[pi] {
-			proj.formulaRegion(f.box, f.latex, pageIW[pi], pageIH[pi])
-		}
+		// OCR 路径的块（版面公式区域、版面表格区域）与文本行按顶边混排：
+		// 此前公式整体排在同页正文之前、表格排在全文正文之后，读序错位。
+		blocks := ocrPageBlocks(ocrFormulas[pi], ocrTables[pi], pageSizes[pi].Height, pageIH[pi], false)
+		bi := 0
 		for li, ln := range ocrLines[pi] {
 			if li < len(ocrTableSkip[pi]) && ocrTableSkip[pi][li] {
 				continue // 已按表格块投影
@@ -415,12 +441,24 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			if li < len(ocrFormulaSkip[pi]) && ocrFormulaSkip[pi][li] {
 				continue // 已按公式块投影
 			}
+			// 当前行的顶边（Y 向下的页面坐标）之上的块先投影
+			lineTop := 0.0
+			if page := proj.sizes[pi]; page.Height > 0 {
+				lineTop = page.Height - ln.Y - ln.Size*0.8
+			}
+			for bi < len(blocks) && blocks[bi].top <= lineTop {
+				proj.ocrBlock(blocks[bi], pageIW[pi], pageIH[pi])
+				bi++
+			}
 			proj.lineNum++
 			cls := ""
 			if li < len(ocrClasses[pi]) {
 				cls = ocrClasses[pi][li]
 			}
 			proj.ocrLine(ln, cls)
+		}
+		for ; bi < len(blocks); bi++ {
+			proj.ocrBlock(blocks[bi], pageIW[pi], pageIH[pi])
 		}
 	}
 	// 图片提取预跑（WithPDFMedia）：解码/落盘并构造阅读序载荷；OCR
@@ -930,20 +968,7 @@ func stripSpacerCols(td *TableData) {
 
 // table 投影线框表格：网格文本经坐标翻转到左上原点顺序填充。
 func (p *pdfProjector) table(tb *assemble.Table) {
-	td := &TableData{Rows: len(tb.Cells), Cols: 0}
-	for r, row := range tb.Cells {
-		if len(row) > td.Cols {
-			td.Cols = len(row)
-		}
-		td.Cells = append(td.Cells, make([]Cell, len(row)))
-		for c, tc := range row {
-			td.Cells[r][c] = Cell{
-				Text:    strings.ReplaceAll(tc.Text, "\n", " "),
-				RowSpan: tc.RowSpan,
-				ColSpan: tc.ColSpan,
-			}
-		}
-	}
+	td := tableData(tb.Cells)
 	id := p.doc.NewNode()
 	n := p.doc.Node(id)
 	n.Layer = LayerBody
