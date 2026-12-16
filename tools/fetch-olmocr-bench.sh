@@ -14,9 +14,16 @@
 #   FULL=1            缺省只拉全部；本数据集无 curated 子集（类别即全集）
 #
 # 类别→PDF 子目录映射：table_tests 类别的 PDF 在 tables/ 子目录（其余同名）。
+#
+# 清单口径：tools/olmocr-bench.sha256 的路径相对**语料根目录**（bench_data/…），
+# 校验时须在语料根目录执行（--verify 已按此处理）。
 set -euo pipefail
 
-ROOT="${OLMOCR_BENCH_DIR:-/tmp/olmocr-bench}/bench_data"
+BASE="${OLMOCR_BENCH_DIR:-/tmp/olmocr-bench}"
+ROOT="$BASE/bench_data"
+# 清单路径取绝对路径：校验时须 cd 到语料根目录，相对路径会失效
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+MANIFEST="$SCRIPT_DIR/../tools/olmocr-bench.sha256"
 HF_MIRROR="https://hf-mirror.com/datasets/allenai/olmOCR-bench/resolve/main"
 MS_API="https://modelscope.cn/api/v1/datasets/allenai/olmOCR-bench/repo"
 CATS="arxiv_math headers_footers long_tiny_text multi_column old_scans old_scans_math table_tests"
@@ -40,17 +47,18 @@ for f in d.get('Data', {}).get('Files', []):
 }
 
 fetch_pdf() {
-  local path="$1" dest="$ROOT/$1"
+  # ModelScope 返回的 Path 已含 bench_data/ 前缀，故按语料根目录落盘
+  local path="$1" dest="$BASE/$1"
   [ -f "$dest" ] && [ "$(wc -c < "$dest")" -gt 0 ] && return 0
   mkdir -p "$(dirname "$dest")"
   curl -sL --retry 3 --max-time 300 "$MS_API?Revision=master&FilePath=$path" -o "$dest"
 }
 
 if [ "${1:-}" = "--verify" ]; then
-  cd "$(dirname "$0")/.."
-  # 清单行为：<sha256>  <bench_data/...相对路径>，与 pdfs 同一口径
-  if sha256sum -c tools/olmocr-bench.sha256 --quiet; then
-    echo "olmocr-bench: 校验通过（$(wc -l < tools/olmocr-bench.sha256) 项）"
+  # 清单路径相对语料根目录：在语料根目录校验
+  cd "$BASE"
+  if sha256sum -c "$MANIFEST" --quiet; then
+    echo "olmocr-bench: 校验通过（$(wc -l < "$MANIFEST") 项）"
   else
     echo "olmocr-bench: 校验失败" >&2
     exit 1
@@ -75,8 +83,8 @@ for cat in $CATS; do
 done
 
 echo "生成 SHA-256 清单（tools/olmocr-bench.sha256）……"
-cd "$ROOT"
+cd "$BASE"
 find bench_data -type f \( -name '*.jsonl' -o -name '*.pdf' \) | sort | xargs shasum -a 256 > /tmp/olmocr-bench.sha256
 cd - >/dev/null
-cp /tmp/olmocr-bench.sha256 "$(dirname "$0")/../tools/olmocr-bench.sha256"
-echo "完成：$(wc -l < "$(dirname "$0")/../tools/olmocr-bench.sha256") 项。校验：sh tools/fetch-olmocr-bench.sh --verify"
+cp /tmp/olmocr-bench.sha256 "$MANIFEST"
+echo "完成：$(wc -l < "$MANIFEST") 项。校验：sh tools/fetch-olmocr-bench.sh --verify"
