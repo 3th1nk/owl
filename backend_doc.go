@@ -124,7 +124,7 @@ func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result, st
 				n.Attrs["docx.marker"] = b.List.Marker
 			}
 			if len(b.Links) > 0 {
-				n.Attrs["doc.links"] = append([]string(nil), b.Links...)
+				n.Links = append([]string(nil), b.Links...)
 			}
 			if b.Bold || b.Italic {
 				n.Style = &Style{Bold: b.Bold, Italic: b.Italic}
@@ -151,7 +151,7 @@ func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result, st
 		}
 		n.Text = b.Text
 		if len(b.Links) > 0 {
-			n.Attrs = Attrs{"doc.links": append([]string(nil), b.Links...)}
+			n.Links = append([]string(nil), b.Links...)
 		}
 		if b.Bold || b.Italic {
 			n.Style = &Style{Bold: b.Bold, Italic: b.Italic}

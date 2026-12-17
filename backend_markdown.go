@@ -245,8 +245,7 @@ func (m *mdParser) writeInline(b *strings.Builder, n ast.Node, owner NodeID) {
 	}
 }
 
-// recordLink 把链接地址记入所在块的 md.links 属性（对齐 HTML 的
-// html.links 口径）。
+// recordLink 把链接地址追加到所在节点的 Links。
 func (m *mdParser) recordLink(href string, owner NodeID) {
 	if href == "" || owner < 0 {
 		return
@@ -255,11 +254,7 @@ func (m *mdParser) recordLink(href string, owner NodeID) {
 	if node == nil {
 		return
 	}
-	if node.Attrs == nil {
-		node.Attrs = Attrs{}
-	}
-	existing, _ := node.Attrs["md.links"].([]string)
-	node.Attrs["md.links"] = append(existing, href)
+	node.Links = append(node.Links, href)
 }
 
 // addPicture 把图片 AST 节点登记为媒体引用并建 picture 子节点。

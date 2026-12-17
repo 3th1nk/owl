@@ -151,15 +151,11 @@ func rtfRowsTableData(rows [][]rtf.Cell) *TableData {
 	return td
 }
 
-// attachRTFExtras 给段落节点挂接链接属性与 \pict 图片子节点。
+// attachRTFExtras 给段落节点挂接链接目标与 \pict 图片子节点。
 func attachRTFExtras(doc *Document, ctx context.Context, store ResourceStore, id NodeID, b rtf.Block) {
 	if len(b.Links) > 0 {
-		n := doc.Node(id)
-		if n != nil {
-			if n.Attrs == nil {
-				n.Attrs = Attrs{}
-			}
-			n.Attrs["rtf.links"] = append([]string(nil), b.Links...)
+		if n := doc.Node(id); n != nil {
+			n.Links = append([]string(nil), b.Links...)
 		}
 	}
 	for _, img := range b.Images {

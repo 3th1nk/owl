@@ -180,7 +180,7 @@ func TestParseRTFListNumbering(t *testing.T) {
 	}
 }
 
-// TestParseRTFPictAndLink 验证 RTF HYPERLINK 域（rtf.links）与 \pict
+// TestParseRTFPictAndLink 验证 RTF HYPERLINK 域（Node.Links）与 \pict
 // 图片（Media/ResourceStore 与 picture 节点）。
 func TestParseRTFPictAndLink(t *testing.T) {
 	png := testPNG(t)
@@ -198,18 +198,16 @@ func TestParseRTFPictAndLink(t *testing.T) {
 			pics++
 		}
 		if strings.Contains(n.Text, "See link text done.") {
-			if links, ok := n.Attrs["rtf.links"].([]string); ok {
-				for _, l := range links {
-					if l == "https://example.com/rtf" {
-						linkOK = true
-					}
+			for _, l := range n.Links {
+				if l == "https://example.com/rtf" {
+					linkOK = true
 				}
 			}
 		}
 		return true
 	})
 	if !linkOK {
-		t.Error("RTF HYPERLINK 域链接未落到 rtf.links")
+		t.Error("RTF HYPERLINK 域链接未落到 Node.Links")
 	}
 	if len(doc.Media) != 1 || doc.Media[0].MIMEType != "image/png" || doc.Media[0].Name != "pict-0.png" {
 		t.Fatalf("RTF 图片媒体不符: %+v", doc.Media)

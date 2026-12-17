@@ -29,30 +29,20 @@ func parsePPT(ctx context.Context, doc *Document, data []byte, store ResourceSto
 		return err
 	}
 	applyBlockStyle := func(n *Node, b ppt.Block) {
-		if b.Bold || b.Italic {
-			n.Style = &Style{Bold: b.Bold, Italic: b.Italic}
+		st := &Style{Bold: b.Bold, Italic: b.Italic, Strike: b.Strike}
+		if b.Underline {
+			st.Underline = UnderlineSingle
 		}
-		var attrs Attrs
-		add := func(k string, v any) {
-			if attrs == nil {
-				attrs = Attrs{}
-			}
-			attrs[k] = v
+		if b.Baseline > 0 {
+			st.VertAlign = VertAlignSuperscript
+		} else if b.Baseline < 0 {
+			st.VertAlign = VertAlignSubscript
+		}
+		if *st != (Style{}) {
+			n.Style = st
 		}
 		if len(b.Links) > 0 {
-			add("ppt.links", append([]string(nil), b.Links...))
-		}
-		if b.Underline {
-			add("ppt.underline", true)
-		}
-		if b.Strike {
-			add("ppt.strike", true)
-		}
-		if b.Baseline != 0 {
-			add("ppt.baseline", b.Baseline)
-		}
-		if attrs != nil {
-			n.Attrs = attrs
+			n.Links = append([]string(nil), b.Links...)
 		}
 	}
 	// slideWriter 维护一页内的列表层级栈（与 DocVortex 列表投影对齐，

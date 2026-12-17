@@ -51,22 +51,11 @@ func parseXLS(ctx context.Context, doc *Document, data []byte, store ResourceSto
 			if c.Style != nil {
 				oc.Style = &Style{FontName: c.Style.Name, FontSize: c.Style.Size, Bold: c.Style.Bold, Italic: c.Style.Italic}
 			}
-			var attrs Attrs
 			if c.Link != "" {
-				attrs = Attrs{"xls.link": c.Link}
+				oc.Links = []string{c.Link}
 			}
-			if c.Comment != "" {
-				if attrs == nil {
-					attrs = Attrs{}
-				}
-				attrs["xls.comment"] = c.Comment
-				if c.CommentAuthor != "" {
-					attrs["xls.comment_author"] = c.CommentAuthor
-				}
-			}
-			if attrs != nil {
-				oc.Attrs = attrs
-			}
+			oc.Comment = c.Comment
+			oc.CommentAuthor = c.CommentAuthor
 			return oc
 		}
 		td := &TableData{Rows: sh.Rows, Cols: sh.Cols, Cells: make([][]Cell, len(sh.Cells))}

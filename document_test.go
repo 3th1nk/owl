@@ -16,10 +16,26 @@ func TestDocumentJSONRoundTrip(t *testing.T) {
 		Nodes: []*Node{
 			{ID: 0, Type: LabelGroup, Group: &Group{Kind: GroupRoot}, Parent: 0},
 			{ID: 1, Type: LabelTitle, Layer: LayerBody, Parent: 0, Text: "标题", Level: 1,
+				Links: []string{"https://example.com/title"},
+				Style: &Style{
+					FontName: "Arial", FontSize: 12, Bold: true, Italic: true,
+					Underline: UnderlineSingle, Strike: true, VertAlign: VertAlignSuperscript,
+					Color: "#FF0000", Highlight: "#FFFF00", Align: AlignCenter,
+				},
 				Prov: []Provenance{{Locators: []Locator{{Kind: LocatorLine, Value: "1"}}}}},
 			{ID: 2, Type: LabelTable, Parent: 0,
 				Table: &TableData{Rows: 2, Cols: 2, Cells: [][]Cell{
-					{{Text: "列一", Header: true}, {Text: "列二", Header: true}},
+					{{
+						Text: "列一", Header: true,
+						Style:  &Style{FontName: "Arial", FontSize: 10, Align: AlignRight},
+						VAlign: VAlignMiddle, Wrap: true, Background: "#EEEEEE",
+						Borders: &CellBorders{
+							Top:    &Border{Style: "single", Width: 0.5, Color: "#000000"},
+							Bottom: &Border{Style: "double", Width: 1, Color: "#000000"},
+						},
+						Formula: "=A1+B1", Value: "3", NumberFormat: "0.00",
+						Links: []string{"https://example.com/cell"}, Comment: "批注", CommentAuthor: "作者",
+					}, {Text: "列二", Header: true}},
 					{{Text: "甲"}, {Text: "乙"}},
 				}}},
 			{ID: 3, Type: LabelPicture, Parent: 0, Media: &MediaRef{Index: 0, Desc: "替代文本"},

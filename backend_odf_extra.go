@@ -349,7 +349,7 @@ func odfLinks(n *ooxml.TreeNode) []string {
 	return out
 }
 
-// addODFLinks 给节点挂载 odf.links 属性。
+// addODFLinks 把 text:a 链接目标追加到节点的 Links（按出现序去重）。
 func addODFLinks(doc *Document, id NodeID, links []string) {
 	links = dedupeStrings(links)
 	if len(links) == 0 {
@@ -359,10 +359,7 @@ func addODFLinks(doc *Document, id NodeID, links []string) {
 	if n == nil {
 		return
 	}
-	if n.Attrs == nil {
-		n.Attrs = Attrs{}
-	}
-	n.Attrs["odf.links"] = links
+	n.Links = dedupeStrings(append(append([]string(nil), n.Links...), links...))
 }
 
 // dedupeStrings 按首次出现顺序去重并剔除空串。

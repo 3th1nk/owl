@@ -116,9 +116,9 @@ func TestParseHTMLLinksAndImages(t *testing.T) {
 		t.Errorf("段落文本不符: %+v", textNode)
 	}
 	if textNode != nil {
-		links, _ := textNode.Attrs["html.links"].([]string)
+		links := textNode.Links
 		if len(links) != 1 || links[0] != "https://owl.dev/a" {
-			t.Errorf("链接未记录: %v", textNode.Attrs["html.links"])
+			t.Errorf("链接未记录: %v", links)
 		}
 	}
 	if picNode == nil {

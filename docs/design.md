@@ -223,11 +223,12 @@ type Node struct {
 	Children []NodeID `json:"children,omitempty"`
 
 	Text   string       `json:"text,omitempty"`   // 文本类节点的纯文本
+	Links  []string     `json:"links,omitempty"`  // 超链接目标（按文档序去重）
 	Level  int          `json:"level,omitempty"`  // 标题层级，非标题为 0
 	Group  *Group       `json:"group,omitempty"`  // 容器语义：list/sheet/slide/chapter
 	Table  *TableData   `json:"table,omitempty"`  // 单元格网格，含行列跨度与表头标记
 	Media  *MediaRef    `json:"media,omitempty"`  // 图片或附件的引用，二进制不入 IR
-	Style  *Style       `json:"style,omitempty"`  // 字号、字重等，供下游二次判定
+	Style  *Style       `json:"style,omitempty"`  // 排版样式，字段对齐标准规范
 	Prov   []Provenance `json:"prov,omitempty"`   // 溯源，按后端能力填写
 	Attrs  Attrs        `json:"attrs,omitempty"`  // 格式特有补充信息，键名带命名空间前缀
 }
@@ -248,6 +249,28 @@ type Document struct {
 ```
 
 `Ext` 内按格式分槽（`PDF`、`Workbook`、`Slides`），只有对应后端填写对应槽。
+
+**IR 字段的标准对齐（2026-12-17 对齐批）**：`Style` 与 `Cell` 等核心结构按
+OOXML（`w:rPr`/`w:pPr`/`w:tcPr`/`w:numFmt`）、ODF（`text-properties`/
+`paragraph-properties`/`table-cell`）、XLSX（font/alignment/border/fill）与
+RTF 的公共词汇预先定义，尚未有后端填充的字段也先占位，避免后续实现反复
+变更契约：
+
+- `Style`：`FontName`/`FontSize`（pt）/`Bold`/`Italic`/`Underline`（线型字符串，
+  对齐 OOXML `w:u@w:val` 与 ODF `text-underline-style`：`single`/`double`/`dotted`/
+  `dashed`/`wave`/`none`）/`Strike`/`VertAlign`（对齐 OOXML `w:vertAlign`：
+  `baseline`/`superscript`/`subscript`）/`Color`、`Highlight`（`#RRGGBB`）/
+  `Align`（对齐 OOXML `w:jc` 与 ODF `fo:text-align`：`left`/`center`/`right`/
+  `justify`/`distribute`/`start`/`end`）。零值或空串表示未提供/未指定。
+- `Cell`：几何（`Text`/`RowSpan`/`ColSpan`/`Header`）+ `Style`（字体与水平对齐）+
+  `VAlign`（`top`/`middle`/`bottom`）+ `Wrap` + `Background`（`#RRGGBB`）+
+  `Borders`（四边与对角线，每边 `Border{Style,Width(pt),Color}`）+ 内容语义
+  （`Formula`/`Value`/`NumberFormat`/`Links`/`Comment`/`CommentAuthor`）+
+  `Attrs`/`NestedTables`。
+- `Node.Links` 与 `Cell.Links` 统一承载超链接目标（原各格式散落的
+  `*.links`/`*.link` Attrs 已迁移）；PPT 的 `underline`/`strike`/`baseline` 迁移到
+  `Style`，XLS 批注迁移到 `Cell.Comment`/`CommentAuthor`，XLSX 的公式/原始值/
+  超链接迁移到 `Cell.Formula`/`Value`/`Links`。格式特有信息仍放 `Attrs`。
 
 ### 5.3 能力矩阵与空值语义
 

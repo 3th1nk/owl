@@ -240,7 +240,7 @@ func TestSampleXLSFontAndLink(t *testing.T) {
 		}
 		for _, row := range n.Table.Cells {
 			for _, c := range row {
-				if c.Text == "Foo" && c.Attrs != nil && c.Attrs["xls.link"] == "http://poi.apache.org/" {
+				if c.Text == "Foo" && len(c.Links) == 1 && c.Links[0] == "http://poi.apache.org/" {
 					linkOK = true
 				}
 				if c.Style != nil && c.Style.FontName == "Arial" && c.Style.FontSize == 10 {
@@ -251,7 +251,7 @@ func TestSampleXLSFontAndLink(t *testing.T) {
 		return true
 	})
 	if !linkOK {
-		t.Error("XLS HLINK 超链接未落到 xls.link")
+		t.Error("XLS HLINK 超链接未落到 Cell.Links")
 	}
 	if !fontOK {
 		t.Error("XLS XF 字体样式（Arial 10）未落到 Cell.Style")
@@ -305,11 +305,9 @@ func TestSampleDOCRich(t *testing.T) {
 			}
 		}
 		if n.Text == "访问示例链接并见尾注。" {
-			if links, ok := n.Attrs["doc.links"].([]string); ok {
-				for _, l := range links {
-					if l == "https://example.com/doc" {
-						linkOK = true
-					}
+			for _, l := range n.Links {
+				if l == "https://example.com/doc" {
+					linkOK = true
 				}
 			}
 		}
@@ -325,7 +323,7 @@ func TestSampleDOCRich(t *testing.T) {
 		t.Errorf("脚注/尾注缺失: footnote=%v endnote=%v", footnote, endnoteOK)
 	}
 	if !linkOK {
-		t.Error("HYPERLINK 域链接未落到 doc.links")
+		t.Error("HYPERLINK 域链接未落到 Node.Links")
 	}
 	if len(tables) != 2 {
 		t.Fatalf("表格数 = %d, 期望 2", len(tables))

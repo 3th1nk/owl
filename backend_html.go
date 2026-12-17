@@ -743,7 +743,7 @@ func (h *htmlParser) addPicture(img *xhtml.Node, parent NodeID) {
 	h.doc.AddChild(parent, id)
 }
 
-// recordLink 把链接地址记入所在块的 html.links 属性。
+// recordLink 把链接地址追加到所在节点的 Links。
 func (h *htmlParser) recordLink(a *xhtml.Node, owner NodeID) {
 	href := htmlextract.Attr(a, "href")
 	if href == "" || owner < 0 {
@@ -753,9 +753,5 @@ func (h *htmlParser) recordLink(a *xhtml.Node, owner NodeID) {
 	if node == nil {
 		return
 	}
-	if node.Attrs == nil {
-		node.Attrs = Attrs{}
-	}
-	existing, _ := node.Attrs["html.links"].([]string)
-	node.Attrs["html.links"] = append(existing, href)
+	node.Links = append(node.Links, href)
 }

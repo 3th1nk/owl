@@ -509,11 +509,9 @@ func TestParseODPHiddenAndLinks(t *testing.T) {
 			styleOK = true
 		}
 		if n.Text != "" && strings.Contains(n.Text, "链接文字") {
-			if links, ok := n.Attrs["odf.links"].([]string); ok {
-				for _, l := range links {
-					if l == "https://example.com/odp" {
-						linkOK = true
-					}
+			for _, l := range n.Links {
+				if l == "https://example.com/odp" {
+					linkOK = true
 				}
 			}
 		}
@@ -523,7 +521,7 @@ func TestParseODPHiddenAndLinks(t *testing.T) {
 		t.Error("ODP 段落样式未落到节点 Style")
 	}
 	if !linkOK {
-		t.Error("ODP text:a 链接未落到 odf.links")
+		t.Error("ODP text:a 链接未落到 Node.Links")
 	}
 }
 

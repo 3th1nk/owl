@@ -115,7 +115,7 @@ func TestParseXLSXHyperlinkAndComments(t *testing.T) {
 		if n.Type == LabelTable && doc.Node(n.Parent).Group.Label == "表一" {
 			for _, row := range n.Table.Cells {
 				for _, c := range row {
-					if c.Attrs != nil && c.Attrs["xlsx.link"] == "https://example.com" {
+					if len(c.Links) == 1 && c.Links[0] == "https://example.com" {
 						linkCell = &c
 					}
 				}
@@ -237,7 +237,7 @@ func TestParseXLSXFontStyleAndTableParts(t *testing.T) {
 }
 
 // TestXLSXNumberFormats 数值按样式的数字格式渲染（显示文本口径），被
-// 缩放或舍入的原始值留在 Attrs["xlsx.value"]；日期时间仍为 ISO；首行
+// 缩放或舍入的原始值留在 Cell.Value；日期时间仍为 ISO；首行
 // 即数据时不因 "6.2%" 这类显示文本被误判为表头。
 func TestXLSXNumberFormats(t *testing.T) {
 	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -279,12 +279,8 @@ func TestXLSXNumberFormats(t *testing.T) {
 			if cell.Text != wantText[r][c] {
 				t.Errorf("单元格(%d,%d) = %q, 期望 %q", r, c, cell.Text, wantText[r][c])
 			}
-			var raw string
-			if cell.Attrs != nil {
-				raw, _ = cell.Attrs["xlsx.value"].(string)
-			}
-			if raw != wantRaw[r][c] {
-				t.Errorf("单元格(%d,%d) xlsx.value = %q, 期望 %q", r, c, raw, wantRaw[r][c])
+			if cell.Value != wantRaw[r][c] {
+				t.Errorf("单元格(%d,%d) Value = %q, 期望 %q", r, c, cell.Value, wantRaw[r][c])
 			}
 			if cell.Header {
 				t.Errorf("首行即数据，单元格(%d,%d) 不应标为表头", r, c)

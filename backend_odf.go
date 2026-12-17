@@ -401,7 +401,7 @@ func (op *odfParse) odtList(n *ooxml.TreeNode, parent NodeID) {
 		it.Style = style
 		op.doc.AddChild(id, itemID)
 		if len(links) > 0 {
-			it.Attrs = Attrs{"odf.links": dedupeStrings(links)}
+			it.Links = dedupeStrings(links)
 		}
 		for _, child := range item.Children {
 			if child.Name == "list" {
@@ -469,13 +469,13 @@ func (op *odfParse) odfTable(tbl *ooxml.TreeNode, ods bool) *TableData {
 				continue
 			}
 			style := op.styles.cellStyle(cellNode)
-			var cellAttrs Attrs
+			var cellLinks []string
 			if links := odfLinks(cellNode); len(links) > 0 {
-				cellAttrs = Attrs{"odf.links": dedupeStrings(links)}
+				cellLinks = dedupeStrings(links)
 			}
 			flushEmpty()
 			for k := 0; k < rep && len(row) < 4096; k++ {
-				c := Cell{Text: text, ColSpan: colSpan, RowSpan: rowSpan, Header: header, Style: style, Attrs: cellAttrs}
+				c := Cell{Text: text, ColSpan: colSpan, RowSpan: rowSpan, Header: header, Style: style, Links: cellLinks}
 				row = append(row, odfCellInfo{cell: c, isValue: isValue})
 			}
 		}

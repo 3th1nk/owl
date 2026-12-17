@@ -418,12 +418,12 @@ func TestSamplePPTStyleListLinks(t *testing.T) {
 	if linkItem == nil {
 		t.Fatal("未找到链接列表项")
 	}
-	links, _ := linkItem.Attrs["ppt.links"].([]string)
+	links := linkItem.Links
 	if len(links) != 1 || links[0] != "https://example.com/x" {
-		t.Errorf("PPT 超链接不符: %v", linkItem.Attrs)
+		t.Errorf("PPT 超链接不符: %v", links)
 	}
-	if u, _ := linkItem.Attrs["ppt.underline"].(bool); !u {
-		t.Errorf("超链接下划线未标记: %v", linkItem.Attrs)
+	if linkItem.Style == nil || linkItem.Style.Underline != UnderlineSingle {
+		t.Errorf("超链接下划线未落到 Style.Underline: %+v", linkItem.Style)
 	}
 }
 
@@ -504,7 +504,7 @@ func TestSampleXLSChartAndComment(t *testing.T) {
 		}
 		for _, row := range n.Table.Cells {
 			for _, c := range row {
-				if c.Text == "Hello" && c.Attrs != nil && c.Attrs["xls.comment"] == "这是批注" && c.Attrs["xls.comment_author"] == "Alice" {
+				if c.Text == "Hello" && c.Comment == "这是批注" && c.CommentAuthor == "Alice" {
 					commentOK = true
 				}
 			}
@@ -512,6 +512,6 @@ func TestSampleXLSChartAndComment(t *testing.T) {
 		return true
 	})
 	if !commentOK {
-		t.Errorf("XLS 批注未落到单元格 attrs:\n%s", collectText(doc2))
+		t.Errorf("XLS 批注未落到 Cell.Comment/CommentAuthor:\n%s", collectText(doc2))
 	}
 }

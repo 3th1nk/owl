@@ -111,9 +111,9 @@ func TestParseMarkdownLinkAttrs(t *testing.T) {
 	if len(nodes) != 1 || nodes[0].Type != LabelText {
 		t.Fatalf("段落不符: %+v", nodes)
 	}
-	links, _ := nodes[0].Attrs["md.links"].([]string)
+	links := nodes[0].Links
 	if len(links) != 2 || links[0] != "https://owl.dev/doc" || links[1] != "https://github.com/3th1nk/owl" {
-		t.Errorf("md.links 不符: %v", nodes[0].Attrs["md.links"])
+		t.Errorf("Node.Links 不符: %v", links)
 	}
 	if nodes[0].Text != "参考文档与仓库。" {
 		t.Errorf("链接文本提取不符: %q", nodes[0].Text)

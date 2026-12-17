@@ -34,14 +34,54 @@ type Group struct {
 	Label string    `json:"label,omitempty"` // 容器名称，如工作表名
 }
 
-// Style 为节点的排版样式，供下游对语义做二次判定。
-// 指针为 nil 表示该格式未提供此信息。
+// Style 为节点文本的排版样式，字段与取值对齐主流文档规范（OOXML
+// w:rPr/w:pPr、ODF style:text-properties/paragraph-properties、RTF
+// 字符/段落属性、XLSX font/alignment），供后续后端填全而不变更契约。
+// 零值表示未提供或未指定；长度单位统一为 pt；颜色统一为 "#RRGGBB"。
+// 指针为 nil 表示该格式未提供任何样式信息。
 type Style struct {
-	FontName string  `json:"font_name,omitempty"`
-	FontSize float64 `json:"font_size,omitempty"` // 单位为 pt
-	Bold     bool    `json:"bold,omitempty"`
-	Italic   bool    `json:"italic,omitempty"`
+	FontName  string  `json:"font_name,omitempty"`
+	FontSize  float64 `json:"font_size,omitempty"` // 单位 pt
+	Bold      bool    `json:"bold,omitempty"`
+	Italic    bool    `json:"italic,omitempty"`
+	Underline string  `json:"underline,omitempty"`  // 下划线线型，见 Underline* 常量
+	Strike    bool    `json:"strike,omitempty"`     // 删除线（OOXML w:strike / ODF text-line-through-style）
+	VertAlign string  `json:"vert_align,omitempty"` // 上标/下标，见 VertAlign* 常量（OOXML w:vertAlign）
+	Color     string  `json:"color,omitempty"`      // 前景色 #RRGGBB（OOXML w:color / ODF fo:color）
+	Highlight string  `json:"highlight,omitempty"`  // 文本高亮/底纹 #RRGGBB（OOXML w:highlight/w:shd fill / ODF fo:background-color）
+	Align     string  `json:"align,omitempty"`      // 水平对齐，见 Align* 常量（OOXML w:jc / ODF fo:text-align）
 }
+
+// Style.Underline 的取值，对齐 OOXML w:u@w:val 与 ODF
+// style:text-underline-style 的常用线型；空串表示未指定。
+const (
+	UnderlineNone   = "none"
+	UnderlineSingle = "single"
+	UnderlineDouble = "double"
+	UnderlineDotted = "dotted"
+	UnderlineDashed = "dashed"
+	UnderlineWave   = "wave"
+)
+
+// Style.VertAlign 的取值，对齐 OOXML w:vertAlign（ST_VerticalAlignRun）；
+// 空串与 VertAlignBaseline 均表示基线对齐。
+const (
+	VertAlignBaseline    = "baseline"
+	VertAlignSuperscript = "superscript"
+	VertAlignSubscript   = "subscript"
+)
+
+// Style.Align 的取值，对齐 OOXML w:jc 与 ODF fo:text-align；
+// 空串表示未指定。
+const (
+	AlignStart      = "start"
+	AlignEnd        = "end"
+	AlignLeft       = "left"
+	AlignCenter     = "center"
+	AlignRight      = "right"
+	AlignJustify    = "justify"
+	AlignDistribute = "distribute"
+)
 
 // Attrs 携带格式特有的补充信息，键名须带命名空间前缀，如 "md.link"。
 type Attrs map[string]any
@@ -57,6 +97,7 @@ type Node struct {
 	Children []NodeID `json:"children,omitempty"`
 
 	Text  string       `json:"text,omitempty"`  // 文本类节点的纯文本
+	Links []string     `json:"links,omitempty"` // 超链接目标（按文档序去重；OOXML w:hyperlink / ODF text:a / HTML a@href）
 	Level int          `json:"level,omitempty"` // 标题层级，非标题为 0
 	Group *Group       `json:"group,omitempty"` // 容器语义，仅 group 节点填写
 	Table *TableData   `json:"table,omitempty"` // 单元格网格，仅 table 节点填写

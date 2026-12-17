@@ -61,7 +61,7 @@ func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 		group.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorSheet, Value: entry.Name}}}}
 		doc.AddChild(doc.Root, groupID)
 
-		// 单元格超链接 → Attrs["xlsx.link"]。
+		// 单元格超链接（Cell.Links）存在性标记。
 		hasLink := false
 		for _, row := range sh.Rows {
 			for _, c := range row.Cells {
@@ -198,20 +198,10 @@ func buildSheetTable(sh *xlsx.Sheet, styles *xlsx.Styles) *TableData {
 				}
 				oc.Style = st
 			}
-			if c.Formula != "" {
-				oc.Attrs = Attrs{"xlsx.formula": c.Formula}
-			}
-			if c.Raw != "" {
-				if oc.Attrs == nil {
-					oc.Attrs = Attrs{}
-				}
-				oc.Attrs["xlsx.value"] = c.Raw // 显示文本经数字格式缩放或舍入，原始值留档
-			}
+			oc.Formula = c.Formula
+			oc.Value = c.Raw // 显示文本经数字格式缩放或舍入，原始值留档
 			if c.Hyperlink != "" {
-				if oc.Attrs == nil {
-					oc.Attrs = Attrs{}
-				}
-				oc.Attrs["xlsx.link"] = c.Hyperlink
+				oc.Links = []string{c.Hyperlink}
 			}
 			cells[i] = oc
 		}

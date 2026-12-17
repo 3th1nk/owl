@@ -175,10 +175,7 @@ func (pj *docxProjector) textBlock(text string, p *docx.Para, index int) {
 	n.Type = LabelText
 	n.Text = text
 	if len(p.Links) > 0 {
-		if n.Attrs == nil {
-			n.Attrs = Attrs{}
-		}
-		n.Attrs["docx.links"] = append([]string(nil), p.Links...)
+		n.Links = append([]string(nil), p.Links...)
 	}
 	n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: anchorAt(index)}}}}
 	pj.doc.AddChild(pj.doc.Root, id)
