@@ -83,7 +83,7 @@ func WithLayoutModelDir(dir string) Option {
 }
 
 // WithFormulaModelDir 指定公式识别模型目录(含 formula.onnx 与 tokenizer.json,
-// 提取方式见 AGENTS.local.md 公式识别批)。设置后引擎实现 owl.FormulaEngine,
+// 来源与 SHA-256 见 docs/models.md)。设置后引擎实现 owl.FormulaEngine,
 // 版面检出的 display_formula 区域可交其识别。
 func WithFormulaModelDir(dir string) Option {
 	return func(o *Options) { o.FormulaModelDir = dir }

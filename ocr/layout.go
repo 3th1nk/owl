@@ -2,8 +2,8 @@ package ocr
 
 // PP-DocLayoutV2 版面检测（P0-1 版面模型批）：区域路由、标题信号与阅读序。
 // 权重不内嵌（204MB）：owl.WithLayoutModelDir 指定目录，文件名 layout.onnx
-// （官方 Apache-2.0 权重 PaddlePaddle/PP-DocLayoutV2_onnx，获取方式见台账
-// 「版面模型批」条目）。输入 800×800，BGR + ×1/255；缩放用 imops 双线性
+// （官方 Apache-2.0 权重 PaddlePaddle/PP-DocLayoutV2_onnx，来源与 SHA-256
+// 见 docs/models.md）。输入 800×800，BGR + ×1/255；缩放用 imops 双线性
 // （MinerU 用 Lanczos，降采样差异对 mAP 影响可忽略）。坐标在图内已按
 // scale_factor 还原到原图尺度，无需后处理缩放。
 

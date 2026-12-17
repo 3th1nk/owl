@@ -26,7 +26,7 @@
 - 版面检测（PP-DocLayoutV2，Apache-2.0 官方 ONNX，204MB 不内嵌）随 `ocr` 子包可选提供：`owl.WithLayoutModelDir(dir)` + `owl.WithLayout(engine)` 注入后，扫描页按版面区域装配——标题区域升 `title`（doc_title L1 / paragraph_title L2）、页眉页脚页码进 `furniture` 层、区域阅读序双 key 排序；CLI 加 `-layout-model-dir` 启用。
 - 未做：PDF 无线框表格（stream 策略）、PDF 页面渲染（图文混排扫描页栅格化、CCITT/JBIG2/JPX 滤镜）与扫描件自动版面检测属后续批次。
 
-对拍基线见 [docs/benchmarks.md](docs/benchmarks.md)，设计与里程碑见 [docs/design.md](docs/design.md)。
+对拍基线见 [docs/benchmarks.md](docs/benchmarks.md)，设计与里程碑见 [docs/design.md](docs/design.md)，外部模型与资源清单见 [docs/models.md](docs/models.md)。
 
 ## 安装
 

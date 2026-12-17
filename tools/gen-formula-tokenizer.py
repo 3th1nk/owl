@@ -7,7 +7,7 @@
 PostProcess.character_dict.fast_tokenizer_file 为完整 fast tokenizer JSON；
 ModelScope 的 RapidAI/RapidDoc v1.0.0 与 HF opendatalab/MinerU-4_models_onnx
 的 MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M_inference.yml 均可，SHA-256
-核对见 AGENTS.local.md 公式识别批条目）。
+见 docs/models.md）。
 
 输出: <输出目录>/tokenizer.json —— {"vocab": {token: id}, "added_tokens":
 [{id, content, special}]}。识别只需解码方向（id→token→ByteLevel 反向→UTF-8），

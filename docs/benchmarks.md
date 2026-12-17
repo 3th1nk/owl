@@ -1323,7 +1323,7 @@ RapidAI ModelScope 仓库 `RapidAI/RapidOCR` 的 `onnx/PP-OCRv5/rec/` 下 13 个
 字符表（ONNX `character` 元数据，Paddle 导出惯例；行数 + blank + space = 输出
 类数），无需另配 dict.txt。实测资产：
 
-| 语种 | 模型文件（源） | 大小 | SHA-256 前 16 位 |
+| 语种 | 模型文件（源） | 大小 | SHA-256 前 16 位（完整 13 个文件见 docs/models.md） |
 |---|---|---|---|
 | 韩 | `korean_PP-OCRv5_rec_mobile.onnx` | 13488748 | `cd6e2ea50f6943ca` |
 | 西里尔 | `cyrillic_PP-OCRv5_rec_mobile.onnx` | 8074092 | `90f761b4bfcce0c8` |

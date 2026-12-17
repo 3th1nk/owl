@@ -1,7 +1,8 @@
 // 公式识别（PP-FormulaNet_plus-M，外部目录 opt-in）。
 //
 // 权重不内嵌（591MB）：owl.WithFormulaModelDir 指定目录，文件名 formula.onnx
-// 与 tokenizer.json（获取与提取方式见 AGENTS.local.md 公式识别批条目）。
+// 与 tokenizer.json（来源与 SHA-256 见 docs/models.md；tokenizer.json 由
+// tools/gen-formula-tokenizer.py 从 inference.yml 派生）。
 // 链路：前处理（pipeline.FormulaPreprocess，MinerU/RapidDoc 同源）→ encoder
 // 一次前向（gomlx 编译，输出 12 组 cross-attention K/V）→ MBart decoder
 // 自回归（Go 手写，KV cache）→ BPE 解码为 LaTeX。
