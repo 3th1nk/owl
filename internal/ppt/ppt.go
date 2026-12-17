@@ -36,6 +36,9 @@ type Block struct {
 // Slide 为一页幻灯片。
 type Slide struct {
 	Blocks []Block
+	// Elements 为按形状遍历序输出的混合元素（表格/文本/图片）；非空时
+	// 优先于 Blocks（Blocks 保留为无形状文本时的旧原子回退）。
+	Elements []Element
 	// Notes 为演讲者备注段落（NotesAtom.slideIdRef 绑定）。
 	Notes []string
 }
@@ -49,8 +52,9 @@ type record struct {
 	data   []byte
 }
 
-// Parse 解析 PowerPoint Document 流，返回按演示顺序排列的幻灯片。
-func Parse(stream []byte) ([]Slide, error) {
+// Parse 解析 PowerPoint Document 流与可选 Pictures 流，返回按演示顺序
+// 排列的幻灯片。
+func Parse(stream, pictures []byte) ([]Slide, error) {
 	if len(stream) < 8 {
 		return nil, errors.New("ppt: 流过短")
 	}
@@ -201,6 +205,13 @@ func Parse(stream []byte) ([]Slide, error) {
 			unboundNotes = append(unboundNotes, texts)
 		}
 	}
+	var slideW, slideH float64 = 5760, 4320
+	var docData []byte
+	if docRec != nil {
+		docData = docRec.data
+		slideW, slideH = slideSize(docData)
+	}
+	images := pictureMap(docData, pictures)
 	// 按持久化目录顺序解析幻灯片；失败则退回顶层 Slide 容器的流序。
 	seen := map[int]bool{}
 	unboundIdx := 0
@@ -219,6 +230,7 @@ func Parse(stream []byte) ([]Slide, error) {
 			if len(sl.Blocks) == 0 && len(entry.blocks) > 0 {
 				sl.Blocks = entry.blocks // 文本只在 SlideListWithText 中
 			}
+			setSlideElements(&sl, r.data, images, slideW, slideH)
 			if notes, ok := notesBySlide[entry.slideID]; ok {
 				sl.Notes = notes
 			} else if unboundIdx < len(unboundNotes) {
@@ -231,7 +243,9 @@ func Parse(stream []byte) ([]Slide, error) {
 	if len(slides) == 0 {
 		for i := range top {
 			if top[i].typ == recSlide {
-				slides = append(slides, parseSlide(stream, top[i]))
+				sl := parseSlide(stream, top[i])
+				setSlideElements(&sl, top[i].data, images, slideW, slideH)
+				slides = append(slides, sl)
 			}
 		}
 	}
@@ -239,6 +253,29 @@ func Parse(stream []byte) ([]Slide, error) {
 		return nil, fmt.Errorf("ppt: 未找到幻灯片")
 	}
 	return slides, nil
+}
+
+// setSlideElements 计算形状级元素；若形状元素无文本但旧路径有外置文本
+// （SlideListWithText / 全局文本原子），把文本块置前并入元素，避免丢字。
+func setSlideElements(sl *Slide, slideData []byte, images map[int]Image, slideW, slideH float64) {
+	elems := slideElements(slideData, images, slideW, slideH)
+	if len(elems) > 0 && len(sl.Blocks) > 0 {
+		hasText := false
+		for _, el := range elems {
+			if el.Kind == ElementText {
+				hasText = true
+				break
+			}
+		}
+		if !hasText {
+			merged := make([]Element, 0, len(sl.Blocks)+len(elems))
+			for _, b := range sl.Blocks {
+				merged = append(merged, Element{Kind: ElementText, Block: b})
+			}
+			elems = append(merged, elems...)
+		}
+	}
+	sl.Elements = elems
 }
 
 // parseTopLevel 顺序解析顶层记录（不递归）。

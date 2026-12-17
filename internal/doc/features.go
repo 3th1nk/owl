@@ -190,6 +190,7 @@ type para struct {
 	italic   bool
 	list     *ListInfo
 	links    []string
+	images   []Image
 	inTable  bool
 	rowMark  bool
 	cellMark bool
@@ -199,10 +200,12 @@ type para struct {
 // charProps 为 CHPX 解析出的字符属性（对齐 DocVortex apply_character_sprms
 // 的可见集子集）。
 type charProps struct {
-	bold    bool
-	italic  bool
-	hidden  bool
-	deleted bool
+	bold      bool
+	italic    bool
+	hidden    bool
+	deleted   bool
+	picOffset int  // sprmCPicLocation：Data 流中的 PICF 偏移
+	hasPic    bool // 是否设置了 sprmCPicLocation
 }
 
 // charRun 为 CHPX FKP 中的一段 FC 区间与字符属性。
@@ -236,6 +239,11 @@ func parseCharProps(grpprl []byte) charProps {
 			p.deleted = chpxToggle(operand[0])
 		case 0x083C: // sprmCFVanish（隐藏文本）
 			p.hidden = chpxToggle(operand[0])
+		case 0x6A03: // sprmCPicLocation（内联图片在 Data 流中的偏移）
+			if len(operand) >= 4 {
+				p.picOffset = int(binary.LittleEndian.Uint32(operand))
+				p.hasPic = true
+			}
 		}
 	})
 	return p
@@ -308,12 +316,13 @@ type docField struct {
 // 结果，HYPERLINK 域抽取链接目标）、段落/行/分页/单元格标记与特殊
 // 字符，并按 PAPX 与样式链解析标题、列表与表格属性。main 为 false 时
 // 跳过全部属性查询（脚注/页眉页脚 story 仅取文本）。
-func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, styleLevels map[int]int, styleProps map[int]papxRun, startCP, endCP int, lists *listTables, main bool) []para {
+func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, styleLevels map[int]int, styleProps map[int]papxRun, startCP, endCP int, lists *listTables, main bool, data []byte) []para {
 	var (
 		out         []para
 		cur         strings.Builder
-		fields      []*docField
 		curLinks    []string
+		curImages   []Image
+		fields      []*docField
 		visibleSeen bool
 		allBold     bool
 		allItalic   bool
@@ -351,6 +360,10 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 		text := strings.TrimSpace(cur.String())
 		cur.Reset()
 		p := para{text: text, cpStart: paraStart}
+		if len(curImages) > 0 {
+			p.images = append([]Image(nil), curImages...)
+			curImages = nil
+		}
 		if visibleSeen && allBold {
 			p.bold = true
 		}
@@ -413,7 +426,7 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 		if merged.ilfo != 0 && lists != nil && (text != "" || p.inTable) {
 			p.list = lists.info(merged.ilfo, merged.ilvl)
 		}
-		if text != "" || p.inTable {
+		if text != "" || p.inTable || len(p.images) > 0 {
 			out = append(out, p)
 		}
 	}
@@ -485,7 +498,16 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 					cur.WriteByte('-')
 				}
 			}
-		case 0x1F, 0x02, 0x05, 0x08, 0x01: // 可选连字符/脚注引用/批注/图形
+		case 0x01: // 图形/内联图片占位：按 CHPX 的 sprmCPicLocation 解码
+			if !skip() && main && data != nil {
+				cp0 := charAt(cp)
+				if cp0.hasPic && !cp0.hidden && !cp0.deleted {
+					if img, ok := inlinePicture(data, cp0.picOffset); ok {
+						curImages = append(curImages, img)
+					}
+				}
+			}
+		case 0x1F, 0x02, 0x05, 0x08: // 可选连字符/脚注引用/批注
 			// 丢弃
 		default:
 			if instrActive() {
@@ -615,13 +637,16 @@ type rawTableRow struct {
 }
 
 // buildMainBlocks 把主文档段落组装为块：连续表格段落收敛为表格，
-// 其余为段落（带标题/列表信息）。
-func buildMainBlocks(paras []para) []Block {
+// 其余为段落（带标题/列表信息）；图片（段落内联与按 CP 锚定的浮动）
+// 挂到对应块上，表格内图片挂到表格块。
+func buildMainBlocks(paras []para, floating []positionedImage) []Block {
 	var (
 		blocks    []Block
+		parasCP   []int // 与 blocks 平行：非表格块起始 CP（表格块 -1）
 		rows      []rawTableRow
 		rowCells  [][]para
 		cellParas []para
+		tableImgs []Image
 	)
 	flushTable := func() {
 		if len(cellParas) > 0 {
@@ -634,13 +659,16 @@ func buildMainBlocks(paras []para) []Block {
 		}
 		if len(rows) > 0 {
 			if tbl := buildTable(rows); tbl != nil {
-				blocks = append(blocks, Block{Table: tbl})
+				blocks = append(blocks, Block{Table: tbl, Images: tableImgs})
+				parasCP = append(parasCP, -1)
+				tableImgs = nil
 			}
 			rows = nil
 		}
 	}
 	for _, p := range paras {
 		if p.inTable {
+			tableImgs = append(tableImgs, p.images...)
 			switch {
 			case p.rowMark:
 				if p.text != "" {
@@ -666,12 +694,40 @@ func buildMainBlocks(paras []para) []Block {
 			continue
 		}
 		flushTable()
-		if p.text == "" {
+		if p.text == "" && len(p.images) == 0 {
 			continue
 		}
-		blocks = append(blocks, Block{Text: p.text, Level: p.level, Bold: p.bold, Italic: p.italic, List: p.list, Links: p.links})
+		blocks = append(blocks, Block{
+			Text: p.text, Level: p.level, Bold: p.bold, Italic: p.italic,
+			List: p.list, Links: p.links, Images: append([]Image(nil), p.images...),
+		})
+		parasCP = append(parasCP, p.cpStart)
 	}
 	flushTable()
+	// 浮动图片按锚点 CP 挂到最近的前序正文块；无前序取首个正文块；
+	// 无正文块时追加纯图片块。
+	for _, fi := range floating {
+		target := -1
+		for i, cp := range parasCP {
+			if cp >= 0 && cp <= fi.cp && (target < 0 || parasCP[target] < cp) {
+				target = i
+			}
+		}
+		if target < 0 {
+			for i, cp := range parasCP {
+				if cp >= 0 {
+					target = i
+					break
+				}
+			}
+		}
+		if target < 0 {
+			blocks = append(blocks, Block{Images: []Image{fi.img}})
+			parasCP = append(parasCP, -1)
+			continue
+		}
+		blocks[target].Images = append(blocks[target].Images, fi.img)
+	}
 	return blocks
 }
 
@@ -831,7 +887,7 @@ func headerStoryRanges(wordDoc, table []byte) [][2]int {
 func headerFooterTexts(raw string, pieces []piece, wordDoc, table []byte, base, ccpHdd int) (headers, footers []string) {
 	ranges := headerStoryRanges(wordDoc, table)
 	if len(ranges) == 0 {
-		for _, p := range scanParas(raw, pieces, nil, nil, nil, nil, base, base+ccpHdd, nil, false) {
+		for _, p := range scanParas(raw, pieces, nil, nil, nil, nil, base, base+ccpHdd, nil, false, nil) {
 			if p.text != "" {
 				headers = append(headers, p.text)
 			}
@@ -848,7 +904,7 @@ func headerFooterTexts(raw string, pieces []piece, wordDoc, table []byte, base, 
 			continue
 		}
 		isHeader := story == 0 || story == 1 || story == 4
-		for _, p := range scanParas(raw, pieces, nil, nil, nil, nil, base+start, base+end, nil, false) {
+		for _, p := range scanParas(raw, pieces, nil, nil, nil, nil, base+start, base+end, nil, false, nil) {
 			if p.text == "" {
 				continue
 			}
@@ -876,7 +932,7 @@ func noteTexts(raw string, pieces []piece, wordDoc, table []byte, pairIdx int, b
 				continue
 			}
 			var parts []string
-			for _, p := range scanParas(raw, pieces, nil, nil, nil, nil, base+start, base+end, nil, false) {
+			for _, p := range scanParas(raw, pieces, nil, nil, nil, nil, base+start, base+end, nil, false, nil) {
 				if p.text != "" {
 					parts = append(parts, p.text)
 				}
@@ -887,7 +943,7 @@ func noteTexts(raw string, pieces []piece, wordDoc, table []byte, pairIdx int, b
 		}
 	}
 	if len(out) == 0 {
-		for _, p := range scanParas(raw, pieces, nil, nil, nil, nil, base, base+storyLen, nil, false) {
+		for _, p := range scanParas(raw, pieces, nil, nil, nil, nil, base, base+storyLen, nil, false, nil) {
 			if p.text != "" {
 				out = append(out, p.text)
 			}

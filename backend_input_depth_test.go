@@ -1,0 +1,217 @@
+package owl
+
+// 输入侧深度第二批测试：DOC 内联/浮动图片、RTF 嵌套表、
+// ODF 图表（draw:object 子文档 → 数据表）、PPT 图片与表格。
+
+import (
+	"bytes"
+	"os"
+	"strings"
+	"testing"
+)
+
+// TestSampleDOCImages DOC 内联（Data/PICF）与浮动（PlcfSpaMom/DggInfo）
+// 图片：各产出 1 个 PNG 媒体与 picture 节点。
+func TestSampleDOCImages(t *testing.T) {
+	for _, tc := range []struct{ name, kind string }{
+		{"sample-doc-image-inline.doc", "内联"},
+		{"sample-doc-image-float.doc", "浮动"},
+	} {
+		data, err := os.ReadFile("testdata/doc/" + tc.name)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		store := newMemStore()
+		doc, err := Parse(t.Context(), NewSource(tc.name, bytes.NewReader(data)), WithResourceStore(store))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		pics := 0
+		Walk(doc, func(n *Node) bool {
+			if n.Type == LabelPicture {
+				pics++
+			}
+			return true
+		})
+		if pics != 1 {
+			t.Errorf("%s（%s）picture 节点 = %d，期望 1", tc.name, tc.kind, pics)
+		}
+		if len(doc.Media) != 1 || doc.Media[0].MIMEType != "image/png" {
+			t.Fatalf("%s（%s）Media = %+v", tc.name, tc.kind, doc.Media)
+		}
+		img := store.written["doc-img-0.png"]
+		if !bytes.HasPrefix(img, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+			t.Errorf("%s（%s）图片字节非 PNG: % x", tc.name, tc.kind, img)
+		}
+		txt := collectText(doc)
+		for _, want := range []string{"before", "after", "outer1"} {
+			if !strings.Contains(txt, want) {
+				t.Errorf("%s（%s）文本缺少 %q:\n%s", tc.name, tc.kind, want, txt)
+			}
+		}
+	}
+}
+
+// TestSampleRTFNestedTable 验证 \itap 深度嵌套表进入外层格
+// Cell.NestedTables（2×2 内表）且外层网格与文本完整。
+func TestSampleRTFNestedTable(t *testing.T) {
+	doc := parseFile(t, "testdata/rtf/sample-rtf-nested.rtf")
+	var outer, nested *TableData
+	Walk(doc, func(n *Node) bool {
+		if n.Type != LabelTable || n.Table == nil {
+			return true
+		}
+		for _, row := range n.Table.Cells {
+			for _, c := range row {
+				if len(c.NestedTables) > 0 {
+					outer, nested = n.Table, c.NestedTables[0]
+				}
+			}
+		}
+		return true
+	})
+	if outer == nil || nested == nil {
+		t.Fatalf("未找到嵌套表（外层或内层为空）:\n%s", collectText(doc))
+	}
+	if nested.Rows != 2 || nested.Cols != 2 {
+		t.Errorf("嵌套表网格 = %dx%d，期望 2x2", nested.Rows, nested.Cols)
+	}
+	var nestedText []string
+	for _, row := range nested.Cells {
+		for _, c := range row {
+			nestedText = append(nestedText, c.Text)
+		}
+	}
+	joined := strings.Join(nestedText, "|")
+	for _, want := range []string{"inner A", "inner B", "inner C", "inner D"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("嵌套表缺少 %q: %q", want, joined)
+		}
+	}
+	if outer.Rows != 2 || outer.Cols != 2 {
+		t.Errorf("外层网格 = %dx%d，期望 2x2", outer.Rows, outer.Cols)
+	}
+	txt := collectText(doc)
+	for _, want := range []string{"outer1", "r2c1", "r2c2"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("外层表文本缺少 %q:\n%s", want, txt)
+		}
+	}
+}
+
+// TestParseODFChart 验证 draw:object 图表子文档按引用范围裁剪出数据表。
+func TestParseODFChart(t *testing.T) {
+	content := `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+ xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+ xmlns:xlink="http://www.w3.org/1999/xlink">
+ <office:body><office:text>
+  <text:p>前文</text:p>
+  <draw:frame draw:name="Chart1"><draw:object xlink:href="Object 1/"/></draw:frame>
+  <text:p>后文</text:p>
+ </office:text></office:body>
+</office:document-content>`
+	obj := `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0"
+ xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+ <office:body><office:chart><chart:chart chart:class="chart:bar">
+  <chart:plot-area>
+   <chart:series chart:values-cell-range-address="local-table.$B$2:$C$3" chart:label-cell-address="local-table.$A$2:$A$3"/>
+  </chart:plot-area>
+  <table:table table:name="local-table">
+   <table:table-row><table:table-cell><text:p>Header</text:p></table:table-cell><table:table-cell><text:p>S1</text:p></table:table-cell><table:table-cell><text:p>S2</text:p></table:table-cell><table:table-cell><text:p>Extra</text:p></table:table-cell></table:table-row>
+   <table:table-row><table:table-cell><text:p>Row1</text:p></table:table-cell><table:table-cell><text:p>1</text:p></table:table-cell><table:table-cell><text:p>2</text:p></table:table-cell><table:table-cell><text:p>X</text:p></table:table-cell></table:table-row>
+   <table:table-row><table:table-cell><text:p>Row2</text:p></table:table-cell><table:table-cell><text:p>3</text:p></table:table-cell><table:table-cell><text:p>4</text:p></table:table-cell><table:table-cell><text:p>Y</text:p></table:table-cell></table:table-row>
+  </table:table>
+ </chart:chart></office:chart></office:body>
+</office:document-content>`
+	data := buildODFZipFiles(t, "application/vnd.oasis.opendocument.text", content, map[string][]byte{
+		"Object 1/content.xml": []byte(obj),
+	})
+	doc, err := Parse(t.Context(), NewSource("chart.odt", bytes.NewReader(data)))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	var chart *Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable && n.Attrs != nil && n.Attrs["odf.part"] == "chart" {
+			chart = n
+		}
+		return true
+	})
+	if chart == nil || chart.Table == nil {
+		t.Fatalf("未产出图表表格节点:\n%s", collectText(doc))
+	}
+	td := chart.Table
+	if td.Rows != 2 || td.Cols != 3 {
+		t.Fatalf("图表裁剪网格 = %dx%d，期望 2x3", td.Rows, td.Cols)
+	}
+	var cells []string
+	for _, row := range td.Cells {
+		for _, c := range row {
+			cells = append(cells, c.Text)
+		}
+	}
+	joined := strings.Join(cells, "|")
+	for _, want := range []string{"Row1", "Row2", "1", "2", "3", "4"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("图表表缺少 %q: %q", want, joined)
+		}
+	}
+	for _, unwanted := range []string{"Header", "Extra", "X", "Y"} {
+		if strings.Contains(joined, unwanted) {
+			t.Errorf("图表表未按引用范围裁剪，残留 %q: %q", unwanted, joined)
+		}
+	}
+	txt := collectText(doc)
+	if !strings.Contains(txt, "前文") || !strings.Contains(txt, "后文") {
+		t.Errorf("图表前后正文丢失:\n%s", txt)
+	}
+}
+
+// TestSamplePPTTableImage 验证 PPT 形状级图片与 fIsTable 表格恢复。
+func TestSamplePPTTableImage(t *testing.T) {
+	data, err := os.ReadFile("testdata/ppt/sample-ppt-table-image.ppt")
+	if err != nil {
+		t.Fatalf("读夹具: %v", err)
+	}
+	store := newMemStore()
+	doc, err := Parse(t.Context(), NewSource("sample.ppt", bytes.NewReader(data)), WithResourceStore(store))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	var tbl *TableData
+	pics := 0
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable {
+			tbl = n.Table
+		}
+		if n.Type == LabelPicture {
+			pics++
+		}
+		return true
+	})
+	if tbl == nil || tbl.Rows != 2 || tbl.Cols != 2 {
+		t.Fatalf("PPT 表格 = %+v", tbl)
+	}
+	want := [][]string{{"A1", "B1"}, {"A2", "B2"}}
+	for r := 0; r < 2; r++ {
+		for c := 0; c < 2; c++ {
+			if got := tbl.Cells[r][c].Text; got != want[r][c] {
+				t.Errorf("PPT 表格[%d][%d] = %q，期望 %q", r, c, got, want[r][c])
+			}
+		}
+	}
+	if pics != 1 || len(doc.Media) != 1 || doc.Media[0].MIMEType != "image/png" {
+		t.Fatalf("PPT 图片: pics=%d media=%+v", pics, doc.Media)
+	}
+	if img := store.written["ppt-img-0.png"]; !bytes.HasPrefix(img, []byte{0x89, 'P', 'N', 'G'}) {
+		t.Errorf("PPT 图片字节非 PNG: % x", img)
+	}
+	if !strings.Contains(collectText(doc), "Slide Title") {
+		t.Errorf("PPT 标题文本丢失:\n%s", collectText(doc))
+	}
+}

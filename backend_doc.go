@@ -10,8 +10,9 @@ import (
 )
 
 // parseDOC 解析 Word 97-2003 二进制文档：FIB 选表流，片段表还原正文，
-// 段落投影为文本/标题/列表/表格节点，页眉页脚进家具层、脚注进备注层。
-func parseDOC(ctx context.Context, doc *Document, data []byte) error {
+// 段落投影为文本/标题/列表/表格节点，内联/浮动图片经 Data 流解出并
+// 投影为 picture 节点，页眉页脚进家具层、脚注进备注层。
+func parseDOC(ctx context.Context, doc *Document, data []byte, store ResourceStore) error {
 	if err := ctxErr(ctx); err != nil {
 		return err
 	}
@@ -51,7 +52,8 @@ func parseDOC(ctx context.Context, doc *Document, data []byte) error {
 		}
 	}
 	if table != nil {
-		res, err = docbin.Parse(wd, table)
+		dataStream, _ := f.Stream("Data")
+		res, err = docbin.Parse(wd, table, dataStream)
 		if err != nil {
 			return err
 		}
@@ -59,16 +61,23 @@ func parseDOC(ctx context.Context, doc *Document, data []byte) error {
 	if res == nil {
 		return nil
 	}
-	return projectDOCResult(ctx, doc, res)
+	return projectDOCResult(ctx, doc, res, store)
 }
 
 // projectDOCResult 把内部解析结果投影为 IR 节点。
-func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result) error {
+func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result, store ResourceStore) error {
 	var curList NodeID
 	resetList := func() { curList = 0 }
 	for _, b := range res.Blocks {
 		if err := ctxErr(ctx); err != nil {
 			return err
+		}
+		if b.Table == nil && b.List == nil && b.Text == "" && len(b.Images) > 0 {
+			resetList()
+			if err := docProjectImages(ctx, doc, store, doc.Root, b.Images); err != nil {
+				return err
+			}
+			continue
 		}
 		if b.Table != nil {
 			resetList()
@@ -89,6 +98,9 @@ func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result) er
 			n.Type = LabelTable
 			n.Table = td
 			doc.AddChild(doc.Root, id)
+			if err := docProjectImages(ctx, doc, store, doc.Root, b.Images); err != nil {
+				return err
+			}
 			continue
 		}
 		if b.List != nil {
@@ -128,6 +140,9 @@ func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result) er
 				n.Style = &Style{Bold: b.Bold, Italic: b.Italic}
 			}
 			doc.AddChild(curList, id)
+			if err := docProjectImages(ctx, doc, store, id, b.Images); err != nil {
+				return err
+			}
 			continue
 		}
 		resetList()
@@ -152,6 +167,9 @@ func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result) er
 			n.Style = &Style{Bold: b.Bold, Italic: b.Italic}
 		}
 		doc.AddChild(doc.Root, id)
+		if err := docProjectImages(ctx, doc, store, id, b.Images); err != nil {
+			return err
+		}
 	}
 	for _, text := range res.Headers {
 		docFurniture(doc, text, "header")
@@ -167,6 +185,32 @@ func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result) er
 		n.Text = text
 		n.Attrs = Attrs{"doc.part": "footnote"}
 		doc.AddChild(doc.Root, id)
+	}
+	return nil
+}
+
+// docProjectImages 把 DOC 内联/浮动图片投影为 Media + picture 节点
+// （挂到 parent 下；媒体经 ResourceStore 落盘）。
+func docProjectImages(ctx context.Context, doc *Document, store ResourceStore, parent NodeID, imgs []docbin.Image) error {
+	for _, img := range imgs {
+		if err := ctxErr(ctx); err != nil {
+			return err
+		}
+		idx := len(doc.Media)
+		ext := img.Ext
+		if ext == "" {
+			ext = "bin"
+		}
+		ref := "doc-img-" + fmt.Sprintf("%d", idx) + "." + ext
+		m := Media{Ref: ref, MIMEType: img.MIME}
+		storeMedia(ctx, store, &m, ref, img.Data)
+		doc.Media = append(doc.Media, m)
+		pid := doc.NewNode()
+		pn := doc.Node(pid)
+		pn.Layer = LayerBody
+		pn.Type = LabelPicture
+		pn.Media = &MediaRef{Index: idx}
+		doc.AddChild(parent, pid)
 	}
 	return nil
 }

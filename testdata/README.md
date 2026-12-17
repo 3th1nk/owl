@@ -197,3 +197,25 @@ aa3b4dd4a1e37b403e59adc84884fc15101645442eb1d1a562410ee07514e807  odt/sample-odt
 e8fd4c38ad72ce3735acbca0b60dd5870fb60f819c169e3947d166f4f1bcc79d  ppt/poi-basic.ppt
 c85cc593fc2fdb5bb4f0e35b0f150c7f79d9772b13dac2fa3f25ec162d2cfd5a  xls/poi-with-hyperlink.xls
 ```
+
+### 输入侧深度第二批样本（2026-12-17）
+
+来源：`doc/sample-doc-image-inline.doc` 与 `doc/sample-doc-image-float.doc`
+由本项目自写 HTML（段落含 20×12 PNG 图片、两层嵌套表格）经 LibreOffice
+26.8.3 转 ODT（图片写入 Pictures/pic.png；float 版 draw:frame
+`text:anchor-type="page"`）再转 DOC，分别覆盖 PICF/Data 流内联图片与
+PlcfSpaMom/DggInfo 浮动图片；`rtf/sample-rtf-nested.rtf` 由同一 ODT 经
+LibreOffice 26.8.3 转 RTF（覆盖 \itap2 嵌套表与 \pict）；样本内图片
+均为本项目构造的 79 字节 PNG。`ppt/sample-ppt-table-image.ppt` 由本项目
+自写 ODP（标题文本框、图片框、2×2 表格）经 LibreOffice 26.8.3 转 PPT，
+覆盖形状级表格恢复（fIsTable 组）与图片（Pictures 流 + BStore）。
+断言 backend_input_depth_test.go 的 TestSampleDOCImages /
+TestSampleRTFNestedTable / TestParseODFChart / TestSamplePPTTableImage
+（另见 internal/officeart 的 BLIP/BSE 合成单测）。
+
+```
+397a7577561fe5eac4e46f011da10435d616cd224e3fea267f603978f2b864d3  doc/sample-doc-image-inline.doc
+ce177c03f5a36b8ac6c8c81b397c88e4594f0541ec730f765cc32e972fe9b6fe  doc/sample-doc-image-float.doc
+6b62e7e056be1eddf8b9a183178104b5054537617686617d03baa7351e144234  rtf/sample-rtf-nested.rtf
+588505626c31844765178f19e0f34934c258d0a42472c08e0ee2ed9892d123fc  ppt/sample-ppt-table-image.ppt
+```

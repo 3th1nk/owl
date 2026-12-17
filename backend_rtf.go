@@ -32,26 +32,11 @@ func parseRTF(ctx context.Context, doc *Document, data []byte, store ResourceSto
 		switch b.Kind {
 		case rtf.Table:
 			list = 0
-			td := &TableData{}
-			for _, row := range b.Rows {
-				cells := make([]Cell, len(row))
-				for i, c := range row {
-					cells[i] = Cell{Text: c.Text, RowSpan: c.RowSpan, ColSpan: c.ColSpan, Header: c.Header}
-				}
-				td.Cells = append(td.Cells, cells)
-			}
-			td.Rows = len(td.Cells)
-			for _, row := range td.Cells {
-				// 行已按网格补齐跨度占位格，列宽即行内格数。
-				if len(row) > td.Cols {
-					td.Cols = len(row)
-				}
-			}
 			id := doc.NewNode()
 			n := doc.Node(id)
 			n.Layer = LayerBody
 			n.Type = LabelTable
-			n.Table = td
+			n.Table = rtfRowsTableData(b.Rows)
 			doc.AddChild(doc.Root, id)
 
 		case rtf.Paragraph:
@@ -131,6 +116,30 @@ func parseRTF(ctx context.Context, doc *Document, data []byte, store ResourceSto
 		}
 	}
 	return nil
+}
+
+// rtfRowsTableData 把 RTF 表格行（含格内嵌套表）转为 IR 表格网格。
+func rtfRowsTableData(rows [][]rtf.Cell) *TableData {
+	td := &TableData{}
+	for _, row := range rows {
+		cells := make([]Cell, len(row))
+		for i, c := range row {
+			oc := Cell{Text: c.Text, RowSpan: c.RowSpan, ColSpan: c.ColSpan, Header: c.Header}
+			for _, nt := range c.Nested {
+				oc.NestedTables = append(oc.NestedTables, rtfRowsTableData(nt.Rows))
+			}
+			cells[i] = oc
+		}
+		td.Cells = append(td.Cells, cells)
+	}
+	td.Rows = len(td.Cells)
+	for _, row := range td.Cells {
+		// 行已按网格补齐跨度占位格，列宽即行内格数。
+		if len(row) > td.Cols {
+			td.Cols = len(row)
+		}
+	}
+	return td
 }
 
 // attachRTFExtras 给段落节点挂接链接属性与 \pict 图片子节点。

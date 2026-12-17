@@ -3,7 +3,6 @@ package owl
 import (
 	"context"
 	"net/url"
-	"path"
 	"strconv"
 	"strings"
 
@@ -573,50 +572,14 @@ func inlineODFEmbeddedMath(z *zipPackage, n *ooxml.TreeNode) {
 // resolveODFObjectMath 解析 frame/object 内的 draw:object xlink:href，读取
 // 目标对象部件（"<对象目录>/content.xml"）并返回其中的 math:math 子树。
 func resolveODFObjectMath(z *zipPackage, node *ooxml.TreeNode) *ooxml.TreeNode {
-	var obj *ooxml.TreeNode
-	if node.Name == "object" {
-		obj = node
-	} else {
-		obj = findODFElement(node, "object")
-	}
-	if obj == nil {
+	tree := resolveODFObjectContent(z, node)
+	if tree == nil {
 		return nil
 	}
-	href := strings.TrimSpace(obj.Attr("href"))
-	if href == "" {
-		return nil
+	if tree.Name == "math" {
+		return tree
 	}
-	if i := strings.IndexAny(href, "#?"); i >= 0 {
-		href = href[:i]
-	}
-	if u, err := url.PathUnescape(href); err == nil {
-		href = u
-	}
-	clean := normalizeZipName(href)
-	if clean == "" {
-		return nil
-	}
-	candidates := []string{
-		normalizeZipName(path.Join(clean, "content.xml")),
-		clean,
-	}
-	for _, p := range candidates {
-		raw, err := z.Read(p)
-		if err != nil {
-			continue
-		}
-		tree, _ := ooxml.ParseTree(decodeXMLCharset(raw))
-		if tree == nil {
-			continue
-		}
-		if tree.Name == "math" {
-			return tree
-		}
-		if m := findDescendantByName(tree, "math"); m != nil {
-			return m
-		}
-	}
-	return nil
+	return findDescendantByName(tree, "math")
 }
 
 // findDescendantByName 深度优先查找指定 Local 名后代（不含自身）。

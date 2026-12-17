@@ -25,6 +25,7 @@ type Block struct {
 	Italic bool
 	List   *ListInfo
 	Links  []string
+	Images []Image
 	Table  *Table
 }
 
@@ -58,9 +59,9 @@ type Result struct {
 	Footnotes []string
 }
 
-// Parse 解析 WordDocument 与表流（0Table/1Table），返回带标题层级、
-// 列表、表格与页眉页脚/脚注的解析结果。
-func Parse(wordDoc, table []byte) (*Result, error) {
+// Parse 解析 WordDocument、表流（0Table/1Table）与 Data 流（图片），
+// 返回带标题层级、列表、表格、图片、页眉页脚/脚注的解析结果。
+func Parse(wordDoc, table, data []byte) (*Result, error) {
 	if len(wordDoc) < 0x1AA {
 		return nil, errors.New("doc: WordDocument 流过短")
 	}
@@ -96,8 +97,8 @@ func Parse(wordDoc, table []byte) (*Result, error) {
 	charRuns := parseChpxRuns(wordDoc, table)
 	lists := parseListTables(wordDoc, table)
 	res := &Result{}
-	mainParas := scanParas(raw, pieces, runs, charRuns, styleLevels, styleProps, 0, ccpText, lists, true)
-	res.Blocks = buildMainBlocks(mainParas)
+	mainParas := scanParas(raw, pieces, runs, charRuns, styleLevels, styleProps, 0, ccpText, lists, true, data)
+	res.Blocks = buildMainBlocks(mainParas, floatingPictures(wordDoc, table))
 	if ccpFtn > 0 {
 		res.Footnotes = noteTexts(raw, pieces, wordDoc, table, 3, ccpText, ccpFtn)
 	}
@@ -128,7 +129,7 @@ func ParseSimple(wordDoc []byte) (*Result, error) {
 	lid := int(binary.LittleEndian.Uint16(wordDoc[6:]))
 	raw := decodeLegacyBytes(wordDoc[fcMin:fcMac], lid)
 	var blocks []Block
-	for _, p := range scanParas(raw, nil, nil, nil, nil, nil, 0, len(raw)+1, nil, false) {
+	for _, p := range scanParas(raw, nil, nil, nil, nil, nil, 0, len(raw)+1, nil, false, nil) {
 		blocks = append(blocks, Block{Text: p.text})
 	}
 	return &Result{Blocks: blocks}, nil

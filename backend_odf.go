@@ -313,6 +313,9 @@ func (op *odfParse) odtBlocks(n *ooxml.TreeNode, parent NodeID) {
 				}
 			}
 		case "frame":
+			if td := op.odfChartTable(c); td != nil {
+				op.odfAddChartTable(parent, td)
+			}
 			for _, href := range op.collectODFImages(c) {
 				op.addPicture(parent, href)
 			}
@@ -749,7 +752,10 @@ type odpPara struct {
 // odpFrame 处理 draw:frame：按占位符 class 投影标题/列表/正文/备注，
 // 内部还可能包含表格与列表。
 func (op *odfParse) odpFrame(frame *ooxml.TreeNode, parent NodeID, class string) {
-	// 先收集 frame 内（含 text-box）段落/列表/表格。
+	// 先收集 frame 内（含 text-box）段落/列表/表格；图表对象投影为数据表。
+	if td := op.odfChartTable(frame); td != nil {
+		op.odfAddChartTable(parent, td)
+	}
 	title := class == "title"
 	notes := class == "notes"
 	var paras []odpPara

@@ -61,6 +61,12 @@ type Cell struct {
 	RowSpan int
 	ColSpan int
 	Header  bool
+	Nested  []TableData // 格内嵌套表格（\itap 更深层）
+}
+
+// TableData 为嵌套表格的行网格。
+type TableData struct {
+	Rows [][]Cell
 }
 
 // Parse 解析 RTF 字节流。宽容处理未知控制字与截断；无法读取时返回错误。
@@ -159,6 +165,7 @@ type state struct {
 	listID       int
 	listLevel    int
 	inTable      bool
+	tableDepth   int // \itap：表格嵌套深度（1 外层，0 不在表内）
 }
 
 type fontInfo struct {
@@ -201,7 +208,6 @@ type parser struct {
 	blocks []Block
 
 	textBuf      strings.Builder // 当前段落文本
-	cellBuf      strings.Builder // 当前单元格已完结段落文本
 	pendingBytes []byte          // 待解码文本字节
 	highSur      rune
 	ucSkipLeft   int
@@ -236,8 +242,16 @@ type parser struct {
 	// 段落属性。
 	listMarker string
 
-	// 表格构造。
-	tableRows   [][]Cell   // 已完结的行，等待成块
+	// 表格构造：按 \itap 嵌套深度分桶（深度 1 为外层表格）。
+	tables map[int]*tableBuilder
+}
+
+// maxTableDepth 为 RTF 表格最大嵌套深度（对齐 DocVortex）。
+const maxTableDepth = 4
+
+// tableBuilder 为某一嵌套深度上的表格构建状态。
+type tableBuilder struct {
+	rows        [][]Cell   // 已完结的行，等待成块
 	rowCells    []Cell     // 当前行已产出单元格
 	rowProps    []cellProp // 当前行各单元格定义（\trowd ... \cellx）
 	curCellProp cellProp
@@ -246,6 +260,94 @@ type parser struct {
 	cellIdx     int
 	rowMeta     []cellMeta
 	vmerge      map[int]int // 列 → 进行中的垂直合并首行下标
+	cellBuf     strings.Builder
+	cellNested  []TableData
+}
+
+// activeDepth 返回当前生效的表格深度（至少 1，封顶 maxTableDepth）。
+func (p *parser) activeDepth() int {
+	d := p.st.tableDepth
+	if d < 1 {
+		d = 1
+	}
+	if d > maxTableDepth {
+		d = maxTableDepth
+	}
+	return d
+}
+
+// tableBuilder 取（必要时创建）指定深度的构建器。
+func (p *parser) tableBuilder(depth int) *tableBuilder {
+	if depth < 1 {
+		depth = 1
+	}
+	if depth > maxTableDepth {
+		depth = maxTableDepth
+	}
+	if p.tables == nil {
+		p.tables = map[int]*tableBuilder{}
+	}
+	tb := p.tables[depth]
+	if tb == nil {
+		tb = &tableBuilder{}
+		p.tables[depth] = tb
+	}
+	return tb
+}
+
+// finishTableDepth 结束指定深度的表格：挂到父表格当前单元格或产出表格块。
+func (p *parser) finishTableDepth(depth int) {
+	tb := p.tables[depth]
+	if tb == nil {
+		return
+	}
+	delete(p.tables, depth)
+	tb.finishRow(p, depth)
+	rows := tb.rows
+	hasContent := false
+	for _, row := range rows {
+		for _, c := range row {
+			if c.Text != "" || c.ColSpan > 1 || c.RowSpan > 1 || len(c.Nested) > 0 {
+				hasContent = true
+				break
+			}
+		}
+	}
+	if !hasContent {
+		return
+	}
+	if depth > 1 {
+		parent := p.tableBuilder(depth - 1)
+		parent.cellNested = append(parent.cellNested, TableData{Rows: rows})
+		return
+	}
+	p.blocks = append(p.blocks, Block{Kind: Table, Rows: rows})
+}
+
+// setTableDepth 切换 \itap 深度，并收束更深的表格挂回父格。
+func (p *parser) setTableDepth(depth int) {
+	if depth < 0 {
+		depth = 0
+	}
+	if depth > maxTableDepth {
+		depth = maxTableDepth
+	}
+	for d := maxTableDepth; d > depth; d-- {
+		if _, ok := p.tables[d]; ok {
+			p.finishTableDepth(d)
+		}
+	}
+	p.st.tableDepth = depth
+}
+
+// flushTables 从深到浅结束全部表格构建器。
+func (p *parser) flushTables() {
+	for d := maxTableDepth; d >= 1; d-- {
+		if _, ok := p.tables[d]; ok {
+			p.finishTableDepth(d)
+		}
+	}
+	p.tables = nil
 }
 
 // textStyle 为段落最终采用的字符样式。
@@ -293,7 +395,7 @@ func (p *parser) run() {
 	p.flushCaptureIfDepth()
 	p.finishPictIfDepth()
 	p.flushParagraph()
-	p.flushTable()
+	p.flushTables()
 }
 
 // readControl 解析 '\' 后的控制字/控制符号。
@@ -480,8 +582,13 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		"xmlnstbl", "themedata", "colorschememapping", "latentstyles",
 		"datastore", "pgdsctbl", "generator", "listtable", "listoverridetable",
 		"rsidtbl", "revtbl", "filetbl", "bkmkstart", "bkmkend", "listlevel",
-		"mmathPr", "panose":
+		"mmathPr", "panose", "nonesttables":
 		p.st.mode = modeSkip
+		return
+	case "nesttableprops":
+		// 嵌套行的 \trowd 定义在 cell 内容之后、位于该目标组内；
+		// 解除 \* 带来的跳过以便处理行/列定义与 \nestrow。
+		p.st.mode = modeNormal
 		return
 	case "fldrslt":
 		p.st.mode = modeNormal
@@ -563,42 +670,55 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		p.appendText("\t")
 	case "sect", "page":
 		p.flushParagraph()
-	case "cell":
-		p.finishCell()
-	case "row":
-		p.finishRow()
+	case "cell", "nestcell":
+		p.finishTableCell()
+	case "row", "nestrow":
+		p.finishTableRow()
 	case "intbl":
 		p.st.inTable = true
+		if p.st.tableDepth == 0 {
+			p.st.tableDepth = 1
+		}
+	case "itap":
+		p.setTableDepth(param)
 	case "trowd":
 		p.st.inTable = true
-		p.rowProps = nil
-		p.curCellProp = cellProp{}
-		p.rowHasProps = true
-		p.rowHeader = false
+		if p.st.tableDepth == 0 {
+			p.st.tableDepth = 1
+		}
+		tb := p.tableBuilder(p.activeDepth())
+		tb.rowProps = nil
+		tb.curCellProp = cellProp{}
+		tb.rowHasProps = true
+		tb.rowHeader = false
 	case "cellx":
-		if p.rowHasProps {
-			p.rowProps = append(p.rowProps, p.curCellProp)
-			p.curCellProp = cellProp{}
+		if tb := p.tableBuilder(p.activeDepth()); tb.rowHasProps {
+			tb.rowProps = append(tb.rowProps, tb.curCellProp)
+			tb.curCellProp = cellProp{}
 		}
 	case "clmgf":
-		if p.rowHasProps {
-			p.curCellProp.mergeFirst = true
+		if tb := p.tableBuilder(p.activeDepth()); tb.rowHasProps {
+			tb.curCellProp.mergeFirst = true
 		}
 	case "clmrg":
-		if p.rowHasProps {
-			p.curCellProp.mergeCont = true
+		if tb := p.tableBuilder(p.activeDepth()); tb.rowHasProps {
+			tb.curCellProp.mergeCont = true
 		}
 	case "clvmgf":
-		if p.rowHasProps {
-			p.curCellProp.verticalFirst = true
+		if tb := p.tableBuilder(p.activeDepth()); tb.rowHasProps {
+			tb.curCellProp.verticalFirst = true
 		}
 	case "clvmrg":
-		if p.rowHasProps {
-			p.curCellProp.verticalCont = true
+		if tb := p.tableBuilder(p.activeDepth()); tb.rowHasProps {
+			tb.curCellProp.verticalCont = true
 		}
 	case "trhdr":
-		p.rowHeader = true
+		p.tableBuilder(p.activeDepth()).rowHeader = true
 	case "pard":
+		// \pard 重置段落属性：只清当前段落表格深度，不结束已积累的
+		// 嵌套表（后续段落会以 \itapN 重新声明深度；更深表在父层
+		// 单元格/行收束或父层段落输出时统一挂回）。
+		p.st.tableDepth = 0
 		p.st.styleNum = 0
 		p.st.outlineLevel = -1
 		p.st.listID = 0
@@ -910,11 +1030,14 @@ func (p *parser) flushParagraph() {
 	raw := p.textBuf.String()
 	p.textBuf.Reset()
 	if p.st.inTable {
+		d := p.activeDepth()
+		p.finishDeeper(d)
+		tb := p.tableBuilder(d)
 		if cellText := strings.TrimSpace(raw); cellText != "" {
-			if p.cellBuf.Len() > 0 {
-				p.cellBuf.WriteString("\n")
+			if tb.cellBuf.Len() > 0 {
+				tb.cellBuf.WriteString("\n")
 			}
-			p.cellBuf.WriteString(cellText)
+			tb.cellBuf.WriteString(cellText)
 		}
 		p.paraImages = nil
 		p.pendingLinks = nil
@@ -926,7 +1049,7 @@ func (p *parser) flushParagraph() {
 		p.pendingLinks = nil
 		return
 	}
-	p.flushTable()
+	p.flushTables()
 	level := p.headingLevel()
 	marker := strings.TrimSpace(p.listMarker)
 	p.listMarker = ""
@@ -994,133 +1117,139 @@ func clampLevel(l int) int {
 	return l
 }
 
+// finishDeeper 结束所有比 depth 更深的表格（嵌套表挂到父格）。
+func (p *parser) finishDeeper(depth int) {
+	for d := maxTableDepth; d > depth; d-- {
+		if _, ok := p.tables[d]; ok {
+			p.finishTableDepth(d)
+		}
+	}
+}
+
+// finishTableCell 结束当前深度单元格（先收束更深嵌套表挂到该格）。
+func (p *parser) finishTableCell() {
+	d := p.activeDepth()
+	p.finishDeeper(d)
+	p.tableBuilder(d).finishCell(p)
+}
+
+// finishTableRow 结束当前深度行（先收束更深嵌套表挂到该行当前格）。
+func (p *parser) finishTableRow() {
+	d := p.activeDepth()
+	p.finishDeeper(d)
+	p.tableBuilder(d).finishRow(p, d)
+}
+
 // finishCell 结束当前表格单元格。
-func (p *parser) finishCell() {
+func (tb *tableBuilder) finishCell(p *parser) {
 	cellText := strings.TrimSpace(p.textBuf.String())
 	if cellText != "" {
-		if p.cellBuf.Len() > 0 {
-			p.cellBuf.WriteString("\n")
+		if tb.cellBuf.Len() > 0 {
+			tb.cellBuf.WriteString("\n")
 		}
-		p.cellBuf.WriteString(cellText)
+		tb.cellBuf.WriteString(cellText)
 	}
 	p.textBuf.Reset()
-	text := strings.TrimSpace(p.cellBuf.String())
-	p.cellBuf.Reset()
+	text := strings.TrimSpace(tb.cellBuf.String())
+	tb.cellBuf.Reset()
+	nested := tb.cellNested
+	tb.cellNested = nil
 	var prop cellProp
-	if p.rowHasProps && p.cellIdx < len(p.rowProps) {
-		prop = p.rowProps[p.cellIdx]
+	if tb.rowHasProps && tb.cellIdx < len(tb.rowProps) {
+		prop = tb.rowProps[tb.cellIdx]
 	}
-	p.cellIdx++
-	col := len(p.rowCells)
+	tb.cellIdx++
+	col := len(tb.rowCells)
 	meta := cellMeta{col: col, vFirst: prop.verticalFirst, vCont: prop.verticalCont}
 	switch {
 	case prop.verticalCont:
-		p.rowCells = append(p.rowCells, Cell{})
-	case prop.mergeCont && len(p.rowCells) > 0:
+		tb.rowCells = append(tb.rowCells, Cell{})
+	case prop.mergeCont && len(tb.rowCells) > 0:
 		// 先找到被合并的首格（可能已有若干占位格），累加跨度并补零值占位。
-		idx := len(p.rowCells) - 1
-		for idx > 0 && p.rowCells[idx].Text == "" && p.rowCells[idx].ColSpan == 0 {
+		idx := len(tb.rowCells) - 1
+		for idx > 0 && tb.rowCells[idx].Text == "" && tb.rowCells[idx].ColSpan == 0 {
 			idx--
 		}
-		if p.rowCells[idx].ColSpan < 1 {
-			p.rowCells[idx].ColSpan = 1
+		if tb.rowCells[idx].ColSpan < 1 {
+			tb.rowCells[idx].ColSpan = 1
 		}
-		p.rowCells[idx].ColSpan++
-		p.rowCells = append(p.rowCells, Cell{})
+		tb.rowCells[idx].ColSpan++
+		if len(nested) > 0 {
+			tb.rowCells[idx].Nested = append(tb.rowCells[idx].Nested, nested...)
+		}
+		tb.rowCells = append(tb.rowCells, Cell{})
 	case prop.mergeCont:
-		p.rowCells = append(p.rowCells, Cell{})
+		tb.rowCells = append(tb.rowCells, Cell{})
 	case prop.mergeFirst:
-		p.rowCells = append(p.rowCells, Cell{Text: text, ColSpan: 1})
+		tb.rowCells = append(tb.rowCells, Cell{Text: text, ColSpan: 1, Nested: nested})
 	default:
-		p.rowCells = append(p.rowCells, Cell{Text: text})
+		tb.rowCells = append(tb.rowCells, Cell{Text: text, Nested: nested})
 	}
-	p.rowMeta = append(p.rowMeta, meta)
+	tb.rowMeta = append(tb.rowMeta, meta)
 }
 
 // finishRow 结束当前表格行，并按 \clvmgf/\clvmrg 现算垂直合并跨度。
-func (p *parser) finishRow() {
-	if len(p.rowCells) > 0 {
-		row := make([]Cell, len(p.rowCells))
-		copy(row, p.rowCells)
-		if p.rowHeader {
+func (tb *tableBuilder) finishRow(p *parser, depth int) {
+	if len(tb.rowCells) > 0 {
+		row := make([]Cell, len(tb.rowCells))
+		copy(row, tb.rowCells)
+		if tb.rowHeader {
 			for i := range row {
 				row[i].Header = true
 			}
 		}
-		p.tableRows = append(p.tableRows, row)
-		rowIdx := len(p.tableRows) - 1
+		tb.rows = append(tb.rows, row)
+		rowIdx := len(tb.rows) - 1
 		contSet := map[int]bool{}
-		for _, m := range p.rowMeta {
+		for _, m := range tb.rowMeta {
 			if m.vCont {
 				contSet[m.col] = true
 			}
 		}
-		for col := range p.vmerge {
+		for col := range tb.vmerge {
 			if !contSet[col] {
-				delete(p.vmerge, col)
+				delete(tb.vmerge, col)
 			}
 		}
 		seen := map[[2]int]bool{}
-		for _, m := range p.rowMeta {
+		for _, m := range tb.rowMeta {
 			if !m.vCont {
 				continue
 			}
-			sr, ok := p.vmerge[m.col]
-			if !ok || sr >= rowIdx || m.col >= len(p.tableRows[sr]) {
+			sr, ok := tb.vmerge[m.col]
+			if !ok || sr >= rowIdx || m.col >= len(tb.rows[sr]) {
 				continue
 			}
 			if seen[[2]int{sr, m.col}] {
 				continue
 			}
 			seen[[2]int{sr, m.col}] = true
-			c := &p.tableRows[sr][m.col]
+			c := &tb.rows[sr][m.col]
 			if c.RowSpan < 1 {
 				c.RowSpan = 1
 			}
 			c.RowSpan++
 		}
-		for _, m := range p.rowMeta {
+		for _, m := range tb.rowMeta {
 			if m.vFirst && !m.vCont {
-				if p.vmerge == nil {
-					p.vmerge = map[int]int{}
+				if tb.vmerge == nil {
+					tb.vmerge = map[int]int{}
 				}
-				p.vmerge[m.col] = rowIdx
+				tb.vmerge[m.col] = rowIdx
 			}
 		}
 	}
-	p.rowCells = nil
-	p.rowMeta = nil
-	p.rowProps = nil
-	p.rowHasProps = false
-	p.rowHeader = false
-	p.cellIdx = 0
-	p.curCellProp = cellProp{}
-	p.st.inTable = false
+	tb.rowCells = nil
+	tb.rowMeta = nil
+	tb.rowProps = nil
+	tb.rowHasProps = false
+	tb.rowHeader = false
+	tb.cellIdx = 0
+	tb.curCellProp = cellProp{}
+	if depth <= 1 {
+		p.st.inTable = false
+	}
 	p.textBuf.Reset()
-	p.cellBuf.Reset()
-}
-
-// flushTable 把累积的表格行产出为一个表格块。
-func (p *parser) flushTable() {
-	if len(p.tableRows) == 0 {
-		return
-	}
-	rows := p.tableRows
-	p.tableRows = nil
-	p.vmerge = nil
-	// 只保留有内容或跨度的行，整表空则跳过。
-	hasContent := false
-	for _, row := range rows {
-		for _, c := range row {
-			if c.Text != "" || c.ColSpan > 1 || c.RowSpan > 1 {
-				hasContent = true
-				break
-			}
-		}
-	}
-	if hasContent {
-		p.blocks = append(p.blocks, Block{Kind: Table, Rows: rows})
-	}
 }
 
 // pictCapture 为 \pict 目标捕获状态：类型由 \pngblip 等或数据签名确定，
