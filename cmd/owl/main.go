@@ -29,9 +29,9 @@ func main() {
 	mediaDir := flag.String("media-dir", "", "媒体根目录（设置后启用 PDF 图片提取；库托管 <root>/<文档名>-<摘要前8>/ 子目录隔离多文档）")
 	deskew := flag.Bool("deskew", false, "扫描页小角度倾斜矫正（投影法，±5° 内检测，达 0.3° 才旋转）")
 	pages := flag.String("pages", "", "PDF 页码选择（1,3-5 形式，1 基原文档页码；只解析选中页，IR 页码不重排）")
-	pdfFont := flag.String("pdf-font", "", "PDF 导出的 CJK 嵌入字体（TrueType 路径；文档含非拉丁文本时必须提供）")
+	pdfFont := flag.String("pdf-font", "", "PDF 导出的 CJK 嵌入字体（TrueType 路径；文档含非拉丁文本时必须提供；导出时按用到字形子集嵌入）")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owl：纯 Go 通用文档解析库的命令行工具\n\n用法：owl [-format text|md|html|epub|docx|pdf|content_list|json] [-password 密码] [-rtl-dst visual|logical] [-ocr] [-o 输出文件] <输入文件>\n\n格式：\n  text          纯文本投影（缺省）\n  md            Markdown 投影\n  html          语义 HTML 投影\n  epub          EPUB 3 容器（媒体内嵌，配合 -media-dir 使用）\n  docx          DOCX 内容保真导出（标题/列表/表格/图片，公式为 latex 文本）\n  pdf           PDF 行框版面导出（西文 base14 零嵌入；CJK 需 -pdf-font）\n  content_list  MinerU 兼容块级 JSON（type+bbox）\n  json          IR 序列化\n")
+		fmt.Fprintf(os.Stderr, "owl：纯 Go 通用文档解析库的命令行工具\n\n用法：owl [-format text|md|html|epub|docx|pdf|content_list|json] [-password 密码] [-rtl-dst visual|logical] [-ocr] [-o 输出文件] <输入文件>\n\n格式：\n  text          纯文本投影（缺省）\n  md            Markdown 投影\n  html          语义 HTML 投影\n  epub          EPUB 3 容器（媒体内嵌，配合 -media-dir 使用）\n  docx          DOCX 内容保真导出（标题/列表/表格/图片，公式为 latex 文本）\n  pdf           PDF 导出（带版面几何按原位排版，否则 reflow 自动分页；西文 base14 零嵌入；CJK 需 -pdf-font）\n  content_list  MinerU 兼容块级 JSON（type+bbox）\n  json          IR 序列化\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -112,7 +112,7 @@ func main() {
 		data = []byte(owl.HTML(doc))
 	case "pdf":
 		var buf bytes.Buffer
-		if err := owl.PDF(doc, &buf); err != nil {
+		if err := owl.PDF(doc, &buf, opts...); err != nil {
 			fmt.Fprintf(os.Stderr, "owl: PDF 导出失败: %v\n", err)
 			os.Exit(1)
 		}

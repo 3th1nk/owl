@@ -1365,3 +1365,42 @@ RapidAI ModelScope 仓库 `RapidAI/RapidOCR` 的 `onnx/PP-OCRv5/rec/` 下 13 个
 - **内嵌档字典 vs ONNX character 元数据**：内嵌 PP-OCRv6 rec 的 `character`
   元数据（18708 行）与 `dict.txt` 行数一致；缺省路径维持读 dict.txt 不变
   （逐位回归保证：非 RTL 行 rtlNormalize 原样返回，缺省模型加载路径未改）。
+
+## 2026-12-17 · PDF 导出二期（reflow 排版 + TrueType 子集嵌入）
+
+### 机制
+
+- **模式分派**：正文/表格节点带 `Prov.BBox` → 一期行框版面保真（表格
+  按 bbox 绘真格线，字号 5–9pt 适配高度）；无几何（DOCX/HTML/MD/EPUB
+  等）→ reflow：A4/首页尺寸、56pt 页边距、11pt 正文 1.45 行距、标题
+  20/17/15/13/12/11pt 加粗、列表悬挂缩进 18pt/层、Courier 代码块、
+  公式居中、图片等比缩放、表格真格线（colspan/rowspan/表头底纹/格内
+  换行/自动分页）、避头尾折行。
+- **CJK 字体子集**：TrueType 稠密子集（用到的字形 + 复合组件递归 +
+  .notdef；重建 glyf/loca/hmtx/hhea/maxp/head/cmap f4+f12/post 3.0；
+  CIDToGIDMap + Flate）。非 glyf 字体回退整字体。
+
+### 实测（外部验证，2026-12-17）
+
+- 中文 Markdown（标题/列表/嵌套/代码/表格/公式/图片 说明）CLI
+  `-format pdf -pdf-font "Arial Unicode.ttf"` → 116,405 B（原 23,278,008 B，
+  约为 1/200）；`qpdf --check` 无语法或流错误；`pdftotext` 中文文本完整；
+  `pdftoppm` 渲染中文与表格格线正常；LibreOffice 26.8.3（Draw PDF 导入）
+  打开并重导出成功（35,436 B，文本完整）。
+- 同一管道导出 ODT/RTF 中文样本（各 ~75–83KB）+ `span-table.pdf`（几何
+  路径表格格线）`qpdf --check` 全部无语法或流错误。
+- `go test ./... -count=1` 全绿；新增 reflow/子集/宽度量测单测（CJK
+  子集往返体积 <1MB、cmap/advance/字形边界/复合组件、确定性）。
+
+### 顺带修复
+
+- `runWidth` 每段末尾对累计值二次缩放 → 混排/CJK x 推进错位；
+- `pdfCJK.advance` 以 ppem=0 调 `sfnt.GlyphAdvance` 恒返回 0 →
+  CJK 宽度恒 0；
+- CLI `-pdf-font` 仅进 `Parse` 选项未传给 `owl.PDF` → 含 CJK 导出必错；
+- `pdfToUnicode` 流尾 `endstream` 与 `endobj` 粘连（qpdf warning）。
+
+### 未做
+
+- 表格分页不重复表头；嵌套表在 PDF 表格格内平铺为行文本；
+  reflow 无显式开关（按是否有版面几何自动选择）。

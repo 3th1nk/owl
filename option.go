@@ -117,8 +117,9 @@ func WithResourceStore(store ResourceStore) Option {
 }
 
 // WithPDFFont 设置 PDF 导出的 CJK 嵌入字体（TrueType 单字体文件路
-// 径）：文档含非拉丁文本时必须提供，否则导出报错。整字体嵌入不做
-// 子集。西文走 base14 标准字体零嵌入。
+// 径）：文档含非拉丁文本时必须提供，否则导出报错。导出时按用到的
+// 字形做稠密子集嵌入（含复合字形依赖，重建 cmap/度量；无 glyf 表
+// 的字体回退整字体嵌入）。西文走 base14 标准字体零嵌入。
 func WithPDFFont(path string) Option {
 	return func(o *options) { o.pdfFontPath = path }
 }

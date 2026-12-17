@@ -8,6 +8,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"golang.org/x/image/font/sfnt"
+
+	"github.com/3th1nk/owl/internal/pdf/font"
 )
 
 // pdfLatinFixture 构造西文文档（标题/段落/表格）。
@@ -87,6 +91,21 @@ func TestPDFExportNoFontForCJK(t *testing.T) {
 	}
 }
 
+// TestPDFExportNoFontForCJKTable 表格单元格中的非拉丁文本同样触发
+// 缺字体报错（needCJK 覆盖 TableData，不只节点 Text）。
+func TestPDFExportNoFontForCJKTable(t *testing.T) {
+	doc := &Document{Schema: SchemaVersion, Root: 0, Nodes: []*Node{{ID: 0, Type: LabelGroup, Group: &Group{Kind: GroupRoot}}}}
+	doc.Source = Source{Name: "table-cn.pdf"}
+	id := doc.NewNode()
+	n := doc.Node(id)
+	n.Layer, n.Type = LayerBody, LabelTable
+	n.Table = &TableData{Rows: 1, Cols: 1, Cells: [][]Cell{{{Text: "表格中文"}}}}
+	doc.AddChild(doc.Root, id)
+	if err := PDF(doc, &bytes.Buffer{}); err == nil {
+		t.Fatalf("表格含中文且未注入字体应报错")
+	}
+}
+
 // TestPDFExportCJK 嵌入字体往返（用系统字体，缺则跳过）：中文文本
 // 经 Type0/ToUnicode 可被 owl 自身抽取回读。
 func TestPDFExportCJK(t *testing.T) {
@@ -112,5 +131,47 @@ func TestPDFExportCJK(t *testing.T) {
 	}
 	if out := Text(back); !strings.Contains(out, "中文段落测试") {
 		t.Errorf("CJK 往返缺少文本:\n%s", out)
+	}
+}
+
+// TestPDFRunWidthMeasure 宽度量测基准：Helvetica "Hello" 10pt=22.78；
+// CJK 字形 advance 非零（sfnt.GlyphAdvance 在 ppem=0 时返回 0）。
+func TestPDFRunWidthMeasure(t *testing.T) {
+	latin := font.Base14Widths("Helvetica", "WinAnsiEncoding", nil)
+	bold := font.Base14Widths("Helvetica-Bold", "WinAnsiEncoding", nil)
+	mono := font.Base14Widths("Courier", "WinAnsiEncoding", nil)
+	encTable := font.WinAnsiRunes()
+	encByte := map[rune]byte{}
+	for code := 0; code < 256; code++ {
+		if r := encTable[code]; r > 0 {
+			if _, ok := encByte[r]; !ok {
+				encByte[r] = byte(code)
+			}
+		}
+	}
+	rc := &pdfRunCtx{latin: latin, bold: bold, mono: mono, encByte: encByte}
+	if got := rc.runWidth([]rune("Hello"), latin, 10); got < 22.77 || got > 22.79 {
+		t.Errorf("Helvetica Hello @10pt = %v, 期望 22.78", got)
+	}
+	if got := rc.runWidth([]rune("Hello"), latin, 20); got < 45.55 || got > 45.57 {
+		t.Errorf("字号放大应线性: %v", got)
+	}
+	raw, err := os.ReadFile(pdfTestFontPath)
+	if err != nil {
+		return // 系统字体不可用：跳过 CJK 宽度检查
+	}
+	f, err := sfnt.Parse(raw)
+	if err != nil {
+		t.Fatalf("解析字体: %v", err)
+	}
+	cjk := &pdfCJK{font: f, raw: raw, units: float64(f.UnitsPerEm()), used: map[rune]int{}}
+	rc.cjk = cjk
+	for _, r := range "中文测试" {
+		if a := cjk.advance(r); a < 500 || a > 2000 {
+			t.Errorf("CJK advance(%q) = %v（期望约 1000）", r, a)
+		}
+	}
+	if w := rc.runWidth([]rune("中文测试"), latin, 10); w < 20 || w > 40 {
+		t.Errorf("4 个 CJK 字 @10pt = %v", w)
 	}
 }

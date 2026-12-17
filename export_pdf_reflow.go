@@ -1,0 +1,750 @@
+package owl
+
+// PDF reflow 排版（导出二期）：无版面几何的文档（DOCX/HTML/Markdown/
+// EPUB 等解析结果）按流式排版自动分页——A4（或文档首页尺寸）、页边距、
+// 按度量换行（CJK 逐字可断、标点避头尾）、标题层级字号、列表悬挂缩进、
+// 代码块等宽字体、公式居中、图片等比缩放、表格绘制真格线（行列跨度、
+// 表头底纹与加粗、格内换行、自动分页）。
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/3th1nk/owl/internal/pdf/font"
+)
+
+const (
+	pdfFlowMargin   = 56.0 // 页边距（pt，约 2cm）
+	pdfBodySize     = 11.0 // 正文字号
+	pdfBodyLead     = 1.45 // 正文行距倍数
+	pdfTableSize    = 9.5  // 表格字号
+	pdfTableCellPad = 4.0  // 单元格内边距
+)
+
+// pdfHeadingSizes 为标题层级 1–6 的字号（pt）。
+var pdfHeadingSizes = [...]float64{20, 17, 15, 13, 12, 11}
+
+// pdfReflow 为流式排版器：持有页面列表与当前页游标（top 为距页顶 pt）。
+type pdfReflow struct {
+	doc     *Document
+	rc      *pdfRunCtx
+	pages   []pdfPage
+	idx     int
+	pageW   float64
+	pageH   float64
+	margin  float64
+	top     float64
+	width   float64
+	imgName map[int]string
+	imgSize map[int][2]int
+}
+
+func newPDFReflow(doc *Document, rc *pdfRunCtx, pageW, pageH float64, imgName map[int]string, imgSize map[int][2]int) *pdfReflow {
+	f := &pdfReflow{doc: doc, rc: rc, pageW: pageW, pageH: pageH, margin: pdfFlowMargin, imgName: imgName, imgSize: imgSize}
+	f.width = pageW - 2*pdfFlowMargin
+	if f.width < 72 {
+		f.width = 72
+	}
+	f.pages = []pdfPage{{w: pageW, h: pageH}}
+	f.top = pdfFlowMargin
+	return f
+}
+
+// newPage 追加一页并把游标移回上边距。
+func (f *pdfReflow) newPage() {
+	f.pages = append(f.pages, pdfPage{w: f.pageW, h: f.pageH})
+	f.idx = len(f.pages) - 1
+	f.top = f.margin
+}
+
+// ensure 保证当前页剩余高度够 h（不够则分页）。
+func (f *pdfReflow) ensure(h float64) {
+	if f.top+h > f.pageH-f.margin && f.top > f.margin+0.01 {
+		f.newPage()
+	}
+}
+
+// drawLine 在当前页 top 处绘制一行文本（基线 = top + 0.8×字号）。
+func (f *pdfReflow) drawLine(text string, lat *font.Widths, res string, size, x float64) {
+	base := f.pageH - (f.top + size*0.8)
+	f.rc.placeText(&f.pages[f.idx].content, text, res, lat, size, x, base)
+}
+
+// layout 遍历文档块并排版。
+func (f *pdfReflow) layout() {
+	f.body(f.doc.Root)
+}
+
+func (f *pdfReflow) body(id NodeID) {
+	n := f.doc.Node(id)
+	if n == nil {
+		return
+	}
+	switch n.Layer {
+	case LayerFurniture, LayerBackground, LayerInvisible, LayerNotes:
+		return
+	}
+	switch n.Type {
+	case LabelTitle, LabelSectionHeader:
+		f.heading(n)
+	case LabelText, LabelUnknown:
+		f.paragraph(n.Text)
+	case LabelListItem:
+		if p := f.doc.Node(n.Parent); p == nil || p.Group == nil || p.Group.Kind != GroupList {
+			f.paragraph(n.Text)
+		}
+	case LabelCode:
+		f.code(n.Text)
+	case LabelTable:
+		f.table(n.Table)
+	case LabelPicture:
+		f.picture(n)
+	case LabelFormula:
+		f.formula(n.Text)
+	case LabelGroup:
+		if n.Group != nil && n.Group.Kind == GroupList {
+			f.list(n, 0)
+			return
+		}
+	}
+	for _, c := range n.Children {
+		f.body(c)
+	}
+}
+
+// heading 排标题：按 Level 取字号、加粗、段前段后距。
+func (f *pdfReflow) heading(n *Node) {
+	text := strings.TrimSpace(n.Text)
+	if text == "" {
+		return
+	}
+	lvl := n.Level
+	if lvl < 1 {
+		lvl = 1
+	}
+	if lvl > len(pdfHeadingSizes) {
+		lvl = len(pdfHeadingSizes)
+	}
+	size := pdfHeadingSizes[lvl-1]
+	lead := size * 1.3
+	lines := pdfWrapLines(f.rc, text, f.rc.bold, size, f.width)
+	if f.top > f.margin+0.01 {
+		f.top += size * 0.5
+	}
+	for _, line := range lines {
+		f.ensure(lead)
+		if line != "" {
+			f.drawLine(line, f.rc.bold, "/F2", size, f.margin)
+		}
+		f.top += lead
+	}
+	f.top += size * 0.3
+}
+
+// paragraph 排正文段落（自动换行，段后微距）。
+func (f *pdfReflow) paragraph(text string) {
+	text = strings.Trim(text, " \t\r\n")
+	if text == "" {
+		return
+	}
+	lead := pdfBodySize * pdfBodyLead
+	lines := pdfWrapLines(f.rc, text, f.rc.latin, pdfBodySize, f.width)
+	for _, line := range lines {
+		f.ensure(lead)
+		if line != "" {
+			f.drawLine(line, f.rc.latin, "/F1", pdfBodySize, f.margin)
+		}
+		f.top += lead
+	}
+	f.top += 4
+}
+
+// list 排列表容器：每项带标记与悬挂缩进，嵌套列表 level+1。
+func (f *pdfReflow) list(g *Node, level int) {
+	ordered, _ := g.Attrs["md.ordered"].(bool)
+	counter := 0
+	for _, ch := range g.Children {
+		cn := f.doc.Node(ch)
+		if cn == nil {
+			continue
+		}
+		if cn.Type == LabelGroup && cn.Group != nil && cn.Group.Kind == GroupList {
+			f.list(cn, level+1)
+			continue
+		}
+		marker := ""
+		if m, _ := cn.Attrs["docx.marker"].(string); m != "" {
+			marker = m
+		} else if ordered {
+			counter++
+			marker = fmt.Sprintf("%d.", counter)
+		} else {
+			marker = "•"
+		}
+		if cn.Type == LabelListItem || cn.Text != "" {
+			f.listItem(marker, cn.Text, level)
+		}
+		for _, gc := range cn.Children {
+			gcn := f.doc.Node(gc)
+			if gcn == nil {
+				continue
+			}
+			if gcn.Type == LabelGroup && gcn.Group != nil && gcn.Group.Kind == GroupList {
+				f.list(gcn, level+1)
+			} else {
+				f.body(gc)
+			}
+		}
+	}
+}
+
+// listItem 排单个列表项：标记在首行左缘，文本换行与续行对齐文本起点。
+func (f *pdfReflow) listItem(marker, text string, level int) {
+	size := pdfBodySize
+	lead := size * pdfBodyLead
+	indent := float64(level) * 18
+	x := f.margin + indent
+	markerW := f.rc.runWidth([]rune(marker), f.rc.latin, size)
+	gap := size * 0.5
+	textX := x + markerW + gap
+	avail := f.width - indent - markerW - gap
+	if avail < 24 {
+		avail = 24
+	}
+	text = strings.Trim(text, " \t\r\n")
+	var lines []string
+	if text == "" {
+		lines = []string{""}
+	} else {
+		lines = pdfWrapLines(f.rc, text, f.rc.latin, size, avail)
+	}
+	for i, line := range lines {
+		f.ensure(lead)
+		if i == 0 {
+			f.drawLine(marker, f.rc.latin, "/F1", size, x)
+		}
+		if line != "" {
+			f.drawLine(line, f.rc.latin, "/F1", size, textX)
+		}
+		f.top += lead
+	}
+	f.top += 2
+}
+
+// code 排代码块：Courier 等宽、保留原行、超宽硬折。
+func (f *pdfReflow) code(text string) {
+	text = strings.TrimRight(text, "\n")
+	if text == "" {
+		return
+	}
+	size := 9.0
+	lead := size * 1.35
+	f.top += 2
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.ReplaceAll(line, "\t", "    ")
+		for _, seg := range pdfWrapHard(f.rc, line, f.rc.mono, size, f.width) {
+			f.ensure(lead)
+			if seg != "" {
+				f.drawLine(seg, f.rc.mono, "/F4", size, f.margin)
+			}
+			f.top += lead
+		}
+	}
+	f.top += 5
+}
+
+// formula 排公式块：居中、超宽折行。
+func (f *pdfReflow) formula(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	lead := pdfBodySize * pdfBodyLead
+	avail := f.width - 40
+	if avail < 40 {
+		avail = 40
+	}
+	lines := pdfWrapLines(f.rc, text, f.rc.latin, pdfBodySize, avail)
+	f.top += 3
+	for _, line := range lines {
+		f.ensure(lead)
+		if line != "" {
+			w := f.rc.runWidth([]rune(line), f.rc.latin, pdfBodySize)
+			x := f.margin + (f.width-w)/2
+			if x < f.margin {
+				x = f.margin
+			}
+			f.drawLine(line, f.rc.latin, "/F1", pdfBodySize, x)
+		}
+		f.top += lead
+	}
+	f.top += 5
+}
+
+// picture 排图片：按固有尺寸等比缩放进内容宽度（最大 90% 页高），
+// 居中；媒体缺失时降级为替代文本段落。
+func (f *pdfReflow) picture(n *Node) {
+	if n.Media != nil {
+		if name, ok := f.imgName[n.Media.Index]; ok && name != "" {
+			if dims, ok := f.imgSize[n.Media.Index]; ok && dims[0] > 0 && dims[1] > 0 {
+				w, h := float64(dims[0]), float64(dims[1])
+				scale := 1.0
+				if w > f.width {
+					scale = f.width / w
+				}
+				maxH := (f.pageH - 2*f.margin) * 0.9
+				if h*scale > maxH && maxH > 0 {
+					scale = maxH / h
+				}
+				w *= scale
+				h *= scale
+				f.ensure(h + 8)
+				x := f.margin + (f.width-w)/2
+				y := f.pageH - (f.top + h)
+				fmt.Fprintf(&f.pages[f.idx].content, "q %s 0 0 %s %s %s cm %s Do Q\n",
+					num2s(w), num2s(h), num2s(x), num2s(y), name)
+				f.top += h + 8
+				return
+			}
+		}
+	}
+	if n.Media != nil && n.Media.Desc != "" {
+		f.paragraph(n.Media.Desc)
+	}
+}
+
+// table 排表格：先算整体布局（列宽/行高/折行），再逐行分页绘制。
+func (f *pdfReflow) table(td *TableData) {
+	tl := pdfLayoutTable(f.rc, td, f.width, pdfTableSize)
+	if tl == nil {
+		return
+	}
+	f.top += 2
+	for r := 0; r < tl.rows; r++ {
+		need := tl.rowH[r]
+		for _, hi := range tl.holdByRow[r] {
+			if hh := tl.holderHeight(&tl.hold[hi]); hh > need {
+				need = hh
+			}
+		}
+		f.ensure(need)
+		drawPDFTableRow(&f.pages[f.idx].content, f.pageH, f.margin, f.top, tl, r, f.rc)
+		f.top += tl.rowH[r]
+	}
+	f.top += 8
+}
+
+// pdfTableCell 为一个持有格（起点 + 跨度 + 预折行）。
+type pdfTableCell struct {
+	row, col int
+	rs, cs   int
+	text     string
+	lines    []string
+	bold     bool
+}
+
+// pdfTableLayout 为表格排版结果（列宽、行高、逐格折行）。
+type pdfTableLayout struct {
+	rows, cols      int
+	colW, rowH      []float64
+	hold            []pdfTableCell
+	holdByRow       [][]int
+	size, lead, pad float64
+}
+
+// spanWidth 返回列 col 起跨 cs 列的总宽。
+func (tl *pdfTableLayout) spanWidth(col, cs int) float64 {
+	var w float64
+	for j := col; j < col+cs && j < tl.cols; j++ {
+		w += tl.colW[j]
+	}
+	return w
+}
+
+// holderHeight 返回持有格（含行跨度）的总高。
+func (tl *pdfTableLayout) holderHeight(h *pdfTableCell) float64 {
+	var hh float64
+	for r := h.row; r < h.row+h.rs && r < tl.rows; r++ {
+		hh += tl.rowH[r]
+	}
+	return hh
+}
+
+// pdfTableHeight 返回表格总高。
+func pdfTableHeight(tl *pdfTableLayout) float64 {
+	if tl == nil {
+		return 0
+	}
+	var h float64
+	for _, v := range tl.rowH {
+		h += v
+	}
+	return h
+}
+
+// pdfFitTable 在给定高度内选尽量大的字号排表格（几何路径用；都放不下
+// 时取最小字号）。
+func pdfFitTable(rc *pdfRunCtx, td *TableData, width, maxH float64) *pdfTableLayout {
+	var best *pdfTableLayout
+	for _, sz := range []float64{9, 8.5, 8, 7.5, 7, 6.5, 6, 5.5, 5} {
+		tl := pdfLayoutTable(rc, td, width, sz)
+		if tl == nil {
+			return nil
+		}
+		best = tl
+		if pdfTableHeight(tl) <= maxH {
+			return tl
+		}
+	}
+	return best
+}
+
+// pdfCellText 取单元格排版文本：格内文本 + 嵌套表格平铺为行文本
+// （内容不丢失）。
+func pdfCellText(cell *Cell) string {
+	t := strings.TrimRight(cell.Text, "\n")
+	for _, nt := range cell.NestedTables {
+		sub := pdfTableText(&Node{Table: nt})
+		if sub == "" {
+			continue
+		}
+		if strings.TrimSpace(t) != "" {
+			t += "\n"
+		}
+		t += sub
+	}
+	return t
+}
+
+// pdfLayoutTable 计算表格排版：占用网格（跨度）、列宽按单列格自然宽度
+// 归一化到 width、逐格折行、行高含跨行格补偿。
+func pdfLayoutTable(rc *pdfRunCtx, td *TableData, width, size float64) *pdfTableLayout {
+	if td == nil {
+		return nil
+	}
+	rows := len(td.Cells)
+	if td.Rows > rows {
+		rows = td.Rows
+	}
+	if rows == 0 {
+		return nil
+	}
+	cols := td.Cols
+	for _, row := range td.Cells {
+		if len(row) > cols {
+			cols = len(row)
+		}
+	}
+	if cols == 0 {
+		return nil
+	}
+	tl := &pdfTableLayout{rows: rows, cols: cols, size: size, lead: size * 1.3, pad: pdfTableCellPad}
+	occ := make([][]bool, rows)
+	for i := range occ {
+		occ[i] = make([]bool, cols)
+	}
+	head := 0
+	for head < len(td.Cells) && rowHasHeader(td.Cells[head]) {
+		head++
+	}
+	for r := 0; r < rows; r++ {
+		for c := 0; c < cols; c++ {
+			if occ[r][c] {
+				continue
+			}
+			var cell Cell
+			if r < len(td.Cells) && c < len(td.Cells[r]) {
+				cell = td.Cells[r][c]
+			}
+			rs, cs := cell.RowSpan, cell.ColSpan
+			if rs < 1 {
+				rs = 1
+			}
+			if cs < 1 {
+				cs = 1
+			}
+			if r+rs > rows {
+				rs = rows - r
+			}
+			if c+cs > cols {
+				cs = cols - c
+			}
+			for i := 0; i < rs; i++ {
+				for j := 0; j < cs; j++ {
+					if i+j > 0 {
+						occ[r+i][c+j] = true
+					}
+				}
+			}
+			tl.hold = append(tl.hold, pdfTableCell{
+				row: r, col: c, rs: rs, cs: cs,
+				text: pdfCellText(&cell),
+				bold: cell.Header || r < head,
+			})
+		}
+	}
+	tl.holdByRow = make([][]int, rows)
+	for i := range tl.hold {
+		tl.holdByRow[tl.hold[i].row] = append(tl.holdByRow[tl.hold[i].row], i)
+	}
+
+	// 列宽：单列单元格自然宽度（不换行的最长行）归一化到可用宽度。
+	nat := make([]float64, cols)
+	for j := range nat {
+		nat[j] = 24
+	}
+	for _, h := range tl.hold {
+		if h.cs != 1 {
+			continue
+		}
+		lat := rc.latin
+		if h.bold {
+			lat = rc.bold
+		}
+		for _, line := range strings.Split(h.text, "\n") {
+			if w := rc.runWidth([]rune(line), lat, size) + 2*tl.pad; w > nat[h.col] {
+				nat[h.col] = w
+			}
+		}
+	}
+	total := 0.0
+	for _, w := range nat {
+		total += w
+	}
+	if width <= 0 || total <= 0 {
+		return nil
+	}
+	tl.colW = make([]float64, cols)
+	for j := range tl.colW {
+		tl.colW[j] = nat[j] * width / total
+	}
+
+	// 逐格折行与行高：单行跨度先定高，跨行格不足时补到末行。
+	tl.rowH = make([]float64, rows)
+	minH := tl.lead + 2*tl.pad
+	for r := range tl.rowH {
+		tl.rowH[r] = minH
+	}
+	type spanNeed struct {
+		idx  int
+		need float64
+	}
+	var spans []spanNeed
+	for i := range tl.hold {
+		h := &tl.hold[i]
+		cw := tl.spanWidth(h.col, h.cs) - 2*tl.pad
+		if cw < 8 {
+			cw = 8
+		}
+		lat := rc.latin
+		if h.bold {
+			lat = rc.bold
+		}
+		if strings.TrimSpace(h.text) == "" {
+			h.lines = []string{""}
+		} else {
+			h.lines = pdfWrapLines(rc, h.text, lat, size, cw)
+		}
+		need := float64(len(h.lines))*tl.lead + 2*tl.pad
+		if h.rs == 1 {
+			if need > tl.rowH[h.row] {
+				tl.rowH[h.row] = need
+			}
+		} else {
+			spans = append(spans, spanNeed{idx: i, need: need})
+		}
+	}
+	for _, sn := range spans {
+		h := &tl.hold[sn.idx]
+		sum := 0.0
+		for r := h.row; r < h.row+h.rs; r++ {
+			sum += tl.rowH[r]
+		}
+		if sum < sn.need {
+			tl.rowH[h.row+h.rs-1] += sn.need - sum
+		}
+	}
+	return tl
+}
+
+// drawPDFTableRow 绘制起始于 row 的所有持有格（含跨行跨列格的边框、
+// 表头底纹与文本）。top 为该行顶端的距页顶坐标。
+func drawPDFTableRow(b *strings.Builder, pageH, x, top float64, tl *pdfTableLayout, row int, rc *pdfRunCtx) {
+	for _, hi := range tl.holdByRow[row] {
+		h := &tl.hold[hi]
+		cx := x
+		for j := 0; j < h.col; j++ {
+			cx += tl.colW[j]
+		}
+		cw := tl.spanWidth(h.col, h.cs)
+		hh := tl.holderHeight(h)
+		y := pageH - (top + hh)
+		if h.bold {
+			fmt.Fprintf(b, "q 0.94 g %s %s %s %s re f Q\n", num2s(cx), num2s(y), num2s(cw), num2s(hh))
+		}
+		fmt.Fprintf(b, "q 0.5 G 0.4 w %s %s %s %s re S Q\n", num2s(cx), num2s(y), num2s(cw), num2s(hh))
+		lat, res := rc.latin, "/F1"
+		if h.bold {
+			lat, res = rc.bold, "/F2"
+		}
+		for i, line := range h.lines {
+			if line == "" {
+				continue
+			}
+			baseline := pageH - (top + tl.pad + float64(i)*tl.lead + tl.size*0.8)
+			rc.placeText(b, line, res, lat, tl.size, cx+tl.pad, baseline)
+		}
+	}
+}
+
+// pdfWrapLines 按宽度把文本折行为多行（换行符强制分段）。lat 为西文
+// 度量表（普通/粗体/等宽由调用方传入）。
+func pdfWrapLines(rc *pdfRunCtx, text string, lat *font.Widths, size, maxW float64) []string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	text = strings.ReplaceAll(text, "\t", "    ")
+	var out []string
+	for _, para := range strings.Split(text, "\n") {
+		out = append(out, pdfWrapParagraph(rc, para, lat, size, maxW)...)
+	}
+	if len(out) == 0 {
+		out = []string{""}
+	}
+	return out
+}
+
+// pdfWrapParagraph 对单段（无换行符）做贪心折行：空格处与 CJK 字符间
+// 可断，行首禁排闭标点、行尾禁留开标点（避头尾，必要时允许轻微溢出）。
+func pdfWrapParagraph(rc *pdfRunCtx, para string, lat *font.Widths, size, maxW float64) []string {
+	if para == "" {
+		return []string{""}
+	}
+	if maxW <= 0 {
+		return []string{para}
+	}
+	runes := []rune(para)
+	var lines []string
+	var cur []rune
+	curW := 0.0
+	flush := func() {
+		lines = append(lines, strings.TrimRight(string(cur), " "))
+		cur = cur[:0]
+		curW = 0
+	}
+	for i := 0; i < len(runes); {
+		r := runes[i]
+		var tok []rune
+		if r == ' ' {
+			j := i
+			for j < len(runes) && runes[j] == ' ' {
+				j++
+			}
+			tok = runes[i:j]
+			i = j
+		} else if pdfCJKRune(r) {
+			tok = runes[i : i+1]
+			i++
+		} else {
+			j := i
+			for j < len(runes) && runes[j] != ' ' && !pdfCJKRune(runes[j]) {
+				j++
+			}
+			tok = runes[i:j]
+			i = j
+		}
+		tw := rc.runWidth(tok, lat, size)
+		if r == ' ' {
+			if len(cur) == 0 {
+				continue // 行首空格丢弃
+			}
+			cur = append(cur, tok...)
+			curW += tw
+			continue
+		}
+		if len(cur) > 0 && curW+tw > maxW+0.01 && pdfAllowBreak(cur, tok) {
+			flush()
+		}
+		if len(cur) == 0 && tw > maxW+0.01 {
+			// 单个 token 超宽：逐字符硬折。
+			for _, cr := range tok {
+				cw := rc.runWidth([]rune{cr}, lat, size)
+				if len(cur) > 0 && curW+cw > maxW+0.01 {
+					flush()
+				}
+				cur = append(cur, cr)
+				curW += cw
+			}
+			continue
+		}
+		cur = append(cur, tok...)
+		curW += tw
+	}
+	if len(cur) > 0 || len(lines) == 0 {
+		flush()
+	}
+	return lines
+}
+
+// pdfAllowBreak 判断在 cur 后、tok 前断行是否合法（避头尾）。
+func pdfAllowBreak(cur, tok []rune) bool {
+	if len(tok) > 0 && pdfClosingPunct(tok[0]) {
+		return false
+	}
+	j := len(cur)
+	for j > 0 && cur[j-1] == ' ' {
+		j--
+	}
+	if j > 0 && pdfOpeningPunct(cur[j-1]) {
+		return false
+	}
+	return true
+}
+
+// pdfWrapHard 按 rune 硬折行（代码块用，不按词断）。
+func pdfWrapHard(rc *pdfRunCtx, line string, lat *font.Widths, size, maxW float64) []string {
+	runes := []rune(line)
+	if len(runes) == 0 {
+		return []string{""}
+	}
+	if maxW <= 0 {
+		return []string{line}
+	}
+	var out []string
+	start := 0
+	w := 0.0
+	for i, r := range runes {
+		rw := rc.runWidth([]rune{r}, lat, size)
+		if i > start && w+rw > maxW+0.01 {
+			out = append(out, string(runes[start:i]))
+			start = i
+			w = 0
+		}
+		w += rw
+	}
+	out = append(out, string(runes[start:]))
+	return out
+}
+
+// pdfCJKRune 判断 rune 是否为可逐字断行的 CJK 系字符（含假名、谚文、
+// 全角标点）。
+func pdfCJKRune(r rune) bool {
+	switch {
+	case r >= 0x2E80 && r <= 0x9FFF:
+		return true
+	case r >= 0xAC00 && r <= 0xD7AF:
+		return true
+	case r >= 0xF900 && r <= 0xFAFF:
+		return true
+	case r >= 0xFF00 && r <= 0xFFEF:
+		return true
+	}
+	return false
+}
+
+const (
+	pdfClosingPuncts = "，。、；：？！）】》」』〕〉”’…,.;:?!)]}»"
+	pdfOpeningPuncts = "（【《「『〔〈“‘([{«"
+)
+
+func pdfClosingPunct(r rune) bool { return strings.ContainsRune(pdfClosingPuncts, r) }
+func pdfOpeningPunct(r rune) bool { return strings.ContainsRune(pdfOpeningPuncts, r) }
