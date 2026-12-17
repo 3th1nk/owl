@@ -2,13 +2,17 @@ package owl
 
 import (
 	"bytes"
+	"context"
 	"strings"
 )
 
 // parseEML 把 EML（RFC 5322 邮件）解析为 IR：邮件头进根节点属性
 // （eml.subject/from/to/cc/date/message-id），Subject 产出标题节点，
 // 正文优先 text/html（走 HTML 后端）否则拼接 text/plain。
-func parseEML(doc *Document, data []byte) error {
+func parseEML(ctx context.Context, doc *Document, data []byte) error {
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
 	ent, err := parseMIME(data)
 	if err != nil {
 		return err
@@ -47,7 +51,7 @@ func parseEML(doc *Document, data []byte) error {
 		}
 	})
 	if len(htmlParts) > 0 {
-		if err := parseHTMLWith(doc, htmlParts[0].text(), doc.Root, false); err != nil {
+		if err := parseHTMLWith(ctx, doc, htmlParts[0].text(), doc.Root, false); err != nil {
 			return err
 		}
 		setRootAttrIfAbsent(doc, "eml.mode", "html")
@@ -56,9 +60,12 @@ func parseEML(doc *Document, data []byte) error {
 	if len(textParts) > 0 {
 		parts := make([][]byte, 0, len(textParts))
 		for _, e := range textParts {
+			if err := ctxErr(ctx); err != nil {
+				return err
+			}
 			parts = append(parts, e.text())
 		}
-		if err := parseText(doc, bytes.Join(parts, []byte("\n\n"))); err != nil {
+		if err := parseText(ctx, doc, bytes.Join(parts, []byte("\n\n"))); err != nil {
 			return err
 		}
 		setRootAttrIfAbsent(doc, "eml.mode", "text")

@@ -186,12 +186,114 @@ type para struct {
 	text     string
 	cpStart  int
 	level    int
+	bold     bool
+	italic   bool
 	list     *ListInfo
 	links    []string
 	inTable  bool
 	rowMark  bool
 	cellMark bool
 	tfmt     *rowTableFormat
+}
+
+// charProps 为 CHPX 解析出的字符属性（对齐 DocVortex apply_character_sprms
+// 的可见集子集）。
+type charProps struct {
+	bold    bool
+	italic  bool
+	hidden  bool
+	deleted bool
+}
+
+// charRun 为 CHPX FKP 中的一段 FC 区间与字符属性。
+type charRun struct {
+	fcStart, fcEnd int
+	props          charProps
+}
+
+// chpxToggle 解析 Word ToggleOperand（0 关、1 开、0x80 随基值、0x81 反转）；
+// 未继承字符样式时基值为 false。
+func chpxToggle(v byte) bool {
+	switch v {
+	case 1, 0x81:
+		return true
+	}
+	return false
+}
+
+func parseCharProps(grpprl []byte) charProps {
+	var p charProps
+	walkSprms(grpprl, func(op uint16, operand []byte) {
+		if len(operand) == 0 {
+			return
+		}
+		switch op {
+		case 0x0835: // sprmCFBold
+			p.bold = chpxToggle(operand[0])
+		case 0x0836: // sprmCFItalic
+			p.italic = chpxToggle(operand[0])
+		case 0x0800: // sprmCFRMarkDel（修订删除）
+			p.deleted = chpxToggle(operand[0])
+		case 0x083C: // sprmCFVanish（隐藏文本）
+			p.hidden = chpxToggle(operand[0])
+		}
+	})
+	return p
+}
+
+// parseChpxRuns 解析 PlcfBteChpx（FIB 第 12 对）指向的 CHPX FKP 页面：
+// 页尾 count，前 (count+1) 个 u32 FC 边界，随后 count 个 u8 偏移
+// （*2 指向 [长度字节][grpprl]）。
+func parseChpxRuns(wordDoc, table []byte) []charRun {
+	fc, lcb := fibPair(wordDoc, 12)
+	if lcb < 12 || fc < 0 || fc+lcb > len(table) {
+		return nil
+	}
+	n := (lcb - 4) / 8
+	if n <= 0 || 4*(n+1)+4*n > lcb {
+		return nil
+	}
+	var runs []charRun
+	for i := 0; i < n; i++ {
+		pn := int(binary.LittleEndian.Uint32(table[fc+4*(n+1)+i*4:])) & 0x3FFFFF
+		pageOff := pn * 512
+		if pageOff < 0 || pageOff+512 > len(wordDoc) {
+			continue
+		}
+		count := int(wordDoc[pageOff+511])
+		if count <= 0 || (count+1)*4+count > 511 {
+			continue
+		}
+		offBase := pageOff + (count+1)*4
+		for x := 0; x < count; x++ {
+			fcStart := int(binary.LittleEndian.Uint32(wordDoc[pageOff+x*4:]))
+			fcEnd := int(binary.LittleEndian.Uint32(wordDoc[pageOff+(x+1)*4:]))
+			if fcStart >= fcEnd {
+				continue
+			}
+			var grpprl []byte
+			if bo := int(wordDoc[offBase+x]); bo != 0 {
+				p := pageOff + bo*2
+				if p < pageOff+511 {
+					ln := int(wordDoc[p])
+					if p+1+ln <= pageOff+511 {
+						grpprl = wordDoc[p+1 : p+1+ln]
+					}
+				}
+			}
+			runs = append(runs, charRun{fcStart: fcStart, fcEnd: fcEnd, props: parseCharProps(grpprl)})
+		}
+	}
+	sort.Slice(runs, func(i, j int) bool { return runs[i].fcStart < runs[j].fcStart })
+	return runs
+}
+
+func lookupCharRun(runs []charRun, fc int) (charProps, bool) {
+	i := sort.Search(len(runs), func(i int) bool { return runs[i].fcEnd > fc })
+	if i < len(runs) && runs[i].fcStart <= fc && fc < runs[i].fcEnd {
+		return runs[i].props, true
+	}
+	return charProps{}, false
 }
 
 // docField 为解析中的 Word 域：inResult 之前为指令区，HYPERLINK 域在
@@ -206,14 +308,17 @@ type docField struct {
 // 结果，HYPERLINK 域抽取链接目标）、段落/行/分页/单元格标记与特殊
 // 字符，并按 PAPX 与样式链解析标题、列表与表格属性。main 为 false 时
 // 跳过全部属性查询（脚注/页眉页脚 story 仅取文本）。
-func scanParas(raw string, pieces []piece, runs []papxRun, styleLevels map[int]int, styleProps map[int]papxRun, startCP, endCP int, lists *listTables, main bool) []para {
+func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, styleLevels map[int]int, styleProps map[int]papxRun, startCP, endCP int, lists *listTables, main bool) []para {
 	var (
-		out       []para
-		cur       strings.Builder
-		fields    []*docField
-		curLinks  []string
-		cp        int
-		paraStart = startCP
+		out         []para
+		cur         strings.Builder
+		fields      []*docField
+		curLinks    []string
+		visibleSeen bool
+		allBold     bool
+		allItalic   bool
+		cp          int
+		paraStart   = startCP
 	)
 	instrActive := func() bool {
 		return len(fields) > 0 && !fields[len(fields)-1].inResult
@@ -231,10 +336,28 @@ func scanParas(raw string, pieces []piece, runs []papxRun, styleLevels map[int]i
 		}
 		return lookupPapx(runs, fc)
 	}
+	charAt := func(cpPos int) charProps {
+		if !main || len(pieces) == 0 || len(charRuns) == 0 {
+			return charProps{}
+		}
+		fc, ok := cpToFC(pieces, cpPos)
+		if !ok {
+			return charProps{}
+		}
+		props, _ := lookupCharRun(charRuns, fc)
+		return props
+	}
 	finish := func(term rune) {
 		text := strings.TrimSpace(cur.String())
 		cur.Reset()
 		p := para{text: text, cpStart: paraStart}
+		if visibleSeen && allBold {
+			p.bold = true
+		}
+		if visibleSeen && allItalic {
+			p.italic = true
+		}
+		visibleSeen, allBold, allItalic = false, false, false
 		prop, hasProp := propAt(paraStart)
 		istd := 0
 		if hasProp {
@@ -344,17 +467,23 @@ func scanParas(raw string, pieces []piece, runs []papxRun, styleLevels map[int]i
 			if instrActive() {
 				fields[len(fields)-1].instr.WriteByte(' ')
 			} else if !skip() {
-				cur.WriteByte('\n')
+				if cp0 := charAt(cp); !cp0.hidden && !cp0.deleted {
+					cur.WriteByte('\n')
+				}
 			}
 		case 0x09: // 制表
 			if instrActive() {
 				fields[len(fields)-1].instr.WriteByte(' ')
 			} else if !skip() {
-				cur.WriteByte('\t')
+				if cp0 := charAt(cp); !cp0.hidden && !cp0.deleted {
+					cur.WriteByte('\t')
+				}
 			}
 		case 0x1E: // 不间断连字符
 			if !skip() {
-				cur.WriteByte('-')
+				if cp0 := charAt(cp); !cp0.hidden && !cp0.deleted {
+					cur.WriteByte('-')
+				}
 			}
 		case 0x1F, 0x02, 0x05, 0x08, 0x01: // 可选连字符/脚注引用/批注/图形
 			// 丢弃
@@ -364,7 +493,24 @@ func scanParas(raw string, pieces []piece, runs []papxRun, styleLevels map[int]i
 					fields[len(fields)-1].instr.WriteRune(r)
 				}
 			} else if !skip() && (r >= 0x20 || r == '\t' || r == '\n') {
-				cur.WriteRune(r)
+				cp0 := charAt(cp)
+				if !cp0.hidden && !cp0.deleted {
+					cur.WriteRune(r)
+					if r != ' ' && r != '\t' && r != '\n' {
+						if !visibleSeen {
+							visibleSeen = true
+							allBold = cp0.bold
+							allItalic = cp0.italic
+						} else {
+							if !cp0.bold {
+								allBold = false
+							}
+							if !cp0.italic {
+								allItalic = false
+							}
+						}
+					}
+				}
 			}
 		}
 		cp = nextCP
@@ -523,7 +669,7 @@ func buildMainBlocks(paras []para) []Block {
 		if p.text == "" {
 			continue
 		}
-		blocks = append(blocks, Block{Text: p.text, Level: p.level, List: p.list, Links: p.links})
+		blocks = append(blocks, Block{Text: p.text, Level: p.level, Bold: p.bold, Italic: p.italic, List: p.list, Links: p.links})
 	}
 	flushTable()
 	return blocks
@@ -685,7 +831,7 @@ func headerStoryRanges(wordDoc, table []byte) [][2]int {
 func headerFooterTexts(raw string, pieces []piece, wordDoc, table []byte, base, ccpHdd int) (headers, footers []string) {
 	ranges := headerStoryRanges(wordDoc, table)
 	if len(ranges) == 0 {
-		for _, p := range scanParas(raw, pieces, nil, nil, nil, base, base+ccpHdd, nil, false) {
+		for _, p := range scanParas(raw, pieces, nil, nil, nil, nil, base, base+ccpHdd, nil, false) {
 			if p.text != "" {
 				headers = append(headers, p.text)
 			}
@@ -702,7 +848,7 @@ func headerFooterTexts(raw string, pieces []piece, wordDoc, table []byte, base, 
 			continue
 		}
 		isHeader := story == 0 || story == 1 || story == 4
-		for _, p := range scanParas(raw, pieces, nil, nil, nil, base+start, base+end, nil, false) {
+		for _, p := range scanParas(raw, pieces, nil, nil, nil, nil, base+start, base+end, nil, false) {
 			if p.text == "" {
 				continue
 			}
@@ -730,7 +876,7 @@ func noteTexts(raw string, pieces []piece, wordDoc, table []byte, pairIdx int, b
 				continue
 			}
 			var parts []string
-			for _, p := range scanParas(raw, pieces, nil, nil, nil, base+start, base+end, nil, false) {
+			for _, p := range scanParas(raw, pieces, nil, nil, nil, nil, base+start, base+end, nil, false) {
 				if p.text != "" {
 					parts = append(parts, p.text)
 				}
@@ -741,7 +887,7 @@ func noteTexts(raw string, pieces []piece, wordDoc, table []byte, pairIdx int, b
 		}
 	}
 	if len(out) == 0 {
-		for _, p := range scanParas(raw, pieces, nil, nil, nil, base, base+storyLen, nil, false) {
+		for _, p := range scanParas(raw, pieces, nil, nil, nil, nil, base, base+storyLen, nil, false) {
 			if p.text != "" {
 				out = append(out, p.text)
 			}

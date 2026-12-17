@@ -392,3 +392,26 @@ func TestSampleDOCLists(t *testing.T) {
 		t.Errorf("无序列表项 = %v", bulletItems)
 	}
 }
+
+// TestSampleDOCCharStyle 验证 DOC CHPX 字符样式（粗体/斜体）落到 Node.Style。
+func TestSampleDOCCharStyle(t *testing.T) {
+	doc := parseFile(t, "testdata/doc/sample-doc-charstyle.doc")
+	if doc.Format != FormatDOC {
+		t.Fatalf("Format = %q", doc.Format)
+	}
+	var boldOK, italicOK, plainOK bool
+	Walk(doc, func(n *Node) bool {
+		switch n.Text {
+		case "粗体文本":
+			boldOK = n.Style != nil && n.Style.Bold && !n.Style.Italic
+		case "斜体文本":
+			italicOK = n.Style != nil && n.Style.Italic && !n.Style.Bold
+		case "普通文本":
+			plainOK = n.Style == nil || (!n.Style.Bold && !n.Style.Italic)
+		}
+		return true
+	})
+	if !boldOK || !italicOK || !plainOK {
+		t.Errorf("DOC 字符样式不符: bold=%v italic=%v plain=%v", boldOK, italicOK, plainOK)
+	}
+}

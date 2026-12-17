@@ -1,6 +1,7 @@
 package owl
 
 import (
+	"context"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,13 +15,19 @@ import (
 
 // parseMarkdown 把 Markdown 解析为 IR：goldmark 语法树转换为节点树，
 // 标题与列表层级精确保留，行内样式（加粗、斜体等）不进 IR。
-func parseMarkdown(doc *Document, data []byte) error {
+func parseMarkdown(ctx context.Context, doc *Document, data []byte) error {
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
 	md := goldmark.New(goldmark.WithExtensions(extension.Table))
 	root := md.Parser().Parse(text.NewReader(data))
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
 
-	m := &mdParser{doc: doc, src: data, lineStarts: lineStarts(data)}
+	m := &mdParser{doc: doc, src: data, lineStarts: lineStarts(data), ctx: ctx}
 	m.block(root, doc.Root)
-	return nil
+	return m.err
 }
 
 // mdParser 持有单次解析的上下文。
@@ -28,11 +35,19 @@ type mdParser struct {
 	doc        *Document
 	src        []byte
 	lineStarts []int // 每行起始偏移，用于把字符偏移换算为行号
+	ctx        context.Context
+	err        error // 取消错误（首个）
 }
 
 // block 遍历块级子节点，逐一挂到 parent 下。
 func (m *mdParser) block(n ast.Node, parent NodeID) {
 	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		if m.err == nil {
+			m.err = ctxErr(m.ctx)
+		}
+		if m.err != nil {
+			return
+		}
 		m.blockNode(c, parent)
 	}
 }

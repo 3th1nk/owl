@@ -526,3 +526,68 @@ func TestParseODPHiddenAndLinks(t *testing.T) {
 		t.Error("ODP text:a 链接未落到 odf.links")
 	}
 }
+
+// TestParseODTMathAnnotation 验证 ODT 的 MathML（行内/纯公式/嵌入对象）
+// → LaTeX、office:annotation 批注进 notes 层与表格内图片保留。
+func TestParseODTMathAnnotation(t *testing.T) {
+	content := `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+ xmlns:math="http://www.w3.org/1998/Math/MathML"
+ xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+ xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+ xmlns:xlink="http://www.w3.org/1999/xlink"
+ xmlns:dc="http://purl.org/dc/elements/1.1/">
+<office:body><office:text>
+ <text:p>前文<math:math><math:mi>x</math:mi><math:mo>+</math:mo><math:mn>1</math:mn></math:math>后文</text:p>
+ <text:p><math:math><math:mfrac><math:mn>1</math:mn><math:mn>2</math:mn></math:mfrac></math:math></text:p>
+ <text:p><draw:frame><draw:object xlink:href="./Object 1"/></draw:frame></text:p>
+ <text:p>正文<office:annotation><dc:creator>作者</dc:creator><text:p>批注内容</text:p></office:annotation></text:p>
+ <table:table><table:table-row><table:table-cell><text:p>格<draw:frame><draw:image xlink:href="Pictures/t.png"/></draw:frame></text:p></table:table-cell></table:table-row></table:table>
+</office:text></office:body></office:document-content>`
+	png := testPNG(t)
+	objMath := `<?xml version="1.0" encoding="UTF-8"?><math xmlns="http://www.w3.org/1998/Math/MathML"><msqrt><mi>a</mi></msqrt></math>`
+	data := buildODFZipFiles(t, "application/vnd.oasis.opendocument.text", content, map[string][]byte{
+		"Object 1/content.xml": []byte(objMath),
+		"Pictures/t.png":       png,
+	})
+	store := newMemStore()
+	doc, err := Parse(t.Context(), NewSource("math.odt", bytes.NewReader(data)), WithResourceStore(store))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	txt := collectText(doc)
+	if !strings.Contains(txt, "前文$x+1$后文") {
+		t.Errorf("行内公式未进入文本: %q", txt)
+	}
+	var formulas []string
+	var annotOK, cellOK bool
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelFormula {
+			formulas = append(formulas, n.Text)
+		}
+		if n.Layer == LayerNotes && n.Text == "批注内容" && n.Attrs["odf.part"] == "annotation" {
+			annotOK = true
+		}
+		if n.Layer != LayerNotes && strings.Contains(n.Text, "批注内容") {
+			t.Errorf("批注不应留在正文: %q", n.Text)
+		}
+		if n.Table != nil && n.Table.Rows == 1 && n.Table.Cells[0][0].Text == "格" {
+			cellOK = true
+		}
+		return true
+	})
+	joined := strings.Join(formulas, "|")
+	if !strings.Contains(joined, `\frac{1}{2}`) || !strings.Contains(joined, `\sqrt{a}`) {
+		t.Errorf("公式块未转 LaTeX: %q", joined)
+	}
+	if !annotOK {
+		t.Error("office:annotation 未进入 notes 层（odf.part=annotation）")
+	}
+	if !cellOK {
+		t.Error("表格单元格文本缺失或受图干扰")
+	}
+	if len(doc.Media) != 1 || doc.Media[0].Ref != "stored/t.png" || !bytes.Equal(store.written["t.png"], png) {
+		t.Errorf("表格内图片未保留: %+v", doc.Media)
+	}
+}

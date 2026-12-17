@@ -1,6 +1,7 @@
 package owl
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 
@@ -10,7 +11,10 @@ import (
 
 // parsePPT 解析 PowerPoint 97-2003 二进制演示文稿：每页一个幻灯片容器，
 // 文本原子按段落投影为标题或正文节点。
-func parsePPT(doc *Document, data []byte) error {
+func parsePPT(ctx context.Context, doc *Document, data []byte) error {
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
 	f, err := cfb.Open(data)
 	if err != nil {
 		return err
@@ -24,6 +28,9 @@ func parsePPT(doc *Document, data []byte) error {
 		return err
 	}
 	for i, sl := range slides {
+		if err := ctxErr(ctx); err != nil {
+			return err
+		}
 		groupID := doc.NewNode()
 		g := doc.Node(groupID)
 		g.Layer = LayerBody

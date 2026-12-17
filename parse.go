@@ -44,11 +44,11 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 
 	switch doc.Format {
 	case FormatText:
-		err = parseText(doc, data)
+		err = parseText(ctx, doc, data)
 	case FormatCSV:
-		err = parseCSV(doc, data)
+		err = parseCSV(ctx, doc, data)
 	case FormatTSV:
-		err = parseTSV(doc, data)
+		err = parseTSV(ctx, doc, data)
 	case FormatXLSX:
 		err = parseXLSX(ctx, doc, data)
 	case FormatDOCX:
@@ -58,9 +58,9 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	case FormatPDF:
 		err = parsePDF(ctx, doc, data, o)
 	case FormatMarkdown:
-		err = parseMarkdown(doc, data)
+		err = parseMarkdown(ctx, doc, data)
 	case FormatHTML:
-		err = parseHTML(doc, data)
+		err = parseHTML(ctx, doc, data)
 	case FormatImage:
 		err = parseImage(ctx, doc, data, o)
 	case FormatRTF:
@@ -68,7 +68,7 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	case FormatMHTML:
 		err = parseMHTML(ctx, doc, data, o)
 	case FormatEML:
-		err = parseEML(doc, data)
+		err = parseEML(ctx, doc, data)
 	case FormatEPUB:
 		err = parseEPUB(ctx, doc, data, o)
 	case FormatODT, FormatODS, FormatODP:
@@ -76,11 +76,11 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	case FormatOFD:
 		err = parseOFD(ctx, doc, data, o.store)
 	case FormatPPT:
-		err = parsePPT(doc, data)
+		err = parsePPT(ctx, doc, data)
 	case FormatDOC:
-		err = parseDOC(doc, data)
+		err = parseDOC(ctx, doc, data)
 	case FormatXLS:
-		err = parseXLS(doc, data)
+		err = parseXLS(ctx, doc, data)
 	default:
 		// 已识别但尚无后端的格式，与无法识别的格式区分报错。
 		if doc.Format != FormatUnknown {

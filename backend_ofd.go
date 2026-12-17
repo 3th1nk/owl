@@ -53,6 +53,9 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 	pageNo := 0
 	mediaIdx := map[string]int{}
 	for _, docRoot := range docRoots {
+		if err := ctxErr(ctx); err != nil {
+			return err
+		}
 		docData, err := z.Read(docRoot)
 		if err != nil {
 			return fmt.Errorf("ofd: 读取 Document.xml 失败: %w", err)

@@ -87,3 +87,18 @@ func TestParseStyleDefsUPX(t *testing.T) {
 		t.Errorf("Heading 3 样式层级 = %d, 期望 3", levels[2])
 	}
 }
+
+func TestParseCharProps(t *testing.T) {
+	// sprmCFBold=1, sprmCFItalic=1, sprmCFRMarkDel=1, sprmCFVanish=1
+	g := []byte{0x35, 0x08, 0x01, 0x36, 0x08, 0x01, 0x00, 0x08, 0x01, 0x3C, 0x08, 0x01}
+	p := parseCharProps(g)
+	if !p.bold || !p.italic || !p.hidden || !p.deleted {
+		t.Errorf("parseCharProps = %+v", p)
+	}
+	// 关闭全部开关
+	g = []byte{0x35, 0x08, 0x00, 0x36, 0x08, 0x00}
+	p = parseCharProps(g)
+	if p.bold || p.italic {
+		t.Errorf("parseCharProps 关闭 = %+v", p)
+	}
+}

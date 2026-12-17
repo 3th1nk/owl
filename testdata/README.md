@@ -178,19 +178,22 @@ a7b6f9eceb7ca4eafc73a318ac06f5476af6010d0dbcc99337912049748e141e  ofd/ofdrw-hell
 `doc/sample-doc-lists.doc` 由本项目自写 HTML（`<ol>`/`<ul>`）经
 LibreOffice 26.8.3 转 ODT→DOC；`odt/sample-odt-rich.odt` 为上述手写 ODT
 （含段落样式 P1、字符样式 T1、text:note 脚注与 Pictures/logo.png）；
-`ppt/poi-basic.ppt` 与 `xls/poi-with-hyperlink.xls` 直接来自 Apache POI
+`doc/sample-doc-charstyle.doc` 由本项目自写 HTML（粗体/斜体/正文三段）经
+LibreOffice 26.8.3 转 ODT→DOC；`ppt/poi-basic.ppt` 与
+`xls/poi-with-hyperlink.xls` 直接来自 Apache POI
 test-data（Apache-2.0，NOTICE 第 8 项），分别覆盖演讲者备注
 （NotesAtom.slideIdRef 绑定）与 XLS HLINK 超链接 + XF 字体样式。断言
 backend_input_breadth_test.go 的 TestSampleDOCRich/TestSampleDOCLists/
-TestSamplePPT（备注）/TestSampleXLSFontAndLink 与 backend_odf_test.go 的
-TestSampleODTRich（另见同文件的合成 span 样式/隐藏表/ODP 图片与隐藏页用例、
-backend_{epub,mime,rtf,ofd}_test.go 的归档图片/SVG spine/脚注/pict/OFD 图片
-合成用例）。
+TestSampleDOCCharStyle/TestSamplePPT（备注）/TestSampleXLSFontAndLink 与
+backend_odf_test.go 的 TestSampleODTRich（另见同文件的合成 span 样式/隐藏表/
+ODP 图片与隐藏页/MathML 与批注用例、backend_{epub,mime,rtf,ofd}_test.go 的
+归档图片/SVG spine/脚注/pict/元数据/OFD 图片合成用例）。
 
 ```
 aa3b4dd4a1e37b403e59adc84884fc15101645442eb1d1a562410ee07514e807  odt/sample-odt-rich.odt
 1d7544c6921cde687995e80a7f8c493fe5be7cab35a1061fdfefa0fd81dbd568  doc/sample-doc-rich.doc
 2be75f59e530b5ad4e457de941cdef0c4bc2aa8af59d424e9a89aac24d056505  doc/sample-doc-lists.doc
+7e0476691ac94050432b7a67a42b5cc86f74c3aaa2b3c67abe5d98abea52c9de  doc/sample-doc-charstyle.doc
 e8fd4c38ad72ce3735acbca0b60dd5870fb60f819c169e3947d166f4f1bcc79d  ppt/poi-basic.ppt
 c85cc593fc2fdb5bb4f0e35b0f150c7f79d9772b13dac2fa3f25ec162d2cfd5a  xls/poi-with-hyperlink.xls
 ```

@@ -11,12 +11,24 @@ import (
 
 // parseRTF 把 RTF 解析为 IR：段落（标题/列表/正文）、表格与 \pict 图片。
 func parseRTF(ctx context.Context, doc *Document, data []byte, store ResourceStore) error {
-	blocks, err := rtf.Parse(data)
+	blocks, meta, err := rtf.Parse(data)
 	if err != nil {
 		return err
 	}
+	if len(meta) > 0 {
+		root := doc.Node(doc.Root)
+		if root.Attrs == nil {
+			root.Attrs = Attrs{}
+		}
+		for k, v := range meta {
+			root.Attrs[k] = v
+		}
+	}
 	var list NodeID
 	for _, b := range blocks {
+		if err := ctxErr(ctx); err != nil {
+			return err
+		}
 		switch b.Kind {
 		case rtf.Table:
 			list = 0

@@ -25,14 +25,17 @@ type htmlMedia struct {
 // parseHTML 把 HTML 解析为 IR：优先用 Readability 算法抽取正文，
 // 失败时回退到全文档转换（剥除明显非正文的元素）。
 // 抽取是否生效记录在根节点的 "html.mode" 属性。
-func parseHTML(doc *Document, data []byte) error {
-	return parseHTMLWith(doc, data, doc.Root, true)
+func parseHTML(ctx context.Context, doc *Document, data []byte) error {
+	return parseHTMLWith(ctx, doc, data, doc.Root, true)
 }
 
 // parseHTMLWith 把 HTML 字节投影为 IR 节点挂到 parent。withTitle 控制
 // 是否从文档元数据产出标题节点（EPUB 多章与 EML 正文不重复取 <title>）；
 // media 非空时 img 的 src 由归档解析器取字节（EPUB/MHTML 归档图片）。
-func parseHTMLWith(doc *Document, data []byte, parent NodeID, withTitle bool, media ...*htmlMedia) error {
+func parseHTMLWith(ctx context.Context, doc *Document, data []byte, parent NodeID, withTitle bool, media ...*htmlMedia) error {
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
 	parsed, err := xhtml.Parse(bytes.NewReader(data))
 	if err != nil {
 		return err
@@ -41,7 +44,7 @@ func parseHTMLWith(doc *Document, data []byte, parent NodeID, withTitle bool, me
 	// 流，单独成备注节点）；随后正文抽取不再看到这些子树。
 	notes := collectHTMLNotes(parsed)
 
-	h := &htmlParser{doc: doc}
+	h := &htmlParser{doc: doc, ctx: ctx}
 	if len(media) > 0 && media[0] != nil {
 		h.media = media[0]
 	}
@@ -83,6 +86,9 @@ func parseHTMLWith(doc *Document, data []byte, parent NodeID, withTitle bool, me
 	}
 
 	h.block(content, parent)
+	if h.err != nil {
+		return h.err
+	}
 	appendHTMLNotes(doc, notes)
 	return nil
 }
@@ -359,6 +365,8 @@ type htmlParser struct {
 	mode        string
 	originPaths map[*xhtml.Node]string
 	media       *htmlMedia
+	ctx         context.Context
+	err         error // 取消错误（首个）
 }
 
 // stripTags 为全文档模式需要整体剥除的元素：脚本样式与典型页面家具。
@@ -432,6 +440,12 @@ func (h *htmlParser) block(n *xhtml.Node, parent NodeID) {
 
 // blockNode 转换单个块级元素。
 func (h *htmlParser) blockNode(n *xhtml.Node, parent NodeID) {
+	if h.err == nil {
+		h.err = ctxErr(h.ctx)
+	}
+	if h.err != nil {
+		return
+	}
 	name := n.Data
 	if level := htmlHeadingLevel(name); level > 0 {
 		node := h.newBlockNode(parent, n)

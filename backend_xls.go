@@ -1,6 +1,7 @@
 package owl
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/3th1nk/owl/internal/cfb"
@@ -8,7 +9,10 @@ import (
 )
 
 // parseXLS 解析 Excel 97-2003 二进制工作簿：每表一个 sheet 容器加表格节点。
-func parseXLS(doc *Document, data []byte) error {
+func parseXLS(ctx context.Context, doc *Document, data []byte) error {
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
 	f, err := cfb.Open(data)
 	if err != nil {
 		return err
@@ -26,6 +30,9 @@ func parseXLS(doc *Document, data []byte) error {
 		return err
 	}
 	for _, sh := range sheets {
+		if err := ctxErr(ctx); err != nil {
+			return err
+		}
 		groupID := doc.NewNode()
 		g := doc.Node(groupID)
 		g.Layer = LayerBody

@@ -3,9 +3,11 @@ package owl
 import (
 	"context"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 
+	"github.com/3th1nk/owl/internal/mathml"
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
@@ -489,8 +491,9 @@ func (op *odfParse) addPicture(parent NodeID, rawHref string) {
 	op.doc.AddChild(parent, id)
 }
 
-// appendODFNotes 按文档序提取 ODT 的 text:note 脚注/尾注到备注层
-// （正文行内文本已跳过 note；对齐 DOCX 的脚注投影口径）。
+// appendODFNotes 按文档序提取 ODT 的 text:note 脚注/尾注与
+// office:annotation 批注到备注层（正文行内文本已跳过 note/annotation；
+// 对齐 DOCX 的脚注/批注投影口径）。
 func appendODFNotes(doc *Document, root *ooxml.TreeNode) {
 	if root == nil {
 		return
@@ -502,10 +505,162 @@ func appendODFNotes(doc *Document, root *ooxml.TreeNode) {
 				appendODFNote(doc, c)
 				continue
 			}
+			if c.Name == "annotation" {
+				appendODFAnnotation(doc, c)
+				continue
+			}
 			walk(c)
 		}
 	}
 	walk(root)
+}
+
+// appendODFAnnotation 把一个 office:annotation 的段落文本追加为备注层节点
+// （dc:creator/dc:date 等元数据元素不产出）。
+func appendODFAnnotation(doc *Document, ann *ooxml.TreeNode) {
+	var parts []string
+	var walk func(*ooxml.TreeNode)
+	walk = func(n *ooxml.TreeNode) {
+		for _, c := range n.Children {
+			switch c.Name {
+			case "p", "h":
+				if t := strings.TrimSpace(odfInlineText(c)); t != "" {
+					parts = append(parts, t)
+				}
+			case "note":
+			default:
+				walk(c)
+			}
+		}
+	}
+	walk(ann)
+	if len(parts) == 0 {
+		return
+	}
+	id := doc.NewNode()
+	n := doc.Node(id)
+	n.Layer = LayerNotes
+	n.Type = LabelText
+	n.Text = strings.Join(parts, "\n")
+	n.Attrs = Attrs{"odf.part": "annotation"}
+	doc.AddChild(doc.Root, id)
+}
+
+// inlineODFEmbeddedMath 递归预处理：把 draw:frame/draw:object 指向的公式
+// 子文档（Object N/content.xml，含 math:math）内联替换为 math 节点，使
+// odfInlineText/odfOnlyMath 统一产出 LaTeX。
+func inlineODFEmbeddedMath(z *zipPackage, n *ooxml.TreeNode) {
+	if n == nil {
+		return
+	}
+	for i := 0; i < len(n.Children); i++ {
+		c := n.Children[i]
+		if c.Name == "frame" || c.Name == "object" {
+			if m := resolveODFObjectMath(z, c); m != nil {
+				n.Children[i] = m
+				for j := range n.Content {
+					if n.Content[j].Node == c {
+						n.Content[j].Node = m
+					}
+				}
+				continue
+			}
+		}
+		inlineODFEmbeddedMath(z, c)
+	}
+}
+
+// resolveODFObjectMath 解析 frame/object 内的 draw:object xlink:href，读取
+// 目标对象部件（"<对象目录>/content.xml"）并返回其中的 math:math 子树。
+func resolveODFObjectMath(z *zipPackage, node *ooxml.TreeNode) *ooxml.TreeNode {
+	var obj *ooxml.TreeNode
+	if node.Name == "object" {
+		obj = node
+	} else {
+		obj = findODFElement(node, "object")
+	}
+	if obj == nil {
+		return nil
+	}
+	href := strings.TrimSpace(obj.Attr("href"))
+	if href == "" {
+		return nil
+	}
+	if i := strings.IndexAny(href, "#?"); i >= 0 {
+		href = href[:i]
+	}
+	if u, err := url.PathUnescape(href); err == nil {
+		href = u
+	}
+	clean := normalizeZipName(href)
+	if clean == "" {
+		return nil
+	}
+	candidates := []string{
+		normalizeZipName(path.Join(clean, "content.xml")),
+		clean,
+	}
+	for _, p := range candidates {
+		raw, err := z.Read(p)
+		if err != nil {
+			continue
+		}
+		tree, _ := ooxml.ParseTree(decodeXMLCharset(raw))
+		if tree == nil {
+			continue
+		}
+		if tree.Name == "math" {
+			return tree
+		}
+		if m := findDescendantByName(tree, "math"); m != nil {
+			return m
+		}
+	}
+	return nil
+}
+
+// findDescendantByName 深度优先查找指定 Local 名后代（不含自身）。
+func findDescendantByName(n *ooxml.TreeNode, name string) *ooxml.TreeNode {
+	for _, c := range n.Children {
+		if c.Name == name {
+			return c
+		}
+		if r := findDescendantByName(c, name); r != nil {
+			return r
+		}
+	}
+	return nil
+}
+
+// odfOnlyMath 报告段落是否仅含一个 math 子元素（无其它文本/元素），
+// 是则返回其 LaTeX（对齐 DocVortex 纯公式段落 → 公式块）。
+func odfOnlyMath(n *ooxml.TreeNode) string {
+	var mathNode *ooxml.TreeNode
+	for _, seg := range n.Content {
+		if seg.Node == nil {
+			if strings.TrimSpace(seg.Text) != "" {
+				return ""
+			}
+			continue
+		}
+		if mathNode != nil || seg.Node.Name != "math" {
+			return ""
+		}
+		mathNode = seg.Node
+	}
+	if mathNode == nil {
+		return ""
+	}
+	return mathml.ToLaTeX(mathNode)
+}
+
+func (op *odfParse) odtAddFormulaNode(parent NodeID, latex string) {
+	id := op.doc.NewNode()
+	n := op.doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelFormula
+	n.Text = latex
+	op.doc.AddChild(parent, id)
 }
 
 // appendODFNote 把一个 text:note 的 note-body 段落文本追加为 notes 层节点。

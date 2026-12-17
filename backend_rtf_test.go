@@ -198,3 +198,28 @@ func TestParseRTFPictAndLink(t *testing.T) {
 		t.Errorf("RTF picture 节点数 = %d, 期望 1", pics)
 	}
 }
+
+// TestParseRTFMetadata 验证 \info 元数据（title/author/.../日期）进根属性。
+func TestParseRTFMetadata(t *testing.T) {
+	data := `{\rtf1\ansi{\info{\title My Title}{\author Alice}{\subject Subject}{\keywords k1;k2}{\doccomm A note}{\company ACME}{\creatim\yr2024\mo3\dy5\hr10\min20\sec30}{\revtim\yr2024\mo4\dy6}}Body\par}`
+	doc := parseSource(t, "meta.rtf", data)
+	root := doc.Node(doc.Root)
+	want := map[string]string{
+		"rtf.title":    "My Title",
+		"rtf.author":   "Alice",
+		"rtf.subject":  "Subject",
+		"rtf.keywords": "k1;k2",
+		"rtf.comment":  "A note",
+		"rtf.company":  "ACME",
+		"rtf.created":  "2024-03-05T10:20:30",
+		"rtf.modified": "2024-04-06",
+	}
+	for k, v := range want {
+		if got, _ := root.Attrs[k].(string); got != v {
+			t.Errorf("%s = %q, 期望 %q", k, got, v)
+		}
+	}
+	if !strings.Contains(collectText(doc), "Body") {
+		t.Error("元数据捕获影响正文段落")
+	}
+}

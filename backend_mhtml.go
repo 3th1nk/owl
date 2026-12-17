@@ -16,6 +16,9 @@ import (
 // 回退首个 text/plain 部件。归档内图片按 Content-Location / Content-ID
 // 解析（含 base href 与 srcset 回退），经 HTML 媒体链路写入 ResourceStore。
 func parseMHTML(ctx context.Context, doc *Document, data []byte, opts parseOptions) error {
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
 	ent, err := parseMIME(data)
 	if err != nil {
 		return err
@@ -51,14 +54,14 @@ func parseMHTML(ctx context.Context, doc *Document, data []byte, opts parseOptio
 	if pick != nil {
 		htmlBytes := pick.text()
 		media := mhtmlMedia(ctx, opts.store, ent, pick, htmlBytes)
-		if err := parseHTMLWith(doc, htmlBytes, doc.Root, true, media); err != nil {
+		if err := parseHTMLWith(ctx, doc, htmlBytes, doc.Root, true, media); err != nil {
 			return err
 		}
 		setRootAttrIfAbsent(doc, "mhtml.mode", "html")
 		return nil
 	}
 	if len(textParts) > 0 {
-		if err := parseText(doc, textParts[0].text()); err != nil {
+		if err := parseText(ctx, doc, textParts[0].text()); err != nil {
 			return err
 		}
 		setRootAttrIfAbsent(doc, "mhtml.mode", "text")

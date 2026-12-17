@@ -64,17 +64,21 @@ type Cell struct {
 }
 
 // Parse 解析 RTF 字节流。宽容处理未知控制字与截断；无法读取时返回错误。
-func Parse(data []byte) ([]Block, error) {
+// meta 为 \info 元数据（键带 rtf. 前缀：title/author/subject/keywords/
+// comment/company/created/modified）。
+func Parse(data []byte) ([]Block, map[string]string, error) {
 	b := bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	trimmed := bytes.TrimLeft(b, " \t\r\n")
 	if !bytes.HasPrefix(trimmed, []byte("{\\rtf")) {
-		return nil, fmt.Errorf("rtf: 缺少 {\\rtf 头")
+		return nil, nil, fmt.Errorf("rtf: 缺少 {\\rtf 头")
 	}
 	p := &parser{
 		data:       trimmed,
 		fonts:      map[int]fontInfo{},
 		styles:     map[int]styleInfo{},
 		encCache:   map[string]encoding.Encoding{},
+		meta:       map[string]string{},
+		metaDates:  map[string]map[string]int{},
 		capOutline: -1,
 		capDepth:   -1,
 	}
@@ -87,7 +91,45 @@ func Parse(data []byte) ([]Block, error) {
 		outlineLevel: -1,
 	}
 	p.run()
-	return p.blocks, nil
+	meta := map[string]string{}
+	for _, key := range []string{"title", "author", "subject", "keywords", "doccomm", "company", "operator"} {
+		if v := strings.TrimSpace(p.meta[key]); v != "" {
+			name := key
+			if key == "doccomm" {
+				name = "comment"
+			}
+			meta["rtf."+name] = v
+		}
+	}
+	for _, kind := range []struct{ src, dst string }{{"creatim", "rtf.created"}, {"revtim", "rtf.modified"}} {
+		if s := formatRTFMetaDate(p.metaDates[kind.src]); s != "" {
+			meta[kind.dst] = s
+		}
+	}
+	return p.blocks, meta, nil
+}
+
+// formatRTFMetaDate 把 \creatim/\revtim 的 yr/mo/dy/hr/min/sec 拼为
+// ISO 时间（缺失组件即截断，对齐 DocVortex 的 _rtf_date）。
+func formatRTFMetaDate(parts map[string]int) string {
+	if len(parts) == 0 {
+		return ""
+	}
+	yr, ok := parts["yr"]
+	if !ok {
+		return ""
+	}
+	s := fmt.Sprintf("%04d", yr)
+	for _, f := range []struct{ key, sep string }{
+		{"mo", "-"}, {"dy", "-"}, {"hr", "T"}, {"min", ":"}, {"sec", ":"},
+	} {
+		v, ok := parts[f.key]
+		if !ok {
+			break
+		}
+		s += fmt.Sprintf("%s%02d", f.sep, v)
+	}
+	return s
 }
 
 type mode int
@@ -100,6 +142,7 @@ const (
 	modeListText
 	modeNotes
 	modeFurniture
+	modeInfo
 )
 
 type state struct {
@@ -166,6 +209,10 @@ type parser struct {
 	pict         *pictCapture // 正在捕获的 \pict 目标
 	paraImages   []Image      // 当前段落已捕获图片
 	pendingLinks []string     // 当前段落待挂载的 HYPERLINK 目标
+
+	meta        map[string]string         // \info 字段文本
+	metaDates   map[string]map[string]int // \creatim/\revtim 日期部件
+	metaDateCur string                    // 当前日期字段名
 
 	// 文本/样式采集（字体表、样式表、listtext）。
 	capKind     string // "", "font", "style", "listtext"
@@ -372,6 +419,31 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		}
 		return
 	}
+	// \info 组内的字段捕获与日期部件。
+	if p.st.mode == modeInfo {
+		switch word {
+		case "title", "author", "subject", "keywords", "doccomm", "company", "operator":
+			p.startCapture("meta:"+word, -1)
+			return
+		case "creatim":
+			p.metaDateCur = "creatim"
+			return
+		case "revtim":
+			p.metaDateCur = "revtim"
+			return
+		case "yr", "mo", "dy", "hr", "min", "sec":
+			if p.metaDateCur != "" && hasParam {
+				m := p.metaDates[p.metaDateCur]
+				if m == nil {
+					m = map[string]int{}
+					p.metaDates[p.metaDateCur] = m
+				}
+				m[word] = param
+			}
+			return
+		}
+		return
+	}
 
 	switch word {
 	// 目标切换
@@ -392,6 +464,10 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		p.st.mode = modeListText
 		p.startCapture("listtext", -1)
 		return
+	case "info":
+		p.st.mode = modeInfo
+		p.metaDateCur = ""
+		return
 	case "footnote", "annotation":
 		p.st.mode = modeNotes
 		p.startCapture("note", -1)
@@ -400,7 +476,7 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		p.st.mode = modeFurniture
 		p.startCapture("furniture", -1)
 		return
-	case "object", "objdata", "colortbl", "info",
+	case "object", "objdata", "colortbl",
 		"xmlnstbl", "themedata", "colorschememapping", "latentstyles",
 		"datastore", "pgdsctbl", "generator", "listtable", "listoverridetable",
 		"rsidtbl", "revtbl", "filetbl", "bkmkstart", "bkmkend", "listlevel",
@@ -676,6 +752,10 @@ func (p *parser) flushCapture() {
 	case "fldinst":
 		if link := parseRTFHyperlink(text); link != "" {
 			p.pendingLinks = append(p.pendingLinks, link)
+		}
+	default:
+		if strings.HasPrefix(p.capKind, "meta:") && text != "" {
+			p.meta[strings.TrimPrefix(p.capKind, "meta:")] = text
 		}
 	}
 	p.capKind = ""

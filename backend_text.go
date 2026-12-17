@@ -1,13 +1,14 @@
 package owl
 
 import (
+	"context"
 	"regexp"
 	"strconv"
 	"strings"
 )
 
 // parseText 把纯文本解析为 IR：按空行切分段落，并用启发式识别编号标题。
-func parseText(doc *Document, data []byte) error {
+func parseText(ctx context.Context, doc *Document, data []byte) error {
 	lines := strings.Split(string(data), "\n")
 
 	// 逐行累积段落，空行结束一个段落；记录段落占用的行范围用于溯源。
@@ -38,6 +39,9 @@ func parseText(doc *Document, data []byte) error {
 	}
 
 	for _, line := range lines {
+		if err := ctxErr(ctx); err != nil {
+			return err
+		}
 		lineNum++
 		if strings.TrimSpace(line) == "" {
 			flush()

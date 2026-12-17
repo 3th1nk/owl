@@ -73,6 +73,9 @@ func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOption
 		itemTypes[normalizeZipName(path.Join(opfDir, strings.TrimPrefix(h, "/")))] = it.MediaType
 	}
 	for _, ref := range pkg.Spine {
+		if err := ctxErr(ctx); err != nil {
+			return err
+		}
 		if strings.EqualFold(ref.Linear, "no") {
 			continue
 		}
@@ -124,7 +127,7 @@ func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOption
 			parseEPUBSVGSpine(doc, chapter, media)
 			continue
 		}
-		if err := parseHTMLWith(doc, decodeXMLCharset(chapter), doc.Root, false, media); err != nil {
+		if err := parseHTMLWith(ctx, doc, decodeXMLCharset(chapter), doc.Root, false, media); err != nil {
 			return err
 		}
 	}

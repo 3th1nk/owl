@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/3th1nk/owl/internal/mathml"
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
@@ -25,6 +26,9 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format, st
 	if err != nil && contentTree == nil {
 		return fmt.Errorf("odf: content.xml 解析失败: %w", err)
 	}
+	// 先解析 draw:object 指向的公式子文档并内联为 math 节点，使段落/单元格
+	// 文本抽取统一看到 MathML。
+	inlineODFEmbeddedMath(z, contentTree)
 	listStyles := map[string]bool{}     // 列表样式名 → 是否有序
 	styleParents := map[string]string{} // 段落样式名 → 父样式名
 	styles := newODFStyles()
@@ -232,6 +236,12 @@ func odfInlineText(n *ooxml.TreeNode) string {
 				b.WriteByte('\t')
 			case "line-break":
 				b.WriteByte('\n')
+			case "math":
+				if latex := mathml.ToLaTeX(c); latex != "" {
+					b.WriteByte('$')
+					b.WriteString(latex)
+					b.WriteByte('$')
+				}
 			case "soft-page-break", "note", "annotation", "frame", "image", "drawing", "bookmark", "bookmark-start", "bookmark-end", "reference-mark", "reference-mark-start", "reference-mark-end":
 				// 跳过脚注/批注/图形与标记元素
 			default:
@@ -248,6 +258,10 @@ func (op *odfParse) odtBlocks(n *ooxml.TreeNode, parent NodeID) {
 	for _, c := range n.Children {
 		switch c.Name {
 		case "p":
+			if latex := odfOnlyMath(c); latex != "" {
+				op.odtAddFormulaNode(parent, latex)
+				continue
+			}
 			text := strings.TrimSpace(odfInlineText(c))
 			imgs := op.collectODFImages(c)
 			if text == "" && len(imgs) == 0 {
@@ -260,6 +274,10 @@ func (op *odfParse) odtBlocks(n *ooxml.TreeNode, parent NodeID) {
 				op.addPicture(id, href)
 			}
 		case "h":
+			if latex := odfOnlyMath(c); latex != "" {
+				op.odtAddFormulaNode(parent, latex)
+				continue
+			}
 			text := strings.TrimSpace(odfInlineText(c))
 			imgs := op.collectODFImages(c)
 			if text == "" && len(imgs) == 0 {
@@ -289,6 +307,10 @@ func (op *odfParse) odtBlocks(n *ooxml.TreeNode, parent NodeID) {
 				node.Type = LabelTable
 				node.Table = td
 				op.doc.AddChild(parent, id)
+				// 表格单元格内锚定的图片不挂在 Cell 上，附在表格节点后保留。
+				for _, href := range op.collectODFImages(c) {
+					op.addPicture(parent, href)
+				}
 			}
 		case "frame":
 			for _, href := range op.collectODFImages(c) {

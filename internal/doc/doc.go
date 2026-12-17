@@ -16,14 +16,16 @@ import (
 )
 
 // Block 为解析后的段落或表格：Text 为正文，Level 为标题层级（0 正文，
-// 1–9 标题），List 非 nil 表示列表项，Links 为 HYPERLINK 域目标列表，
-// Table 非 nil 表示表格块。
+// 1–9 标题），Bold/Italic 为段落统一字符样式，List 非 nil 表示列表项，
+// Links 为 HYPERLINK 域目标列表，Table 非 nil 表示表格块。
 type Block struct {
-	Text  string
-	Level int
-	List  *ListInfo
-	Links []string
-	Table *Table
+	Text   string
+	Level  int
+	Bold   bool
+	Italic bool
+	List   *ListInfo
+	Links  []string
+	Table  *Table
 }
 
 // ListInfo 为列表项的编号信息。Marker 为可见编号文本（如 "1."），
@@ -91,9 +93,10 @@ func Parse(wordDoc, table []byte) (*Result, error) {
 	styleLevels := resolveStyleLevels(defs)
 	styleProps := resolveStyleRuns(defs)
 	runs := parsePapxRuns(wordDoc, table)
+	charRuns := parseChpxRuns(wordDoc, table)
 	lists := parseListTables(wordDoc, table)
 	res := &Result{}
-	mainParas := scanParas(raw, pieces, runs, styleLevels, styleProps, 0, ccpText, lists, true)
+	mainParas := scanParas(raw, pieces, runs, charRuns, styleLevels, styleProps, 0, ccpText, lists, true)
 	res.Blocks = buildMainBlocks(mainParas)
 	if ccpFtn > 0 {
 		res.Footnotes = noteTexts(raw, pieces, wordDoc, table, 3, ccpText, ccpFtn)
@@ -125,7 +128,7 @@ func ParseSimple(wordDoc []byte) (*Result, error) {
 	lid := int(binary.LittleEndian.Uint16(wordDoc[6:]))
 	raw := decodeLegacyBytes(wordDoc[fcMin:fcMac], lid)
 	var blocks []Block
-	for _, p := range scanParas(raw, nil, nil, nil, nil, 0, len(raw)+1, nil, false) {
+	for _, p := range scanParas(raw, nil, nil, nil, nil, nil, 0, len(raw)+1, nil, false) {
 		blocks = append(blocks, Block{Text: p.text})
 	}
 	return &Result{Blocks: blocks}, nil
