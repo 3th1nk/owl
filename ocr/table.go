@@ -125,6 +125,15 @@ func (e *Engine) RecognizeTable(im *imops.Image, lines []Line) (*TableResult, er
 	seq := pipeline.TableDecode(e.tableW, encProj, encFeat, hw)
 	st := pipeline.TableStructure(seq, e.tableChars, im.W, im.H)
 
+	// 兜底：SLANet 退化（整表塌成 1~2 行）时用 OCR 框几何重建网格——
+	// wire-less 表（无格线、点线/空白分列，报纸行情表典型）SLANet 只给
+	// 得下列、切不出行，行信息散在检测框的几何里。详见 table_geo.go。
+	if len(lines) > 0 && st.Rows <= 2 {
+		if g := geoFallback(lines); g != nil {
+			return g, nil
+		}
+	}
+
 	res := &TableResult{Rows: st.Rows, Cols: st.Cols, Cells: make([]TableCell, len(st.Cells))}
 	var cellTexts map[int]string
 	if len(lines) > 0 {

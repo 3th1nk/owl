@@ -163,7 +163,6 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 		}
 	}
 	var cropLines []Line
-	vertical := 0
 	sumV, sumH := 0.0, 0.0
 	for _, ol := range lines {
 		inside := true
@@ -191,7 +190,6 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 		}
 		w, h := maxx-minx, maxy-miny
 		if h > 2*w {
-			vertical++
 			sumV += h
 		} else {
 			sumH += w
@@ -199,37 +197,12 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 		cropLines = append(cropLines, Line{Poly: poly, Text: ol.Text})
 	}
 	if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
-		fmt.Fprintf(os.Stderr, "[dbg] 表格区域 %v 行=%d 竖行=%d sumV=%.0f sumH=%.0f\n", box, len(cropLines), vertical, sumV, sumH)
+		fmt.Fprintf(os.Stderr, "[dbg] 表格区域 %v 行=%d 竖行=%d sumV=%.0f sumH=%.0f\n", box, len(cropLines), countVerticalLines(cropLines), sumV, sumH)
 	}
-	// 旋转表：区域内行以竖排为主时，顺/逆时针各试一次转正后识别——
-	// 方向取严格匹配行数高者（方向正确时行落格率高，错误方向竖条与
-	// 横格交叠接近零），平局取顺时针。网格语义（行/列/跨度/文本）不受
-	// 旋转影响，无需坐标还原。对齐 MinerU 的 0/90/270° 支持口径
-	var res *TableResult
-	if len(cropLines) > 0 && vertical*2 > len(cropLines) {
-		bestScore := -1
-		var dbgScores [2]int
-		for di, cwDir := range [2]bool{true, false} {
-			rc, rw, rh := rotCrop(crop, cw, ch, cwDir)
-			rl := rotLines(cropLines, cw, ch, cwDir)
-			r2, err := e.RecognizeTable(&imops.Image{W: rw, H: rh, RGB: rc}, rl)
-			if err != nil || r2 == nil {
-				continue
-			}
-			dbgScores[di] = rotMatchScore(r2.Cells, rl)
-			if dbgScores[di] > bestScore {
-				res, bestScore = r2, dbgScores[di]
-			}
-		}
-		if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
-			fmt.Fprintf(os.Stderr, "[dbg] 旋转试选 cw=%d ccw=%d\n", dbgScores[0], dbgScores[1])
-		}
-	} else {
-		var err error
-		res, err = e.RecognizeTable(&imops.Image{W: cw, H: ch, RGB: crop}, cropLines)
-		if err != nil {
-			return nil, err
-		}
+	// 旋转表与 wire-less 表兜底统一由 RecognizeTableCrop 处理
+	res, err := e.RecognizeTableCrop(&imops.Image{W: cw, H: ch, RGB: crop}, cropLines)
+	if err != nil {
+		return nil, err
 	}
 	if res == nil {
 		return nil, nil
@@ -244,6 +217,62 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 		})
 	}
 	return out, nil
+}
+
+// RecognizeTableCrop 识别一张表格区域裁剪图与其内文本行（坐标为 im
+// 像素系）。含方向归正：行以竖排为主（包围盒高>2×宽者过半）时，顺/逆
+// 时针各试一次转正后识别，方向取严格匹配行数高者（方向正确时行落格率
+// 高，错误方向竖条与横格交叠接近零），平局取顺时针。网格语义（行/列/
+// 跨度/文本）不受旋转影响，无需坐标还原。对齐 MinerU 的 0/90/270° 口径。
+//
+// wire-less 表（无格线、点线或空白分列）由 RecognizeTable 内部的几何
+// 兜底处理（见 table_geo.go）。
+func (e *Engine) RecognizeTableCrop(im *imops.Image, lines []Line) (*TableResult, error) {
+	if im == nil || im.W <= 0 || im.H <= 0 {
+		return nil, nil
+	}
+	vertical := countVerticalLines(lines)
+	if len(lines) > 0 && vertical*2 > len(lines) {
+		bestScore := -1
+		var dbgScores [2]int
+		var res *TableResult
+		for di, cwDir := range [2]bool{true, false} {
+			rc, rw, rh := rotCrop(im.RGB, im.W, im.H, cwDir)
+			rl := rotLines(lines, im.W, im.H, cwDir)
+			r2, err := e.RecognizeTable(&imops.Image{W: rw, H: rh, RGB: rc}, rl)
+			if err != nil || r2 == nil {
+				continue
+			}
+			dbgScores[di] = rotMatchScore(r2.Cells, rl)
+			if dbgScores[di] > bestScore {
+				res, bestScore = r2, dbgScores[di]
+			}
+		}
+		if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+			fmt.Fprintf(os.Stderr, "[dbg] 旋转试选 cw=%d ccw=%d\n", dbgScores[0], dbgScores[1])
+		}
+		return res, nil
+	}
+	return e.RecognizeTable(im, lines)
+}
+
+// countVerticalLines 统计竖排行数（包围盒高 > 2×宽）——旋转表的判据。
+func countVerticalLines(lines []Line) int {
+	n := 0
+	for _, l := range lines {
+		minx, miny := math.Inf(1), math.Inf(1)
+		maxx, maxy := math.Inf(-1), math.Inf(-1)
+		for _, p := range l.Poly {
+			minx = math.Min(minx, p[0])
+			miny = math.Min(miny, p[1])
+			maxx = math.Max(maxx, p[0])
+			maxy = math.Max(maxy, p[1])
+		}
+		if maxy-miny > 2*(maxx-minx) {
+			n++
+		}
+	}
+	return n
 }
 
 // rotCrop 裁剪图旋转 90°：cwDir=顺时针（新 row=x、col=旧高-1-y），

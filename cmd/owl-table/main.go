@@ -90,6 +90,22 @@ func main() {
 		defer jl.Close()
 	}
 
+	// 断点续跑：跳过 jsonl 里已完成的条目（复合键 = 输出 PDF 基名|anno_id，
+	// 与写盘时的键同源）。此前只按 doneIDs 折算进度计数却不真跳过，
+	// 续跑会把已完成项重算一遍并提前收尾——长跑批必踩。
+	if len(doneIDs) > 0 {
+		todo := make([]item, 0, len(items))
+		for _, it := range items {
+			k := filepath.Base(strings.TrimSuffix(it.PDF, ".pdf")) + "|" + string(it.AnnoID)
+			if doneIDs[k] {
+				continue
+			}
+			todo = append(todo, it)
+		}
+		fmt.Fprintf(os.Stderr, "待处理 %d 条（已完成 %d 条跳过）\n", len(todo), len(items)-len(todo))
+		items = todo
+	}
+
 	opts := []ocr.Option{}
 	if *threads > 0 {
 		opts = append(opts, ocr.WithThreads(*threads))
@@ -130,12 +146,7 @@ func main() {
 		}
 		close(jobs)
 	}()
-	total := 0
-	if *jsonlPath != "" {
-		total = len(items) - len(doneIDs)
-	} else {
-		total = len(items)
-	}
+	total := len(items) // items 已按 doneIDs 过滤（见续跑段）
 	for c := 0; c < total; c++ {
 		<-done
 		if c%10 == 0 || c == total-1 {
@@ -235,7 +246,9 @@ func runOne(eng *ocr.Engine, pagesDir string, it item) outItem {
 		oi.Error = "OCR: " + err.Error()
 		return oi
 	}
-	res, err := eng.RecognizeTable(tim, lines)
+	// 走共用入口（含方向归正，与生产路径同款——旋转表在单变量口径下
+	// 此前因缺这一步而被系统性低估）
+	res, err := eng.RecognizeTableCrop(tim, lines)
 	if err != nil {
 		oi.Error = "表格: " + err.Error()
 		return oi
