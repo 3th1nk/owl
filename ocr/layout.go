@@ -59,7 +59,7 @@ func (e *Engine) layout() (*build.LayoutCompiled, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ocr: 版面模型解析: %w", err)
 	}
-	exec, err := build.CompileLayout(e.backend, m, build.Options{BatchSize: 1})
+	exec, err := build.CompileLayout(e.backend, m, build.Options{BatchSize: 1, DwGrouped: e.dwGrouped})
 	if err != nil {
 		return nil, fmt.Errorf("ocr: 版面模型编译: %w", err)
 	}

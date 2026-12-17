@@ -13,7 +13,7 @@
 - 纯 Go、单二进制：`CGO_ENABLED=0`，无外部进程与服务依赖。
 - 一个 import 即用全部内置格式，自动探测并分发。
 - 统一 IR：导出、检索、分块等下游只需写一份代码。
-- 内嵌纯 Go OCR 与表格结构识别权重（`ocr` 子包），支持 SIMD CPU 推理与 macOS 可选 Metal（`mps`）加速。
+- 内嵌纯 Go OCR 与表格结构识别权重（`ocr` 子包），支持 SIMD CPU 推理与可选 GPU 加速（macOS `mps`、Linux/Windows `cuda`，均为纯 Go 接入）。
 - `Parse` 接受 `context` 响应取消；输入带资源上限（解析嵌套深度、流解压体积、内容流操作数、OOXML 条目与部件体积、XLSX 输出总量）；不执行文档内脚本与宏，不落盘。
 
 ## 状态

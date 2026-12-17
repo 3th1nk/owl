@@ -1,7 +1,7 @@
 // Package poclib 为候选推理后端(go-xla、compute-cuda 等)的 PoC 共用跑批:
 // 对 OCR 三模型做"构图 → 执行 → 对 gobackend 参照数值 → 延迟"四项探测。
-// det/rec/cls 各自再探 DwGrouped 两种深度卷积路径——1D 展开是否被该后端
-// 支持,决定 build.Options.DwGrouped 的后端条件集合(现仅 mps 走分组)。
+// det/rec/cls 各自再探 DwGrouped 两种深度卷积路径——2D 通用分组卷积
+// (compute v0.1.45 起为引擎缺省)与 1D 展开对照路径在该后端的兼容性/耗时。
 //
 // 参照后端固定 gobackend:同一二进制自包含,不依赖 onnxruntime。darwin 上
 // 曾须设 GOMLX_GO_SIMD_SME=false 防参照受 gomlx/compute#108 污染,上游
@@ -9,7 +9,8 @@
 // ≤ 1e-3(与 M1 验收同源)。
 //
 // 探测入口为本包内 build tag 门控的测试(owl_xla / owl_cuda),不进缺省
-// 构建;依赖由 tools/backend-poc/run.sh 临时引入并恢复。用法见
+// 构建;go-xla 依赖由 tools/backend-poc/run.sh 临时引入并恢复,compute-cuda
+// 为主模块直接依赖(ocr/backend_cuda.go 注册)。用法见
 // tools/backend-poc/README.md。
 package poclib
 

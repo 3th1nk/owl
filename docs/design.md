@@ -484,9 +484,10 @@ S0-b 的可行性与选型已经过入场探测（引擎实测、权重来源闭
 ### 8.2 推理引擎
 
 - **不依赖通用纯 Go ONNX 引擎**：现成的两个已停更，且通用转换器按 NCHW 建图、不支持模型所需的全部算子（如 `MaxPool SAME_UPPER`、opset 9 `Slice`）。改为自研轻量 ONNX 读取（直接解析 protobuf 取权重张量与图结构）+ 按已知模型布局感知建图。2026-12-13 对 onnx-gomlx v0.5.45 复验（逐模型真实加载，tools/backend-poc 同口径）：det/rec 构图失败于 `MaxPool auto_pad=SAME_UPPER`（未实现）、cls 失败于 opset 9 属性式 Slice（其 Slice 仅支持 ≥3 输入新式）——三模型全部不可构图，该结论维持。
-- **channels-last 布局**：gomlx 的快速卷积只认 channels-last，按 ONNX 原生 NCHW 建图即使开了 SIMD 也不走快路径。
+- **channels-last 布局**：gomlx 早期快速卷积只认 channels-last，建图器全图沿用 NHWC（compute v0.1.45 起 NCHW/NCHWc 也有快速核，建图器未切换，属后续可能收益）。
 - **`GOEXPERIMENT=simd` 是性能前提**：gomlx 的 SIMD 核以 `goexperiment.simd && go1.27` 门控，不设置时被静默编译掉、无任何告警。非 SIMD 构建**缺省不报错**（任何平台都能构建，O5），`ocr.Capabilities()` 报告生效核级别，CLI 未启用 SIMD 时提示一次。
-- **深度卷积自写核**：gomlx 没有深度卷积 SIMD 核，公共 API 也无自定义核注册入口，以 Go 1.27 `simd` 包自写（向量宽度无关、可移植；不写平台特化汇编，O2；性能结论以 Linux 实测为准）。
+- **深度卷积路径**：建图器曾把 2D 深度卷积分解为"横向 1D 深度卷积 × 竖直相位累加"以触发 compute v0.1.41 的 1D 深度卷积 SIMD 核；compute v0.1.45 起已有原生 2D 深度卷积 NHWC/NCHW SIMD 核，引擎缺省改走通用分组卷积（`build.Options.DwGrouped=true`，单次 2D 卷积、免去 kh 个相位中间张量；mps 亦仅支持 2D 卷积）。2026-12-17 M4 实测：det 431→358ms、rec 81→76ms、cls 24→19ms、公式 encoder 155→151ms，两路径最大数值差 ≤1.2e-5；1D 展开保留作对照（`DwGrouped=false`）。
+- **上游版本（2026-12-17 升级）**：compute v0.1.45、gomlx v0.28.52、go-darwinml v0.1.23。上游 #114/#115 带来 MAC 基准 1D 深度卷积并行、原生 2D 深度卷积 SIMD、NCHW/NCHWc 布局优化、activation arena、conv 后置算子融合等；owl 的 NHWC 建图直接受益为 2D 深度卷积路径（见上条）。回退对比：版面模型 421→403ms，det/rec/cls 走 1D 路径与旧版持平（~430ms/81ms/24ms），输出与旧版最大差在 1e-5~3e-3（归约顺序差异，tol 1e-2 内）。
 - **性能事实（S0-b 探测实测）**：onnxruntime 在 x86 上的瓶颈是 1×1 标准卷积（占检测模型耗时 57%–79%，效率只有其 3×3 卷积的五分之一）；gomlx 同形状 1×1 卷积吞吐是它的 4–9 倍。深度卷积 gomlx 现有路径仅 0.4–0.5 GFLOP/s，自写核原型 10–13 GFLOP/s。"整页约快 2 倍"为微基准拼算的估算，未经整模型实测——M1 以整模型实测验收，性能验收线是检测 small @1248×1760 与识别 b6@640 在两台 Linux x86 测试机上不慢于同机 onnxruntime；不达标则逐算子分解定位后再继续。
 - **引擎接口化**：OCR 引擎实现根包定义的识别接口，日后可替换实现而不影响上层。
 - **darwin/arm64 输出不确定缺陷（gomlx/compute#108）——已修复（2026-12-14）**：gobackend 的 arm64 SME 汇编内核自 compute v0.1.26（上游 PR #63 引入 TPIDR_EL0 集群归属与 `AcquireSMEWithLimit(2,1)` 限流）起，同 Executable 同输入多次执行结果不同，深层 conv 网络放大为满幅错误、生产表现为检测框随机丢失与偶发 matmul panic；根因为竞争下 `AcquireSME*` 拿不到单元时全部 worker 提前退出、返回未写的池化 buffer。曾在部署侧随进程环境注入 `GOMLX_GO_SIMD_SME=false` 规避（仅禁用 SME 内核回落 NEON，卷积仍走 SIMD；该变量在上游包 init 时一次性读取，进程内 `os.Setenv` 无效）。**上游 v0.1.42 的 #109 修复**（保证 committedWorkers 活跃进度 + `AcquireSMEWithSpin` 自旋 + 大算子 WholeChip 获取），升级后复跑 `ocr/determinism_test.go`（未设环境变量、SIMD 构建，10 轮输出一致）通过，**部署侧环境变量与 CLI 警告已移除**；curated 语料指标逐位一致、全包测试绿。上游明示残余：单 Conv ~9e-7 的 F32 ULP 方差（FMOPA/NEON 混合执行的 FMA 累加序差）——管线 argmax 口径不受影响；`ocr/determinism_test.go` 保留作上游回归警报。mps 可选 GPU 后端按需保留作加速（见 8.3 后端说明）。
@@ -517,9 +518,13 @@ S0-b 的可行性与选型已经过入场探测（引擎实测、权重来源闭
 
 不开放：`text_det_input_shape`、`text_rec_input_shape`（为 TensorRT 定长输入服务）、`return_word_box`（字级框不在 S0-b 范围）。外部模型目录约定放 `det.onnx`、`rec.onnx`、`cls.onnx`、`table.onnx`、`dict.txt`（table 为表格结构识别，`RecognizeTable` 首次调用时加载）。RapidOCR 独有且官方无对应项的逻辑不进公开 API，用包内开关做 O3 评测，评测后差异显著的维度才升为公开选项。
 
-后端：`WithBackend("mps")` 在 darwin 上选择 Apple MPSGraph/Metal GPU 后端（`gomlx/go-darwinml` v0.1.19，Apache-2.0，依赖以 go.mod 为准；`ocr/backend_mps.go` 空白导入即注册；环境要求 macOS 13.3+、Apple Silicon、Xcode Command Line Tools；darwin 无 CGo 构建走 nocgo 桩运行时报错，非 darwin 平台报未知后端）。mps 与 gobackend CPU 路径完全独立，从根上绕开 8.2 的 darwin/arm64 SME 输出不确定缺陷，实测较关 SME 的 CPU 路径快 3.5–5 倍（M4，2026-12-13 仓库所有者实测）。mps 仅支持 2D 卷积，建图器对该后端以通用分组卷积承载深度卷积（`build.Options.DwGrouped`，gobackend 保持 1D 展开走 SIMD 核，路径逐位不变）；`WithThreads` 仅对 go 后端生效。#108 已于上游 v0.1.42 修复并移除部署侧规避（见 8.2），mps 按需保留作 GPU 加速。
+后端：`WithBackend("mps")` 在 darwin 上选择 Apple MPSGraph/Metal GPU 后端（`gomlx/go-darwinml` v0.1.23，Apache-2.0，依赖以 go.mod 为准；`ocr/backend_mps.go` 空白导入即注册；环境要求 macOS 13.3+、Apple Silicon、Xcode Command Line Tools；darwin 无 CGo 构建走 nocgo 桩运行时报错，非 darwin 平台报未知后端）。mps 与 gobackend CPU 路径完全独立，实测较关 SME 的 CPU 路径快 3.5–5 倍（M4，2026-12-13 仓库所有者实测）。
 
-该选项只通"同一引擎的执行后端"这一根轴：字符串整串交 compute 后端注册表，任何注册名均可传（未注册报清晰错误），日后 Linux GPU（compute-cuda 的 `"cuda"`）等按 mps 同款模式接入（platform-only 空白导入 + `DwGrouped` 条件扩展 + 数值/性能验收），API 不变。不同 OCR 方案（VLM 等）属另一根轴——引擎实现的替换——接入点是根包 `owl.OCR` 接口与各引擎自己的构造器（`owl.WithOCR` 注入），不经本选项；若业务侧需要"一个字符串选全套方案"，应在更高层（CLI/业务封装）做 dispatch。
+`WithBackend("cuda")` 在 Linux（amd64/arm64）与 Windows（amd64）上选择纯 Go CUDA 后端（`gomlx/compute-cuda` v0.1.10，Apache-2.0；`ocr/backend_cuda.go` 按平台空白导入即注册，构建加 `-tags nocuda` 可排除——内嵌 PTX 约 22MB，实测 linux/amd64 CLI 二进制 100MB vs 75MB）。`CGO_ENABLED=0` 纯 Go，purego 运行时加载 `libcuda`/`cuBLAS`，内嵌 compute_75 PTX 覆盖 sm_75–sm_120，cuDNN 可选（缺失回退内置核）；运行环境：NVIDIA 驱动 + cuBLAS（`libcublas.so.*` 或 Windows `cublas64_*.dll`），库目录可用 `GOMLX_CUDA_LIB_DIR` 指定；config 串选项 `device=0`、`tf32[=false]`、`streams=2`、`graph[=false]`、`cudnn[=false]`。上游 2026-12-17 称其 CUDA PR #10 已把 Go CUDA 后端置于 onnx:cuda 与 xla:cuda 之前（owl 未独立复验）；owl 侧接线已通过 linux/amd64+windows/amd64 交叉编译，GPU 机数值/性能验收待跑（`ocr/backend_cuda_test.go` 与 `tools/backend-poc/run.sh cuda-build|cuda-run` 已就绪，无 GPU 时自动跳过）。
+
+深度卷积：compute v0.1.45 起原生 2D 深度卷积有 NHWC/NCHW SIMD 核，引擎所有后端统一走通用分组卷积（`build.Options.DwGrouped=true`），1D 展开快捷路径保留作对照。`WithThreads` 仅对 go 后端生效。#108 已于上游 v0.1.42 修复并移除部署侧规避（见 8.2），mps 按需保留作 GPU 加速。
+
+该选项只通"同一引擎的执行后端"这一根轴：字符串整串交 compute 后端注册表，任何注册名均可传（未注册报清晰错误），API 不变。不同 OCR 方案（VLM 等）属另一根轴——引擎实现的替换——接入点是根包 `owl.OCR` 接口与各引擎自己的构造器（`owl.WithOCR` 注入），不经本选项；若业务侧需要"一个字符串选全套方案"，应在更高层（CLI/业务封装）做 dispatch。
 
 ---
 

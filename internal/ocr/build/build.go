@@ -25,9 +25,10 @@ type Options struct {
 	BatchSize int
 	// InputNCHW 为输入的逻辑形状（NCHW 域），批维用 -1 表示动态。
 	InputNCHW []int
-	// DwGrouped 为 true 时深度卷积不走 1D 展开快捷路径，一律走通用分组
-	// 卷积——供仅支持 2D 卷积的后端（mps）使用；gobackend 保持 false 以
-	// 走 1D 深度卷积 SIMD 核。
+	// DwGrouped 为 true 时深度卷积走通用分组卷积（2D），不走 1D 展开
+	// 快捷路径。compute v0.1.45 起 2D 深度卷积有 NHWC/NCHW SIMD 核，
+	// 引擎缺省走此路径（实测快于 1D 展开）；false 保留供对照使用，
+	// mps 等仅支持 2D 卷积的后端亦须为 true。
 	DwGrouped bool
 	// DebugOutput 指定以某节点输出替代模型输出（截断编译与分层对拍用）。
 	DebugOutput string

@@ -334,6 +334,8 @@ func attrStr(n *onnx.Node, name string) string {
 //	                                            竖直 kh 次移位累加）
 //
 // convW 在 reshape 成 (N·H, W, C) 的"每行独立样本"上做 1D 深度卷积，触发 SIMD 核。
+// compute v0.1.45 起 2D 深度卷积已有 NHWC/NCHW SIMD 核，引擎缺省改走
+// DwGrouped=true（单次 2D 卷积，免去 kh 个相位中间张量）；本函数保留作对照。
 func (b *builder) dwConv(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	if d := attrInts(n, "dilations"); len(d) == 2 && (d[0] != 1 || d[1] != 1) {
 		return nil, errUnsupportedDW

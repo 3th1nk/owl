@@ -33,7 +33,7 @@ type Line struct {
 type Engine struct {
 	opts      Options
 	chars     []string
-	dwGrouped bool // mps 等仅支持 2D 卷积的后端:深度卷积走分组卷积而非 1D 展开
+	dwGrouped bool // 深度卷积走通用分组卷积(2D):compute v0.1.45 起 2D 深度卷积有 SIMD 核,较 1D 展开快;mps 亦仅支持 2D 卷积
 
 	backend compute.Backend
 
@@ -85,7 +85,7 @@ func New(opts ...Option) (*Engine, error) {
 		return nil, fmt.Errorf("ocr: 推理后端: %w", err)
 	}
 	e.backend = b
-	e.dwGrouped = name == "mps"
+	e.dwGrouped = true
 	// 字典:blank + 字典行 + 空格(CTCLabelDecode 的字符表组织)。
 	// 外部识别模型(多语种)自带字符表:以其为准——用户只需随附 onnx,
 	// 也避免模型与字典错配;无元数据时回退 dict.txt。

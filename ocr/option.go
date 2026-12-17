@@ -182,13 +182,13 @@ func WithThreads(n int) Option {
 
 // WithBackend 选择推理后端(compute 注册名,可带 ":config";缺省 "go" 即
 // gobackend CPU 路径)。"mps" 为 darwin 上的可选 GPU 后端(Apple
-// MPSGraph/Metal,经 gomlx/go-darwinml),从根上绕开 gobackend darwin/arm64
-// 的 SME 输出不确定缺陷;环境要求见 docs/design.md 8.3。其余后端未注册时
-// 构造报错。
+// MPSGraph/Metal,经 gomlx/go-darwinml);"cuda" 为 Linux(amd64/arm64)/
+// Windows(amd64)上的可选 GPU 后端(纯 Go,经 gomlx/compute-cuda)。环境
+// 要求与配置见 docs/design.md 8.3。其余后端未注册时构造报错。
 //
-// 本选项只通"同一引擎的执行后端"这一根轴:任何 compute 注册名均可传
-// (如日后 Linux GPU 的 "cuda",接入模式同 mps)。不同 OCR 方案(VLM 等)
-// 的替换接入点是根包 owl.OCR 接口与各引擎自己的构造器,不经此选项。
+// 本选项只通"同一引擎的执行后端"这一根轴:任何 compute 注册名均可传。
+// 不同 OCR 方案(VLM 等)的替换接入点是根包 owl.OCR 接口与各引擎自己的
+// 构造器,不经此选项。
 func WithBackend(name string) Option {
 	return func(o *Options) { o.Backend = name }
 }

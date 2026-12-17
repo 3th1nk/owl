@@ -3,9 +3,10 @@ module github.com/3th1nk/owl
 go 1.27
 
 require (
-	github.com/gomlx/compute v0.1.44-0.20261215150129-d381019b34ba
-	github.com/gomlx/go-darwinml v0.1.19
-	github.com/gomlx/gomlx v0.28.48
+	github.com/gomlx/compute v0.1.45
+	github.com/gomlx/compute-cuda v0.1.10
+	github.com/gomlx/go-darwinml v0.1.23
+	github.com/gomlx/gomlx v0.28.52
 	github.com/yuin/goldmark v1.8.7
 	golang.org/x/image v0.38.0
 	golang.org/x/net v0.43.0
@@ -13,8 +14,10 @@ require (
 )
 
 require (
+	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/go-logr/logr v1.4.3 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	golang.org/x/exp v0.0.0-20260908205506-85c1c2202aba // indirect
+	golang.org/x/sys v0.48.0 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
 )

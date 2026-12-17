@@ -15,8 +15,8 @@ import (
 )
 
 // 公式 encoder 前向性能基准（env 门控：OWL_FORMULA_MODEL 指向 formula.onnx）。
-// SIMD 构建基线 ~159ms（gomlx/compute#113 深度卷积并行阈值修复后），
-// 未修阈值的上游版本为 ~1.5s。
+// SIMD 构建 M4 基线 ~151ms（compute v0.1.45 原生 2D 深度卷积路径，即引擎
+// 缺省 DwGrouped=true）；1D 展开路径 ~155ms，未修并行阈值的上游为 ~1.5s。
 func TestBenchEncoder(t *testing.T) {
 	modelPath := os.Getenv("OWL_FORMULA_MODEL")
 	if modelPath == "" {
@@ -25,7 +25,7 @@ func TestBenchEncoder(t *testing.T) {
 	data, _ := os.ReadFile(modelPath)
 	m, _ := onnx.Parse(data)
 	backend, _ := gobackend.New("")
-	comp, err := build.CompileFormulaEncoder(backend, m, build.Options{BatchSize: 1})
+	comp, err := build.CompileFormulaEncoder(backend, m, build.Options{BatchSize: 1, DwGrouped: true})
 	if err != nil {
 		t.Fatal(err)
 	}

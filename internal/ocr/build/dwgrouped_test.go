@@ -1,7 +1,7 @@
 package build
 
-// DwGrouped(通用分组卷积承载深度卷积,供 mps 等仅支持 2D 卷积的后端)与
-// 缺省 1D 展开路径在 gobackend 上的数值等价性与耗时对照。
+// DwGrouped(2D 通用分组卷积承载深度卷积,引擎缺省)与 1D 展开对照路径
+// 在 gobackend 上的数值等价性与耗时对照。
 // env 门控:OWL_S0B_MODELS;须 GOEXPERIMENT=simd 构建。
 
 import (

@@ -29,7 +29,7 @@ func timeSteadyRuns(t *testing.T, backend compute.Backend, modelFile string, bat
 	if err != nil {
 		t.Fatalf("onnx.Parse: %v", err)
 	}
-	c, err := Compile(backend, m, Options{BatchSize: batchSize})
+	c, err := Compile(backend, m, Options{BatchSize: batchSize, DwGrouped: true})
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}

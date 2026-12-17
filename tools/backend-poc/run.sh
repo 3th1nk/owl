@@ -1,9 +1,11 @@
 #!/bin/sh
 # 后端 PoC 跑批编排(go-xla / compute-cuda)。
 #
-# 两个探测都是 tools/backend-poc/poclib 内 build tag 门控的测试,其依赖
-# (go-xla / compute-cuda)不进主 go.mod——本脚本以 -mod=mod 临时引入,
-# 构建完成后用 git 恢复 go.mod/go.sum。因此要求这两个文件无未提交改动。
+# 两个探测都是 tools/backend-poc/poclib 内 build tag 门控的测试。go-xla
+# 依赖不进主 go.mod——xla 分支以 -mod=mod 临时引入,构建完成后用 git 恢复
+# go.mod/go.sum;compute-cuda 自 2026-12-17 起已为主模块直接依赖
+# (ocr/backend_cuda.go 注册 "cuda" 后端,-tags nocuda 可排除)。因此仍要求
+# go.mod/go.sum 无未提交改动。
 #
 # 用法:
 #   tools/backend-poc/run.sh xla          # 本机构建并运行 xla 探测
