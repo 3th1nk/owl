@@ -176,3 +176,47 @@ func TestParseEMLPlain(t *testing.T) {
 		t.Errorf("正文缺失: %q", txt)
 	}
 }
+
+// TestParseMHTMLRootBaseSrcset 验证 MHTML multipart/related start 根部件
+// 选择、HTML <base href> 相对解析与 img srcset 归档回退（对齐 DocVortex）。
+func TestParseMHTMLRootBaseSrcset(t *testing.T) {
+	data := "MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/related; boundary=\"b2\"; start=\"main@id\"\r\n\r\n" +
+		"--b2\r\n" +
+		"Content-Type: text/html; charset=utf-8\r\n" +
+		"Content-ID: <wrong@id>\r\n" +
+		"Content-Location: http://example.com/wrong.html\r\n\r\n" +
+		"<html><body><p>错误根文本</p></body></html>\r\n" +
+		"--b2\r\n" +
+		"Content-Type: text/html; charset=utf-8\r\n" +
+		"Content-ID: <main@id>\r\n" +
+		"Content-Location: http://example.com/dir/page.html\r\n\r\n" +
+		`<html><head><base href="http://example.com/sub/"/></head><body><p>主体文本<img src="pic.png"/><img src="fallback.png" srcset="fallback.png 1x, real.png 2x"/></p></body></html>` + "\r\n" +
+		"--b2\r\n" +
+		"Content-Type: image/png\r\n" +
+		"Content-Location: http://example.com/sub/pic.png\r\n\r\n" +
+		"PIC\r\n" +
+		"--b2\r\n" +
+		"Content-Type: image/png\r\n" +
+		"Content-Location: http://example.com/sub/real.png\r\n\r\n" +
+		"REAL\r\n" +
+		"--b2--\r\n"
+	store := newMemStore()
+	doc, err := Parse(t.Context(), NewSource("page.mht", bytes.NewReader([]byte(data))), WithResourceStore(store))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	txt := collectText(doc)
+	if !strings.Contains(txt, "主体文本") || strings.Contains(txt, "错误根文本") {
+		t.Errorf("start 根部件选择不符: %q", txt)
+	}
+	if len(doc.Media) != 2 {
+		t.Fatalf("Media 数 = %d, 期望 2: %+v", len(doc.Media), doc.Media)
+	}
+	if doc.Media[0].Ref != "stored/pic.png" || string(store.written["pic.png"]) != "PIC" {
+		t.Errorf("base href 图片解析不符: %+v %q", doc.Media[0], store.written["pic.png"])
+	}
+	if doc.Media[1].Ref != "stored/real.png" || string(store.written["real.png"]) != "REAL" {
+		t.Errorf("srcset 回退图片解析不符: %+v %q", doc.Media[1], store.written["real.png"])
+	}
+}

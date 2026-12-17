@@ -15,12 +15,22 @@ import (
 	xlsx "github.com/3th1nk/owl/internal/ooxml/xlsx"
 )
 
+// Font 为单元格 XF 引用字体的排版属性（对齐 IR Style 字段）。
+type Font struct {
+	Name   string
+	Size   float64 // 单位 pt
+	Bold   bool
+	Italic bool
+}
+
 // Cell 为表格单元格。
 type Cell struct {
 	Text    string
 	RowSpan int
 	ColSpan int
 	Header  bool
+	Style   *Font
+	Link    string // 超链接 URL（HLINK 记录）
 }
 
 // Sheet 为一个工作表。
@@ -39,7 +49,9 @@ const (
 	recSST         = 0x00FC
 	recContinue    = 0x003C
 	recFormat      = 0x041E
+	recFont        = 0x0031
 	recXF          = 0x00E0
+	recHLink       = 0x01B8
 	recDateMode    = 0x0022
 	recLabelSST    = 0x00FD
 	recLabel       = 0x0204
@@ -69,6 +81,7 @@ type rawCell struct {
 type sheetBuilder struct {
 	cells  map[int]map[int]rawCell
 	merges [][4]int // r1, r2, c1, c2
+	links  map[[2]int]string
 }
 
 // Parse 解析 Workbook 流（BIFF8）。
@@ -84,6 +97,8 @@ func Parse(workbook []byte) ([]Sheet, error) {
 		inSST      bool
 		formats    = map[int]string{}
 		xfFmts     []int
+		xfFonts    []int
+		fonts      []Font
 		date1904   bool
 		reachedEOF bool
 	)
@@ -128,8 +143,11 @@ func Parse(workbook []byte) ([]Sheet, error) {
 					formats[ifmt] = s
 				}
 			}
+		case recFont:
+			fonts = append(fonts, parseFont(data))
 		case recXF:
 			if len(data) >= 4 {
+				xfFonts = append(xfFonts, int(binary.LittleEndian.Uint16(data)))
 				xfFmts = append(xfFmts, int(binary.LittleEndian.Uint16(data[2:])))
 			}
 		case recDateMode:
@@ -147,11 +165,11 @@ func Parse(workbook []byte) ([]Sheet, error) {
 		if bs.offset < 0 || bs.offset+4 > len(workbook) {
 			continue
 		}
-		sb := &sheetBuilder{cells: map[int]map[int]rawCell{}}
+		sb := &sheetBuilder{cells: map[int]map[int]rawCell{}, links: map[[2]int]string{}}
 		if err := parseSheet(workbook, bs.offset, sb, sst, xfFmts, formats, date1904); err != nil {
 			continue // 单表失败不拖垮整簿
 		}
-		out = append(out, sb.build(bs.name, bs.hidden))
+		out = append(out, sb.build(bs.name, bs.hidden, xfFonts, fonts))
 	}
 	if len(out) == 0 {
 		return nil, errors.New("xls: 未解析出工作表")
@@ -327,6 +345,8 @@ func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFm
 					}
 				}
 			}
+		case recHLink:
+			applyHLink(sb, data)
 		}
 	}
 	return nil
@@ -345,8 +365,8 @@ func (sb *sheetBuilder) set(row, col int, c rawCell) {
 }
 
 // build 生成逻辑网格 TableData 等价的 Sheet：补齐空行/列、应用合并跨度
-// （覆盖格零值占位）与表头启发式。
-func (sb *sheetBuilder) build(name string, hidden bool) Sheet {
+// （覆盖格零值占位）、XF 字体样式、超链接与表头启发式。
+func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, fonts []Font) Sheet {
 	maxRow, maxCol := -1, -1
 	for r, m := range sb.cells {
 		if r > maxRow {
@@ -388,17 +408,39 @@ func (sb *sheetBuilder) build(name string, hidden bool) Sheet {
 			maxCol = int(cols) - 1
 		}
 	}
+	fontFor := func(xf int) *Font {
+		if xf < 0 || xf >= len(xfFonts) {
+			return nil
+		}
+		fi := xfFonts[xf]
+		if fi < 0 || fi >= len(fonts) {
+			return nil
+		}
+		f := fonts[fi]
+		if f.Name == "" && f.Size == 0 && !f.Bold && !f.Italic {
+			return nil
+		}
+		return &f
+	}
 	rows := make([][]Cell, maxRow+1)
 	for r := range rows {
 		row := make([]Cell, maxCol+1)
 		if m := sb.cells[r]; m != nil {
 			for c, raw := range m {
 				if c <= maxCol {
-					row[c] = Cell{Text: raw.text}
+					row[c] = Cell{Text: raw.text, Style: fontFor(raw.xf)}
 				}
 			}
 		}
 		rows[r] = row
+	}
+	// 超链接（HLINK 记录常在工作表末尾，故单元格建好后回填）。
+	for key, link := range sb.links {
+		r, c := key[0], key[1]
+		if r < 0 || c < 0 || r > maxRow || c > maxCol {
+			continue
+		}
+		rows[r][c].Link = link
 	}
 	// 合并单元格：左上格记跨度，其余格零值占位。
 	for _, mg := range sb.merges {
@@ -443,6 +485,181 @@ func (sb *sheetBuilder) build(name string, hidden bool) Sheet {
 	}
 	sh.Rows, sh.Cols, sh.Cells = len(rows), maxCol+1, rows
 	return sh
+}
+
+// parseFont 解析 BIFF8 FONT 记录：高度（twips/20 → pt）、grbit 斜体位、
+// bls 字重（≥700 粗体）与字体名（XLUnicodeStringNoCch：cch u8 + flags）。
+func parseFont(data []byte) Font {
+	var f Font
+	if len(data) < 14 {
+		return f
+	}
+	height := int(binary.LittleEndian.Uint16(data))
+	flags := binary.LittleEndian.Uint16(data[2:])
+	weight := int(binary.LittleEndian.Uint16(data[6:]))
+	f.Size = float64(height) / 20
+	f.Bold = weight >= 700
+	f.Italic = flags&0x0002 != 0
+	if len(data) >= 16 {
+		cch := int(data[14])
+		high := data[15]&1 != 0
+		raw := data[16:]
+		if high {
+			n := cch * 2
+			if n > len(raw) {
+				n = len(raw)
+			}
+			f.Name = decodeUTF16LE(raw[:n])
+		} else {
+			n := cch
+			if n > len(raw) {
+				n = len(raw)
+			}
+			var b strings.Builder
+			for _, c := range raw[:n] {
+				b.WriteRune(rune(c))
+			}
+			f.Name = b.String()
+		}
+	}
+	return f
+}
+
+// applyHLink 解析 HLINK 记录：Ref8 行列范围 + Hyperlink 对象目标
+// （对齐 DocVortex _apply_hlink / _read_hyperlink_target）。
+func applyHLink(sb *sheetBuilder, payload []byte) {
+	if len(payload) < 8 {
+		return
+	}
+	rowFirst := int(binary.LittleEndian.Uint16(payload))
+	rowLast := int(binary.LittleEndian.Uint16(payload[2:]))
+	colFirst := int(binary.LittleEndian.Uint16(payload[4:]))
+	colLast := int(binary.LittleEndian.Uint16(payload[6:]))
+	if rowFirst > rowLast {
+		rowFirst, rowLast = rowLast, rowFirst
+	}
+	if colFirst > colLast {
+		colFirst, colLast = colLast, colFirst
+	}
+	target := readHyperlinkTarget(payload)
+	if target == "" {
+		return
+	}
+	if sb.links == nil {
+		sb.links = map[[2]int]string{}
+	}
+	for r := rowFirst; r <= rowLast && r <= 65535; r++ {
+		for c := colFirst; c <= colLast && c <= 255; c++ {
+			sb.links[[2]int{r, c}] = target
+		}
+	}
+}
+
+// readHyperlinkUnicode 读取 Hyperlink Object 中以 u32 字符数开头的
+// UTF-16 字符串（去掉末尾 NUL）。
+func readHyperlinkUnicode(payload []byte, cursor int) (string, int) {
+	if cursor+4 > len(payload) {
+		return "", len(payload)
+	}
+	count := int(binary.LittleEndian.Uint32(payload[cursor:]))
+	cursor += 4
+	if count < 0 || count > (len(payload)-cursor)/2 {
+		return "", len(payload)
+	}
+	raw := payload[cursor : cursor+count*2]
+	cursor += count * 2
+	return strings.TrimRight(decodeUTF16LE(raw), "\x00"), cursor
+}
+
+// readURLMoniker 读取 URL Moniker 中 u32 字节数开头的 UTF-16 URL。
+func readURLMoniker(payload []byte, cursor int) (string, int) {
+	if cursor+4 > len(payload) {
+		return "", len(payload)
+	}
+	byteCount := int(binary.LittleEndian.Uint32(payload[cursor:]))
+	cursor += 4
+	if byteCount < 0 || byteCount > len(payload)-cursor {
+		return "", len(payload)
+	}
+	raw := payload[cursor : cursor+byteCount]
+	cursor += byteCount
+	if len(raw)%2 != 0 {
+		raw = raw[:len(raw)-1]
+	}
+	text := decodeUTF16LE(raw)
+	if i := strings.IndexByte(text, 0); i >= 0 {
+		text = text[:i]
+	}
+	return text, cursor
+}
+
+// readHyperlinkTarget 解析 HLINK 记录的 Hyperlink 对象（cursor 24 起）。
+func readHyperlinkTarget(payload []byte) string {
+	if len(payload) < 32 {
+		return ""
+	}
+	cursor := 24
+	version := binary.LittleEndian.Uint32(payload[cursor:])
+	flags := binary.LittleEndian.Uint32(payload[cursor+4:])
+	cursor += 8
+	if version != 2 {
+		return ""
+	}
+	if flags&0x10 != 0 {
+		_, cursor = readHyperlinkUnicode(payload, cursor)
+	}
+	if flags&0x80 != 0 {
+		_, cursor = readHyperlinkUnicode(payload, cursor)
+	}
+	target := ""
+	blockedLocalFile := false
+	if flags&0x01 != 0 {
+		if flags&0x0100 != 0 {
+			target, cursor = readHyperlinkUnicode(payload, cursor)
+		} else if cursor+16 <= len(payload) {
+			moniker := payload[cursor : cursor+16]
+			cursor += 16
+			switch {
+			case bytesEqual(moniker, urlMonikerGUID):
+				target, cursor = readURLMoniker(payload, cursor)
+			case bytesEqual(moniker, fileMonikerGUID):
+				blockedLocalFile = true
+			}
+		}
+	}
+	location := ""
+	if flags&0x08 != 0 {
+		location, cursor = readHyperlinkUnicode(payload, cursor)
+	}
+	if location != "" {
+		if target != "" {
+			target = target + "#" + location
+		} else {
+			target = "#" + location
+		}
+	}
+	if blockedLocalFile {
+		return ""
+	}
+	return strings.TrimSpace(target)
+}
+
+// URL/File Moniker GUID（小端字节序）。
+var (
+	urlMonikerGUID  = []byte{0xE0, 0xC9, 0xEA, 0x79, 0xF9, 0xBA, 0xCE, 0x11, 0x8C, 0x82, 0x00, 0xAA, 0x00, 0x4B, 0xA9, 0x0B}
+	fileMonikerGUID = []byte{0x03, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}
+)
+
+func bytesEqual(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // readXLUnicodeString 读取记录内 XLUnicodeString（cch u16 + flags u8 + chars）。

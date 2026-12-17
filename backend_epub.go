@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"path"
 	"strings"
+
+	"github.com/3th1nk/owl/internal/ooxml"
 )
 
 // parseEPUB 解析 EPUB 输入：container.xml → OPF manifest/spine → 按
@@ -79,7 +81,7 @@ func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOption
 			continue
 		}
 		mt := strings.ToLower(item.MediaType)
-		if mt != "" && mt != "application/xhtml+xml" && mt != "text/html" && mt != "application/xml" {
+		if mt != "" && mt != "application/xhtml+xml" && mt != "text/html" && mt != "application/xml" && mt != "image/svg+xml" {
 			continue
 		}
 		href := item.Href
@@ -118,11 +120,95 @@ func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOption
 			}
 			return ref, img, itemTypes[ref], true
 		}}
+		if mt == "image/svg+xml" || (mt == "" && strings.HasSuffix(strings.ToLower(full), ".svg")) {
+			parseEPUBSVGSpine(doc, chapter, media)
+			continue
+		}
 		if err := parseHTMLWith(doc, decodeXMLCharset(chapter), doc.Root, false, media); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// parseEPUBSVGSpine 投影独立 SVG spine 项（DocVortex convert_svg_spine
+// 的最小对应）：提取 title/desc/text 文本与静态 image 引用。
+func parseEPUBSVGSpine(doc *Document, data []byte, media *htmlMedia) {
+	tree, _ := ooxml.ParseTree(decodeXMLCharset(data))
+	if tree == nil {
+		return
+	}
+	emitText := func(s string) {
+		s = strings.Join(strings.Fields(s), " ")
+		if s == "" {
+			return
+		}
+		id := doc.NewNode()
+		n := doc.Node(id)
+		n.Layer = LayerBody
+		n.Type = LabelText
+		n.Text = s
+		doc.AddChild(doc.Root, id)
+	}
+	var walk func(n *ooxml.TreeNode)
+	walk = func(n *ooxml.TreeNode) {
+		for _, c := range n.Children {
+			switch c.Name {
+			case "text", "title", "desc":
+				emitText(svgNodeText(c))
+			case "image":
+				if href := strings.TrimSpace(c.Attr("href")); href != "" {
+					addSVGPicture(doc, media, href)
+				}
+			case "defs", "style", "script", "clipPath", "mask", "pattern", "symbol":
+				// 不可见定义子树跳过
+			default:
+				walk(c)
+			}
+		}
+	}
+	walk(tree)
+}
+
+// svgNodeText 递归拼接 SVG 元素的混合文本内容。
+func svgNodeText(n *ooxml.TreeNode) string {
+	var b strings.Builder
+	var walk func(*ooxml.TreeNode)
+	walk = func(p *ooxml.TreeNode) {
+		for _, seg := range p.Content {
+			if seg.Node == nil {
+				b.WriteString(seg.Text)
+			} else {
+				walk(seg.Node)
+			}
+		}
+	}
+	walk(n)
+	return b.String()
+}
+
+// addSVGPicture 把 SVG image 的引用登记为媒体并建 picture 节点。
+func addSVGPicture(doc *Document, media *htmlMedia, href string) {
+	m := Media{Ref: href}
+	if media != nil && media.resolve != nil {
+		if ref, data, mime, ok := media.resolve(href); ok {
+			if ref != "" {
+				m.Ref = ref
+			}
+			if mime != "" {
+				m.MIMEType = mime
+			}
+			storeMedia(media.ctx, media.store, &m, m.Ref, data)
+		}
+	}
+	idx := len(doc.Media)
+	doc.Media = append(doc.Media, m)
+	id := doc.NewNode()
+	n := doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelPicture
+	n.Media = &MediaRef{Index: idx}
+	doc.AddChild(doc.Root, id)
 }
 
 // epubRootfile 从 container.xml 取首个 rootfile 的 full-path。

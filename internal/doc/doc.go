@@ -16,11 +16,13 @@ import (
 )
 
 // Block 为解析后的段落或表格：Text 为正文，Level 为标题层级（0 正文，
-// 1–9 标题），List 非 nil 表示列表项，Table 非 nil 表示表格块。
+// 1–9 标题），List 非 nil 表示列表项，Links 为 HYPERLINK 域目标列表，
+// Table 非 nil 表示表格块。
 type Block struct {
 	Text  string
 	Level int
 	List  *ListInfo
+	Links []string
 	Table *Table
 }
 
@@ -69,6 +71,9 @@ func Parse(wordDoc, table []byte) (*Result, error) {
 	ccpText := int(binary.LittleEndian.Uint32(wordDoc[0x4C:]))
 	ccpFtn := int(binary.LittleEndian.Uint32(wordDoc[0x50:]))
 	ccpHdd := int(binary.LittleEndian.Uint32(wordDoc[0x54:]))
+	ccpMcr := int(binary.LittleEndian.Uint32(wordDoc[0x58:]))
+	ccpAtn := int(binary.LittleEndian.Uint32(wordDoc[0x5C:]))
+	ccpEdn := int(binary.LittleEndian.Uint32(wordDoc[0x60:]))
 	totalCP := 0
 	for off := 0x4C; off <= 0x68; off += 4 {
 		totalCP += int(binary.LittleEndian.Uint32(wordDoc[off:]))
@@ -82,14 +87,22 @@ func Parse(wordDoc, table []byte) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	styleLevels := resolveStyleLevels(parseStyleDefs(wordDoc, table))
+	defs := parseStyleDefs(wordDoc, table)
+	styleLevels := resolveStyleLevels(defs)
+	styleProps := resolveStyleRuns(defs)
 	runs := parsePapxRuns(wordDoc, table)
 	lists := parseListTables(wordDoc, table)
 	res := &Result{}
-	mainParas := scanParas(raw, pieces, runs, styleLevels, 0, ccpText, lists, true)
+	mainParas := scanParas(raw, pieces, runs, styleLevels, styleProps, 0, ccpText, lists, true)
 	res.Blocks = buildMainBlocks(mainParas)
 	if ccpFtn > 0 {
-		res.Footnotes = footnoteTexts(raw, pieces, wordDoc, table, ccpText, ccpFtn)
+		res.Footnotes = noteTexts(raw, pieces, wordDoc, table, 3, ccpText, ccpFtn)
+	}
+	if ccpEdn > 0 {
+		endnoteBase := ccpText + ccpFtn + ccpHdd + ccpMcr + ccpAtn
+		if notes := noteTexts(raw, pieces, wordDoc, table, 47, endnoteBase, ccpEdn); len(notes) > 0 {
+			res.Footnotes = append(res.Footnotes, notes...)
+		}
 	}
 	if ccpHdd > 0 {
 		base := ccpText + ccpFtn
@@ -112,7 +125,7 @@ func ParseSimple(wordDoc []byte) (*Result, error) {
 	lid := int(binary.LittleEndian.Uint16(wordDoc[6:]))
 	raw := decodeLegacyBytes(wordDoc[fcMin:fcMac], lid)
 	var blocks []Block
-	for _, p := range scanParas(raw, nil, nil, nil, 0, len(raw)+1, nil, false) {
+	for _, p := range scanParas(raw, nil, nil, nil, nil, 0, len(raw)+1, nil, false) {
 		blocks = append(blocks, Block{Text: p.text})
 	}
 	return &Result{Blocks: blocks}, nil
@@ -219,9 +232,10 @@ func cpToFC(pieces []piece, cp int) (int, bool) {
 
 // styleDef 为 STSH 样式定义中的关键字段。
 type styleDef struct {
-	name string
-	sti  int // 内置样式索引（1–9 为 Heading 1–9）
-	base int // 基准样式 istd（0xFFF 表示无）
+	name   string
+	sti    int    // 内置样式索引（1–9 为 Heading 1–9，15 为 Title）
+	base   int    // 基准样式 istd（0xFFF 表示无）
+	grpprl []byte // 段落样式的 UPX[0] 属性（istd 之后）
 }
 
 // parseStyleDefs 解析样式表（STSH）的 istd → 样式定义。
@@ -262,18 +276,45 @@ func parseStyleDefs(wordDoc, table []byte) map[int]styleDef {
 		}
 		info1 := int(binary.LittleEndian.Uint16(std))
 		info2 := int(binary.LittleEndian.Uint16(std[2:]))
+		upxCount := int(binary.LittleEndian.Uint16(std[4:]) & 0x000F)
+		kind := info2 & 0x000F // 1 段落样式
 		d := styleDef{
 			sti:  info1 & 0x0FFF,
 			base: (info2 >> 4) & 0x0FFF,
 		}
-		if cbBase+2 <= len(std) {
-			cch := int(binary.LittleEndian.Uint16(std[cbBase:]))
-			if cch > 0 && cbBase+2+cch*2 <= len(std) {
+		nameOff := cbBase
+		if nameOff < 10 {
+			nameOff = 10
+		}
+		cursor := nameOff
+		if nameOff+2 <= len(std) {
+			cch := int(binary.LittleEndian.Uint16(std[nameOff:]))
+			if cch > 0 && nameOff+2+cch*2 <= len(std) {
 				u := make([]uint16, cch)
 				for j := range u {
-					u[j] = binary.LittleEndian.Uint16(std[cbBase+2+j*2:])
+					u[j] = binary.LittleEndian.Uint16(std[nameOff+2+j*2:])
 				}
 				d.name = string(utf16.Decode(u))
+			}
+			cursor = nameOff + 2 + cch*2 + 2
+		}
+		// UPX 数组：首项（段落样式）为 PAPX（前 2 字节 istd + sprms）。
+		for k := 0; k < upxCount; k++ {
+			if cursor%2 != 0 {
+				cursor++
+			}
+			if cursor+2 > len(std) {
+				break
+			}
+			ln := int(binary.LittleEndian.Uint16(std[cursor:]))
+			cursor += 2
+			if ln <= 0 || cursor+ln > len(std) {
+				break
+			}
+			payload := std[cursor : cursor+ln]
+			cursor += ln
+			if k == 0 && kind == 1 && len(payload) >= 2 {
+				d.grpprl = payload[2:]
 			}
 		}
 		defs[i] = d
@@ -300,6 +341,8 @@ func resolveStyleLevels(defs map[int]styleDef) map[int]int {
 		lv := 0
 		if d.sti >= 1 && d.sti <= 9 {
 			lv = d.sti
+		} else if d.sti == 15 { // 内建 Title 样式
+			lv = 1
 		} else if l := headingLevelFromName(d.name); l > 0 {
 			lv = l
 		}
@@ -316,31 +359,70 @@ func resolveStyleLevels(defs map[int]styleDef) map[int]int {
 	return out
 }
 
+// resolveStyleRuns 沿 based-on 链解析段落样式的 UPX 属性（大纲级别/
+// 列表索引与层级），作为段落 PAPX 的基底（对齐 DocVortex Stylesheet）。
+func resolveStyleRuns(defs map[int]styleDef) map[int]papxRun {
+	out := map[int]papxRun{}
+	if len(defs) == 0 {
+		return out
+	}
+	var resolve func(istd int, seen map[int]bool) papxRun
+	resolve = func(istd int, seen map[int]bool) papxRun {
+		if r, ok := out[istd]; ok {
+			return r
+		}
+		d, ok := defs[istd]
+		if !ok {
+			return papxRun{outline: -1}
+		}
+		r := papxRun{outline: -1}
+		if d.base != 4095 && d.base != istd && !seen[d.base] {
+			seen[istd] = true
+			r = resolve(d.base, seen)
+		}
+		if len(d.grpprl) > 0 {
+			applyPapxSprms(d.grpprl, &r)
+		}
+		out[istd] = r
+		return r
+	}
+	for i := range defs {
+		resolve(i, map[int]bool{})
+	}
+	return out
+}
+
 func headingLevelFromName(name string) int {
 	s := strings.ToLower(strings.TrimSpace(name))
-	if s == "title" {
+	if s == "title" || s == "标题" || s == "文档标题" {
 		return 1
 	}
-	if strings.HasPrefix(s, "heading") {
-		rest := strings.TrimLeft(strings.TrimSpace(strings.TrimPrefix(s, "heading")), "_ -")
-		if rest == "" {
-			return 1
-		}
-		if n, err := strconv.Atoi(rest); err == nil && n >= 1 && n <= 9 {
-			return n
+	for _, prefix := range []string{"heading", "标题"} {
+		if strings.HasPrefix(s, prefix) {
+			rest := strings.TrimLeft(strings.TrimSpace(strings.TrimPrefix(s, prefix)), "_ -")
+			if rest == "" {
+				return 1
+			}
+			if n, err := strconv.Atoi(rest); err == nil && n >= 1 && n <= 9 {
+				return n
+			}
 		}
 	}
 	return 0
 }
 
 // papxRun 为 PAPX FKP 中的一段字符区间与段落属性：样式索引与从
-// grpprl 解析出的表格/列表/大纲属性。
+// grpprl 解析出的表格/列表/大纲属性。Set 字段区分"显式设置"与缺省，
+// 供样式继承与段落覆盖合并。
 type papxRun struct {
 	fcStart, fcEnd int
 	istd           int
 	outline        int // sprmPOutLvl：0 基大纲级别，-1 未设置
+	outlineSet     bool
 	ilfo           int // sprmPIlfo：列表索引（0 无）
+	ilfoSet        bool
 	ilvl           int // sprmPIlvl：列表层级（0 基）
+	ilvlSet        bool
 	inTable        bool
 	rowMark        bool // fTtp（行结束标记段落）
 	innerCell      bool

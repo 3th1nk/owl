@@ -29,7 +29,7 @@ func buildTestEPUB(t *testing.T) []byte {
 		{"OEBPS/content.opf", `<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>测试书</dc:title></metadata><manifest><item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/><item id="ch2" href="text/ch2.xhtml" media-type="application/xhtml+xml"/><item id="aux" href="text/aux.xhtml" media-type="application/xhtml+xml"/><item id="img1" href="images/a.png" media-type="image/png"/></manifest><spine><itemref idref="ch1"/><itemref idref="ch2"/><itemref idref="aux" linear="no"/></spine></package>`, false},
 		{"OEBPS/images/a.png", string(testPNG(t)), false},
 		{"OEBPS/text/ch1.xhtml", `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>第一章标题</title></head><body><h1>第一章</h1><p>第一章正文<img src="../images/a.png" alt="插图"/></p></body></html>`, false},
-		{"OEBPS/text/ch2.xhtml", `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>第二章标题</title></head><body><h2>第二章</h2><p>第二章正文</p></body></html>`, false},
+		{"OEBPS/text/ch2.xhtml", `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>第二章标题</title></head><body><h2>第二章</h2><p>第二章正文<a epub:type="noteref" href="#fn1">[1]</a></p><aside epub:type="footnote" id="fn1"><p>第二章脚注</p></aside></body></html>`, false},
 		{"OEBPS/text/aux.xhtml", `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>辅助内容</p></body></html>`, false},
 	}
 	var buf bytes.Buffer
@@ -93,6 +93,23 @@ func TestParseEPUB(t *testing.T) {
 	if !strings.Contains(joined, ":第一章|") || !strings.Contains(joined, "section_header:第二章") {
 		t.Errorf("章节标题类型不符: %q", joined)
 	}
+	// EPUB 脚注（epub:type=footnote）进入 notes 层而非正文流。
+	var noteOK, bodyLeak bool
+	Walk(doc, func(n *Node) bool {
+		if n.Layer == LayerNotes && n.Text == "第二章脚注" && n.Attrs["html.part"] == "footnote" {
+			noteOK = true
+		}
+		if n.Layer != LayerNotes && strings.Contains(n.Text, "第二章脚注") {
+			bodyLeak = true
+		}
+		return true
+	})
+	if !noteOK {
+		t.Error("EPUB 脚注未进入 notes 层（html.part=footnote）")
+	}
+	if bodyLeak {
+		t.Error("脚注文本不应留在正文节点")
+	}
 }
 
 // TestParseEPUBArchiveImages 验证 EPUB 章节图片按相对路径解析并写入
@@ -137,5 +154,80 @@ func TestParseEPUBArchiveImages(t *testing.T) {
 	}
 	if m.Size != int64(len(testPNG(t))) || m.SHA256 == "" {
 		t.Errorf("Size/SHA256 未回填: %+v", m)
+	}
+}
+
+// TestParseEPUBSVGSpine 验证独立 SVG spine 项（image/svg+xml）的文本与
+// 图片投影（对齐 DocVortex convert_svg_spine 的最小对应）。
+func TestParseEPUBSVGSpine(t *testing.T) {
+	entries := map[string]string{
+		"mimetype":               "application/epub+zip",
+		"META-INF/container.xml": `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`,
+		"OEBPS/content.opf":      `<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>SVG 书</dc:title></metadata><manifest><item id="svg1" href="text/page.svg" media-type="image/svg+xml"/><item id="img1" href="images/a.png" media-type="image/png"/></manifest><spine><itemref idref="svg1"/></spine></package>`,
+		"OEBPS/images/a.png":     string(testPNG(t)),
+		"OEBPS/text/page.svg":    `<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><title>图表标题</title><text x="10" y="20">标签 <tspan>A</tspan></text><image xlink:href="../images/a.png"/></svg>`,
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, body := range entries {
+		hdr := &zip.FileHeader{Name: name, Method: zip.Deflate}
+		if name == "mimetype" {
+			hdr.Method = zip.Store
+		}
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatalf("zip: %v", err)
+		}
+		w.Write([]byte(body))
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip.Close: %v", err)
+	}
+	store := newMemStore()
+	doc, err := Parse(t.Context(), NewSource("svg.epub", bytes.NewReader(buf.Bytes())), WithResourceStore(store))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	txt := collectText(doc)
+	if !strings.Contains(txt, "图表标题") || !strings.Contains(txt, "标签 A") {
+		t.Errorf("SVG 文本缺失: %q", txt)
+	}
+	if len(doc.Media) != 1 || doc.Media[0].Ref != "stored/a.png" || !bytes.Equal(store.written["a.png"], testPNG(t)) {
+		t.Errorf("SVG 图片媒体不符: %+v", doc.Media)
+	}
+	pics := 0
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelPicture {
+			pics++
+		}
+		return true
+	})
+	if pics != 1 {
+		t.Errorf("SVG picture 节点数 = %d, 期望 1", pics)
+	}
+}
+
+// TestParseHTMLFootnotes 验证通用 HTML 的脚注语义（epub:type / class token）
+// 进入 notes 层。
+func TestParseHTMLFootnotes(t *testing.T) {
+	data := `<html><head><title>脚注页</title></head><body><p>正文段落</p><div class="footnote"><p>类名脚注</p></div><aside epub:type="endnote"><p>尾注内容</p></aside></body></html>`
+	doc := parseSource(t, "notes.html", data)
+	notes := map[string]string{}
+	var bodyHasNote bool
+	Walk(doc, func(n *Node) bool {
+		if n.Layer == LayerNotes {
+			if part, _ := n.Attrs["html.part"].(string); part != "" {
+				notes[n.Text] = part
+			}
+		} else if strings.Contains(n.Text, "类名脚注") || strings.Contains(n.Text, "尾注内容") {
+			bodyHasNote = true
+		}
+		return true
+	})
+	if notes["类名脚注"] != "footnote" || notes["尾注内容"] != "endnote" {
+		t.Errorf("HTML 脚注 notes 层不符: %+v", notes)
+	}
+	if bodyHasNote {
+		t.Error("脚注文本不应留在正文")
 	}
 }

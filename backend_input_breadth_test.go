@@ -208,6 +208,54 @@ func TestSamplePPT(t *testing.T) {
 	if !strings.Contains(txt2, "Power Point") || !strings.Contains(txt2, "Header Footer") {
 		t.Errorf("PPT SlideListWithText 文本缺失: %q", txt2)
 	}
+
+	// 演讲者备注（NotesAtom.slideIdRef 绑定，notes 层）。
+	doc3 := parseFile(t, "testdata/ppt/poi-basic.ppt")
+	txt3 := collectText(doc3)
+	if !strings.Contains(txt3, "These are the notes for page 1") || !strings.Contains(txt3, "These are the notes on page two") {
+		t.Errorf("PPT 备注文本缺失: %q", txt3)
+	}
+	noteNodes := 0
+	Walk(doc3, func(n *Node) bool {
+		if n.Layer == LayerNotes && n.Attrs["ppt.notes"] == true {
+			noteNodes++
+		}
+		return true
+	})
+	if noteNodes < 2 {
+		t.Errorf("PPT 备注节点数 = %d, 期望 ≥2", noteNodes)
+	}
+}
+
+// TestSampleXLSFontAndLink 验证 XLS 的 XF 字体样式（name/size）与 HLINK 超链接。
+func TestSampleXLSFontAndLink(t *testing.T) {
+	doc := parseFile(t, "testdata/xls/poi-with-hyperlink.xls")
+	if doc.Format != FormatXLS {
+		t.Fatalf("Format = %q", doc.Format)
+	}
+	var linkOK, fontOK bool
+	Walk(doc, func(n *Node) bool {
+		if n.Table == nil {
+			return true
+		}
+		for _, row := range n.Table.Cells {
+			for _, c := range row {
+				if c.Text == "Foo" && c.Attrs != nil && c.Attrs["xls.link"] == "http://poi.apache.org/" {
+					linkOK = true
+				}
+				if c.Style != nil && c.Style.FontName == "Arial" && c.Style.FontSize == 10 {
+					fontOK = true
+				}
+			}
+		}
+		return true
+	})
+	if !linkOK {
+		t.Error("XLS HLINK 超链接未落到 xls.link")
+	}
+	if !fontOK {
+		t.Error("XLS XF 字体样式（Arial 10）未落到 Cell.Style")
+	}
 }
 
 func TestSampleOFD(t *testing.T) {
@@ -234,6 +282,8 @@ func TestSampleDOCRich(t *testing.T) {
 		tables         []*TableData
 		header, footer string
 		footnote       bool
+		endnoteOK      bool
+		linkOK         bool
 		listItems      int
 	)
 	Walk(doc, func(n *Node) bool {
@@ -246,8 +296,22 @@ func TestSampleDOCRich(t *testing.T) {
 		if n.Layer == LayerFurniture && n.Attrs["doc.part"] == "footer" && n.Text == "页脚文字" {
 			footer = n.Text
 		}
-		if n.Layer == LayerNotes && n.Attrs["doc.part"] == "footnote" && n.Text == "脚注文字" {
-			footnote = true
+		if n.Layer == LayerNotes && n.Attrs["doc.part"] == "footnote" {
+			if n.Text == "脚注文字" {
+				footnote = true
+			}
+			if n.Text == "尾注文字" {
+				endnoteOK = true
+			}
+		}
+		if n.Text == "访问示例链接并见尾注。" {
+			if links, ok := n.Attrs["doc.links"].([]string); ok {
+				for _, l := range links {
+					if l == "https://example.com/doc" {
+						linkOK = true
+					}
+				}
+			}
 		}
 		if n.Type == LabelListItem {
 			listItems++
@@ -257,8 +321,11 @@ func TestSampleDOCRich(t *testing.T) {
 	if header == "" || footer == "" {
 		t.Errorf("页眉页脚缺失: header=%q footer=%q", header, footer)
 	}
-	if !footnote {
-		t.Error("脚注缺失（notes 层 doc.part=footnote）")
+	if !footnote || !endnoteOK {
+		t.Errorf("脚注/尾注缺失: footnote=%v endnote=%v", footnote, endnoteOK)
+	}
+	if !linkOK {
+		t.Error("HYPERLINK 域链接未落到 doc.links")
 	}
 	if len(tables) != 2 {
 		t.Fatalf("表格数 = %d, 期望 2", len(tables))

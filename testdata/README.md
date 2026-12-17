@@ -173,17 +173,24 @@ a7b6f9eceb7ca4eafc73a318ac06f5476af6010d0dbcc99337912049748e141e  ofd/ofdrw-hell
 ### 输入侧深度第一批样本（2026-12-17）
 
 来源：`doc/sample-doc-rich.doc` 由本项目手写 ODT（含标题/粗体与行内 span/
-脚注/无序列表/图片/带表头表格/合并表格/页眉页脚，内容原创，内嵌 1×1
-PNG 亦为本项目构造）经 LibreOffice 26.8.3 转 DOC；`doc/sample-doc-lists.doc`
-由本项目自写 HTML（`<ol>`/`<ul>`）经 LibreOffice 26.8.3 转 ODT→DOC；
-`odt/sample-odt-rich.odt` 为上述手写 ODT（含段落样式 P1、字符样式 T1、
-text:note 脚注与 Pictures/logo.png）。断言
-backend_input_breadth_test.go 的 TestSampleDOCRich/TestSampleDOCLists 与
-backend_odf_test.go 的 TestSampleODTRich（另见同文件的合成 span 样式/隐藏表/
-ODP 图片用例，以及 backend_{epub,mime}_test.go 的归档图片合成用例）。
+脚注/尾注/超链接/无序列表/图片/带表头表格/合并表格/页眉页脚，内容原创，
+内嵌 1×1 PNG 亦为本项目构造）经 LibreOffice 26.8.3 转 DOC；
+`doc/sample-doc-lists.doc` 由本项目自写 HTML（`<ol>`/`<ul>`）经
+LibreOffice 26.8.3 转 ODT→DOC；`odt/sample-odt-rich.odt` 为上述手写 ODT
+（含段落样式 P1、字符样式 T1、text:note 脚注与 Pictures/logo.png）；
+`ppt/poi-basic.ppt` 与 `xls/poi-with-hyperlink.xls` 直接来自 Apache POI
+test-data（Apache-2.0，NOTICE 第 8 项），分别覆盖演讲者备注
+（NotesAtom.slideIdRef 绑定）与 XLS HLINK 超链接 + XF 字体样式。断言
+backend_input_breadth_test.go 的 TestSampleDOCRich/TestSampleDOCLists/
+TestSamplePPT（备注）/TestSampleXLSFontAndLink 与 backend_odf_test.go 的
+TestSampleODTRich（另见同文件的合成 span 样式/隐藏表/ODP 图片与隐藏页用例、
+backend_{epub,mime,rtf,ofd}_test.go 的归档图片/SVG spine/脚注/pict/OFD 图片
+合成用例）。
 
 ```
 aa3b4dd4a1e37b403e59adc84884fc15101645442eb1d1a562410ee07514e807  odt/sample-odt-rich.odt
-8bece6da54d996bd080494b811027d110b01b4137f3024a8a385c2a0465df321  doc/sample-doc-rich.doc
+1d7544c6921cde687995e80a7f8c493fe5be7cab35a1061fdfefa0fd81dbd568  doc/sample-doc-rich.doc
 2be75f59e530b5ad4e457de941cdef0c4bc2aa8af59d424e9a89aac24d056505  doc/sample-doc-lists.doc
+e8fd4c38ad72ce3735acbca0b60dd5870fb60f819c169e3947d166f4f1bcc79d  ppt/poi-basic.ppt
+c85cc593fc2fdb5bb4f0e35b0f150c7f79d9772b13dac2fa3f25ec162d2cfd5a  xls/poi-with-hyperlink.xls
 ```

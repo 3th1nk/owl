@@ -66,6 +66,7 @@ type odfStyleDef struct {
 	parent       string
 	text         odfTextProps
 	tableDisplay *bool // table 样式 display 开关，nil 未声明
+	pageVisible  *bool // drawing-page 样式 visibility 开关，nil 未声明
 }
 
 // odfStyles 汇总 content.xml/styles.xml 的样式定义并解析继承链。
@@ -104,6 +105,14 @@ func collectODFStyles(root *ooxml.TreeNode, s *odfStyles) {
 				if v := tpr.Attr("display"); v != "" {
 					b := !strings.EqualFold(strings.TrimSpace(v), "false")
 					d.tableDisplay = &b
+				}
+			}
+		}
+		if family == "drawing-page" {
+			if dpr := st.Child("drawing-page-properties"); dpr != nil {
+				if v := dpr.Attr("visibility"); v != "" {
+					b := !strings.EqualFold(strings.TrimSpace(v), "hidden")
+					d.pageVisible = &b
 				}
 			}
 		}
@@ -284,6 +293,142 @@ func (s *odfStyles) tableVisible(name string) bool {
 		cur = d.parent
 	}
 	return true
+}
+
+// pageVisible 判断 ODP 页是否可见：页元素自身 presentation:visibility
+// 或 drawing-page 样式链声明 hidden 视为隐藏页（对齐 DocVortex）。
+func (op *odfParse) pageVisible(page *ooxml.TreeNode) bool {
+	if page == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(page.Attr("visibility")), "hidden") {
+		return false
+	}
+	name := page.Attr("style-name")
+	if name == "" {
+		return true
+	}
+	cur := name
+	seen := map[string]bool{}
+	for cur != "" && !seen[cur] {
+		seen[cur] = true
+		d := op.styles.defs[[2]string{"drawing-page", cur}]
+		if d == nil {
+			break
+		}
+		if d.pageVisible != nil {
+			return *d.pageVisible
+		}
+		cur = d.parent
+	}
+	return true
+}
+
+// odfLinks 收集元素内 text:a 的 xlink:href（按文档序，去重）。
+func odfLinks(n *ooxml.TreeNode) []string {
+	var out []string
+	seen := map[string]bool{}
+	var walk func(*ooxml.TreeNode)
+	walk = func(p *ooxml.TreeNode) {
+		for _, c := range p.Children {
+			switch c.Name {
+			case "a":
+				if href := strings.TrimSpace(c.Attr("href")); href != "" && !seen[href] {
+					seen[href] = true
+					out = append(out, href)
+				}
+				walk(c)
+			case "note", "annotation":
+			default:
+				walk(c)
+			}
+		}
+	}
+	walk(n)
+	return out
+}
+
+// addODFLinks 给节点挂载 odf.links 属性。
+func addODFLinks(doc *Document, id NodeID, links []string) {
+	links = dedupeStrings(links)
+	if len(links) == 0 {
+		return
+	}
+	n := doc.Node(id)
+	if n == nil {
+		return
+	}
+	if n.Attrs == nil {
+		n.Attrs = Attrs{}
+	}
+	n.Attrs["odf.links"] = links
+}
+
+// dedupeStrings 按首次出现顺序去重并剔除空串。
+func dedupeStrings(in []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, s := range in {
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
+}
+
+// collectODFMasterAux 从 styles.xml 的 master-page 提取页眉/页脚段落，
+// 投影为家具层节点（对齐 DocVortex master-page 辅助块）。
+func collectODFMasterAux(doc *Document, stylesTree *ooxml.TreeNode) {
+	if stylesTree == nil {
+		return
+	}
+	seen := map[string]bool{}
+	for _, mp := range stylesTree.Descendants("master-page") {
+		for _, c := range mp.Children {
+			var part string
+			switch c.Name {
+			case "header", "header-left":
+				part = "header"
+			case "footer", "footer-left":
+				part = "footer"
+			default:
+				continue
+			}
+			var paras []string
+			var walk func(*ooxml.TreeNode)
+			walk = func(n *ooxml.TreeNode) {
+				for _, ch := range n.Children {
+					switch ch.Name {
+					case "p", "h":
+						if t := strings.TrimSpace(odfInlineText(ch)); t != "" {
+							paras = append(paras, t)
+						}
+					case "table", "list":
+						walk(ch)
+					default:
+						walk(ch)
+					}
+				}
+			}
+			walk(c)
+			for _, text := range paras {
+				key := part + "\x00" + text
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				id := doc.NewNode()
+				n := doc.Node(id)
+				n.Layer = LayerFurniture
+				n.Type = LabelText
+				n.Text = text
+				n.Attrs = Attrs{"odf.part": part}
+				doc.AddChild(doc.Root, id)
+			}
+		}
+	}
 }
 
 // collectODFImages 递归收集元素内 draw:image 的 xlink:href（跳过脚注/

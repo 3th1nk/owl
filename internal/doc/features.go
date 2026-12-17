@@ -110,6 +110,7 @@ func applyPapxSprms(grpprl []byte, run *papxRun) {
 			}
 		case 0x2640: // sprmPOutLvl（0 基大纲级别，9 表示正文）
 			if len(operand) > 0 {
+				run.outlineSet = true
 				if operand[0] < 9 {
 					run.outline = int(operand[0])
 				} else {
@@ -118,10 +119,12 @@ func applyPapxSprms(grpprl []byte, run *papxRun) {
 			}
 		case 0x260A: // sprmPIlvl
 			if len(operand) > 0 {
+				run.ilvlSet = true
 				run.ilvl = int(operand[0])
 			}
 		case 0x460B: // sprmPIlfo
 			if len(operand) >= 2 {
+				run.ilfoSet = true
 				run.ilfo = int(binary.LittleEndian.Uint16(operand))
 			}
 		case 0x6649: // sprmTTableDepth
@@ -184,26 +187,39 @@ type para struct {
 	cpStart  int
 	level    int
 	list     *ListInfo
+	links    []string
 	inTable  bool
 	rowMark  bool
 	cellMark bool
 	tfmt     *rowTableFormat
 }
 
+// docField 为解析中的 Word 域：inResult 之前为指令区，HYPERLINK 域在
+// 分隔符处解析出目标并绑定到域结果所在段落。
+type docField struct {
+	instr    strings.Builder
+	inResult bool
+	link     string
+}
+
 // scanParas 解析指定 CP 范围内的段落：处理域代码（跳过指令仅保留
-// 结果）、段落/行/分页/单元格标记与特殊字符，并按 PAPX 解析标题、
-// 列表与表格属性。main 为 false 时跳过全部属性查询（脚注/页眉页脚
-// story 仅取文本）。
-func scanParas(raw string, pieces []piece, runs []papxRun, styleLevels map[int]int, startCP, endCP int, lists *listTables, main bool) []para {
+// 结果，HYPERLINK 域抽取链接目标）、段落/行/分页/单元格标记与特殊
+// 字符，并按 PAPX 与样式链解析标题、列表与表格属性。main 为 false 时
+// 跳过全部属性查询（脚注/页眉页脚 story 仅取文本）。
+func scanParas(raw string, pieces []piece, runs []papxRun, styleLevels map[int]int, styleProps map[int]papxRun, startCP, endCP int, lists *listTables, main bool) []para {
 	var (
 		out       []para
 		cur       strings.Builder
-		fieldSt   []bool
+		fields    []*docField
+		curLinks  []string
 		cp        int
 		paraStart = startCP
 	)
+	instrActive := func() bool {
+		return len(fields) > 0 && !fields[len(fields)-1].inResult
+	}
 	skip := func() bool {
-		return len(fieldSt) > 0 && fieldSt[len(fieldSt)-1]
+		return instrActive()
 	}
 	propAt := func(cpStart int) (papxRun, bool) {
 		if !main || len(pieces) == 0 || len(runs) == 0 {
@@ -220,19 +236,50 @@ func scanParas(raw string, pieces []piece, runs []papxRun, styleLevels map[int]i
 		cur.Reset()
 		p := para{text: text, cpStart: paraStart}
 		prop, hasProp := propAt(paraStart)
+		istd := 0
 		if hasProp {
-			if lv := styleLevels[prop.istd]; lv >= 1 && lv <= 9 {
-				p.level = lv
-			} else if prop.outline >= 0 && prop.outline < 9 {
-				p.level = prop.outline + 1
+			istd = prop.istd
+		}
+		// 样式链属性为基底，段落 PAPX 显式属性覆盖（大纲/列表）。
+		merged := papxRun{outline: -1}
+		if main {
+			if base, ok := styleProps[istd]; ok {
+				merged.outline = base.outline
+				merged.ilfo = base.ilfo
+				merged.ilvl = base.ilvl
 			}
-			p.inTable = prop.inTable || prop.innerCell
-			p.rowMark = prop.rowMark || prop.innerRow
-			p.tfmt = prop.tfmt
+			if hasProp {
+				if prop.outlineSet {
+					merged.outline = prop.outline
+				}
+				if prop.ilfoSet {
+					merged.ilfo = prop.ilfo
+				}
+				if prop.ilvlSet {
+					merged.ilvl = prop.ilvl
+				}
+				merged.inTable = prop.inTable
+				merged.rowMark = prop.rowMark
+				merged.innerCell = prop.innerCell
+				merged.innerRow = prop.innerRow
+				merged.tfmt = prop.tfmt
+			}
+			if lv := styleLevels[istd]; lv >= 1 && lv <= 9 {
+				p.level = lv
+			} else if merged.outline >= 0 && merged.outline < 9 {
+				p.level = merged.outline + 1
+			}
+			p.inTable = merged.inTable || merged.innerCell
+			p.rowMark = merged.rowMark || merged.innerRow
+			p.tfmt = merged.tfmt
 		}
 		if term == 0x07 {
 			p.cellMark = true
 			p.inTable = true
+		}
+		if len(curLinks) > 0 {
+			p.links = append([]string(nil), curLinks...)
+			curLinks = nil
 		}
 		if !main {
 			if text != "" {
@@ -240,8 +287,8 @@ func scanParas(raw string, pieces []piece, runs []papxRun, styleLevels map[int]i
 			}
 			return
 		}
-		if hasProp && prop.ilfo != 0 && lists != nil && (text != "" || p.inTable) {
-			p.list = lists.info(prop.ilfo, prop.ilvl)
+		if merged.ilfo != 0 && lists != nil && (text != "" || p.inTable) {
+			p.list = lists.info(merged.ilfo, merged.ilvl)
 		}
 		if text != "" || p.inTable {
 			out = append(out, p)
@@ -263,14 +310,30 @@ func scanParas(raw string, pieces []piece, runs []papxRun, styleLevels map[int]i
 		}
 		switch r {
 		case 0x13: // 域开始
-			fieldSt = append(fieldSt, true)
-		case 0x14: // 域分隔符 → 进入域结果
-			if len(fieldSt) > 0 {
-				fieldSt[len(fieldSt)-1] = false
+			fields = append(fields, &docField{})
+		case 0x14: // 域分隔符 → 进入域结果并解析域指令
+			if n := len(fields); n > 0 {
+				f := fields[n-1]
+				f.inResult = true
+				f.link = fieldHyperlinkTarget(f.instr.String())
 			}
-		case 0x15: // 域结束
-			if len(fieldSt) > 0 {
-				fieldSt = fieldSt[:len(fieldSt)-1]
+		case 0x15: // 域结束：HYPERLINK 目标绑定到当前段落
+			if n := len(fields); n > 0 {
+				f := fields[n-1]
+				fields = fields[:n-1]
+				if f.link != "" {
+					link := f.link
+					dup := false
+					for _, e := range curLinks {
+						if e == link {
+							dup = true
+							break
+						}
+					}
+					if !dup {
+						curLinks = append(curLinks, link)
+					}
+				}
 			}
 		case 0x0D, 0x0C, 0x07: // 段落 / 分页 / 单元格与行标记：结束段落
 			finish(r)
@@ -278,11 +341,15 @@ func scanParas(raw string, pieces []piece, runs []papxRun, styleLevels map[int]i
 			paraStart = cp
 			continue
 		case 0x0B: // 软换行
-			if !skip() {
+			if instrActive() {
+				fields[len(fields)-1].instr.WriteByte(' ')
+			} else if !skip() {
 				cur.WriteByte('\n')
 			}
 		case 0x09: // 制表
-			if !skip() {
+			if instrActive() {
+				fields[len(fields)-1].instr.WriteByte(' ')
+			} else if !skip() {
 				cur.WriteByte('\t')
 			}
 		case 0x1E: // 不间断连字符
@@ -292,7 +359,11 @@ func scanParas(raw string, pieces []piece, runs []papxRun, styleLevels map[int]i
 		case 0x1F, 0x02, 0x05, 0x08, 0x01: // 可选连字符/脚注引用/批注/图形
 			// 丢弃
 		default:
-			if !skip() && (r >= 0x20 || r == '\t' || r == '\n') {
+			if instrActive() {
+				if r >= 0x20 {
+					fields[len(fields)-1].instr.WriteRune(r)
+				}
+			} else if !skip() && (r >= 0x20 || r == '\t' || r == '\n') {
 				cur.WriteRune(r)
 			}
 		}
@@ -302,6 +373,93 @@ func scanParas(raw string, pieces []piece, runs []papxRun, styleLevels map[int]i
 		finish(0)
 	}
 	return out
+}
+
+// fieldHyperlinkTarget 从 HYPERLINK 域指令解析链接目标（URL 与可选
+// \l 书签），对齐 DocVortex fields.hyperlink_target 的宽松分词。
+func fieldHyperlinkTarget(instruction string) string {
+	tokens := tokenizeFieldInstruction(instruction)
+	if len(tokens) == 0 || !strings.EqualFold(unquoteFieldToken(tokens[0]), "hyperlink") {
+		return ""
+	}
+	var url, anchor string
+	for i := 1; i < len(tokens); i++ {
+		tok := tokens[i]
+		if strings.HasPrefix(tok, "\\") {
+			sw := strings.ToLower(tok[1:])
+			if (sw == "l" || sw == "o" || sw == "t") && i+1 < len(tokens) && !strings.HasPrefix(tokens[i+1], "\\") {
+				i++
+				if sw == "l" {
+					anchor = strings.TrimSpace(unquoteFieldToken(tokens[i]))
+				}
+			}
+		} else if url == "" {
+			url = strings.TrimSpace(unquoteFieldToken(tok))
+		}
+	}
+	switch {
+	case url != "" && anchor != "":
+		return url + "#" + anchor
+	case url != "":
+		return url
+	case anchor != "":
+		return "#" + anchor
+	}
+	return ""
+}
+
+// tokenizeFieldInstruction 按引号串 / 反斜线开关 / 空白分词。
+func tokenizeFieldInstruction(s string) []string {
+	var out []string
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		if s[i] == '"' {
+			start := i
+			i++
+			for i < len(s) {
+				if s[i] == '\\' && i+1 < len(s) {
+					i += 2
+					continue
+				}
+				if s[i] == '"' {
+					i++
+					break
+				}
+				i++
+			}
+			out = append(out, s[start:i])
+			continue
+		}
+		if s[i] == '\\' {
+			start := i
+			i++
+			for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n' {
+				i++
+			}
+			out = append(out, s[start:i])
+			continue
+		}
+		start := i
+		for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n' {
+			i++
+		}
+		out = append(out, s[start:i])
+	}
+	return out
+}
+
+// unquoteFieldToken 去掉引号并解码 \" 与 \\ 转义。
+func unquoteFieldToken(tok string) string {
+	if len(tok) >= 2 && tok[0] == '"' && tok[len(tok)-1] == '"' {
+		tok = tok[1 : len(tok)-1]
+	}
+	return strings.ReplaceAll(strings.ReplaceAll(tok, `\"`, `"`), `\\`, `\`)
 }
 
 // rawTableRow 为应用全表统一列边界之前的一行单元格。
@@ -365,7 +523,7 @@ func buildMainBlocks(paras []para) []Block {
 		if p.text == "" {
 			continue
 		}
-		blocks = append(blocks, Block{Text: p.text, Level: p.level, List: p.list})
+		blocks = append(blocks, Block{Text: p.text, Level: p.level, List: p.list, Links: p.links})
 	}
 	flushTable()
 	return blocks
@@ -527,7 +685,7 @@ func headerStoryRanges(wordDoc, table []byte) [][2]int {
 func headerFooterTexts(raw string, pieces []piece, wordDoc, table []byte, base, ccpHdd int) (headers, footers []string) {
 	ranges := headerStoryRanges(wordDoc, table)
 	if len(ranges) == 0 {
-		for _, p := range scanParas(raw, pieces, nil, nil, base, base+ccpHdd, nil, false) {
+		for _, p := range scanParas(raw, pieces, nil, nil, nil, base, base+ccpHdd, nil, false) {
 			if p.text != "" {
 				headers = append(headers, p.text)
 			}
@@ -544,7 +702,7 @@ func headerFooterTexts(raw string, pieces []piece, wordDoc, table []byte, base, 
 			continue
 		}
 		isHeader := story == 0 || story == 1 || story == 4
-		for _, p := range scanParas(raw, pieces, nil, nil, base+start, base+end, nil, false) {
+		for _, p := range scanParas(raw, pieces, nil, nil, nil, base+start, base+end, nil, false) {
 			if p.text == "" {
 				continue
 			}
@@ -558,21 +716,21 @@ func headerFooterTexts(raw string, pieces []piece, wordDoc, table []byte, base, 
 	return
 }
 
-// footnoteTexts 按 PlcffndTxt（FIB 第 3 对）的 CP 分界提取各脚注文本；
-// 分界缺失时回退为整段脚注 story 逐段输出。
-func footnoteTexts(raw string, pieces []piece, wordDoc, table []byte, base, ccpFtn int) []string {
+// noteTexts 按脚注/尾注文本 PLC（pairIdx: 3=PlcffndTxt，47=PlcfendTxt）的
+// CP 分界提取各注释文本；分界缺失时回退为整段 story 逐段输出。
+func noteTexts(raw string, pieces []piece, wordDoc, table []byte, pairIdx int, base, storyLen int) []string {
 	var out []string
-	fc, lcb := fibPair(wordDoc, 3)
+	fc, lcb := fibPair(wordDoc, pairIdx)
 	if lcb >= 8 && lcb%4 == 0 && fc >= 0 && fc+lcb <= len(table) {
 		n := lcb / 4
 		for i := 0; i+1 < n; i++ {
 			start := int(binary.LittleEndian.Uint32(table[fc+i*4:]))
 			end := int(binary.LittleEndian.Uint32(table[fc+(i+1)*4:]))
-			if start < 0 || end <= start || end > ccpFtn {
+			if start < 0 || end <= start || end > storyLen {
 				continue
 			}
 			var parts []string
-			for _, p := range scanParas(raw, pieces, nil, nil, base+start, base+end, nil, false) {
+			for _, p := range scanParas(raw, pieces, nil, nil, nil, base+start, base+end, nil, false) {
 				if p.text != "" {
 					parts = append(parts, p.text)
 				}
@@ -583,7 +741,7 @@ func footnoteTexts(raw string, pieces []piece, wordDoc, table []byte, base, ccpF
 		}
 	}
 	if len(out) == 0 {
-		for _, p := range scanParas(raw, pieces, nil, nil, base, base+ccpFtn, nil, false) {
+		for _, p := range scanParas(raw, pieces, nil, nil, nil, base, base+storyLen, nil, false) {
 			if p.text != "" {
 				out = append(out, p.text)
 			}

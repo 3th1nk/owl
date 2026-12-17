@@ -506,15 +506,15 @@ S0-b 的可行性与选型已经过入场探测（引擎实测、权重来源闭
 |---|---|---|
 | DOCX、PPTX | 手解 OOXML | 标题取样式大纲级别；编号、表格合并与嵌套、脚注尾注、批注、修订、内容控件；公式转 LaTeX；嵌入图片；页眉页脚归入页面家具层；PPTX 备注归入备注层并识别占位符层级 |
 | XLSX | 自研最小读取器 | 每个 sheet 投影为容器加表格；合并单元格转跨度；保留单元格类型与公式缓存值；识别表头行 |
-| HTML | x/net/html 加自研正文抽取 | 正文抽取（原 Go 移植 `go-readability` 已归档，需自行移植 Readability.js 的逻辑，Apache-2.0）；标题层级、表格跨度、代码块、链接 |
+| HTML | x/net/html 加自研正文抽取 | 正文抽取（原 Go 移植 `go-readability` 已归档，需自行移植 Readability.js 的逻辑，Apache-2.0）；标题层级、表格跨度、代码块、链接；脚注/尾注语义元素（epub:type/role/class token）进 notes 层；归档图片支持 srcset/picture 回退 |
 | Markdown | goldmark | 语法树转 IR |
 | TXT、CSV、TSV | 标准库 | TXT 做段落切分与标题启发式；CSV/TSV 首行作表头（分隔符区分） |
 | RTF | 自研 tokenizer（internal/rtf） | 控制字/代码页与 Unicode、字体与样式表（样式名识别标题）、列表（listtext）、表格与水平/垂直合并；脚注进 notes 层、页眉页脚进 furniture 层；图片/对象跳过 |
-| MHTML、EML | 标准库 MIME + 自研递归解析（backend_mime.go） | MHTML 取主 HTML 部件走 HTML 后端（无 HTML 回退文本），归档图片按 Content-Location/Content-ID 经 HTML 媒体链路写入 ResourceStore；EML 头进根 Attrs、Subject 标题、HTML 优先纯文本兜底；附件不抽取 |
-| EPUB | 自研 zip/OPF 读取（zipread.go + backend_epub.go） | mimetype/container.xml/OPF manifest+spine，按 spine 阅读序逐章走 HTML 后端，linear=no 跳过；章节图片按相对路径解析写入 ResourceStore |
-| ODF（ODT/ODS/ODP） | 自研 content.xml 读取（backend_odf.go） | ODT 段落/标题（含段落样式 parent-style-name 继承）/列表/表格；ODS 工作表/表格（重复列行、跨度、值类型，隐藏表过滤）；ODP 幻灯片标题/列表/备注；图片提取接 Media/ResourceStore、节点级/单元格富文本样式、脚注进 notes 层 |
+| MHTML、EML | 标准库 MIME + 自研递归解析（backend_mime.go） | MHTML 按 related start/alternative 末选规则取主 HTML 部件走 HTML 后端（无 HTML 回退文本），归档图片按 base href + Content-Location/Content-ID（cid:）与 srcset 回退解析、经 HTML 媒体链路写入 ResourceStore；EML 头进根 Attrs、Subject 标题、HTML 优先纯文本兜底；附件不抽取 |
+| EPUB | 自研 zip/OPF 读取（zipread.go + backend_epub.go） | mimetype/container.xml/OPF manifest+spine，按 spine 阅读序逐章走 HTML 后端，linear=no 跳过；章节图片按相对路径解析写入 ResourceStore；独立 SVG spine 提取 title/desc/text 与 image；epub:type 脚注/尾注进 notes 层 |
+| ODF（ODT/ODS/ODP） | 自研 content.xml 读取（backend_odf.go） | ODT 段落/标题（含段落样式 parent-style-name 继承与 master-page 页眉页脚家具层）/列表/表格/超链接；ODS 工作表/表格（重复列行、跨度、值类型，隐藏表过滤）；ODP 幻灯片标题/列表/备注（隐藏页过滤、段落样式与链接）；图片提取接 Media/ResourceStore、节点级/单元格富文本样式、脚注进 notes 层 |
 | OFD | 自研 zip/XML 读取（backend_ofd.go） | OFD.xml→Document.xml→页面与模板页 Content.xml 的 TextObject，行聚类+x 排序，页尺寸 mm→pt；不重建表格 |
-| 旧版二进制 Office（.doc/.xls/.ppt） | 自研 CFB + 格式读取（internal/cfb、doc、xls、ppt） | DOC 片段表 + 样式表 STSH/PAPX FKP 还原标题层级 + 表格（TDefTable 合并跨度/表头）+ 页眉页脚/脚注/列表 + Word6 fallback；XLS BIFF8 SST/合并、数值格式复用 XLSX 引擎（日期/百分比/货币）；PPT 持久化目录定位幻灯片、TextChars/TextBytes 与 SlideListWithText 回退；深度语义简化边界见 AGENTS.md |
+| 旧版二进制 Office（.doc/.xls/.ppt） | 自研 CFB + 格式读取（internal/cfb、doc、xls、ppt） | DOC 片段表 + 样式表 STSH（UPX 段落属性）/PAPX FKP 还原标题层级、HYPERLINK 域链接 + 表格（TDefTable 合并跨度/表头）+ 页眉页脚/脚注尾注/列表 + Word6 fallback；XLS BIFF8 SST/合并、XF/FONT 字体样式、HLINK 超链接、数值格式复用 XLSX 引擎（日期/百分比/货币）；PPT 持久化目录定位幻灯片、TextChars/TextBytes 与 SlideListWithText 回退、NotesAtom 绑定演讲者备注；深度语义简化边界见 AGENTS.md |
 
 Office 格式的实现细节参照 craft-libs 对应库，源码规模：DOCX 约 1.4MB，旧版 DOC 约 1.7MB，PPTX 与 DrawingML 合计约 1.3MB，XLSX 与旧版 XLS 合计约 0.7MB。
 

@@ -268,13 +268,15 @@ func TestSampleODTRich(t *testing.T) {
 		t.Errorf("logo.png 字节不符: %d 字节", len(img))
 	}
 	var (
-		styleOK    bool
-		picOK      bool
-		footnoteOK bool
-		ordered    = map[bool]int{}
-		tableCount int
-		mergedOK   bool
-		headerOK   bool
+		styleOK      bool
+		picOK        bool
+		footnoteOK   bool
+		furnHeaderOK bool
+		furnFooterOK bool
+		ordered      = map[bool]int{}
+		tableCount   int
+		mergedOK     bool
+		headerOK     bool
 	)
 	Walk(doc, func(n *Node) bool {
 		if n.Text == "粗斜正文加粗片段结束" && n.Style != nil {
@@ -287,6 +289,12 @@ func TestSampleODTRich(t *testing.T) {
 		}
 		if n.Layer == LayerNotes && n.Text == "脚注文字" && n.Attrs["odf.part"] == "footnote" {
 			footnoteOK = true
+		}
+		if n.Layer == LayerFurniture && n.Attrs["odf.part"] == "header" && n.Text == "页眉文字" {
+			furnHeaderOK = true
+		}
+		if n.Layer == LayerFurniture && n.Attrs["odf.part"] == "footer" && n.Text == "页脚文字" {
+			furnFooterOK = true
 		}
 		if n.Type == LabelGroup && n.Group != nil && n.Group.Kind == GroupList {
 			ordered[n.Attrs["odf.ordered"] == true] += len(n.Children)
@@ -313,6 +321,9 @@ func TestSampleODTRich(t *testing.T) {
 	}
 	if !footnoteOK {
 		t.Error("脚注未进入 notes 层（odf.part=footnote）")
+	}
+	if !furnHeaderOK || !furnFooterOK {
+		t.Errorf("master-page 页眉页脚未进家具层: header=%v footer=%v", furnHeaderOK, furnFooterOK)
 	}
 	if ordered[true] != 2 || ordered[false] != 2 {
 		t.Errorf("有序/无序列表项数不符: %+v", ordered)
@@ -450,5 +461,68 @@ func TestParseODSHiddenTable(t *testing.T) {
 	}
 	if txt := collectText(doc); strings.Contains(txt, "隐藏") {
 		t.Errorf("隐藏表内容不应输出: %q", txt)
+	}
+}
+
+// TestParseODPHiddenAndLinks 验证 ODP 隐藏页过滤（直接属性与 drawing-page
+// 样式）、段落级样式与 text:a 链接属性。
+func TestParseODPHiddenAndLinks(t *testing.T) {
+	content := `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+ xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+ xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+ xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"
+ xmlns:xlink="http://www.w3.org/1999/xlink">
+<office:automatic-styles>
+ <style:style style:name="P1" style:family="paragraph"><style:text-properties fo:font-weight="bold" fo:font-style="italic"/></style:style>
+ <style:style style:name="dpHid" style:family="drawing-page"><style:drawing-page-properties presentation:visibility="hidden"/></style:style>
+</office:automatic-styles>
+<office:body><office:presentation>
+ <draw:page draw:name="可见页">
+  <draw:frame presentation:class="title"><draw:text-box><text:p text:style-name="P1">可见标题</text:p></draw:text-box></draw:frame>
+  <draw:frame><draw:text-box><text:p>访问<text:a xlink:href="https://example.com/odp">链接文字</text:a></text:p></draw:text-box></draw:frame>
+ </draw:page>
+ <draw:page draw:name="隐藏页1" presentation:visibility="hidden">
+  <draw:frame presentation:class="title"><draw:text-box><text:p>直接隐藏页文本</text:p></draw:text-box></draw:frame>
+ </draw:page>
+ <draw:page draw:name="隐藏页2" draw:style-name="dpHid">
+  <draw:frame presentation:class="title"><draw:text-box><text:p>样式隐藏页文本</text:p></draw:text-box></draw:frame>
+ </draw:page>
+</office:presentation></office:body></office:document-content>`
+	doc := parseSourceBytes(t, "hidden.odp", buildODFZip(t, "application/vnd.oasis.opendocument.presentation", content))
+	root := doc.Node(doc.Root)
+	if len(root.Children) != 1 {
+		t.Fatalf("可见幻灯片数 = %d, 期望 1", len(root.Children))
+	}
+	txt := collectText(doc)
+	if !strings.Contains(txt, "可见标题") || !strings.Contains(txt, "链接文字") {
+		t.Errorf("可见页文本缺失: %q", txt)
+	}
+	if strings.Contains(txt, "隐藏") {
+		t.Errorf("隐藏页内容不应输出: %q", txt)
+	}
+	var styleOK, linkOK bool
+	Walk(doc, func(n *Node) bool {
+		if n.Text == "可见标题" && n.Style != nil && n.Style.Bold && n.Style.Italic {
+			styleOK = true
+		}
+		if n.Text != "" && strings.Contains(n.Text, "链接文字") {
+			if links, ok := n.Attrs["odf.links"].([]string); ok {
+				for _, l := range links {
+					if l == "https://example.com/odp" {
+						linkOK = true
+					}
+				}
+			}
+		}
+		return true
+	})
+	if !styleOK {
+		t.Error("ODP 段落样式未落到节点 Style")
+	}
+	if !linkOK {
+		t.Error("ODP text:a 链接未落到 odf.links")
 	}
 }

@@ -115,6 +115,9 @@ func projectDOCResult(doc *Document, res *docbin.Result) {
 				n.Attrs["doc.marker"] = b.List.Marker
 				n.Attrs["docx.marker"] = b.List.Marker
 			}
+			if len(b.Links) > 0 {
+				n.Attrs["doc.links"] = append([]string(nil), b.Links...)
+			}
 			doc.AddChild(curList, id)
 			continue
 		}
@@ -133,6 +136,9 @@ func projectDOCResult(doc *Document, res *docbin.Result) {
 			n.Type = LabelText
 		}
 		n.Text = b.Text
+		if len(b.Links) > 0 {
+			n.Attrs = Attrs{"doc.links": append([]string(nil), b.Links...)}
+		}
 		doc.AddChild(doc.Root, id)
 	}
 	for _, text := range res.Headers {

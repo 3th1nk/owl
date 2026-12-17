@@ -1,14 +1,16 @@
 package owl
 
 import (
+	"context"
+	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/3th1nk/owl/internal/rtf"
 )
 
-// parseRTF 把 RTF 解析为 IR：段落（标题/列表/正文）与表格。
-func parseRTF(doc *Document, data []byte) error {
+// parseRTF 把 RTF 解析为 IR：段落（标题/列表/正文）、表格与 \pict 图片。
+func parseRTF(ctx context.Context, doc *Document, data []byte, store ResourceStore) error {
 	blocks, err := rtf.Parse(data)
 	if err != nil {
 		return err
@@ -42,7 +44,7 @@ func parseRTF(doc *Document, data []byte) error {
 
 		case rtf.Paragraph:
 			text := strings.TrimSpace(b.Text)
-			if text == "" {
+			if text == "" && len(b.Images) == 0 {
 				continue
 			}
 			style := &Style{FontName: b.FontName, FontSize: b.FontSize, Bold: b.Bold, Italic: b.Italic}
@@ -77,6 +79,7 @@ func parseRTF(doc *Document, data []byte) error {
 				n.Text = text
 				n.Style = style
 				doc.AddChild(doc.Root, id)
+				attachRTFExtras(doc, ctx, store, id, b)
 				continue
 			}
 			if b.List {
@@ -101,6 +104,7 @@ func parseRTF(doc *Document, data []byte) error {
 					n.Attrs = Attrs{"rtf.marker": b.Marker}
 				}
 				doc.AddChild(list, id)
+				attachRTFExtras(doc, ctx, store, id, b)
 				continue
 			}
 			list = 0
@@ -111,9 +115,40 @@ func parseRTF(doc *Document, data []byte) error {
 			n.Text = text
 			n.Style = style
 			doc.AddChild(doc.Root, id)
+			attachRTFExtras(doc, ctx, store, id, b)
 		}
 	}
 	return nil
+}
+
+// attachRTFExtras 给段落节点挂接链接属性与 \pict 图片子节点。
+func attachRTFExtras(doc *Document, ctx context.Context, store ResourceStore, id NodeID, b rtf.Block) {
+	if len(b.Links) > 0 {
+		n := doc.Node(id)
+		if n != nil {
+			if n.Attrs == nil {
+				n.Attrs = Attrs{}
+			}
+			n.Attrs["rtf.links"] = append([]string(nil), b.Links...)
+		}
+	}
+	for _, img := range b.Images {
+		idx := len(doc.Media)
+		ext := img.Ext
+		if ext == "" {
+			ext = "bin"
+		}
+		ref := "pict-" + strconv.Itoa(idx) + "." + ext
+		m := Media{Ref: ref, MIMEType: img.MIME}
+		storeMedia(ctx, store, &m, ref, img.Data)
+		doc.Media = append(doc.Media, m)
+		pid := doc.NewNode()
+		pn := doc.Node(pid)
+		pn.Layer = LayerBody
+		pn.Type = LabelPicture
+		pn.Media = &MediaRef{Index: idx}
+		doc.AddChild(id, pid)
+	}
 }
 
 // isBulletMarker 判断列表标记是否为项目符号（非编号）。

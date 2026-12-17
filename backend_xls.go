@@ -41,7 +41,14 @@ func parseXLS(doc *Document, data []byte) error {
 		for i, row := range sh.Cells {
 			cells := make([]Cell, len(row))
 			for j, c := range row {
-				cells[j] = Cell{Text: c.Text, RowSpan: c.RowSpan, ColSpan: c.ColSpan, Header: c.Header}
+				oc := Cell{Text: c.Text, RowSpan: c.RowSpan, ColSpan: c.ColSpan, Header: c.Header}
+				if c.Style != nil {
+					oc.Style = &Style{FontName: c.Style.Name, FontSize: c.Style.Size, Bold: c.Style.Bold, Italic: c.Style.Italic}
+				}
+				if c.Link != "" {
+					oc.Attrs = Attrs{"xls.link": c.Link}
+				}
+				cells[j] = oc
 			}
 			td.Cells[i] = cells
 		}

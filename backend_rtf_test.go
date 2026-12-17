@@ -1,6 +1,7 @@
 package owl
 
 import (
+	"encoding/hex"
 	"strings"
 	"testing"
 )
@@ -153,5 +154,47 @@ func TestParseRTFList(t *testing.T) {
 	}
 	if it := doc.Node(g.Children[0]); it.Type != LabelListItem || !strings.Contains(it.Text, "Item one") {
 		t.Errorf("列表项不符: %+v", it)
+	}
+}
+
+// TestParseRTFPictAndLink 验证 RTF HYPERLINK 域（rtf.links）与 \pict
+// 图片（Media/ResourceStore 与 picture 节点）。
+func TestParseRTFPictAndLink(t *testing.T) {
+	png := testPNG(t)
+	hexStr := hex.EncodeToString(png)
+	data := `{\rtf1\ansi See {\field{\*\fldinst{HYPERLINK "https://example.com/rtf"}}{\fldrslt{link text}}} done.\par Pic: {\pict\pngblip ` + hexStr + `}\par}`
+	store := newMemStore()
+	doc, err := Parse(t.Context(), NewSource("p.rtf", strings.NewReader(data)), WithResourceStore(store))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	var linkOK bool
+	pics := 0
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelPicture {
+			pics++
+		}
+		if strings.Contains(n.Text, "See link text done.") {
+			if links, ok := n.Attrs["rtf.links"].([]string); ok {
+				for _, l := range links {
+					if l == "https://example.com/rtf" {
+						linkOK = true
+					}
+				}
+			}
+		}
+		return true
+	})
+	if !linkOK {
+		t.Error("RTF HYPERLINK 域链接未落到 rtf.links")
+	}
+	if len(doc.Media) != 1 || doc.Media[0].MIMEType != "image/png" || doc.Media[0].Name != "pict-0.png" {
+		t.Fatalf("RTF 图片媒体不符: %+v", doc.Media)
+	}
+	if store.written["pict-0.png"] == nil || len(store.written["pict-0.png"]) != len(png) {
+		t.Errorf("RTF 图片字节未写入存储: %d 字节", len(store.written["pict-0.png"]))
+	}
+	if pics != 1 {
+		t.Errorf("RTF picture 节点数 = %d, 期望 1", pics)
 	}
 }

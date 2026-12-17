@@ -31,11 +31,13 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format, st
 	collectODFListStyles(contentTree, listStyles)
 	collectODFStyleParents(contentTree, styleParents)
 	collectODFStyles(contentTree, styles)
+	var stylesTree *ooxml.TreeNode
 	if stylesData, err := z.Read("styles.xml"); err == nil {
-		if stylesTree, err := ooxml.ParseTree(decodeXMLCharset(stylesData)); stylesTree != nil {
-			collectODFListStyles(stylesTree, listStyles)
-			collectODFStyleParents(stylesTree, styleParents)
-			collectODFStyles(stylesTree, styles)
+		if st, err := ooxml.ParseTree(decodeXMLCharset(stylesData)); st != nil {
+			stylesTree = st
+			collectODFListStyles(st, listStyles)
+			collectODFStyleParents(st, styleParents)
+			collectODFStyles(st, styles)
 			_ = err
 		}
 	}
@@ -78,6 +80,9 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format, st
 		}
 	default:
 		return fmt.Errorf("odf: 未知格式 %s", format)
+	}
+	if format == FormatODT {
+		collectODFMasterAux(doc, stylesTree)
 	}
 	appendODFNotes(doc, contentTree)
 	return nil
@@ -250,6 +255,7 @@ func (op *odfParse) odtBlocks(n *ooxml.TreeNode, parent NodeID) {
 			}
 			level := odfStyleLevel(c.Attr("style-name"), op.styleLevels)
 			id := op.odtAddTextNode(parent, text, level, op.styles.paraStyle(c))
+			addODFLinks(op.doc, id, odfLinks(c))
 			for _, href := range imgs {
 				op.addPicture(id, href)
 			}
@@ -266,6 +272,7 @@ func (op *odfParse) odtBlocks(n *ooxml.TreeNode, parent NodeID) {
 				level = l
 			}
 			id := op.odtAddTextNode(parent, text, level, op.styles.paraStyle(c))
+			addODFLinks(op.doc, id, odfLinks(c))
 			for _, href := range imgs {
 				op.addPicture(id, href)
 			}
@@ -348,6 +355,7 @@ func (op *odfParse) odtList(n *ooxml.TreeNode, parent NodeID) {
 		}
 		var paras []string
 		var style *Style
+		var links []string
 		for _, child := range item.Children {
 			if child.Name == "p" {
 				if style == nil {
@@ -356,6 +364,7 @@ func (op *odfParse) odtList(n *ooxml.TreeNode, parent NodeID) {
 				if t := strings.TrimSpace(odfInlineText(child)); t != "" {
 					paras = append(paras, t)
 				}
+				links = append(links, odfLinks(child)...)
 			}
 		}
 		// 列表项即使无直接段落（仅嵌套子列表）也保留容器关系。
@@ -366,6 +375,9 @@ func (op *odfParse) odtList(n *ooxml.TreeNode, parent NodeID) {
 		it.Text = strings.Join(paras, "\n")
 		it.Style = style
 		op.doc.AddChild(id, itemID)
+		if len(links) > 0 {
+			it.Attrs = Attrs{"odf.links": dedupeStrings(links)}
+		}
 		for _, child := range item.Children {
 			if child.Name == "list" {
 				op.odtList(child, itemID)
@@ -432,9 +444,13 @@ func (op *odfParse) odfTable(tbl *ooxml.TreeNode, ods bool) *TableData {
 				continue
 			}
 			style := op.styles.cellStyle(cellNode)
+			var cellAttrs Attrs
+			if links := odfLinks(cellNode); len(links) > 0 {
+				cellAttrs = Attrs{"odf.links": dedupeStrings(links)}
+			}
 			flushEmpty()
 			for k := 0; k < rep && len(row) < 4096; k++ {
-				c := Cell{Text: text, ColSpan: colSpan, RowSpan: rowSpan, Header: header, Style: style}
+				c := Cell{Text: text, ColSpan: colSpan, RowSpan: rowSpan, Header: header, Style: style, Attrs: cellAttrs}
 				row = append(row, odfCellInfo{cell: c, isValue: isValue})
 			}
 		}
@@ -608,6 +624,9 @@ func (op *odfParse) odpSlides(pres *ooxml.TreeNode) error {
 		if page.Name != "page" {
 			continue
 		}
+		if !op.pageVisible(page) {
+			continue // 隐藏页不产出（对齐 DocVortex）
+		}
 		if err := ctxErr(op.ctx); err != nil {
 			return err
 		}
@@ -698,13 +717,20 @@ func (op *odfParse) odpNode(n *ooxml.TreeNode, parent NodeID, class string) {
 	}
 }
 
+// odpPara 为幻灯片内一个段落：文本、节点级样式与链接目标。
+type odpPara struct {
+	text  string
+	style *Style
+	links []string
+}
+
 // odpFrame 处理 draw:frame：按占位符 class 投影标题/列表/正文/备注，
 // 内部还可能包含表格与列表。
 func (op *odfParse) odpFrame(frame *ooxml.TreeNode, parent NodeID, class string) {
 	// 先收集 frame 内（含 text-box）段落/列表/表格。
 	title := class == "title"
 	notes := class == "notes"
-	var paras []string
+	var paras []odpPara
 	for _, c := range frame.Children {
 		switch c.Name {
 		case "text-box":
@@ -716,7 +742,7 @@ func (op *odfParse) odpFrame(frame *ooxml.TreeNode, parent NodeID, class string)
 				op.odpOutline(c, parent)
 				continue
 			}
-			paras = append(paras, odpParagraphTexts(c)...)
+			paras = append(paras, op.odpParagraphs(c)...)
 		case "table":
 			if td := op.odfTable(c, false); td != nil {
 				id := op.doc.NewNode()
@@ -729,14 +755,14 @@ func (op *odfParse) odpFrame(frame *ooxml.TreeNode, parent NodeID, class string)
 		case "image", "page-thumbnail":
 		default:
 			if c.Name == "p" || c.Name == "h" {
-				paras = append(paras, strings.TrimSpace(odfInlineText(c)))
+				paras = append(paras, op.odpPara(c))
 			} else {
 				op.odpNode(c, parent, class)
 			}
 		}
 	}
 	for _, t := range paras {
-		if t == "" {
+		if t.text == "" {
 			continue
 		}
 		id := op.doc.NewNode()
@@ -752,8 +778,19 @@ func (op *odfParse) odpFrame(frame *ooxml.TreeNode, parent NodeID, class string)
 			node.Layer = LayerNotes
 			node.Attrs = Attrs{"odp.notes": true}
 		}
-		node.Text = t
+		node.Text = t.text
+		node.Style = t.style
 		op.doc.AddChild(parent, id)
+		addODFLinks(op.doc, id, t.links)
+	}
+}
+
+// odpPara 把单个 text:p/h 转为段落项。
+func (op *odfParse) odpPara(n *ooxml.TreeNode) odpPara {
+	return odpPara{
+		text:  strings.TrimSpace(odfInlineText(n)),
+		style: op.styles.paraStyle(n),
+		links: odfLinks(n),
 	}
 }
 
@@ -761,8 +798,8 @@ func (op *odfParse) odpFrame(frame *ooxml.TreeNode, parent NodeID, class string)
 // 或普通正文）。
 func (op *odfParse) odpTextContainer(n *ooxml.TreeNode, parent NodeID, class string) {
 	if n.Name == "p" || n.Name == "h" {
-		text := strings.TrimSpace(odfInlineText(n))
-		if text == "" {
+		item := op.odpPara(n)
+		if item.text == "" {
 			return
 		}
 		id := op.doc.NewNode()
@@ -773,12 +810,14 @@ func (op *odfParse) odpTextContainer(n *ooxml.TreeNode, parent NodeID, class str
 			node.Attrs = Attrs{"odp.notes": true}
 		}
 		node.Type = LabelText
-		node.Text = text
+		node.Text = item.text
+		node.Style = item.style
 		op.doc.AddChild(parent, id)
+		addODFLinks(op.doc, id, item.links)
 		return
 	}
-	for _, t := range odpParagraphTexts(n) {
-		if t == "" {
+	for _, t := range op.odpParagraphs(n) {
+		if t.text == "" {
 			continue
 		}
 		id := op.doc.NewNode()
@@ -789,8 +828,10 @@ func (op *odfParse) odpTextContainer(n *ooxml.TreeNode, parent NodeID, class str
 			node.Attrs = Attrs{"odp.notes": true}
 		}
 		node.Type = LabelText
-		node.Text = t
+		node.Text = t.text
+		node.Style = t.style
 		op.doc.AddChild(parent, id)
+		addODFLinks(op.doc, id, t.links)
 	}
 	for _, c := range n.Children {
 		switch c.Name {
@@ -809,16 +850,17 @@ func (op *odfParse) odpTextContainer(n *ooxml.TreeNode, parent NodeID, class str
 	}
 }
 
-// odpParagraphTexts 收集子树内全部 text:p/h 的文本（不含表格/列表内部）。
-func odpParagraphTexts(n *ooxml.TreeNode) []string {
-	var out []string
+// odpParagraphs 收集子树内全部 text:p/h（不含表格/列表内部），
+// 同时解析段落样式与链接。
+func (op *odfParse) odpParagraphs(n *ooxml.TreeNode) []odpPara {
+	var out []odpPara
 	var walk func(*ooxml.TreeNode)
 	walk = func(p *ooxml.TreeNode) {
 		for _, c := range p.Children {
 			switch c.Name {
 			case "p", "h":
-				if t := strings.TrimSpace(odfInlineText(c)); t != "" {
-					out = append(out, t)
+				if item := op.odpPara(c); item.text != "" {
+					out = append(out, item)
 				}
 			case "table", "list":
 				// 由调用方单独处理
@@ -833,7 +875,6 @@ func odpParagraphTexts(n *ooxml.TreeNode) []string {
 
 // odpOutline 处理 outline 占位符：每个段落/列表项投影为无序列表项。
 func (op *odfParse) odpOutline(n *ooxml.TreeNode, parent NodeID) {
-	var items []string
 	// 先看显式 text:list，没有则把段落当列表项。
 	for _, c := range n.Children {
 		if c.Name == "list" {
@@ -841,7 +882,7 @@ func (op *odfParse) odpOutline(n *ooxml.TreeNode, parent NodeID) {
 			return
 		}
 	}
-	items = odpParagraphTexts(n)
+	items := op.odpParagraphs(n)
 	if len(items) == 0 {
 		return
 	}
@@ -857,7 +898,9 @@ func (op *odfParse) odpOutline(n *ooxml.TreeNode, parent NodeID) {
 		it := op.doc.Node(itemID)
 		it.Layer = LayerBody
 		it.Type = LabelListItem
-		it.Text = t
+		it.Text = t.text
+		it.Style = t.style
 		op.doc.AddChild(id, itemID)
+		addODFLinks(op.doc, itemID, t.links)
 	}
 }

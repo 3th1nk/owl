@@ -7,6 +7,7 @@ package rtf
 import (
 	"bytes"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -39,8 +40,19 @@ type Block struct {
 	Marker string
 	// Layer 为所属层（空为正文；"notes" 脚注；"furniture" 页眉页脚）。
 	Layer string
+	// Links 为该段落内 HYPERLINK 域目标列表。
+	Links []string
+	// Images 为该段落内 \pict 图片。
+	Images []Image
 	// Rows 为表格行（Kind == Table）。
 	Rows [][]Cell
+}
+
+// Image 为 \pict 捕获的图片载荷。
+type Image struct {
+	Data []byte
+	Ext  string // png/jpg/emf/wmf/bmp/gif/tiff...
+	MIME string
 }
 
 // Cell 为表格单元格。
@@ -151,6 +163,10 @@ type parser struct {
 	highSur      rune
 	ucSkipLeft   int
 
+	pict         *pictCapture // 正在捕获的 \pict 目标
+	paraImages   []Image      // 当前段落已捕获图片
+	pendingLinks []string     // 当前段落待挂载的 HYPERLINK 目标
+
 	// 文本/样式采集（字体表、样式表、listtext）。
 	capKind     string // "", "font", "style", "listtext"
 	capDepth    int
@@ -206,6 +222,7 @@ func (p *parser) run() {
 		case '}':
 			p.flushPending()
 			p.flushCaptureIfDepth()
+			p.finishPictIfDepth()
 			if len(p.stack) > 0 {
 				p.st = p.stack[len(p.stack)-1]
 				p.stack = p.stack[:len(p.stack)-1]
@@ -227,6 +244,7 @@ func (p *parser) run() {
 	}
 	p.flushPending()
 	p.flushCaptureIfDepth()
+	p.finishPictIfDepth()
 	p.flushParagraph()
 	p.flushTable()
 }
@@ -267,6 +285,15 @@ func (p *parser) readControl() {
 			p.pos++
 		}
 		if word == "bin" && param > 0 {
+			if p.pict != nil && p.depth >= p.pict.depth {
+				n := param
+				if p.pos+n > len(p.data) {
+					n = len(p.data) - p.pos
+				}
+				p.pict.data = append(p.pict.data, p.data[p.pos:p.pos+n]...)
+				p.pos += n
+				return
+			}
 			p.pos += param
 			if p.pos > len(p.data) {
 				p.pos = len(p.data)
@@ -327,11 +354,36 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 	if word != "u" {
 		p.ucSkipLeft = 0
 	}
+	// pict 内只关心图片类型控制字，其余（尺寸/目标等）忽略。
+	if p.pict != nil && p.depth >= p.pict.depth && word != "pict" {
+		switch word {
+		case "pngblip":
+			p.pict.ext, p.pict.mime = "png", "image/png"
+		case "jpegblip":
+			p.pict.ext, p.pict.mime = "jpg", "image/jpeg"
+		case "emfblip":
+			p.pict.ext, p.pict.mime = "emf", "image/emf"
+		case "macpict":
+			p.pict.ext, p.pict.mime = "pict", "image/pict"
+		case "wmetafile", "pmmetafile":
+			p.pict.ext, p.pict.mime = "wmf", "image/x-wmf"
+		case "dibitmap", "wbitmap":
+			p.pict.ext, p.pict.mime = "bmp", "image/bmp"
+		}
+		return
+	}
 
 	switch word {
 	// 目标切换
 	case "fonttbl":
 		p.st.mode = modeFontTbl
+		return
+	case "pict":
+		p.pict = &pictCapture{depth: p.depth}
+		return
+	case "fldinst":
+		p.startCapture("fldinst", -1)
+		p.st.mode = modeNormal
 		return
 	case "stylesheet":
 		p.st.mode = modeStyleSheet
@@ -348,8 +400,8 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		p.st.mode = modeFurniture
 		p.startCapture("furniture", -1)
 		return
-	case "pict", "object", "objdata", "colortbl", "info",
-		"fldinst", "xmlnstbl", "themedata", "colorschememapping", "latentstyles",
+	case "object", "objdata", "colortbl", "info",
+		"xmlnstbl", "themedata", "colorschememapping", "latentstyles",
 		"datastore", "pgdsctbl", "generator", "listtable", "listoverridetable",
 		"rsidtbl", "revtbl", "filetbl", "bkmkstart", "bkmkend", "listlevel",
 		"mmathPr", "panose":
@@ -621,6 +673,10 @@ func (p *parser) flushCapture() {
 		if text != "" {
 			p.blocks = append(p.blocks, Block{Kind: Paragraph, Text: text, Layer: "furniture"})
 		}
+	case "fldinst":
+		if link := parseRTFHyperlink(text); link != "" {
+			p.pendingLinks = append(p.pendingLinks, link)
+		}
 	}
 	p.capKind = ""
 	p.capDepth = -1
@@ -700,6 +756,10 @@ func (p *parser) decode(b []byte) string {
 
 // handleChar 处理一个原文字节（含 \'hh）。
 func (p *parser) handleChar(b byte) {
+	if p.pict != nil && p.depth >= p.pict.depth {
+		p.pict.feedHex(b)
+		return
+	}
 	if p.st.mode == modeSkip {
 		return
 	}
@@ -776,11 +836,14 @@ func (p *parser) flushParagraph() {
 			}
 			p.cellBuf.WriteString(cellText)
 		}
+		p.paraImages = nil
+		p.pendingLinks = nil
 		return
 	}
 	text := strings.TrimSpace(raw)
-	if text == "" {
+	if text == "" && len(p.paraImages) == 0 {
 		p.listMarker = ""
+		p.pendingLinks = nil
 		return
 	}
 	p.flushTable()
@@ -799,7 +862,11 @@ func (p *parser) flushParagraph() {
 		Level:    level,
 		List:     isList,
 		Marker:   marker,
+		Links:    append([]string(nil), p.pendingLinks...),
+		Images:   append([]Image(nil), p.paraImages...),
 	}
+	p.pendingLinks = nil
+	p.paraImages = nil
 	p.blocks = append(p.blocks, b)
 }
 
@@ -974,6 +1041,96 @@ func (p *parser) flushTable() {
 	if hasContent {
 		p.blocks = append(p.blocks, Block{Kind: Table, Rows: rows})
 	}
+}
+
+// pictCapture 为 \pict 目标捕获状态：类型由 \pngblip 等或数据签名确定，
+// 数据来自十六进制文本或 \binN 原始字节。
+type pictCapture struct {
+	depth  int
+	ext    string
+	mime   string
+	data   []byte
+	nib    byte
+	hasNib bool
+}
+
+func (pc *pictCapture) feedHex(b byte) {
+	v, ok := hexVal(b)
+	if !ok {
+		return
+	}
+	if !pc.hasNib {
+		pc.nib = v << 4
+		pc.hasNib = true
+		return
+	}
+	pc.data = append(pc.data, pc.nib|v)
+	pc.hasNib = false
+}
+
+// finishPictIfDepth 在 pict 所在组关闭时结算图片并挂到当前段落。
+func (p *parser) finishPictIfDepth() {
+	if p.pict == nil || p.depth != p.pict.depth {
+		return
+	}
+	pc := p.pict
+	p.pict = nil
+	if len(pc.data) == 0 {
+		return
+	}
+	ext, mime := pc.ext, pc.mime
+	if ext == "" {
+		ext, mime = detectPictType(pc.data)
+	}
+	if ext == "" {
+		return
+	}
+	p.paraImages = append(p.paraImages, Image{Data: pc.data, Ext: ext, MIME: mime})
+}
+
+// detectPictType 按文件魔数推断未声明类型的图片扩展名与 MIME。
+func detectPictType(data []byte) (string, string) {
+	switch {
+	case len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}):
+		return "png", "image/png"
+	case len(data) >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff:
+		return "jpg", "image/jpeg"
+	case len(data) >= 4 && string(data[:4]) == "GIF8":
+		return "gif", "image/gif"
+	case len(data) >= 2 && string(data[:2]) == "BM":
+		return "bmp", "image/bmp"
+	case len(data) >= 4 && (string(data[:4]) == "II*\x00" || string(data[:4]) == "MM\x00*"):
+		return "tiff", "image/tiff"
+	case len(data) >= 4 && bytes.Equal(data[:4], []byte{0xd7, 0xcd, 0xc6, 0x9a}):
+		return "wmf", "image/x-wmf"
+	case len(data) >= 4 && bytes.Equal(data[:4], []byte{0x01, 0x00, 0x09, 0x00}):
+		return "wmf", "image/x-wmf"
+	case len(data) >= 44 && string(data[40:44]) == " EMF":
+		return "emf", "image/emf"
+	}
+	return "", ""
+}
+
+// rtfHyperlinkRe 匹配 DocVortex 的 RTF HYPERLINK 域指令形态。
+var rtfHyperlinkRe = regexp.MustCompile(`(?i)\bHYPERLINK\b(\s+\\l)?\s+(?:"([^"]*)"|(\S+))`)
+
+// parseRTFHyperlink 从 \fldinst 指令解析链接目标（\l 开关表示站内锚点）。
+func parseRTFHyperlink(instruction string) string {
+	m := rtfHyperlinkRe.FindStringSubmatch(instruction)
+	if m == nil {
+		return ""
+	}
+	target := strings.TrimSpace(m[2])
+	if target == "" {
+		target = strings.TrimSpace(m[3])
+	}
+	if target == "" {
+		return ""
+	}
+	if strings.TrimSpace(m[1]) != "" {
+		return "#" + strings.TrimLeft(target, "#")
+	}
+	return target
 }
 
 func isAlpha(c byte) bool {

@@ -18,10 +18,17 @@ type ofdTextItem struct {
 	text       string
 }
 
+// ofdImageItem 为页内一个 ImageObject 的版面与资源号。
+type ofdImageItem struct {
+	x, y, w, h float64
+	resID      int
+}
+
 // parseOFD 解析 OFD（GB/T 33190 版式文档）输入：OFD.xml → DocRoot
-// Document.xml → 页面 Content.xml（含模板页 TemplatePage）提取文本对象，
-// 按页面阅读位置（行聚类 + x 排序）投影为文本节点。
-func parseOFD(ctx context.Context, doc *Document, data []byte) error {
+// Document.xml → 页面 Content.xml（含模板页 TemplatePage）提取文本对象
+// 与 ImageObject 图片，按页面阅读位置（行聚类 + x 排序）投影为文本节点，
+// 图片经 ResourceStore 落盘并产出带 Prov 包围盒的 picture 节点。
+func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceStore) error {
 	z, err := openZipPackage(data, 20000, 256<<20, 512<<20)
 	if err != nil {
 		return err
@@ -44,6 +51,7 @@ func parseOFD(ctx context.Context, doc *Document, data []byte) error {
 		return fmt.Errorf("ofd: OFD.xml 无 DocRoot")
 	}
 	pageNo := 0
+	mediaIdx := map[string]int{}
 	for _, docRoot := range docRoots {
 		docData, err := z.Read(docRoot)
 		if err != nil {
@@ -57,6 +65,7 @@ func parseOFD(ctx context.Context, doc *Document, data []byte) error {
 		if baseDir == "." {
 			baseDir = ""
 		}
+		resources := ofdLoadResources(z, docTree, baseDir)
 		templates := map[string]string{}
 		var pageW, pageH float64
 		if common := findODFChild(docTree, "CommonData"); common != nil {
@@ -79,6 +88,44 @@ func parseOFD(ctx context.Context, doc *Document, data []byte) error {
 			continue
 		}
 		contentCache := map[string][]ofdTextItem{}
+		imageCache := map[string][]ofdImageItem{}
+		loadImages := func(p string) []ofdImageItem {
+			if imgs, ok := imageCache[p]; ok {
+				return imgs
+			}
+			raw, err := z.Read(p)
+			if err != nil {
+				imageCache[p] = nil
+				return nil
+			}
+			tree, err := ooxml.ParseTree(decodeXMLCharset(raw))
+			if tree == nil {
+				imageCache[p] = nil
+				return nil
+			}
+			_ = err
+			var imgs []ofdImageItem
+			for _, obj := range tree.Descendants("ImageObject") {
+				if strings.EqualFold(strings.TrimSpace(obj.Attr("Visible")), "false") {
+					continue
+				}
+				resStr := obj.Attr("ResourceID")
+				if resStr == "" {
+					resStr = obj.Attr("ResouceID") // 兼容拼写缺陷的生成器
+				}
+				rid, err := strconv.Atoi(strings.TrimSpace(resStr))
+				if err != nil {
+					continue
+				}
+				it := ofdImageItem{resID: rid}
+				if nums := parseOFDFloats(obj.Attr("Boundary")); len(nums) >= 4 {
+					it.x, it.y, it.w, it.h = nums[0], nums[1], nums[2], nums[3]
+				}
+				imgs = append(imgs, it)
+			}
+			imageCache[p] = imgs
+			return imgs
+		}
 		loadItems := func(p string) []ofdTextItem {
 			if items, ok := contentCache[p]; ok {
 				return items
@@ -125,19 +172,23 @@ func parseOFD(ctx context.Context, doc *Document, data []byte) error {
 			pageTree, _ := ooxml.ParseTree(decodeXMLCharset(raw))
 			pageNo++
 			var items []ofdTextItem
+			var images []ofdImageItem
 			if pageTree != nil {
-				// 页面可引用模板页（背景/前景），模板文本一并纳入。
+				// 页面可引用模板页（背景/前景），模板文本与图片一并纳入。
 				for _, tpl := range pageTree.Descendants("Template") {
 					if id := tpl.Attr("TemplateID"); id != "" {
 						if loc, ok := templates[id]; ok {
 							tplPath := normalizeZipName(path.Join(baseDir, strings.TrimPrefix(loc, "/")))
 							items = append(items, loadItems(tplPath)...)
+							images = append(images, loadImages(tplPath)...)
 						}
 					}
 				}
 			}
 			items = append(items, loadItems(pagePath)...)
+			images = append(images, loadImages(pagePath)...)
 			ofdEmitPage(doc, items, pageNo)
+			ofdEmitImages(doc, ctx, store, z, mediaIdx, images, resources, pageNo)
 			if pageW > 0 && pageH > 0 {
 				const mmToPt = 72.0 / 25.4
 				doc.Pages = append(doc.Pages, Page{Width: pageW * mmToPt, Height: pageH * mmToPt})
@@ -225,6 +276,97 @@ func ofdEmitPage(doc *Document, items []ofdTextItem, pageNo int) {
 					X1: (it.x + it.w) * mmToPt,
 					Y1: (it.y + it.h) * mmToPt,
 				}
+			}
+		}
+		n.Prov = []Provenance{prov}
+		doc.AddChild(doc.Root, id)
+	}
+}
+
+// ofdLoadResources 解析 Document.xml 声明的 PublicRes/DocumentRes 资源表，
+// 返回 MultiMedia ID → 包内媒体路径（对齐 DocVortex resources.py：
+// Res@BaseLoc 与 MediaFile 相对路径组合）。
+func ofdLoadResources(z *zipPackage, docTree *ooxml.TreeNode, baseDir string) map[int]string {
+	out := map[int]string{}
+	common := findODFChild(docTree, "CommonData")
+	if common == nil {
+		return out
+	}
+	for _, tag := range []string{"PublicRes", "DocumentRes"} {
+		el := findODFChild(common, tag)
+		if el == nil {
+			continue
+		}
+		loc := strings.TrimSpace(el.DeepText())
+		if loc == "" {
+			continue
+		}
+		resPath := normalizeZipName(path.Join(baseDir, strings.TrimPrefix(loc, "/")))
+		raw, err := z.Read(resPath)
+		if err != nil {
+			continue
+		}
+		tree, _ := ooxml.ParseTree(decodeXMLCharset(raw))
+		if tree == nil {
+			continue
+		}
+		assetDir := path.Dir(resPath)
+		if assetDir == "." {
+			assetDir = ""
+		}
+		if baseLoc := strings.TrimSpace(tree.Attr("BaseLoc")); baseLoc != "" {
+			assetDir = normalizeZipName(path.Join(assetDir, baseLoc))
+		}
+		for _, mm := range tree.Descendants("MultiMedia") {
+			id, err := strconv.Atoi(strings.TrimSpace(mm.Attr("ID")))
+			if err != nil {
+				continue
+			}
+			mf := findODFChild(mm, "MediaFile")
+			if mf == nil {
+				continue
+			}
+			file := strings.TrimSpace(mf.DeepText())
+			if file == "" {
+				continue
+			}
+			out[id] = normalizeZipName(path.Join(assetDir, file))
+		}
+	}
+	return out
+}
+
+// ofdEmitImages 输出页面图片节点：媒体按包内路径去重，字节写入
+// ResourceStore，节点携带页号与 Boundary 包围盒（mm→pt）。
+func ofdEmitImages(doc *Document, ctx context.Context, store ResourceStore, z *zipPackage, mediaIdx map[string]int, images []ofdImageItem, resources map[int]string, pageNo int) {
+	const mmToPt = 72.0 / 25.4
+	for _, it := range images {
+		part, ok := resources[it.resID]
+		if !ok || part == "" {
+			continue
+		}
+		idx, ok := mediaIdx[part]
+		if !ok {
+			idx = len(doc.Media)
+			m := Media{Ref: part}
+			if data, err := z.Read(part); err == nil {
+				storeMedia(ctx, store, &m, part, data)
+			}
+			mediaIdx[part] = idx
+			doc.Media = append(doc.Media, m)
+		}
+		id := doc.NewNode()
+		n := doc.Node(id)
+		n.Layer = LayerBody
+		n.Type = LabelPicture
+		n.Media = &MediaRef{Index: idx}
+		prov := Provenance{Page: pageNo}
+		if it.w > 0 || it.h > 0 {
+			prov.BBox = &Rect{
+				X0: it.x * mmToPt,
+				Y0: it.y * mmToPt,
+				X1: (it.x + it.w) * mmToPt,
+				Y1: (it.y + it.h) * mmToPt,
 			}
 		}
 		n.Prov = []Provenance{prov}

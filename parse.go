@@ -64,7 +64,7 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	case FormatImage:
 		err = parseImage(ctx, doc, data, o)
 	case FormatRTF:
-		err = parseRTF(doc, data)
+		err = parseRTF(ctx, doc, data, o.store)
 	case FormatMHTML:
 		err = parseMHTML(ctx, doc, data, o)
 	case FormatEML:
@@ -74,7 +74,7 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	case FormatODT, FormatODS, FormatODP:
 		err = parseODF(ctx, doc, data, doc.Format, o.store)
 	case FormatOFD:
-		err = parseOFD(ctx, doc, data)
+		err = parseOFD(ctx, doc, data, o.store)
 	case FormatPPT:
 		err = parsePPT(doc, data)
 	case FormatDOC:

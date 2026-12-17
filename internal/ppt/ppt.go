@@ -15,6 +15,8 @@ import (
 const (
 	recDocument          = 0x03E8
 	recSlide             = 0x03EE
+	recNotes             = 0x03F0
+	recNotesAtom         = 0x03F1
 	recSlidePersistAtom  = 0x03F3
 	recSlideListWithText = 0x0FF0
 	recUserEditAtom      = 0x0FF5
@@ -34,6 +36,8 @@ type Block struct {
 // Slide 为一页幻灯片。
 type Slide struct {
 	Blocks []Block
+	// Notes 为演讲者备注段落（NotesAtom.slideIdRef 绑定）。
+	Notes []string
 }
 
 type record struct {
@@ -83,10 +87,12 @@ func Parse(stream []byte) ([]Slide, error) {
 		}
 	}
 	type slideOrder struct {
-		ref    uint32
-		blocks []Block // SlideListWithText 内的文本（部分文件仅此处存文本）
+		ref     uint32
+		slideID int
+		blocks  []Block // SlideListWithText 内的文本（部分文件仅此处存文本）
 	}
 	var order []slideOrder
+	var noteRefs []uint32
 	if docRec != nil {
 		var find func(off, end, depth int)
 		find = func(off, end, depth int) {
@@ -96,7 +102,7 @@ func Parse(stream []byte) ([]Slide, error) {
 					return
 				}
 				if r.typ == recSlideListWithText && r.inst == 0 {
-					// 收集直接子记录：SlidePersistAtom 的 refID 与
+					// 收集直接子记录：SlidePersistAtom 的 refID/slideId 与
 					// TextHeaderAtom/TextCharsAtom/TextBytesAtom 文本。
 					coff := r.off + 8
 					cend := coff + r.length
@@ -111,7 +117,11 @@ func Parse(stream []byte) ([]Slide, error) {
 						case recSlidePersistAtom:
 							if c.length >= 4 {
 								ref := binary.LittleEndian.Uint32(c.data)
-								order = append(order, slideOrder{ref: ref})
+								sid := 0
+								if c.length >= 16 {
+									sid = int(binary.LittleEndian.Uint32(c.data[12:]))
+								}
+								order = append(order, slideOrder{ref: ref, slideID: sid})
 								cur = len(order) - 1
 								textType = 1
 							}
@@ -130,7 +140,27 @@ func Parse(stream []byte) ([]Slide, error) {
 						}
 						coff += 8 + c.length
 					}
-					return
+					off += 8 + r.length
+					continue
+				}
+				if r.typ == recSlideListWithText && r.inst == 2 {
+					// NotesListWithText：收集备注持久化引用。
+					coff := r.off + 8
+					cend := coff + r.length
+					for coff+8 <= cend {
+						c, ok := readRecordAt(stream, coff)
+						if !ok || coff+8+c.length > cend {
+							break
+						}
+						if c.typ == recSlidePersistAtom && c.length >= 4 {
+							if ref := binary.LittleEndian.Uint32(c.data); ref != 0 {
+								noteRefs = append(noteRefs, ref)
+							}
+						}
+						coff += 8 + c.length
+					}
+					off += 8 + r.length
+					continue
 				}
 				if r.ver == 0xF && depth < 4 {
 					find(r.off+8, r.off+8+r.length, depth+1)
@@ -140,8 +170,40 @@ func Parse(stream []byte) ([]Slide, error) {
 		}
 		find(docRec.off+8, docRec.off+8+docRec.length, 0)
 	}
+	// 备注按 NotesAtom.slideIdRef 绑定到幻灯片；无主备注按顺序兜底。
+	notesBySlide := map[int][]string{}
+	var unboundNotes [][]string
+	for _, ref := range noteRefs {
+		off, ok := persist[ref]
+		if !ok {
+			continue
+		}
+		nr, ok := readRecordAt(stream, off)
+		if !ok || nr.typ != recNotes {
+			continue
+		}
+		sid := notesSlideID(stream, nr)
+		nsl := parseSlide(stream, nr)
+		var texts []string
+		for _, b := range nsl.Blocks {
+			t := strings.TrimSpace(b.Text)
+			if t == "" || t == "*" {
+				continue
+			}
+			texts = append(texts, t)
+		}
+		if len(texts) == 0 {
+			continue
+		}
+		if sid != 0 {
+			notesBySlide[sid] = texts
+		} else {
+			unboundNotes = append(unboundNotes, texts)
+		}
+	}
 	// 按持久化目录顺序解析幻灯片；失败则退回顶层 Slide 容器的流序。
 	seen := map[int]bool{}
+	unboundIdx := 0
 	if len(order) > 0 {
 		for _, entry := range order {
 			off, ok := persist[entry.ref]
@@ -156,6 +218,12 @@ func Parse(stream []byte) ([]Slide, error) {
 			sl := parseSlide(stream, r)
 			if len(sl.Blocks) == 0 && len(entry.blocks) > 0 {
 				sl.Blocks = entry.blocks // 文本只在 SlideListWithText 中
+			}
+			if notes, ok := notesBySlide[entry.slideID]; ok {
+				sl.Notes = notes
+			} else if unboundIdx < len(unboundNotes) {
+				sl.Notes = unboundNotes[unboundIdx]
+				unboundIdx++
 			}
 			slides = append(slides, sl)
 		}
@@ -263,6 +331,30 @@ func parsePersistBlock(stream []byte, off int, persist map[uint32]int, seen map[
 			}
 		}
 	}
+}
+
+// notesSlideID 在 Notes 容器内查找 NotesAtom 的 slideIdRef。
+func notesSlideID(stream []byte, note record) int {
+	var walk func(off, end, depth int) int
+	walk = func(off, end, depth int) int {
+		for off+8 <= end {
+			r, ok := readRecordAt(stream, off)
+			if !ok || off+8+r.length > end {
+				return 0
+			}
+			if r.typ == recNotesAtom && len(r.data) >= 4 {
+				return int(binary.LittleEndian.Uint32(r.data))
+			}
+			if r.ver == 0xF && depth < 12 {
+				if v := walk(r.off+8, r.off+8+r.length, depth+1); v != 0 {
+					return v
+				}
+			}
+			off += 8 + r.length
+		}
+		return 0
+	}
+	return walk(note.off+8, note.off+8+note.length, 0)
 }
 
 // parseSlide 递归提取一页幻灯片内全部文本原子。

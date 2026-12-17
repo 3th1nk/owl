@@ -37,6 +37,9 @@ func parseHTMLWith(doc *Document, data []byte, parent NodeID, withTitle bool, me
 	if err != nil {
 		return err
 	}
+	// 先收集脚注/尾注元素并从正文树移除（DocVortex 脚注语义：不进正文
+	// 流，单独成备注节点）；随后正文抽取不再看到这些子树。
+	notes := collectHTMLNotes(parsed)
 
 	h := &htmlParser{doc: doc}
 	if len(media) > 0 && media[0] != nil {
@@ -80,7 +83,153 @@ func parseHTMLWith(doc *Document, data []byte, parent NodeID, withTitle bool, me
 	}
 
 	h.block(content, parent)
+	appendHTMLNotes(doc, notes)
 	return nil
+}
+
+// htmlNote 为 HTML/EPUB 中的单条脚注/尾注。
+type htmlNote struct {
+	kind string // footnote | endnote
+	text string
+}
+
+// htmlFootnoteTokens 为 DocVortex 识别的脚注 class/id 语义 token。
+var htmlFootnoteTokens = map[string]bool{
+	"footnote": true, "figure-footnote": true, "image-footnote": true,
+	"table-footnote": true, "chart-footnote": true, "code-footnote": true,
+	"docvortex-footnote": true,
+}
+
+// htmlNoteBlockTags 为可承载脚注语义的块级标签（blockTags + li/aside）。
+var htmlNoteBlockTags = map[string]bool{
+	"p": true, "div": true, "section": true, "article": true, "main": true,
+	"header": true, "blockquote": true, "figure": true, "figcaption": true,
+	"ul": true, "ol": true, "dl": true, "table": true, "pre": true,
+	"address": true, "details": true, "summary": true, "li": true, "aside": true,
+}
+
+// htmlAttrByPrefixed 取带前缀属性（如 epub:type）；兼容 x/net/html 的
+// 命名空间属性与字面量键两种形态。
+func htmlAttrByPrefixed(n *xhtml.Node, prefix, local string) string {
+	for _, a := range n.Attr {
+		if a.Namespace == prefix && strings.EqualFold(a.Key, local) {
+			return a.Val
+		}
+		if strings.EqualFold(a.Key, prefix+":"+local) {
+			return a.Val
+		}
+	}
+	return ""
+}
+
+func htmlHasToken(s, token string) bool {
+	for _, f := range strings.Fields(strings.ToLower(s)) {
+		if f == token {
+			return true
+		}
+	}
+	return false
+}
+
+// htmlNoteKind 判断元素是否为单条 EPUB/HTML 脚注或尾注。
+func htmlNoteKind(n *xhtml.Node) string {
+	if n == nil || n.Type != xhtml.ElementNode || !htmlNoteBlockTags[n.Data] {
+		return ""
+	}
+	et := strings.ToLower(htmlAttrByPrefixed(n, "epub", "type"))
+	role := strings.ToLower(attrOf(n, "role"))
+	if htmlHasToken(et, "endnote") || htmlHasToken(et, "rearnote") ||
+		htmlHasToken(et, "doc-endnote") || htmlHasToken(role, "doc-endnote") {
+		return "endnote"
+	}
+	if htmlHasToken(et, "footnote") || htmlHasToken(et, "doc-footnote") ||
+		htmlHasToken(role, "doc-footnote") || htmlHasToken(role, "note") {
+		return "footnote"
+	}
+	for _, attrName := range []string{"class", "id"} {
+		for _, tok := range strings.Fields(strings.ToLower(attrOf(n, attrName))) {
+			if htmlFootnoteTokens[tok] {
+				return "footnote"
+			}
+		}
+	}
+	return ""
+}
+
+// htmlNoteText 提取脚注元素的纯文本（块边界换行，去空行）。
+func htmlNoteText(n *xhtml.Node) string {
+	var b strings.Builder
+	var walk func(*xhtml.Node)
+	walk = func(p *xhtml.Node) {
+		for c := p.FirstChild; c != nil; c = c.NextSibling {
+			switch c.Type {
+			case xhtml.TextNode:
+				b.WriteString(c.Data)
+			case xhtml.ElementNode:
+				switch c.Data {
+				case "br":
+					b.WriteByte('\n')
+				case "script", "style":
+					// 跳过
+				default:
+					if blockTags[c.Data] {
+						b.WriteByte('\n')
+					}
+					walk(c)
+					if blockTags[c.Data] {
+						b.WriteByte('\n')
+					}
+				}
+			}
+		}
+	}
+	walk(n)
+	var lines []string
+	for _, ln := range strings.Split(b.String(), "\n") {
+		if t := strings.TrimSpace(ln); t != "" {
+			lines = append(lines, t)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// collectHTMLNotes 从原 DOM 中摘出脚注/尾注元素（返回文本并从树上移除），
+// 避免 Readability/full 两条路径重复产出或丢失。
+func collectHTMLNotes(root *xhtml.Node) []htmlNote {
+	var notes []htmlNote
+	var walk func(*xhtml.Node)
+	walk = func(n *xhtml.Node) {
+		for c := n.FirstChild; c != nil; {
+			next := c.NextSibling
+			if c.Type == xhtml.ElementNode {
+				if kind := htmlNoteKind(c); kind != "" {
+					if text := htmlNoteText(c); text != "" {
+						notes = append(notes, htmlNote{kind: kind, text: text})
+					}
+					n.RemoveChild(c)
+					c = next
+					continue
+				}
+				walk(c)
+			}
+			c = next
+		}
+	}
+	walk(root)
+	return notes
+}
+
+// appendHTMLNotes 把脚注/尾注文本追加为备注层节点。
+func appendHTMLNotes(doc *Document, notes []htmlNote) {
+	for _, nt := range notes {
+		id := doc.NewNode()
+		n := doc.Node(id)
+		n.Layer = LayerNotes
+		n.Type = LabelText
+		n.Text = nt.text
+		n.Attrs = Attrs{"html.part": nt.kind}
+		doc.AddChild(doc.Root, id)
+	}
 }
 
 // htmlTitle 按 readability.js 的 metadata title 优先级链选标题。
@@ -515,22 +664,59 @@ func (h *htmlParser) listItemText(n *xhtml.Node, owner NodeID) string {
 	return b.String()
 }
 
+// htmlImageCandidates 返回 img 的候选图片地址：src 优先，其次自身
+// srcset 与父 picture 的 source srcset（对齐 DocVortex 归档回退）。
+func htmlImageCandidates(img *xhtml.Node) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] || strings.HasPrefix(strings.ToLower(s), "data:") {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	addSrcset := func(v string) {
+		for _, cand := range strings.Split(v, ",") {
+			fields := strings.Fields(cand)
+			if len(fields) > 0 {
+				add(fields[0])
+			}
+		}
+	}
+	add(htmlextract.Attr(img, "src"))
+	addSrcset(htmlextract.Attr(img, "srcset"))
+	if p := img.Parent; p != nil && p.Type == xhtml.ElementNode && p.Data == "picture" {
+		for c := p.FirstChild; c != nil; c = c.NextSibling {
+			if c.Type == xhtml.ElementNode && c.Data == "source" {
+				addSrcset(htmlextract.Attr(c, "srcset"))
+			}
+		}
+	}
+	return out
+}
+
 // addPicture 把 img 登记为媒体引用并建 picture 子节点；归档上下文可解析
-// 到图片字节时写入 ResourceStore 并回填元数据（EPUB/MHTML 归档图片）。
+// 到图片字节时写入 ResourceStore 并回填元数据（EPUB/MHTML 归档图片），
+// src 未命中时按 srcset / picture source 候选回退。
 func (h *htmlParser) addPicture(img *xhtml.Node, parent NodeID) {
 	idx := len(h.doc.Media)
 	alt := htmlextract.Attr(img, "alt")
 	src := htmlextract.Attr(img, "src")
 	m := Media{Ref: src}
 	if h.media != nil && h.media.resolve != nil {
-		if ref, data, mime, ok := h.media.resolve(src); ok {
-			if ref != "" {
-				m.Ref = ref
+		for _, cand := range htmlImageCandidates(img) {
+			if ref, data, mime, ok := h.media.resolve(cand); ok {
+				if ref != "" {
+					m.Ref = ref
+				}
+				if mime != "" {
+					m.MIMEType = mime
+				}
+				storeMedia(h.media.ctx, h.media.store, &m, m.Ref, data)
+				break
 			}
-			if mime != "" {
-				m.MIMEType = mime
-			}
-			storeMedia(h.media.ctx, h.media.store, &m, m.Ref, data)
 		}
 	}
 	h.doc.Media = append(h.doc.Media, m)

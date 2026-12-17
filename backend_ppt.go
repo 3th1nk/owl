@@ -44,6 +44,15 @@ func parsePPT(doc *Document, data []byte) error {
 			n.Text = b.Text
 			doc.AddChild(groupID, id)
 		}
+		for _, note := range sl.Notes {
+			id := doc.NewNode()
+			n := doc.Node(id)
+			n.Layer = LayerNotes
+			n.Type = LabelText
+			n.Text = note
+			n.Attrs = Attrs{"ppt.notes": true}
+			doc.AddChild(groupID, id)
+		}
 	}
 	return nil
 }
