@@ -124,7 +124,7 @@ func TestBindXLSObjects(t *testing.T) {
 	}
 	bstore := map[int]Image{1: {Data: []byte{0x89, 'P', 'N', 'G'}, Ext: "png", MIME: "image/png"}}
 	sb := &sheetBuilder{cells: map[int]map[int]rawCell{}}
-	bindXLSObjects(sb, objects, drawing, bstore)
+	bindXLSObjects(sb, objects, drawing, bstore, nil, 0, nil)
 
 	if got := sb.cells[0][1].text; got != "提示文本" {
 		t.Errorf("文本框文本未并入锚点格: %q", got)

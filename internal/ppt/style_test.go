@@ -235,7 +235,7 @@ func TestSlideElementsPlaceholderTitle(t *testing.T) {
 	style := styleAtom(12, 0, false, 0x0003, 0x0003) // bold+italic
 	text := "Doc Title"
 	data := buildPlaceholderSlide(text, 4, true, style)
-	elems := slideElements(data, nil, 5760, 4320, nil, nil)
+	elems := slideElements(data, nil, 5760, 4320, nil, nil, nil)
 	if len(elems) != 1 || elems[0].Kind != ElementText {
 		t.Fatalf("元素不符: %+v", elems)
 	}
@@ -249,14 +249,14 @@ func TestSlideElementsPlaceholderTitle(t *testing.T) {
 
 	// 非占位符形状不应按启发式提升为标题。
 	data2 := buildPlaceholderSlide(text, 4, false, style)
-	elems2 := slideElements(data2, nil, 5760, 4320, nil, nil)
+	elems2 := slideElements(data2, nil, 5760, 4320, nil, nil, nil)
 	if len(elems2) != 1 || elems2[0].Block.Title {
 		t.Errorf("非占位符形状不应提升为标题: %+v", elems2)
 	}
 
 	// 权威标题文本类型（0）直接标记标题。
 	data3 := buildPlaceholderSlide(text, 0, false, style)
-	elems3 := slideElements(data3, nil, 5760, 4320, nil, nil)
+	elems3 := slideElements(data3, nil, 5760, 4320, nil, nil, nil)
 	if len(elems3) != 1 || !elems3[0].Block.Title {
 		t.Errorf("textType=0 未标记标题: %+v", elems3)
 	}

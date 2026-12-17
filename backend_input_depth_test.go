@@ -462,3 +462,56 @@ func TestSampleXLSImage(t *testing.T) {
 		t.Errorf("XLS 表格文本丢失:\n%s", collectText(doc))
 	}
 }
+
+// TestSampleXLSChartAndComment 验证 XLS 内嵌图表（BRAI 源范围 → 图表
+// 数据表节点）与单元格批注（NOTE + OBJ/TXO）。
+func TestSampleXLSChartAndComment(t *testing.T) {
+	doc := parseFile(t, "testdata/xls/sample-xls-chart.xls")
+	var chart *Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable && n.Attrs != nil && n.Attrs["xls.part"] == "chart" {
+			chart = n
+		}
+		return true
+	})
+	if chart == nil || chart.Table == nil {
+		t.Fatalf("XLS 图表数据表缺失:\n%s", collectText(doc))
+	}
+	ct := chart.Table
+	if ct.Rows != 3 || ct.Cols != 2 {
+		t.Fatalf("图表数据表 = %dx%d, 期望 3x2", ct.Rows, ct.Cols)
+	}
+	want := [][]string{{"Name", "Value"}, {"A", "10"}, {"B", "20"}}
+	for r := 0; r < 3; r++ {
+		for c := 0; c < 2; c++ {
+			if got := ct.Cells[r][c].Text; got != want[r][c] {
+				t.Errorf("图表数据[%d][%d] = %q, 期望 %q", r, c, got, want[r][c])
+			}
+		}
+	}
+	if row, _ := chart.Attrs["xls.row"].(int); row != 1 {
+		t.Errorf("XLS 图表锚点行 = %v, 期望 1: %v", chart.Attrs["xls.row"], chart.Attrs)
+	}
+	if col, _ := chart.Attrs["xls.col"].(int); col != 3 {
+		t.Errorf("XLS 图表锚点列 = %v, 期望 3: %v", chart.Attrs["xls.col"], chart.Attrs)
+	}
+
+	doc2 := parseFile(t, "testdata/xls/sample-xls-comment.xls")
+	var commentOK bool
+	Walk(doc2, func(n *Node) bool {
+		if n.Table == nil {
+			return true
+		}
+		for _, row := range n.Table.Cells {
+			for _, c := range row {
+				if c.Text == "Hello" && c.Attrs != nil && c.Attrs["xls.comment"] == "这是批注" && c.Attrs["xls.comment_author"] == "Alice" {
+					commentOK = true
+				}
+			}
+		}
+		return true
+	})
+	if !commentOK {
+		t.Errorf("XLS 批注未落到单元格 attrs:\n%s", collectText(doc2))
+	}
+}

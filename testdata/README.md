@@ -259,3 +259,25 @@ TestReadXLSTxoText/TestBindXLSObjects/TestDecodeExcelBStore。
 f1bd5df0c8d4151d0bab5b2a1607a8136ee6a9f1a0b4b1094ea191cdd6c49469  ppt/sample-ppt-style-list.ppt
 240889dea00067ac9f1baf0d0caa93be5914027142c8b4e6380308c1557818a3  xls/sample-xls-image.xls
 ```
+
+### 输入侧深度第六批样本（2026-12-17）
+
+来源：`xls/sample-xls-chart.xls` 由本项目用 openpyxl 生成 XLSX（工作表
+Data：Name/Value、A/10、B/20，BarChart 引用 B1:B3 锚定 D2）经
+LibreOffice 26.8.3 转 XLS，覆盖工作表内嵌 chart substream（BIFF CHART
+0x0020）+ BRAI 源范围裁剪 → 图表数据表（锚点 D2 = row1/col3）；`xls/
+sample-xls-comment.xls` 由 openpyxl 生成 XLSX（A1="Hello" 带批注
+"这是批注"/作者 Alice，B2=5）经 LibreOffice 26.8.3 转 XLS，覆盖
+NOTE + OBJ(0x19) + TXO 批注绑定。XLS 独立 chart sheet 与 MSGraph chart
+datasheet、PPT 嵌入图表（ExOleObjStg 解压 + ExObjRefAtom 绑定，夹具复用
+sample-xls-chart.xls 的 CFB 字节）由 internal/xls、internal/ppt 合成单测
+覆盖（LO 导出 PPT 的图表 OLE 为 ODF chart package，与 DocVortex 一致不支持）。
+断言 backend_input_depth_test.go 的 TestSampleXLSChartAndComment、
+internal/xls 的 TestChartSourceSelection/TestParseChartSheetSynthetic/
+TestExtractGraphChartTable、internal/ppt 的 TestSlideElementsChart/
+TestPPTChartMap。
+
+```
+eca36ade6aded153fd90d83b35ba39f3d6eb370d3fa5cc626b6346ce3d23e4a1  xls/sample-xls-chart.xls
+0ae3cda977bd806b4b9a3079882e58a902aaa24fb0741dff5cde98eb4691248c  xls/sample-xls-comment.xls
+```

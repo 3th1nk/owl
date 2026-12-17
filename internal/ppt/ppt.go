@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/3th1nk/owl/internal/xls"
 )
 
 // 记录类型。
@@ -245,6 +247,7 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 	images := pictureMap(docData, pictures)
 	hyperlinks := hyperlinkTargets(docData)
 	masters, fallbackMaster := collectMasterStyles(stream, persist, masterOrder)
+	charts := pptChartMap(stream, persist, docData)
 	// 按持久化目录顺序解析幻灯片；失败则退回顶层 Slide 容器的流序。
 	seen := map[int]bool{}
 	unboundIdx := 0
@@ -267,7 +270,7 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 			if st, ok := masters[slideMasterID(r.data)]; ok {
 				ms = st
 			}
-			setSlideElements(&sl, r.data, images, slideW, slideH, ms, hyperlinks)
+			setSlideElements(&sl, r.data, images, slideW, slideH, ms, hyperlinks, charts)
 			if notes, ok := notesBySlide[entry.slideID]; ok {
 				sl.Notes = notes
 			} else if unboundIdx < len(unboundNotes) {
@@ -281,7 +284,7 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 		for i := range top {
 			if top[i].typ == recSlide {
 				sl := parseSlide(stream, top[i])
-				setSlideElements(&sl, top[i].data, images, slideW, slideH, fallbackMaster, hyperlinks)
+				setSlideElements(&sl, top[i].data, images, slideW, slideH, fallbackMaster, hyperlinks, charts)
 				slides = append(slides, sl)
 			}
 		}
@@ -294,8 +297,8 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 
 // setSlideElements 计算形状级元素；若形状元素无文本但旧路径有外置文本
 // （SlideListWithText / 全局文本原子），把文本块置前并入元素，避免丢字。
-func setSlideElements(sl *Slide, slideData []byte, images map[int]Image, slideW, slideH float64, masters map[int][]masterLevel, hyperlinks map[uint32]string) {
-	elems := slideElements(slideData, images, slideW, slideH, masters, hyperlinks)
+func setSlideElements(sl *Slide, slideData []byte, images map[int]Image, slideW, slideH float64, masters map[int][]masterLevel, hyperlinks map[uint32]string, charts map[uint32]*xls.ChartTable) {
+	elems := slideElements(slideData, images, slideW, slideH, masters, hyperlinks, charts)
 	if len(elems) > 0 && len(sl.Blocks) > 0 {
 		hasText := false
 		for _, el := range elems {

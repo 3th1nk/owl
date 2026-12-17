@@ -223,17 +223,32 @@ func (sb *sheetBuilder) appendCellText(row, col int, text string) {
 	m[col] = c
 }
 
-// bindXLSObjects 按 drawing/OBJ 顺序绑定文本框、复选框与图片。
-func bindXLSObjects(sb *sheetBuilder, objects []xlsObject, drawing []byte, bstore map[int]Image) {
+// bindXLSObjects 按 drawing/OBJ 顺序绑定文本框、复选框、图片与内嵌图表。
+func bindXLSObjects(sb *sheetBuilder, objects []xlsObject, drawing []byte, bstore map[int]Image, chartStreams [][]biffRecord, sheetIndex int, externSheets []int) {
 	if len(objects) == 0 {
 		return
 	}
 	shapes := extractExcelShapes(drawing)
+	chartIdx := 0
 	for i, obj := range objects {
 		if i >= len(shapes) {
 			break
 		}
 		sh := shapes[i]
+		if obj.objType == objTypeChart {
+			k := chartIdx
+			chartIdx++
+			if sh.hidden || !sh.hasAnchor || k >= len(chartStreams) {
+				continue
+			}
+			if rows, cols, ok := chartSourceAxes(chartStreams[k], sheetIndex, externSheets); ok {
+				sb.charts = append(sb.charts, xlsChartSpec{
+					row: sh.startRow, col: sh.startCol,
+					sourceSheet: sheetIndex, rows: rows, cols: cols,
+				})
+			}
+			continue
+		}
 		if sh.hidden || !sh.hasAnchor {
 			continue
 		}
@@ -254,13 +269,34 @@ func bindXLSObjects(sb *sheetBuilder, objects []xlsObject, drawing []byte, bstor
 				sb.appendCellText(row, col, line)
 			}
 		}
-		if obj.objType == objTypePicture || obj.objType == objTypeChart || sh.hasPib {
-			if img, ok := bstore[sh.pib]; ok && obj.objType != objTypeChart {
+		if obj.objType == objTypePicture || sh.hasPib {
+			if img, ok := bstore[sh.pib]; ok {
 				sb.images = append(sb.images, Image{
 					Row: row, Col: col,
 					Data: img.Data, Ext: img.Ext, MIME: img.MIME,
 				})
 			}
 		}
+	}
+}
+
+// bindXLSNotes 按 NOTE.idObj 找到对应 OBJ（批注对象 0x19）的 TXO 文本，
+// 绑定到单元格批注（一个批注一条 NOTE，文本在同 OBJ 之后的 TXO）。
+func bindXLSNotes(sb *sheetBuilder, notes []xlsNote, objects []xlsObject) {
+	if len(notes) == 0 {
+		return
+	}
+	texts := map[int]string{}
+	for _, obj := range objects {
+		if obj.id != 0 {
+			texts[obj.id] = obj.text
+		}
+	}
+	for _, n := range notes {
+		text := texts[n.idObj]
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		sb.notes = append(sb.notes, xlsCellNote{row: n.row, col: n.col, text: text, author: n.author})
 	}
 }

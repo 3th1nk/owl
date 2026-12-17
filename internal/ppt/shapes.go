@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/3th1nk/owl/internal/officeart"
+	"github.com/3th1nk/owl/internal/xls"
 )
 
 // recPPDrawing 为幻灯片内的 PPDrawing 容器记录类型。
@@ -45,6 +46,7 @@ type Element struct {
 	Block   Block
 	Table   *Table
 	Picture *Image
+	Chart   *xls.ChartTable
 }
 
 // ElementKind 为元素类型。
@@ -54,6 +56,7 @@ const (
 	ElementText ElementKind = iota
 	ElementTable
 	ElementPicture
+	ElementChart
 )
 
 // groupSpace 为 SpgrContainer 的坐标映射（子坐标 → 幻灯片坐标）。
@@ -73,6 +76,7 @@ type shapeInfo struct {
 	authTitle   bool
 	placeholder bool
 	background  bool
+	exObjID     uint32
 }
 
 // groupInfo 为一个 SpgrContainer 组及其直接成员形状下标。
@@ -418,6 +422,7 @@ func collectSlideShapes(slideData []byte, masters map[int][]masterLevel, hyperli
 					authTitle:   authTitle,
 					placeholder: isPlaceholderShape(c.Payload),
 					background:  isBackgroundShape(c),
+					exObjID:     shapeExternalObjectID(c.Payload),
 				})
 				groups[gIdx].members = append(groups[gIdx].members, len(shapes)-1)
 			}
@@ -591,9 +596,9 @@ func isSmallPicture(b [4]float64, slideW, slideH float64) bool {
 	return w*h/(slideW*slideH) < 0.01
 }
 
-// slideElements 从 slide 的 OfficeArt 形状提取有序元素（表格/文本/图片）。
+// slideElements 从 slide 的 OfficeArt 形状提取有序元素（表格/文本/图片/图表）。
 // 无法从形状获得任何文本/表格/图片时返回 nil，由旧文本原子路径兜底。
-func slideElements(slideData []byte, images map[int]Image, slideW, slideH float64, masters map[int][]masterLevel, hyperlinks map[uint32]string) []Element {
+func slideElements(slideData []byte, images map[int]Image, slideW, slideH float64, masters map[int][]masterLevel, hyperlinks map[uint32]string, charts map[uint32]*xls.ChartTable) []Element {
 	shapes, groups := collectSlideShapes(slideData, masters, hyperlinks)
 	if len(shapes) == 0 {
 		return nil
@@ -645,6 +650,18 @@ func slideElements(slideData []byte, images map[int]Image, slideW, slideH float6
 			continue
 		}
 		sh := &shapes[i]
+		if sh.exObjID != 0 {
+			if ct := charts[sh.exObjID]; ct != nil {
+				elems = append(elems, orderedElement{order: sh.order, el: Element{Kind: ElementChart, Chart: ct}})
+				if sh.sh.HasPib && sh.hasBox {
+					if img, ok := images[sh.sh.Pib]; ok {
+						im := img
+						elems = append(elems, orderedElement{order: sh.order, el: Element{Kind: ElementPicture, Picture: &im}})
+					}
+				}
+				continue
+			}
+		}
 		if len(sh.text) > 0 {
 			if !textSeen && !sh.authTitle && sh.placeholder && sh.hasBox && sh.bbox[1] <= slideH*0.35 &&
 				!sh.text[0].List && utf8.RuneCountInString(strings.TrimSpace(sh.text[0].Text)) <= 200 {

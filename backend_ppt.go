@@ -189,6 +189,24 @@ func parsePPT(ctx context.Context, doc *Document, data []byte, store ResourceSto
 						n.Table = td
 						doc.AddChild(groupID, id)
 					}
+				case ppt.ElementChart:
+					if el.Chart != nil && el.Chart.NumRows > 0 && el.Chart.NumCols > 0 {
+						td := &TableData{Rows: el.Chart.NumRows, Cols: el.Chart.NumCols, Cells: make([][]Cell, len(el.Chart.Cells))}
+						for i, row := range el.Chart.Cells {
+							cells := make([]Cell, len(row))
+							for j, c := range row {
+								cells[j] = Cell{Text: c.Text}
+							}
+							td.Cells[i] = cells
+						}
+						id := doc.NewNode()
+						n := doc.Node(id)
+						n.Layer = LayerBody
+						n.Type = LabelTable
+						n.Table = td
+						n.Attrs = Attrs{"ppt.part": "chart"}
+						doc.AddChild(groupID, id)
+					}
 				case ppt.ElementPicture:
 					if el.Picture != nil {
 						if err := addPicture(groupID, el.Picture); err != nil {

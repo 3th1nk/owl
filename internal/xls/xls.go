@@ -28,15 +28,17 @@ type Font struct {
 
 // Cell 为表格单元格。
 type Cell struct {
-	Text    string
-	RowSpan int
-	ColSpan int
-	Header  bool
-	Style   *Font
-	Link    string // 超链接 URL（HLINK 记录）
+	Text          string
+	RowSpan       int
+	ColSpan       int
+	Header        bool
+	Style         *Font
+	Link          string // 超链接 URL（HLINK 记录）
+	Comment       string // 单元格批注（NOTE + OBJ/TXO）
+	CommentAuthor string
 }
 
-// Sheet 为一个工作表。
+// Sheet 为一个工作表（含图表工作表）。
 type Sheet struct {
 	Name   string
 	Hidden bool
@@ -44,6 +46,7 @@ type Sheet struct {
 	Cols   int
 	Cells  [][]Cell
 	Images []Image
+	Charts []ChartTable
 }
 
 const (
@@ -72,9 +75,10 @@ const (
 )
 
 type boundSheet struct {
-	name   string
-	offset int
-	hidden bool
+	name      string
+	offset    int
+	hidden    bool
+	sheetType byte
 }
 
 type rawCell struct {
@@ -83,11 +87,31 @@ type rawCell struct {
 	xf      int
 }
 
+type xlsChartSpec struct {
+	row, col    int
+	sourceSheet int
+	rows, cols  []int
+}
+
+type xlsNote struct {
+	row, col int
+	idObj    int
+	author   string
+}
+
+type xlsCellNote struct {
+	row, col int
+	text     string
+	author   string
+}
+
 type sheetBuilder struct {
 	cells  map[int]map[int]rawCell
 	merges [][4]int // r1, r2, c1, c2
 	links  map[[2]int]string
 	images []Image
+	charts []xlsChartSpec
+	notes  []xlsCellNote
 }
 
 // Parse 解析 Workbook 流（BIFF8 或 BIFF5）。
@@ -98,20 +122,22 @@ func Parse(workbook []byte) ([]Sheet, error) {
 	// 全局子流。
 	off := 0
 	var (
-		sheets       []boundSheet
-		sstSegs      [][]byte
-		inSST        bool
-		drawingGroup [][]byte
-		inDrawingGrp bool
-		formats      = map[int]string{}
-		xfFmts       []int
-		xfFonts      []int
-		fonts        []Font
-		date1904     bool
-		reachedEOF   bool
-		biff8        = true // BOF 版本 0x0600；0x0500 为 BIFF5（Excel 5.0/95）
-		codepage     = 1252
-		seenBOF      bool
+		sheets          []boundSheet
+		sstSegs         [][]byte
+		inSST           bool
+		drawingGroup    [][]byte
+		inDrawingGrp    bool
+		formats         = map[int]string{}
+		xfFmts          []int
+		xfFonts         []int
+		fonts           []Font
+		date1904        bool
+		reachedEOF      bool
+		biff8           = true // BOF 版本 0x0600；0x0500 为 BIFF5（Excel 5.0/95）
+		codepage        = 1252
+		seenBOF         bool
+		internalSupbook []bool
+		externPayloads  [][]byte
 	)
 	for off+4 <= len(workbook) {
 		typ := binary.LittleEndian.Uint16(workbook[off:])
@@ -141,7 +167,7 @@ func Parse(workbook []byte) ([]Sheet, error) {
 				}
 			}
 		case recBoundSheet:
-			if bs, ok := parseBoundSheet(data, biff8, codepage); ok {
+			if bs, ok := parseBoundSheet(data, biff8, codepage); ok && bs.sheetType != 0x06 {
 				sheets = append(sheets, bs)
 			}
 		case recSST:
@@ -191,6 +217,11 @@ func Parse(workbook []byte) ([]Sheet, error) {
 			if len(data) >= 2 {
 				date1904 = binary.LittleEndian.Uint16(data) == 1
 			}
+		case recSupBook:
+			internal := len(data) >= 4 && binary.LittleEndian.Uint16(data[2:]) == 0x0401
+			internalSupbook = append(internalSupbook, internal)
+		case recExternSheet:
+			externPayloads = append(externPayloads, append([]byte(nil), data...))
 		}
 	}
 	if !reachedEOF || len(sheets) == 0 {
@@ -202,16 +233,65 @@ func Parse(workbook []byte) ([]Sheet, error) {
 		groupData = append(groupData, seg...)
 	}
 	bstore := decodeExcelBStore(groupData)
+	externSheets := buildExternSheets(internalSupbook, externPayloads)
 	out := make([]Sheet, 0, len(sheets))
-	for _, bs := range sheets {
+	sheetOutByIndex := map[int]int{}
+	pendingCharts := map[int][]xlsChartSpec{}
+	type pendingChartSheet struct {
+		outIdx int
+		sel    chartSelection
+		ok     bool
+	}
+	var pendingChartSheets []pendingChartSheet
+	for idx, bs := range sheets {
+		if bs.sheetType == 0x02 {
+			// 独立图表工作表：解析其 chart substream 的 BRAI 源范围，数据表
+			// 在全部工作表构建完成后回填。
+			outIdx := len(out)
+			out = append(out, Sheet{Name: bs.name, Hidden: bs.hidden})
+			records := readChartStreamFrom(workbook, bs.offset)
+			sel, ok := chartSourceSelection(records, idx, externSheets)
+			pendingChartSheets = append(pendingChartSheets, pendingChartSheet{outIdx: outIdx, sel: sel, ok: ok})
+			continue
+		}
+		if bs.sheetType != 0x00 {
+			continue
+		}
 		if bs.offset < 0 || bs.offset+4 > len(workbook) {
 			continue
 		}
 		sb := &sheetBuilder{cells: map[int]map[int]rawCell{}, links: map[[2]int]string{}}
-		if err := parseSheet(workbook, bs.offset, sb, sst, xfFmts, formats, date1904, biff8, codepage, bstore); err != nil {
+		if err := parseSheet(workbook, bs.offset, sb, sst, xfFmts, formats, date1904, biff8, codepage, bstore, idx, externSheets); err != nil {
 			continue // 单表失败不拖垮整簿
 		}
-		out = append(out, sb.build(bs.name, bs.hidden, xfFonts, fonts))
+		sh := sb.build(bs.name, bs.hidden, xfFonts, fonts)
+		outIdx := len(out)
+		sheetOutByIndex[idx] = outIdx
+		out = append(out, sh)
+		if len(sb.charts) > 0 {
+			pendingCharts[outIdx] = sb.charts
+		}
+	}
+	for outIdx, specs := range pendingCharts {
+		for _, spec := range specs {
+			srcOut, ok := sheetOutByIndex[spec.sourceSheet]
+			if !ok {
+				continue
+			}
+			ct := chartTableFromSheet(&out[srcOut], spec.rows, spec.cols, spec.row, spec.col)
+			out[outIdx].Charts = append(out[outIdx].Charts, ct)
+		}
+	}
+	for _, ps := range pendingChartSheets {
+		if !ps.ok {
+			continue
+		}
+		srcOut, ok := sheetOutByIndex[ps.sel.sheetIndex]
+		if !ok {
+			continue
+		}
+		ct := chartTableFromSheet(&out[srcOut], ps.sel.rows, ps.sel.cols, 0, 0)
+		out[ps.outIdx].Charts = append(out[ps.outIdx].Charts, ct)
 	}
 	if len(out) == 0 {
 		return nil, errors.New("xls: 未解析出工作表")
@@ -225,6 +305,7 @@ func parseBoundSheet(data []byte, biff8 bool, codepage int) (boundSheet, bool) {
 	}
 	pos := int(binary.LittleEndian.Uint32(data))
 	state := data[4]
+	sheetType := data[5]
 	cch := int(data[6])
 	var name string
 	if !biff8 {
@@ -234,7 +315,7 @@ func parseBoundSheet(data []byte, biff8 bool, codepage int) (boundSheet, bool) {
 			n = len(raw)
 		}
 		name = decodeXLSBytes(raw[:n], codepage)
-		return boundSheet{name: name, offset: pos, hidden: state != 0}, true
+		return boundSheet{name: name, offset: pos, hidden: state != 0, sheetType: sheetType}, true
 	}
 	flags := data[7]
 	high := flags&1 != 0
@@ -256,10 +337,10 @@ func parseBoundSheet(data []byte, biff8 bool, codepage int) (boundSheet, bool) {
 		}
 		name = b.String()
 	}
-	return boundSheet{name: name, offset: pos, hidden: state != 0}, true
+	return boundSheet{name: name, offset: pos, hidden: state != 0, sheetType: sheetType}, true
 }
 
-func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFmts []int, formats map[int]string, date1904, biff8 bool, codepage int, bstore map[int]Image) error {
+func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFmts []int, formats map[int]string, date1904, biff8 bool, codepage int, bstore map[int]Image, sheetIndex int, externSheets []int) error {
 	if start+4 > len(workbook) {
 		return errors.New("xls: 工作表偏移越界")
 	}
@@ -270,6 +351,10 @@ func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFm
 	var pending *[3]int // 公式字符串结果的 (row,col,xf)
 	var drawingChunks [][]byte
 	var objects []xlsObject
+	var notes []xlsNote
+	var chartStreams [][]biffRecord
+	var chartRecords []biffRecord
+	depth := 0
 	off := start
 	for off+4 <= len(workbook) {
 		typ := binary.LittleEndian.Uint16(workbook[off:])
@@ -279,8 +364,32 @@ func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFm
 		}
 		data := workbook[off+4 : off+4+ln]
 		off += 4 + ln
+		if typ == recBOF {
+			depth++
+			if depth == 2 && len(data) >= 4 && binary.LittleEndian.Uint16(data[2:]) == chartSubstr {
+				chartRecords = []biffRecord{{typ: typ, data: data}}
+			}
+			continue
+		}
+		if depth > 1 {
+			if chartRecords != nil {
+				chartRecords = append(chartRecords, biffRecord{typ: typ, data: data})
+			}
+			if typ == recEOF {
+				depth--
+				if depth == 1 && chartRecords != nil {
+					chartStreams = append(chartStreams, chartRecords)
+					chartRecords = nil
+				}
+			}
+			continue
+		}
 		if typ == recEOF {
-			break
+			depth--
+			if depth <= 0 {
+				break
+			}
+			continue
 		}
 		switch typ {
 		case recLabelSST:
@@ -414,6 +523,33 @@ func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFm
 			}
 		case recHLink:
 			applyHLink(sb, data)
+		case recNote:
+			if len(data) >= 8 {
+				n := xlsNote{
+					row:   int(binary.LittleEndian.Uint16(data)),
+					col:   int(binary.LittleEndian.Uint16(data[2:])),
+					idObj: int(binary.LittleEndian.Uint16(data[6:])),
+				}
+				if len(data) >= 10 {
+					cch := int(binary.LittleEndian.Uint16(data[8:]))
+					if cch > 0 && len(data) >= 11 {
+						flags := data[10]
+						start := 11
+						width := 1
+						if flags&1 != 0 {
+							width = 2
+						}
+						if end := start + cch*width; end <= len(data) {
+							if width == 2 {
+								n.author = decodeUTF16LE(data[start:end])
+							} else {
+								n.author = decodeXLSBytes(data[start:end], codepage)
+							}
+						}
+					}
+				}
+				notes = append(notes, n)
+			}
 		case recMSODrawing:
 			// MSODRAWING 可跟 CONTINUE 延续段：收集后统一提取形状。
 			segs := [][]byte{data}
@@ -453,7 +589,8 @@ func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFm
 	for _, chunk := range drawingChunks {
 		drawingData = append(drawingData, chunk...)
 	}
-	bindXLSObjects(sb, objects, drawingData, bstore)
+	bindXLSObjects(sb, objects, drawingData, bstore, chartStreams, sheetIndex, externSheets)
+	bindXLSNotes(sb, notes, objects)
 	return nil
 }
 
@@ -490,6 +627,14 @@ func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, fonts []F
 		}
 		if mg[3] > maxCol {
 			maxCol = mg[3]
+		}
+	}
+	for _, note := range sb.notes {
+		if note.row > maxRow {
+			maxRow = note.row
+		}
+		if note.col > maxCol {
+			maxCol = note.col
 		}
 	}
 	sh := Sheet{Name: name, Hidden: hidden, Images: sb.images}
@@ -546,6 +691,14 @@ func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, fonts []F
 			continue
 		}
 		rows[r][c].Link = link
+	}
+	// 单元格批注（NOTE 绑定 TXO 文本）。
+	for _, note := range sb.notes {
+		if note.row < 0 || note.col < 0 || note.row > maxRow || note.col > maxCol {
+			continue
+		}
+		rows[note.row][note.col].Comment = note.text
+		rows[note.row][note.col].CommentAuthor = note.author
 	}
 	// 合并单元格：左上格记跨度，其余格零值占位。
 	for _, mg := range sb.merges {

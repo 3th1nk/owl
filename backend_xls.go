@@ -46,18 +46,34 @@ func parseXLS(ctx context.Context, doc *Document, data []byte, store ResourceSto
 		}
 		doc.AddChild(doc.Root, groupID)
 
+		toCell := func(c xls.Cell) Cell {
+			oc := Cell{Text: c.Text, RowSpan: c.RowSpan, ColSpan: c.ColSpan, Header: c.Header}
+			if c.Style != nil {
+				oc.Style = &Style{FontName: c.Style.Name, FontSize: c.Style.Size, Bold: c.Style.Bold, Italic: c.Style.Italic}
+			}
+			var attrs Attrs
+			if c.Link != "" {
+				attrs = Attrs{"xls.link": c.Link}
+			}
+			if c.Comment != "" {
+				if attrs == nil {
+					attrs = Attrs{}
+				}
+				attrs["xls.comment"] = c.Comment
+				if c.CommentAuthor != "" {
+					attrs["xls.comment_author"] = c.CommentAuthor
+				}
+			}
+			if attrs != nil {
+				oc.Attrs = attrs
+			}
+			return oc
+		}
 		td := &TableData{Rows: sh.Rows, Cols: sh.Cols, Cells: make([][]Cell, len(sh.Cells))}
 		for i, row := range sh.Cells {
 			cells := make([]Cell, len(row))
 			for j, c := range row {
-				oc := Cell{Text: c.Text, RowSpan: c.RowSpan, ColSpan: c.ColSpan, Header: c.Header}
-				if c.Style != nil {
-					oc.Style = &Style{FontName: c.Style.Name, FontSize: c.Style.Size, Bold: c.Style.Bold, Italic: c.Style.Italic}
-				}
-				if c.Link != "" {
-					oc.Attrs = Attrs{"xls.link": c.Link}
-				}
-				cells[j] = oc
+				cells[j] = toCell(c)
 			}
 			td.Cells[i] = cells
 		}
@@ -68,6 +84,26 @@ func parseXLS(ctx context.Context, doc *Document, data []byte, store ResourceSto
 			t.Type = LabelTable
 			t.Table = td
 			doc.AddChild(groupID, tableID)
+		}
+		for _, chart := range sh.Charts {
+			if chart.NumRows == 0 || chart.NumCols == 0 {
+				continue
+			}
+			ct := &TableData{Rows: chart.NumRows, Cols: chart.NumCols, Cells: make([][]Cell, len(chart.Cells))}
+			for i, row := range chart.Cells {
+				cells := make([]Cell, len(row))
+				for j, c := range row {
+					cells[j] = toCell(c)
+				}
+				ct.Cells[i] = cells
+			}
+			id := doc.NewNode()
+			n := doc.Node(id)
+			n.Layer = LayerBody
+			n.Type = LabelTable
+			n.Table = ct
+			n.Attrs = Attrs{"xls.part": "chart", "xls.row": chart.Row, "xls.col": chart.Col}
+			doc.AddChild(groupID, id)
 		}
 		for _, img := range sh.Images {
 			if err := ctxErr(ctx); err != nil {
