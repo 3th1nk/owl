@@ -3,9 +3,20 @@ package owl
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/hex"
 	"strings"
 	"testing"
 )
+
+// testPNG 为一个合法的最小 1×1 PNG 字节（测试归档图片用）。
+func testPNG(t *testing.T) []byte {
+	t.Helper()
+	b, err := hex.DecodeString("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f8cfc0000003010100c9fe92ef0000000049454e44ae426082")
+	if err != nil {
+		t.Fatalf("hex: %v", err)
+	}
+	return b
+}
 
 func buildTestEPUB(t *testing.T) []byte {
 	t.Helper()
@@ -16,7 +27,8 @@ func buildTestEPUB(t *testing.T) []byte {
 		{"mimetype", "application/epub+zip", true},
 		{"META-INF/container.xml", `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`, false},
 		{"OEBPS/content.opf", `<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>测试书</dc:title></metadata><manifest><item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/><item id="ch2" href="text/ch2.xhtml" media-type="application/xhtml+xml"/><item id="aux" href="text/aux.xhtml" media-type="application/xhtml+xml"/><item id="img1" href="images/a.png" media-type="image/png"/></manifest><spine><itemref idref="ch1"/><itemref idref="ch2"/><itemref idref="aux" linear="no"/></spine></package>`, false},
-		{"OEBPS/text/ch1.xhtml", `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>第一章标题</title></head><body><h1>第一章</h1><p>第一章正文</p></body></html>`, false},
+		{"OEBPS/images/a.png", string(testPNG(t)), false},
+		{"OEBPS/text/ch1.xhtml", `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>第一章标题</title></head><body><h1>第一章</h1><p>第一章正文<img src="../images/a.png" alt="插图"/></p></body></html>`, false},
 		{"OEBPS/text/ch2.xhtml", `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>第二章标题</title></head><body><h2>第二章</h2><p>第二章正文</p></body></html>`, false},
 		{"OEBPS/text/aux.xhtml", `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>辅助内容</p></body></html>`, false},
 	}
@@ -80,5 +92,50 @@ func TestParseEPUB(t *testing.T) {
 	// 标题节点：书籍标题 L1 + 章节 h1（HTML 后端口径 title）/h2（section_header）。
 	if !strings.Contains(joined, ":第一章|") || !strings.Contains(joined, "section_header:第二章") {
 		t.Errorf("章节标题类型不符: %q", joined)
+	}
+}
+
+// TestParseEPUBArchiveImages 验证 EPUB 章节图片按相对路径解析并写入
+// ResourceStore（Media.Ref/元数据回填 + picture 节点；无存储时保留包内路径）。
+func TestParseEPUBArchiveImages(t *testing.T) {
+	data := buildTestEPUB(t)
+
+	// 无存储：Ref 保留包内归一化路径。
+	doc := parseSourceBytes(t, "book.epub", data)
+	if len(doc.Media) != 1 || doc.Media[0].Ref != "OEBPS/images/a.png" {
+		t.Fatalf("无存储时 Media = %+v", doc.Media)
+	}
+	var pics int
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelPicture {
+			pics++
+			if n.Media == nil || n.Media.Index != 0 {
+				t.Errorf("picture 引用不符: %+v", n.Media)
+			}
+		}
+		return true
+	})
+	if pics != 1 {
+		t.Errorf("picture 节点数 = %d, 期望 1", pics)
+	}
+
+	// 注入存储：字节写入、元数据回填。
+	store := newMemStore()
+	doc2, err := Parse(t.Context(), NewSource("book.epub", bytes.NewReader(data)), WithResourceStore(store))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(doc2.Media) != 1 {
+		t.Fatalf("Media 数 = %d", len(doc2.Media))
+	}
+	m := doc2.Media[0]
+	if m.Ref != "stored/a.png" || m.Name != "a.png" || m.MIMEType != "image/png" {
+		t.Errorf("Media 元数据不符: %+v", m)
+	}
+	if got := store.written["a.png"]; !bytes.Equal(got, testPNG(t)) {
+		t.Errorf("写入字节不符: %d 字节", len(got))
+	}
+	if m.Size != int64(len(testPNG(t))) || m.SHA256 == "" {
+		t.Errorf("Size/SHA256 未回填: %+v", m)
 	}
 }

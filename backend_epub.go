@@ -2,6 +2,7 @@ package owl
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -12,8 +13,9 @@ import (
 
 // parseEPUB 解析 EPUB 输入：container.xml → OPF manifest/spine → 按
 // 阅读顺序逐章走 HTML 后端（不重复产出各章 <title>）。书籍元数据标题
-// 作为一级标题置顶，并写入根节点属性 epub.title。
-func parseEPUB(doc *Document, data []byte) error {
+// 作为一级标题置顶，并写入根节点属性 epub.title；章节内图片按包内
+// 相对路径读取，经 HTML 媒体链路写入 ResourceStore。
+func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOptions) error {
 	z, err := openZipPackage(data, 20000, 256<<20, 512<<20)
 	if err != nil {
 		return err
@@ -53,6 +55,21 @@ func parseEPUB(doc *Document, data []byte) error {
 	if opfDir == "." {
 		opfDir = ""
 	}
+	// manifest 包内路径 → MIME（供归档图片回填）。
+	itemTypes := map[string]string{}
+	for _, it := range pkg.Items {
+		if it.Href == "" || it.MediaType == "" {
+			continue
+		}
+		h := it.Href
+		if i := strings.IndexAny(h, "#?"); i >= 0 {
+			h = h[:i]
+		}
+		if u, err := url.PathUnescape(h); err == nil {
+			h = u
+		}
+		itemTypes[normalizeZipName(path.Join(opfDir, strings.TrimPrefix(h, "/")))] = it.MediaType
+	}
 	for _, ref := range pkg.Spine {
 		if strings.EqualFold(ref.Linear, "no") {
 			continue
@@ -77,7 +94,31 @@ func parseEPUB(doc *Document, data []byte) error {
 		if err != nil {
 			continue // 单章缺失不拖垮整书
 		}
-		if err := parseHTMLWith(doc, decodeXMLCharset(chapter), doc.Root, false); err != nil {
+		chapterDir := path.Dir(full)
+		media := &htmlMedia{ctx: ctx, store: opts.store, resolve: func(src string) (string, []byte, string, bool) {
+			href := strings.TrimSpace(src)
+			if href == "" {
+				return "", nil, "", false
+			}
+			if i := strings.IndexAny(href, "#?"); i >= 0 {
+				href = href[:i]
+			}
+			if u, err := url.PathUnescape(href); err == nil {
+				href = u
+			}
+			var ref string
+			if strings.HasPrefix(href, "/") {
+				ref = normalizeZipName(strings.TrimPrefix(href, "/"))
+			} else {
+				ref = normalizeZipName(path.Join(chapterDir, href))
+			}
+			img, err := z.Read(ref)
+			if err != nil {
+				return "", nil, "", false
+			}
+			return ref, img, itemTypes[ref], true
+		}}
+		if err := parseHTMLWith(doc, decodeXMLCharset(chapter), doc.Root, false, media); err != nil {
 			return err
 		}
 	}

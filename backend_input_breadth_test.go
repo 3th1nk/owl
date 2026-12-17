@@ -222,3 +222,106 @@ func TestSampleOFD(t *testing.T) {
 		t.Errorf("Pages = %d, 期望 1", len(doc.Pages))
 	}
 }
+
+// TestSampleDOCRich 验证 DOC 富样本：标题、表格（表头/跨列/跨行网格占位）、
+// 页眉页脚（家具层）、脚注（备注层）与无序列表。
+func TestSampleDOCRich(t *testing.T) {
+	doc := parseFile(t, "testdata/doc/sample-doc-rich.doc")
+	if doc.Format != FormatDOC {
+		t.Fatalf("Format = %q", doc.Format)
+	}
+	var (
+		tables         []*TableData
+		header, footer string
+		footnote       bool
+		listItems      int
+	)
+	Walk(doc, func(n *Node) bool {
+		if n.Table != nil {
+			tables = append(tables, n.Table)
+		}
+		if n.Layer == LayerFurniture && n.Attrs["doc.part"] == "header" && n.Text == "页眉文字" {
+			header = n.Text
+		}
+		if n.Layer == LayerFurniture && n.Attrs["doc.part"] == "footer" && n.Text == "页脚文字" {
+			footer = n.Text
+		}
+		if n.Layer == LayerNotes && n.Attrs["doc.part"] == "footnote" && n.Text == "脚注文字" {
+			footnote = true
+		}
+		if n.Type == LabelListItem {
+			listItems++
+		}
+		return true
+	})
+	if header == "" || footer == "" {
+		t.Errorf("页眉页脚缺失: header=%q footer=%q", header, footer)
+	}
+	if !footnote {
+		t.Error("脚注缺失（notes 层 doc.part=footnote）")
+	}
+	if len(tables) != 2 {
+		t.Fatalf("表格数 = %d, 期望 2", len(tables))
+	}
+	td := tables[0]
+	if td.Rows != 3 || td.Cols != 3 || td.Cells[0][0].Text != "列A" || !td.Cells[0][0].Header || td.Cells[1][0].Text != "甲1" || td.Cells[1][0].Header {
+		t.Errorf("表头表格不符: %+v", td.Cells)
+	}
+	mt := tables[1]
+	if mt.Rows != 3 || mt.Cols != 3 {
+		t.Fatalf("合并表规模 = %dx%d", mt.Rows, mt.Cols)
+	}
+	if mt.Cells[0][0].Text != "横跨两列" || mt.Cells[0][0].ColSpan != 2 || mt.Cells[0][1].Text != "" || mt.Cells[0][2].Text != "右" {
+		t.Errorf("跨列网格不符: %+v", mt.Cells[0])
+	}
+	if mt.Cells[1][0].Text != "纵跨两行" || mt.Cells[1][0].RowSpan != 2 || mt.Cells[2][0].Text != "" {
+		t.Errorf("跨行网格不符: %+v / %+v", mt.Cells[1], mt.Cells[2])
+	}
+	// 无序项甲/乙 + 有序项一/二（LO 导出为同一列表类型时的字段完整性）。
+	txt := collectText(doc)
+	for _, want := range []string{"标题一", "粗斜正文结束", "无序项甲", "有序项一", "文档尾", "表间段落"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("DOC 缺少 %q", want)
+		}
+	}
+	if listItems < 4 {
+		t.Errorf("列表项数 = %d, 期望 ≥4", listItems)
+	}
+}
+
+// TestSampleDOCLists 验证 DOC 有序/无序列表容器、marker 与层级信息。
+func TestSampleDOCLists(t *testing.T) {
+	doc := parseFile(t, "testdata/doc/sample-doc-lists.doc")
+	if doc.Format != FormatDOC {
+		t.Fatalf("Format = %q", doc.Format)
+	}
+	var orderedItems, bulletItems []string
+	var orderedMarkers []string
+	Walk(doc, func(n *Node) bool {
+		if n.Type != LabelListItem {
+			return true
+		}
+		parent := doc.Node(n.Parent)
+		if parent == nil || parent.Group == nil || parent.Group.Kind != GroupList {
+			return true
+		}
+		if ordered, _ := parent.Attrs["md.ordered"].(bool); ordered {
+			orderedItems = append(orderedItems, n.Text)
+			if m, _ := n.Attrs["docx.marker"].(string); m != "" {
+				orderedMarkers = append(orderedMarkers, m)
+			}
+		} else {
+			bulletItems = append(bulletItems, n.Text)
+		}
+		return true
+	})
+	if strings.Join(orderedItems, ",") != "one,two,three" {
+		t.Errorf("有序列表项 = %v", orderedItems)
+	}
+	if strings.Join(orderedMarkers, ",") != "1.,2.,3." {
+		t.Errorf("有序列表 marker = %v", orderedMarkers)
+	}
+	if strings.Join(bulletItems, ",") != "alpha,beta" {
+		t.Errorf("无序列表项 = %v", bulletItems)
+	}
+}

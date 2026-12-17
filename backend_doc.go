@@ -9,7 +9,7 @@ import (
 )
 
 // parseDOC 解析 Word 97-2003 二进制文档：FIB 选表流，片段表还原正文，
-// 段落投影为文本节点。
+// 段落投影为文本/标题/列表/表格节点，页眉页脚进家具层、脚注进备注层。
 func parseDOC(doc *Document, data []byte) error {
 	f, err := cfb.Open(data)
 	if err != nil {
@@ -27,7 +27,7 @@ func parseDOC(doc *Document, data []byte) error {
 		}
 	}
 	table, err := f.Stream(tableName)
-	var blocks []docbin.Block
+	var res *docbin.Result
 	if err != nil {
 		other := "1Table"
 		if tableName == "1Table" {
@@ -37,7 +37,7 @@ func parseDOC(doc *Document, data []byte) error {
 			table = tb
 		} else if len(wd) >= 2 && binary.LittleEndian.Uint16(wd) == 0xA5DC {
 			// Word 6/95 无表流：正文直接存于 WordDocument 的 fcMin..fcMac。
-			blocks, err = docbin.ParseSimple(wd)
+			res, err = docbin.ParseSimple(wd)
 			if err != nil {
 				return err
 			}
@@ -47,12 +47,78 @@ func parseDOC(doc *Document, data []byte) error {
 		}
 	}
 	if table != nil {
-		blocks, err = docbin.Parse(wd, table)
+		res, err = docbin.Parse(wd, table)
 		if err != nil {
 			return err
 		}
 	}
-	for _, b := range blocks {
+	if res == nil {
+		return nil
+	}
+	projectDOCResult(doc, res)
+	return nil
+}
+
+// projectDOCResult 把内部解析结果投影为 IR 节点。
+func projectDOCResult(doc *Document, res *docbin.Result) {
+	var curList NodeID
+	resetList := func() { curList = 0 }
+	for _, b := range res.Blocks {
+		if b.Table != nil {
+			resetList()
+			td := &TableData{Cells: make([][]Cell, len(b.Table.Rows)), Rows: len(b.Table.Rows)}
+			for i, row := range b.Table.Rows {
+				cells := make([]Cell, len(row))
+				for j, c := range row {
+					cells[j] = Cell{Text: c.Text, RowSpan: c.RowSpan, ColSpan: c.ColSpan, Header: c.Header}
+				}
+				td.Cells[i] = cells
+				if len(cells) > td.Cols {
+					td.Cols = len(cells)
+				}
+			}
+			id := doc.NewNode()
+			n := doc.Node(id)
+			n.Layer = LayerBody
+			n.Type = LabelTable
+			n.Table = td
+			doc.AddChild(doc.Root, id)
+			continue
+		}
+		if b.List != nil {
+			if curList != 0 {
+				was, _ := doc.Node(curList).Attrs["md.ordered"].(bool)
+				if was != b.List.Ordered {
+					curList = 0
+				}
+			}
+			if curList == 0 {
+				id := doc.NewNode()
+				g := doc.Node(id)
+				g.Layer = LayerBody
+				g.Type = LabelGroup
+				g.Group = &Group{Kind: GroupList}
+				g.Attrs = Attrs{"md.ordered": b.List.Ordered, "doc.ordered": b.List.Ordered}
+				doc.AddChild(doc.Root, id)
+				curList = id
+			}
+			id := doc.NewNode()
+			n := doc.Node(id)
+			n.Layer = LayerBody
+			n.Type = LabelListItem
+			n.Text = b.Text
+			if n.Attrs == nil {
+				n.Attrs = Attrs{}
+			}
+			n.Attrs["doc.level"] = b.List.Level
+			if b.List.Marker != "" {
+				n.Attrs["doc.marker"] = b.List.Marker
+				n.Attrs["docx.marker"] = b.List.Marker
+			}
+			doc.AddChild(curList, id)
+			continue
+		}
+		resetList()
 		id := doc.NewNode()
 		n := doc.Node(id)
 		n.Layer = LayerBody
@@ -69,5 +135,30 @@ func parseDOC(doc *Document, data []byte) error {
 		n.Text = b.Text
 		doc.AddChild(doc.Root, id)
 	}
-	return nil
+	for _, text := range res.Headers {
+		docFurniture(doc, text, "header")
+	}
+	for _, text := range res.Footers {
+		docFurniture(doc, text, "footer")
+	}
+	for _, text := range res.Footnotes {
+		id := doc.NewNode()
+		n := doc.Node(id)
+		n.Layer = LayerNotes
+		n.Type = LabelText
+		n.Text = text
+		n.Attrs = Attrs{"doc.part": "footnote"}
+		doc.AddChild(doc.Root, id)
+	}
+}
+
+// docFurniture 投影页眉/页脚文本到页面家具层。
+func docFurniture(doc *Document, text, kind string) {
+	id := doc.NewNode()
+	n := doc.Node(id)
+	n.Layer = LayerFurniture
+	n.Type = LabelText
+	n.Text = text
+	n.Attrs = Attrs{"doc.part": kind}
+	doc.AddChild(doc.Root, id)
 }

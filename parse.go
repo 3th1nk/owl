@@ -66,13 +66,13 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	case FormatRTF:
 		err = parseRTF(doc, data)
 	case FormatMHTML:
-		err = parseMHTML(doc, data)
+		err = parseMHTML(ctx, doc, data, o)
 	case FormatEML:
 		err = parseEML(doc, data)
 	case FormatEPUB:
-		err = parseEPUB(doc, data)
+		err = parseEPUB(ctx, doc, data, o)
 	case FormatODT, FormatODS, FormatODP:
-		err = parseODF(ctx, doc, data, doc.Format)
+		err = parseODF(ctx, doc, data, doc.Format, o.store)
 	case FormatOFD:
 		err = parseOFD(ctx, doc, data)
 	case FormatPPT:

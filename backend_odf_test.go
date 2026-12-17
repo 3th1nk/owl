@@ -3,6 +3,7 @@ package owl
 import (
 	"archive/zip"
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 )
@@ -23,6 +24,35 @@ func buildODFZip(t *testing.T, mimetype, content string) []byte {
 		t.Fatalf("zip: %v", err)
 	}
 	w.Write([]byte(content))
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip.Close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// buildODFZipFiles 构造最小 ODF 包并附带额外条目（如图片部件）。
+func buildODFZipFiles(t *testing.T, mimetype, content string, files map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	hdr := &zip.FileHeader{Name: "mimetype", Method: zip.Store}
+	w, err := zw.CreateHeader(hdr)
+	if err != nil {
+		t.Fatalf("zip: %v", err)
+	}
+	w.Write([]byte(mimetype))
+	w, err = zw.Create("content.xml")
+	if err != nil {
+		t.Fatalf("zip: %v", err)
+	}
+	w.Write([]byte(content))
+	for name, data := range files {
+		w, err = zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip %s: %v", name, err)
+		}
+		w.Write(data)
+	}
 	if err := zw.Close(); err != nil {
 		t.Fatalf("zip.Close: %v", err)
 	}
@@ -208,5 +238,217 @@ func TestParseODP(t *testing.T) {
 	}
 	if strings.Contains(Text(doc), "1\n") && strings.Contains(Text(doc), "page-number") {
 		t.Errorf("页码占位不应输出")
+	}
+}
+
+// TestSampleODTRich 验证 ODT 富样本：归档图片（媒体提取与 ResourceStore）、
+// 段落级富文本样式、脚注（备注层）、有序/无序列表、表格表头与合并跨度。
+func TestSampleODTRich(t *testing.T) {
+	data, err := os.ReadFile("testdata/odt/sample-odt-rich.odt")
+	if err != nil {
+		t.Fatalf("读取样本: %v", err)
+	}
+	store := newMemStore()
+	doc, err := Parse(t.Context(), NewSource("rich.odt", bytes.NewReader(data)), WithResourceStore(store))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if doc.Format != FormatODT {
+		t.Fatalf("Format = %q", doc.Format)
+	}
+	// 图片：Media 元数据回填 + 字节写入 + picture 节点。
+	if len(doc.Media) != 1 {
+		t.Fatalf("Media = %+v", doc.Media)
+	}
+	m := doc.Media[0]
+	if m.Ref != "stored/logo.png" || m.Name != "logo.png" || m.MIMEType != "image/png" || m.SHA256 == "" || m.Size == 0 {
+		t.Errorf("Media 元数据不符: %+v", m)
+	}
+	if img := store.written["logo.png"]; len(img) < 8 || string(img[:4]) != "\x89PNG" {
+		t.Errorf("logo.png 字节不符: %d 字节", len(img))
+	}
+	var (
+		styleOK    bool
+		picOK      bool
+		footnoteOK bool
+		ordered    = map[bool]int{}
+		tableCount int
+		mergedOK   bool
+		headerOK   bool
+	)
+	Walk(doc, func(n *Node) bool {
+		if n.Text == "粗斜正文加粗片段结束" && n.Style != nil {
+			if n.Style.Bold && n.Style.Italic && n.Style.FontSize == 14 && n.Style.FontName == "Liberation Serif" {
+				styleOK = true
+			}
+		}
+		if n.Type == LabelPicture && n.Media != nil && n.Media.Index == 0 {
+			picOK = true
+		}
+		if n.Layer == LayerNotes && n.Text == "脚注文字" && n.Attrs["odf.part"] == "footnote" {
+			footnoteOK = true
+		}
+		if n.Type == LabelGroup && n.Group != nil && n.Group.Kind == GroupList {
+			ordered[n.Attrs["odf.ordered"] == true] += len(n.Children)
+		}
+		if n.Table != nil {
+			tableCount++
+			td := n.Table
+			if td.Rows == 3 && td.Cols == 3 && td.Cells[0][0].Text == "列A" && td.Cells[0][0].Header && td.Cells[1][0].Text == "甲1" && !td.Cells[1][0].Header {
+				headerOK = true
+			}
+			if td.Rows == 3 && td.Cols == 3 && td.Cells[0][0].Text == "横跨两列" && td.Cells[0][0].ColSpan == 2 &&
+				td.Cells[0][1].Text == "" && td.Cells[0][2].Text == "右" &&
+				td.Cells[1][0].Text == "纵跨两行" && td.Cells[1][0].RowSpan == 2 && td.Cells[2][0].Text == "" {
+				mergedOK = true
+			}
+		}
+		return true
+	})
+	if !styleOK {
+		t.Error("段落富文本样式未落到 Node.Style（bold/italic/14pt/字体名）")
+	}
+	if !picOK {
+		t.Error("缺少引用 Media[0] 的 picture 节点")
+	}
+	if !footnoteOK {
+		t.Error("脚注未进入 notes 层（odf.part=footnote）")
+	}
+	if ordered[true] != 2 || ordered[false] != 2 {
+		t.Errorf("有序/无序列表项数不符: %+v", ordered)
+	}
+	if tableCount != 2 {
+		t.Errorf("表格数 = %d, 期望 2", tableCount)
+	}
+	if !headerOK {
+		t.Error("表格表头行未标记 Header")
+	}
+	if !mergedOK {
+		t.Error("合并单元格跨度/占位不符")
+	}
+}
+
+// TestParseODTSpanStyle 验证行内 span 字符样式落到节点级 Style 及单元格样式。
+func TestParseODTSpanStyle(t *testing.T) {
+	content := `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+ xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+ xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0">
+<office:automatic-styles>
+ <style:style style:name="T1" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>
+ <style:style style:name="P1" style:family="paragraph"><style:text-properties fo:font-style="italic" fo:font-size="12pt"/></style:style>
+</office:automatic-styles>
+<office:body><office:text>
+ <text:p>普通<span text:style-name="T1">加粗</span></text:p>
+ <text:p text:style-name="P1">斜体段落</text:p>
+ <table:table><table:table-row><table:table-cell><text:p text:style-name="P1">单元格</text:p></table:table-cell></table:table-row></table:table>
+</office:text></office:body></office:document-content>`
+	doc := parseSourceBytes(t, "style.odt", buildODFZip(t, "application/vnd.oasis.opendocument.text", content))
+	var spanOK, paraOK, cellOK bool
+	Walk(doc, func(n *Node) bool {
+		switch n.Text {
+		case "普通加粗":
+			spanOK = n.Style != nil && n.Style.Bold
+		case "斜体段落":
+			paraOK = n.Style != nil && n.Style.Italic && n.Style.FontSize == 12
+		}
+		if n.Table != nil && n.Table.Rows == 1 && n.Table.Cells[0][0].Text == "单元格" {
+			cellOK = n.Table.Cells[0][0].Style != nil && n.Table.Cells[0][0].Style.Italic
+		}
+		return true
+	})
+	if !spanOK {
+		t.Error("span 字符样式（bold）未落到节点 Style")
+	}
+	if !paraOK {
+		t.Error("段落样式（italic/12pt）未落到节点 Style")
+	}
+	if !cellOK {
+		t.Error("表格单元格样式未落到 Cell.Style")
+	}
+}
+
+// TestParseODPImage 验证 ODP 幻灯片内 draw:image 的归档解析。
+func TestParseODPImage(t *testing.T) {
+	content := `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+ xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+ xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"
+ xmlns:xlink="http://www.w3.org/1999/xlink">
+<office:body><office:presentation>
+ <draw:page draw:name="第一页">
+  <draw:frame presentation:class="title"><draw:text-box><text:p>标题</text:p></draw:text-box></draw:frame>
+  <draw:frame draw:name="图片"><draw:image xlink:href="Pictures/p.png"/></draw:frame>
+  <presentation:notes><draw:frame><draw:image xlink:href="Pictures/note.png"/></draw:frame></presentation:notes>
+ </draw:page>
+</office:presentation></office:body></office:document-content>`
+	png := testPNG(t)
+	data := buildODFZipFiles(t, "application/vnd.oasis.opendocument.presentation", content, map[string][]byte{
+		"Pictures/p.png":    png,
+		"Pictures/note.png": []byte("note-image"),
+	})
+	store := newMemStore()
+	doc, err := Parse(t.Context(), NewSource("p.odp", bytes.NewReader(data)), WithResourceStore(store))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(doc.Media) != 1 {
+		t.Fatalf("Media 数 = %d（备注图片不应提取）: %+v", len(doc.Media), doc.Media)
+	}
+	if doc.Media[0].Ref != "stored/p.png" || !bytes.Equal(store.written["p.png"], png) {
+		t.Errorf("ODP 图片媒体不符: %+v", doc.Media[0])
+	}
+	var pics int
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelPicture && n.Media != nil && n.Media.Index == 0 {
+			pics++
+		}
+		return true
+	})
+	if pics != 1 {
+		t.Errorf("picture 节点数 = %d, 期望 1", pics)
+	}
+}
+
+// TestParseODSHiddenTable 验证隐藏工作表过滤：table:display 属性与
+// 表格样式 display=false（含样式继承）均不产出。
+func TestParseODSHiddenTable(t *testing.T) {
+	content := `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+ xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0">
+<office:automatic-styles>
+ <style:style style:name="taHid" style:family="table"><style:table-properties table:display="false"/></style:style>
+ <style:style style:name="taHidChild" style:family="table" style:parent-style-name="taHid"/>
+</office:automatic-styles>
+<office:body><office:spreadsheet>
+ <table:table table:name="可见">
+  <table:table-row><table:table-cell><text:p>数据</text:p></table:table-cell></table:table-row>
+ </table:table>
+ <table:table table:name="隐藏1" table:display="false">
+  <table:table-row><table:table-cell><text:p>属性隐藏</text:p></table:table-cell></table:table-row>
+ </table:table>
+ <table:table table:name="隐藏2" table:style-name="taHid">
+  <table:table-row><table:table-cell><text:p>样式隐藏</text:p></table:table-cell></table:table-row>
+ </table:table>
+ <table:table table:name="隐藏3" table:style-name="taHidChild">
+  <table:table-row><table:table-cell><text:p>继承隐藏</text:p></table:table-cell></table:table-row>
+ </table:table>
+</office:spreadsheet></office:body></office:document-content>`
+	doc := parseSourceBytes(t, "hidden.ods", buildODFZip(t, "application/vnd.oasis.opendocument.spreadsheet", content))
+	root := doc.Node(doc.Root)
+	if len(root.Children) != 1 {
+		t.Fatalf("可见工作表数 = %d, 期望 1", len(root.Children))
+	}
+	g := doc.Node(root.Children[0])
+	if g.Group == nil || g.Group.Label != "可见" {
+		t.Errorf("工作表名 = %+v", g.Group)
+	}
+	if txt := collectText(doc); strings.Contains(txt, "隐藏") {
+		t.Errorf("隐藏表内容不应输出: %q", txt)
 	}
 }

@@ -1,0 +1,593 @@
+package doc
+
+import (
+	"encoding/binary"
+	"sort"
+	"strings"
+)
+
+// walkSprms 顺序遍历 Word 二进制 grpprl 中的 sprm（[MS-DOC] 2.2.4.1）：
+// 操作码 2 字节 + 操作数长度由 spra（高 3 位）决定；spra=6 为变长
+// （首字节加一；sprmTDefTable 0xD608 取前 2 字节长度加一）。
+func walkSprms(grpprl []byte, fn func(op uint16, operand []byte)) {
+	for i := 0; i+2 <= len(grpprl); {
+		op := binary.LittleEndian.Uint16(grpprl[i:])
+		i += 2
+		var n int
+		switch op >> 13 {
+		case 0, 1:
+			n = 1
+		case 2, 4, 5:
+			n = 2
+		case 3:
+			n = 4
+		case 7:
+			n = 3
+		default: // spra == 6：变长
+			if op == 0xD608 {
+				if i+2 > len(grpprl) {
+					return
+				}
+				n = int(binary.LittleEndian.Uint16(grpprl[i:])) + 1
+			} else {
+				if i >= len(grpprl) {
+					return
+				}
+				n = int(grpprl[i]) + 1
+			}
+		}
+		if n <= 0 || i+n > len(grpprl) {
+			return
+		}
+		fn(op, grpprl[i:i+n])
+		i += n
+	}
+}
+
+// tableCellFmt 为 TDefTable 单元格的横/纵向合并标志。
+type tableCellFmt struct {
+	horizontalFirst    bool
+	horizontalContinue bool
+	verticalFirst      bool
+	verticalContinue   bool
+}
+
+// rowTableFormat 为 PAPX 中表格行属性（sprmTDefTable 与表头标志）。
+type rowTableFormat struct {
+	boundaries []int
+	cells      []tableCellFmt
+	header     bool
+}
+
+// parseTDefTable 解析 sprmTDefTable 操作数：前 2 字节长度前缀之后为
+// 列数、列边界数组（i16）与每格 20 字节的属性（首 u16 为合并标志）。
+func parseTDefTable(operand []byte) *rowTableFormat {
+	if len(operand) < 3 {
+		return nil
+	}
+	cols := int(operand[2])
+	if cols > 63 {
+		return nil
+	}
+	need := 3 + (cols+1)*2
+	if len(operand) < need {
+		return nil
+	}
+	f := &rowTableFormat{}
+	for i := 0; i <= cols; i++ {
+		v := int(int16(binary.LittleEndian.Uint16(operand[3+i*2:])))
+		f.boundaries = append(f.boundaries, v)
+	}
+	for i := 0; i < cols; i++ {
+		off := need + i*20
+		flags := 0
+		if off+2 <= len(operand) {
+			flags = int(binary.LittleEndian.Uint16(operand[off:]))
+		}
+		h := flags & 3
+		v := (flags >> 5) & 3
+		f.cells = append(f.cells, tableCellFmt{
+			horizontalFirst:    h >= 2,
+			horizontalContinue: h == 1,
+			verticalFirst:      v == 3,
+			verticalContinue:   v == 1,
+		})
+	}
+	return f
+}
+
+// applyPapxSprms 把 PAPX grpprl（istd 之后的字节）中的段落属性写入 run。
+func applyPapxSprms(grpprl []byte, run *papxRun) {
+	walkSprms(grpprl, func(op uint16, operand []byte) {
+		switch op {
+		case 0x2416: // sprmPFInTable
+			if len(operand) > 0 {
+				run.inTable = operand[0] != 0
+			}
+		case 0x2417: // sprmPFTtp（行结束标记）
+			if len(operand) > 0 {
+				run.rowMark = operand[0] != 0
+			}
+		case 0x2640: // sprmPOutLvl（0 基大纲级别，9 表示正文）
+			if len(operand) > 0 {
+				if operand[0] < 9 {
+					run.outline = int(operand[0])
+				} else {
+					run.outline = -1
+				}
+			}
+		case 0x260A: // sprmPIlvl
+			if len(operand) > 0 {
+				run.ilvl = int(operand[0])
+			}
+		case 0x460B: // sprmPIlfo
+			if len(operand) >= 2 {
+				run.ilfo = int(binary.LittleEndian.Uint16(operand))
+			}
+		case 0x6649: // sprmTTableDepth
+			if len(operand) >= 4 {
+				run.tableDepth = int(binary.LittleEndian.Uint32(operand))
+			}
+		case 0x664A: // sprmTTableDepthDelta
+			if len(operand) >= 4 {
+				run.tableDepth += int(int32(binary.LittleEndian.Uint32(operand)))
+				if run.tableDepth < 0 {
+					run.tableDepth = 0
+				}
+			}
+		case 0x244B: // sprmPFInnerTableCell
+			if len(operand) > 0 {
+				run.innerCell = operand[0] != 0
+			}
+		case 0x244C: // sprmPFInnerTtp
+			if len(operand) > 0 {
+				run.innerRow = operand[0] != 0
+			}
+		case 0xD608: // sprmTDefTable
+			if f := parseTDefTable(operand); f != nil {
+				f.header = run.tableHeader
+				run.tfmt = f
+			}
+		case 0x3404: // sprmTTableHeader
+			if len(operand) > 0 {
+				run.tableHeader = operand[0] != 0
+				if run.tfmt != nil {
+					run.tfmt.header = run.tableHeader
+				}
+			}
+		case 0xD62B: // sprmTCellMerge（指定单元格纵向合并标志）
+			if len(operand) >= 3 && run.tfmt != nil {
+				idx := int(operand[1])
+				flag := operand[2]
+				if idx < len(run.tfmt.cells) {
+					run.tfmt.cells[idx].verticalContinue = flag == 1
+					run.tfmt.cells[idx].verticalFirst = flag == 3
+				}
+			}
+		}
+	})
+}
+
+// fibPair 读取 FIB FibRgFcLcb97 第 idx 对（fc, lcb）；FibRgFcLcb97 从
+// 0x9A 开始（FibBase 32 + csw/rgw 30 + cslw/rglw 90 + cbRgFcLcb 2）。
+func fibPair(wordDoc []byte, idx int) (int, int) {
+	off := 0x9A + idx*8
+	if off < 0 || off+8 > len(wordDoc) {
+		return 0, 0
+	}
+	return int(binary.LittleEndian.Uint32(wordDoc[off:])), int(binary.LittleEndian.Uint32(wordDoc[off+4:]))
+}
+
+// para 为扫描出的段落及其段落属性。
+type para struct {
+	text     string
+	cpStart  int
+	level    int
+	list     *ListInfo
+	inTable  bool
+	rowMark  bool
+	cellMark bool
+	tfmt     *rowTableFormat
+}
+
+// scanParas 解析指定 CP 范围内的段落：处理域代码（跳过指令仅保留
+// 结果）、段落/行/分页/单元格标记与特殊字符，并按 PAPX 解析标题、
+// 列表与表格属性。main 为 false 时跳过全部属性查询（脚注/页眉页脚
+// story 仅取文本）。
+func scanParas(raw string, pieces []piece, runs []papxRun, styleLevels map[int]int, startCP, endCP int, lists *listTables, main bool) []para {
+	var (
+		out       []para
+		cur       strings.Builder
+		fieldSt   []bool
+		cp        int
+		paraStart = startCP
+	)
+	skip := func() bool {
+		return len(fieldSt) > 0 && fieldSt[len(fieldSt)-1]
+	}
+	propAt := func(cpStart int) (papxRun, bool) {
+		if !main || len(pieces) == 0 || len(runs) == 0 {
+			return papxRun{}, false
+		}
+		fc, ok := cpToFC(pieces, cpStart)
+		if !ok {
+			return papxRun{}, false
+		}
+		return lookupPapx(runs, fc)
+	}
+	finish := func(term rune) {
+		text := strings.TrimSpace(cur.String())
+		cur.Reset()
+		p := para{text: text, cpStart: paraStart}
+		prop, hasProp := propAt(paraStart)
+		if hasProp {
+			if lv := styleLevels[prop.istd]; lv >= 1 && lv <= 9 {
+				p.level = lv
+			} else if prop.outline >= 0 && prop.outline < 9 {
+				p.level = prop.outline + 1
+			}
+			p.inTable = prop.inTable || prop.innerCell
+			p.rowMark = prop.rowMark || prop.innerRow
+			p.tfmt = prop.tfmt
+		}
+		if term == 0x07 {
+			p.cellMark = true
+			p.inTable = true
+		}
+		if !main {
+			if text != "" {
+				out = append(out, p)
+			}
+			return
+		}
+		if hasProp && prop.ilfo != 0 && lists != nil && (text != "" || p.inTable) {
+			p.list = lists.info(prop.ilfo, prop.ilvl)
+		}
+		if text != "" || p.inTable {
+			out = append(out, p)
+		}
+	}
+	for _, r := range raw {
+		step := 1
+		if r > 0xFFFF {
+			step = 2 // 增补平面字在 Word CP 空间占两个 UTF-16 码元
+		}
+		nextCP := cp + step
+		if cp < startCP {
+			cp = nextCP
+			paraStart = cp
+			continue
+		}
+		if cp >= endCP {
+			break
+		}
+		switch r {
+		case 0x13: // 域开始
+			fieldSt = append(fieldSt, true)
+		case 0x14: // 域分隔符 → 进入域结果
+			if len(fieldSt) > 0 {
+				fieldSt[len(fieldSt)-1] = false
+			}
+		case 0x15: // 域结束
+			if len(fieldSt) > 0 {
+				fieldSt = fieldSt[:len(fieldSt)-1]
+			}
+		case 0x0D, 0x0C, 0x07: // 段落 / 分页 / 单元格与行标记：结束段落
+			finish(r)
+			cp = nextCP
+			paraStart = cp
+			continue
+		case 0x0B: // 软换行
+			if !skip() {
+				cur.WriteByte('\n')
+			}
+		case 0x09: // 制表
+			if !skip() {
+				cur.WriteByte('\t')
+			}
+		case 0x1E: // 不间断连字符
+			if !skip() {
+				cur.WriteByte('-')
+			}
+		case 0x1F, 0x02, 0x05, 0x08, 0x01: // 可选连字符/脚注引用/批注/图形
+			// 丢弃
+		default:
+			if !skip() && (r >= 0x20 || r == '\t' || r == '\n') {
+				cur.WriteRune(r)
+			}
+		}
+		cp = nextCP
+	}
+	if cur.Len() > 0 {
+		finish(0)
+	}
+	return out
+}
+
+// rawTableRow 为应用全表统一列边界之前的一行单元格。
+type rawTableRow struct {
+	cells  [][]para
+	format *rowTableFormat
+}
+
+// buildMainBlocks 把主文档段落组装为块：连续表格段落收敛为表格，
+// 其余为段落（带标题/列表信息）。
+func buildMainBlocks(paras []para) []Block {
+	var (
+		blocks    []Block
+		rows      []rawTableRow
+		rowCells  [][]para
+		cellParas []para
+	)
+	flushTable := func() {
+		if len(cellParas) > 0 {
+			rowCells = append(rowCells, cellParas)
+			cellParas = nil
+		}
+		if len(rowCells) > 0 {
+			rows = append(rows, rawTableRow{cells: rowCells})
+			rowCells = nil
+		}
+		if len(rows) > 0 {
+			if tbl := buildTable(rows); tbl != nil {
+				blocks = append(blocks, Block{Table: tbl})
+			}
+			rows = nil
+		}
+	}
+	for _, p := range paras {
+		if p.inTable {
+			switch {
+			case p.rowMark:
+				if p.text != "" {
+					cellParas = append(cellParas, p)
+				}
+				if len(cellParas) > 0 {
+					rowCells = append(rowCells, cellParas)
+					cellParas = nil
+				}
+				if len(rowCells) > 0 {
+					rows = append(rows, rawTableRow{cells: rowCells, format: p.tfmt})
+					rowCells = nil
+				}
+			case p.cellMark:
+				if p.text != "" {
+					cellParas = append(cellParas, p)
+				}
+				rowCells = append(rowCells, cellParas)
+				cellParas = nil
+			default:
+				cellParas = append(cellParas, p)
+			}
+			continue
+		}
+		flushTable()
+		if p.text == "" {
+			continue
+		}
+		blocks = append(blocks, Block{Text: p.text, Level: p.level, List: p.list})
+	}
+	flushTable()
+	return blocks
+}
+
+// joinCellParas 把单元格内多段落文本以换行连接。
+func joinCellParas(ps []para) string {
+	var parts []string
+	for _, p := range ps {
+		if p.text != "" {
+			parts = append(parts, p.text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// buildTable 把原始表格行按 TDefTable 的列边界统一为逻辑网格：横/纵向
+// 合并转为跨度，被跨度覆盖的位置保留零值占位（格下标即列下标，与
+// ODF/RTF/DOCX 的网格口径一致）。
+func buildTable(rows []rawTableRow) *Table {
+	type rowView struct {
+		boundaries []int
+		fmts       []tableCellFmt
+		header     bool
+	}
+	views := make([]rowView, len(rows))
+	edgeSet := map[int]bool{}
+	for i, row := range rows {
+		n := len(row.cells)
+		v := rowView{header: row.format != nil && row.format.header}
+		v.boundaries = make([]int, n+1)
+		v.fmts = make([]tableCellFmt, n)
+		if row.format != nil && len(row.format.boundaries) >= n+1 {
+			copy(v.boundaries, row.format.boundaries[:n+1])
+			copy(v.fmts, row.format.cells)
+		} else {
+			for j := range v.boundaries {
+				v.boundaries[j] = j
+			}
+		}
+		for _, b := range v.boundaries {
+			edgeSet[b] = true
+		}
+		views[i] = v
+	}
+	edges := make([]int, 0, len(edgeSet))
+	for b := range edgeSet {
+		edges = append(edges, b)
+	}
+	sort.Ints(edges)
+	edgeIdx := make(map[int]int, len(edges))
+	for i, b := range edges {
+		edgeIdx[b] = i
+	}
+	cols := len(edges) - 1
+	if cols < 1 {
+		cols = 1
+	}
+	// 行内边界缺失的退化表：按最大单元格数定宽。
+	for _, row := range rows {
+		if len(row.cells) > cols {
+			cols = len(row.cells)
+		}
+	}
+	grid := make([][]Cell, len(rows))
+	for i := range grid {
+		grid[i] = make([]Cell, cols)
+	}
+	type pos struct{ row, col int }
+	origin := map[[2]int]pos{}
+	hasContent := false
+	for i, row := range rows {
+		v := views[i]
+		prevCol := -1
+		for c, ps := range row.cells {
+			left := edgeIdx[v.boundaries[c]]
+			right := edgeIdx[v.boundaries[c+1]]
+			if right <= left {
+				right = left + 1
+			}
+			colSpan := right - left
+			fmt := tableCellFmt{}
+			if c < len(v.fmts) {
+				fmt = v.fmts[c]
+			}
+			text := joinCellParas(ps)
+			if fmt.horizontalContinue && prevCol >= 0 && prevCol < cols {
+				g := &grid[i][prevCol]
+				if g.ColSpan < 1 {
+					g.ColSpan = 1
+				}
+				g.ColSpan += colSpan
+				if text != "" {
+					if g.Text != "" {
+						g.Text += "\n"
+					}
+					g.Text += text
+				}
+				hasContent = true
+				continue
+			}
+			if fmt.verticalContinue {
+				key := [2]int{left, right}
+				if p, ok := origin[key]; ok {
+					c := &grid[p.row][p.col]
+					if c.RowSpan < 1 {
+						c.RowSpan = 1
+					}
+					c.RowSpan++
+					continue
+				}
+			}
+			if left >= cols {
+				continue
+			}
+			cell := Cell{Text: text, Header: v.header}
+			if colSpan > 1 {
+				cell.ColSpan = colSpan
+			}
+			grid[i][left] = cell
+			if text != "" || colSpan > 1 {
+				hasContent = true
+			}
+			if fmt.verticalFirst {
+				origin[[2]int{left, right}] = pos{row: i, col: left}
+			}
+			prevCol = left
+		}
+	}
+	if !hasContent {
+		return nil
+	}
+	return &Table{Rows: grid}
+}
+
+// headerStoryRanges 读取 PlcfHdd（FIB 第 11 对）的 CP 数组并切分为
+// 各 header/footer story 的相对区间（保持索引对齐，空区间保留）。
+func headerStoryRanges(wordDoc, table []byte) [][2]int {
+	fc, lcb := fibPair(wordDoc, 11)
+	if lcb < 8 || lcb%4 != 0 || fc < 0 || fc+lcb > len(table) {
+		return nil
+	}
+	n := lcb / 4
+	cps := make([]int, n)
+	for i := range cps {
+		cps[i] = int(binary.LittleEndian.Uint32(table[fc+i*4:]))
+	}
+	var out [][2]int
+	for i := 0; i+1 < n; i++ {
+		if cps[i] <= cps[i+1] {
+			out = append(out, [2]int{cps[i], cps[i+1]})
+		}
+	}
+	return out
+}
+
+// headerFooterTexts 把 header/footer story 的段落按 story 类型分开：
+// PlcfHdd 前 6 项保留，之后每节 6 种（0/1/4 为页眉，2/3/5 为页脚）。
+func headerFooterTexts(raw string, pieces []piece, wordDoc, table []byte, base, ccpHdd int) (headers, footers []string) {
+	ranges := headerStoryRanges(wordDoc, table)
+	if len(ranges) == 0 {
+		for _, p := range scanParas(raw, pieces, nil, nil, base, base+ccpHdd, nil, false) {
+			if p.text != "" {
+				headers = append(headers, p.text)
+			}
+		}
+		return
+	}
+	for i, r := range ranges {
+		if i < 6 {
+			continue
+		}
+		story := (i - 6) % 6
+		start, end := r[0], r[1]
+		if start < 0 || end <= start || end > ccpHdd {
+			continue
+		}
+		isHeader := story == 0 || story == 1 || story == 4
+		for _, p := range scanParas(raw, pieces, nil, nil, base+start, base+end, nil, false) {
+			if p.text == "" {
+				continue
+			}
+			if isHeader {
+				headers = append(headers, p.text)
+			} else {
+				footers = append(footers, p.text)
+			}
+		}
+	}
+	return
+}
+
+// footnoteTexts 按 PlcffndTxt（FIB 第 3 对）的 CP 分界提取各脚注文本；
+// 分界缺失时回退为整段脚注 story 逐段输出。
+func footnoteTexts(raw string, pieces []piece, wordDoc, table []byte, base, ccpFtn int) []string {
+	var out []string
+	fc, lcb := fibPair(wordDoc, 3)
+	if lcb >= 8 && lcb%4 == 0 && fc >= 0 && fc+lcb <= len(table) {
+		n := lcb / 4
+		for i := 0; i+1 < n; i++ {
+			start := int(binary.LittleEndian.Uint32(table[fc+i*4:]))
+			end := int(binary.LittleEndian.Uint32(table[fc+(i+1)*4:]))
+			if start < 0 || end <= start || end > ccpFtn {
+				continue
+			}
+			var parts []string
+			for _, p := range scanParas(raw, pieces, nil, nil, base+start, base+end, nil, false) {
+				if p.text != "" {
+					parts = append(parts, p.text)
+				}
+			}
+			if len(parts) > 0 {
+				out = append(out, strings.Join(parts, "\n"))
+			}
+		}
+	}
+	if len(out) == 0 {
+		for _, p := range scanParas(raw, pieces, nil, nil, base, base+ccpFtn, nil, false) {
+			if p.text != "" {
+				out = append(out, p.text)
+			}
+		}
+	}
+	return out
+}

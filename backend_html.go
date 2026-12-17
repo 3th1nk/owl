@@ -2,6 +2,7 @@ package owl
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"regexp"
 	"strconv"
@@ -12,6 +13,15 @@ import (
 	htmlextract "github.com/3th1nk/owl/internal/html"
 )
 
+// htmlMedia 为 HTML 后端的归档媒体解析上下文：resolve 按 img src 返回
+// 归档内引用名、字节与 MIME（EPUB/MHTML 归档图片）；字节经 store 写入
+// ResourceStore 并回填 Media 元数据（未注入存储时 Ref 保持归档内路径）。
+type htmlMedia struct {
+	ctx     context.Context
+	store   ResourceStore
+	resolve func(src string) (ref string, data []byte, mime string, ok bool)
+}
+
 // parseHTML 把 HTML 解析为 IR：优先用 Readability 算法抽取正文，
 // 失败时回退到全文档转换（剥除明显非正文的元素）。
 // 抽取是否生效记录在根节点的 "html.mode" 属性。
@@ -20,14 +30,18 @@ func parseHTML(doc *Document, data []byte) error {
 }
 
 // parseHTMLWith 把 HTML 字节投影为 IR 节点挂到 parent。withTitle 控制
-// 是否从文档元数据产出标题节点（EPUB 多章与 EML 正文不重复取 <title>）。
-func parseHTMLWith(doc *Document, data []byte, parent NodeID, withTitle bool) error {
+// 是否从文档元数据产出标题节点（EPUB 多章与 EML 正文不重复取 <title>）；
+// media 非空时 img 的 src 由归档解析器取字节（EPUB/MHTML 归档图片）。
+func parseHTMLWith(doc *Document, data []byte, parent NodeID, withTitle bool, media ...*htmlMedia) error {
 	parsed, err := xhtml.Parse(bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
 
 	h := &htmlParser{doc: doc}
+	if len(media) > 0 && media[0] != nil {
+		h.media = media[0]
+	}
 	var content *xhtml.Node
 	if extracted, paths := htmlextract.ExtractWithPaths(parsed); extracted != nil {
 		content = extracted
@@ -195,6 +209,7 @@ type htmlParser struct {
 	doc         *Document
 	mode        string
 	originPaths map[*xhtml.Node]string
+	media       *htmlMedia
 }
 
 // stripTags 为全文档模式需要整体剥除的元素：脚本样式与典型页面家具。
@@ -500,11 +515,25 @@ func (h *htmlParser) listItemText(n *xhtml.Node, owner NodeID) string {
 	return b.String()
 }
 
-// addPicture 把 img 登记为媒体引用并建 picture 子节点。
+// addPicture 把 img 登记为媒体引用并建 picture 子节点；归档上下文可解析
+// 到图片字节时写入 ResourceStore 并回填元数据（EPUB/MHTML 归档图片）。
 func (h *htmlParser) addPicture(img *xhtml.Node, parent NodeID) {
 	idx := len(h.doc.Media)
 	alt := htmlextract.Attr(img, "alt")
-	h.doc.Media = append(h.doc.Media, Media{Ref: htmlextract.Attr(img, "src")})
+	src := htmlextract.Attr(img, "src")
+	m := Media{Ref: src}
+	if h.media != nil && h.media.resolve != nil {
+		if ref, data, mime, ok := h.media.resolve(src); ok {
+			if ref != "" {
+				m.Ref = ref
+			}
+			if mime != "" {
+				m.MIMEType = mime
+			}
+			storeMedia(h.media.ctx, h.media.store, &m, m.Ref, data)
+		}
+	}
+	h.doc.Media = append(h.doc.Media, m)
 
 	id := h.doc.NewNode()
 	node := h.doc.Node(id)

@@ -169,3 +169,21 @@ bcee8a39557549fd58a4bef87ed87280ff039134df40a885cdee433c42322baa  ppt/poi-49648.
 89d579ec321c5436e4ad5a0220e22cae2c0133ee10c6d8718fffe8f661eeaf0d  ppt/poi-45537-footer.ppt
 a7b6f9eceb7ca4eafc73a318ac06f5476af6010d0dbcc99337912049748e141e  ofd/ofdrw-helloworld.ofd
 ```
+
+### 输入侧深度第一批样本（2026-12-17）
+
+来源：`doc/sample-doc-rich.doc` 由本项目手写 ODT（含标题/粗体与行内 span/
+脚注/无序列表/图片/带表头表格/合并表格/页眉页脚，内容原创，内嵌 1×1
+PNG 亦为本项目构造）经 LibreOffice 26.8.3 转 DOC；`doc/sample-doc-lists.doc`
+由本项目自写 HTML（`<ol>`/`<ul>`）经 LibreOffice 26.8.3 转 ODT→DOC；
+`odt/sample-odt-rich.odt` 为上述手写 ODT（含段落样式 P1、字符样式 T1、
+text:note 脚注与 Pictures/logo.png）。断言
+backend_input_breadth_test.go 的 TestSampleDOCRich/TestSampleDOCLists 与
+backend_odf_test.go 的 TestSampleODTRich（另见同文件的合成 span 样式/隐藏表/
+ODP 图片用例，以及 backend_{epub,mime}_test.go 的归档图片合成用例）。
+
+```
+aa3b4dd4a1e37b403e59adc84884fc15101645442eb1d1a562410ee07514e807  odt/sample-odt-rich.odt
+8bece6da54d996bd080494b811027d110b01b4137f3024a8a385c2a0465df321  doc/sample-doc-rich.doc
+2be75f59e530b5ad4e457de941cdef0c4bc2aa8af59d424e9a89aac24d056505  doc/sample-doc-lists.doc
+```

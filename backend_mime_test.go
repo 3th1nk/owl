@@ -1,6 +1,7 @@
 package owl
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -47,6 +48,53 @@ func TestParseMHTML(t *testing.T) {
 	}
 	if doc.Node(doc.Root).Attrs["mhtml.mode"] != "html" {
 		t.Errorf("mhtml.mode = %v", doc.Node(doc.Root).Attrs["mhtml.mode"])
+	}
+}
+
+// TestParseMHTMLArchiveImages 验证 MHTML 归档图片按相对 Content-Location
+// 与 cid:Content-ID 解析，经 HTML 媒体链路写入 ResourceStore。
+func TestParseMHTMLArchiveImages(t *testing.T) {
+	data := "MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/related; boundary=\"b1\"\r\n" +
+		"Content-Location: http://example.com/dir/page.html\r\n\r\n" +
+		"--b1\r\n" +
+		"Content-Type: text/html; charset=utf-8\r\n" +
+		"Content-Location: http://example.com/dir/page.html\r\n\r\n" +
+		`<html><body><p>正文<img src="a.png"/><img src="cid:img1@example"/><img src="missing.png"/></p></body></html>` + "\r\n" +
+		"--b1\r\n" +
+		"Content-Type: image/png\r\n" +
+		"Content-Transfer-Encoding: base64\r\n" +
+		"Content-Location: http://example.com/dir/a.png\r\n\r\n" +
+		"iVBORw0KGgo=\r\n" +
+		"--b1\r\n" +
+		"Content-Type: image/png\r\n" +
+		"Content-ID: <img1@example>\r\n\r\n" +
+		"CIDBYTES\r\n" +
+		"--b1--\r\n"
+	store := newMemStore()
+	doc, err := Parse(t.Context(), NewSource("page.mht", bytes.NewReader([]byte(data))), WithResourceStore(store))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(doc.Media) != 3 {
+		t.Fatalf("Media 数 = %d, 期望 3: %+v", len(doc.Media), doc.Media)
+	}
+	// 相对 URL 解析匹配 Content-Location。
+	m0 := doc.Media[0]
+	if m0.Ref != "stored/a.png" || m0.MIMEType != "image/png" {
+		t.Errorf("相对 URL 图片媒体不符: %+v", m0)
+	}
+	if got := store.written["a.png"]; !bytes.Equal(got, []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}) {
+		t.Errorf("a.png 写入字节不符: %x", got)
+	}
+	// cid: 匹配 Content-ID（尖括号剥离）。
+	m1 := doc.Media[1]
+	if m1.Ref != "stored/img1@example" || !bytes.Equal(store.written["img1@example"], []byte("CIDBYTES")) {
+		t.Errorf("cid 图片媒体不符: %+v: %q", m1, store.written["img1@example"])
+	}
+	// 未命中的图片保持原始 src。
+	if doc.Media[2].Ref != "missing.png" {
+		t.Errorf("未命中图片 Ref = %q", doc.Media[2].Ref)
 	}
 }
 

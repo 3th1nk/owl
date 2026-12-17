@@ -15,14 +15,48 @@ import (
 	"golang.org/x/text/transform"
 )
 
-// Block 为解析后的段落：Text 为正文，Level 为标题层级（0 正文，1–9 标题）。
+// Block 为解析后的段落或表格：Text 为正文，Level 为标题层级（0 正文，
+// 1–9 标题），List 非 nil 表示列表项，Table 非 nil 表示表格块。
 type Block struct {
 	Text  string
 	Level int
+	List  *ListInfo
+	Table *Table
 }
 
-// Parse 解析 WordDocument 与表流（0Table/1Table），返回带标题层级的段落。
-func Parse(wordDoc, table []byte) ([]Block, error) {
+// ListInfo 为列表项的编号信息。Marker 为可见编号文本（如 "1."），
+// 项目符号列表为空。
+type ListInfo struct {
+	Ordered bool
+	Level   int
+	Marker  string
+}
+
+// Cell 为表格单元格（网格口径：行内下标即列下标，跨度覆盖位以零值
+// 占位）。
+type Cell struct {
+	Text    string
+	RowSpan int
+	ColSpan int
+	Header  bool
+}
+
+// Table 为表格块的逻辑网格。
+type Table struct {
+	Rows [][]Cell
+}
+
+// Result 为 DOC 文档解析结果：主文档块与页眉/页脚/脚注文本。
+type Result struct {
+	Blocks    []Block
+	Headers   []string
+	Footers   []string
+	Footnotes []string
+}
+
+// Parse 解析 WordDocument 与表流（0Table/1Table），返回带标题层级、
+// 列表、表格与页眉页脚/脚注的解析结果。
+func Parse(wordDoc, table []byte) (*Result, error) {
 	if len(wordDoc) < 0x1AA {
 		return nil, errors.New("doc: WordDocument 流过短")
 	}
@@ -33,23 +67,40 @@ func Parse(wordDoc, table []byte) ([]Block, error) {
 		return nil, errors.New("doc: 加密文档暂不支持")
 	}
 	ccpText := int(binary.LittleEndian.Uint32(wordDoc[0x4C:]))
+	ccpFtn := int(binary.LittleEndian.Uint32(wordDoc[0x50:]))
+	ccpHdd := int(binary.LittleEndian.Uint32(wordDoc[0x54:]))
+	totalCP := 0
+	for off := 0x4C; off <= 0x68; off += 4 {
+		totalCP += int(binary.LittleEndian.Uint32(wordDoc[off:]))
+	}
 	fcClx := int(binary.LittleEndian.Uint32(wordDoc[0x1A2:]))
 	lcbClx := int(binary.LittleEndian.Uint32(wordDoc[0x1A6:]))
 	if lcbClx <= 0 || fcClx < 0 || fcClx+lcbClx > len(table) {
 		return nil, fmt.Errorf("doc: 片段表越界 (fc=%d lcb=%d table=%d)", fcClx, lcbClx, len(table))
 	}
-	raw, pieces, err := pieceTableText(wordDoc, table[fcClx:fcClx+lcbClx], ccpText)
+	raw, pieces, err := pieceTableText(wordDoc, table[fcClx:fcClx+lcbClx], totalCP)
 	if err != nil {
 		return nil, err
 	}
 	styleLevels := resolveStyleLevels(parseStyleDefs(wordDoc, table))
 	runs := parsePapxRuns(wordDoc, table)
-	return paragraphs(raw, pieces, runs, styleLevels), nil
+	lists := parseListTables(wordDoc, table)
+	res := &Result{}
+	mainParas := scanParas(raw, pieces, runs, styleLevels, 0, ccpText, lists, true)
+	res.Blocks = buildMainBlocks(mainParas)
+	if ccpFtn > 0 {
+		res.Footnotes = footnoteTexts(raw, pieces, wordDoc, table, ccpText, ccpFtn)
+	}
+	if ccpHdd > 0 {
+		base := ccpText + ccpFtn
+		res.Headers, res.Footers = headerFooterTexts(raw, pieces, wordDoc, table, base, ccpHdd)
+	}
+	return res, nil
 }
 
 // ParseSimple 解析 Word 6/95 文档（无 0Table/1Table 流）：正文直接位于
 // WordDocument 流的 fcMin..fcMac（单字节字符），按 lid 选代码页解码。
-func ParseSimple(wordDoc []byte) ([]Block, error) {
+func ParseSimple(wordDoc []byte) (*Result, error) {
 	if len(wordDoc) < 0x20 {
 		return nil, errors.New("doc: WordDocument 流过短")
 	}
@@ -59,7 +110,12 @@ func ParseSimple(wordDoc []byte) ([]Block, error) {
 		return nil, fmt.Errorf("doc: Word 6 正文区间非法 (fcMin=%d fcMac=%d)", fcMin, fcMac)
 	}
 	lid := int(binary.LittleEndian.Uint16(wordDoc[6:]))
-	return paragraphs(decodeLegacyBytes(wordDoc[fcMin:fcMac], lid), nil, nil, nil), nil
+	raw := decodeLegacyBytes(wordDoc[fcMin:fcMac], lid)
+	var blocks []Block
+	for _, p := range scanParas(raw, nil, nil, nil, 0, len(raw)+1, nil, false) {
+		blocks = append(blocks, Block{Text: p.text})
+	}
+	return &Result{Blocks: blocks}, nil
 }
 
 // piece 为主文档片段：CP 区间与 WordDocument 中的 FC 起点。
@@ -70,7 +126,7 @@ type piece struct {
 }
 
 // pieceTableText 解析 CLX 并拼接主文档 CP 范围内文本，同时返回片段映射。
-func pieceTableText(wordDoc, clx []byte, ccpText int) (string, []piece, error) {
+func pieceTableText(wordDoc, clx []byte, totalCP int) (string, []piece, error) {
 	pos := 0
 	for pos < len(clx) {
 		switch clx[pos] {
@@ -110,11 +166,11 @@ func pieceTableText(wordDoc, clx []byte, ccpText int) (string, []piece, error) {
 				if compressed {
 					fc /= 2
 				}
-				if cpStart >= ccpText {
+				if cpStart >= totalCP {
 					break
 				}
-				if count > ccpText-cpStart {
-					count = ccpText - cpStart
+				if count > totalCP-cpStart {
+					count = totalCP - cpStart
 				}
 				if compressed {
 					if fc < 0 || fc+count > len(wordDoc) {
@@ -135,7 +191,7 @@ func pieceTableText(wordDoc, clx []byte, ccpText int) (string, []piece, error) {
 				}
 				pieces = append(pieces, piece{cpStart: cpStart, cpEnd: cpStart + count, fc: fc, compressed: compressed})
 				used += count
-				if used >= ccpText {
+				if used >= totalCP {
 					break
 				}
 			}
@@ -145,95 +201,6 @@ func pieceTableText(wordDoc, clx []byte, ccpText int) (string, []piece, error) {
 		}
 	}
 	return "", nil, errors.New("doc: CLX 无片段表")
-}
-
-// paragraphs 把 Word 正文文本流转换为段落：处理域代码（跳过指令仅保留
-// 结果）、段落/行/分页/单元格标记与特殊连字符，并按段落起始 CP 的
-// PAPX 样式查标题层级。
-func paragraphs(raw string, pieces []piece, runs []papxRun, styleLevels map[int]int) []Block {
-	var (
-		out       []Block
-		cur       strings.Builder
-		fieldSt   []bool // true 表示处于域指令区（不产出文本）
-		cp        int    // 当前 CP（UTF-16 码元计数）
-		paraStart = 0    // 当前段落起始 CP
-	)
-	skip := func() bool {
-		return len(fieldSt) > 0 && fieldSt[len(fieldSt)-1]
-	}
-	levelAt := func(cpStart int) int {
-		if len(pieces) == 0 || len(runs) == 0 || len(styleLevels) == 0 {
-			return 0
-		}
-		fc, ok := cpToFC(pieces, cpStart)
-		if !ok {
-			return 0
-		}
-		istd, ok := lookupPapx(runs, fc)
-		if !ok {
-			return 0
-		}
-		lv := styleLevels[istd]
-		if lv < 1 || lv > 9 {
-			return 0
-		}
-		return lv
-	}
-	flush := func() {
-		s := strings.TrimSpace(cur.String())
-		cur.Reset()
-		if s != "" {
-			out = append(out, Block{Text: s, Level: levelAt(paraStart)})
-		}
-	}
-	for _, r := range raw {
-		step := 1
-		if r > 0xFFFF {
-			step = 2 // 增补平面字在 Word CP 空间占两个 UTF-16 码元
-		}
-		switch r {
-		case 0x13: // 域开始
-			fieldSt = append(fieldSt, true)
-		case 0x14: // 域分隔符 → 进入域结果
-			if len(fieldSt) > 0 {
-				fieldSt[len(fieldSt)-1] = false
-			}
-		case 0x15: // 域结束
-			if len(fieldSt) > 0 {
-				fieldSt = fieldSt[:len(fieldSt)-1]
-			}
-		case 0x0D, 0x0C: // 段落 / 分页
-			flush()
-			cp += step
-			paraStart = cp
-			continue
-		case 0x0B: // 软换行
-			if !skip() {
-				cur.WriteByte('\n')
-			}
-		case 0x09: // 制表
-			if !skip() {
-				cur.WriteByte('\t')
-			}
-		case 0x07: // 单元格 / 行结束：投影为制表分隔
-			if !skip() {
-				cur.WriteByte('\t')
-			}
-		case 0x1E: // 不间断连字符
-			if !skip() {
-				cur.WriteByte('-')
-			}
-		case 0x1F, 0x02, 0x05, 0x08, 0x01: // 可选连字符/脚注引用/批注/图形
-			// 丢弃
-		default:
-			if !skip() && (r >= 0x20 || r == '\t' || r == '\n') {
-				cur.WriteRune(r)
-			}
-		}
-		cp += step
-	}
-	flush()
-	return out
 }
 
 // cpToFC 把主文档 CP 映射到 WordDocument 中的 FC。
@@ -366,10 +333,21 @@ func headingLevelFromName(name string) int {
 	return 0
 }
 
-// papxRun 为 PAPX FKP 中的一段字符区间与样式索引。
+// papxRun 为 PAPX FKP 中的一段字符区间与段落属性：样式索引与从
+// grpprl 解析出的表格/列表/大纲属性。
 type papxRun struct {
 	fcStart, fcEnd int
 	istd           int
+	outline        int // sprmPOutLvl：0 基大纲级别，-1 未设置
+	ilfo           int // sprmPIlfo：列表索引（0 无）
+	ilvl           int // sprmPIlvl：列表层级（0 基）
+	inTable        bool
+	rowMark        bool // fTtp（行结束标记段落）
+	innerCell      bool
+	innerRow       bool
+	tableDepth     int
+	tableHeader    bool
+	tfmt           *rowTableFormat
 }
 
 // parsePapxRuns 解析 PlcfBtePapx 指向的 PAPX FKP 页面，得到 FC 区间 → istd。
@@ -425,24 +403,27 @@ func parsePapxRuns(wordDoc, table []byte) []papxRun {
 				start = p + 2
 			}
 			istd := 0
+			run := papxRun{fcStart: fcStart, fcEnd: fcEnd, outline: -1}
 			if size >= 2 && start+2 <= pageOff+512 {
 				istd = int(binary.LittleEndian.Uint16(wordDoc[start:]))
+				run.istd = istd
+				applyPapxSprms(wordDoc[start+2:start+size], &run)
 			} else if size == 1 && start < pageOff+512 {
-				istd = int(wordDoc[start])
+				run.istd = int(wordDoc[start])
 			}
-			runs = append(runs, papxRun{fcStart: fcStart, fcEnd: fcEnd, istd: istd})
+			runs = append(runs, run)
 		}
 	}
 	sort.Slice(runs, func(i, j int) bool { return runs[i].fcStart < runs[j].fcStart })
 	return runs
 }
 
-func lookupPapx(runs []papxRun, fc int) (int, bool) {
+func lookupPapx(runs []papxRun, fc int) (papxRun, bool) {
 	i := sort.Search(len(runs), func(i int) bool { return runs[i].fcEnd > fc })
 	if i < len(runs) && runs[i].fcStart <= fc && fc < runs[i].fcEnd {
-		return runs[i].istd, true
+		return runs[i], true
 	}
-	return 0, false
+	return papxRun{}, false
 }
 
 // decodeLegacyBytes 按 Word 6/95 语言标识 lid 选择 ANSI 代码页解码正文。
