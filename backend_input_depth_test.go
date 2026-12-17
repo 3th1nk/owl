@@ -27,14 +27,37 @@ func TestSampleDOCImages(t *testing.T) {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		pics := 0
+		var gotBox *Rect
 		Walk(doc, func(n *Node) bool {
 			if n.Type == LabelPicture {
 				pics++
+				if len(n.Prov) > 0 {
+					gotBox = n.Prov[0].BBox
+				}
 			}
 			return true
 		})
 		if pics != 1 {
 			t.Errorf("%s（%s）picture 节点 = %d，期望 1", tc.name, tc.kind, pics)
+		}
+		if tc.kind == "浮动" {
+			// SPA rca (4502,283,5701,1002) twips + 节边距（bx/by 栏首/段落顶：
+			// 左 1134、上 567 twips 近似）→ pt：x=281.8, y=42.5。
+			if gotBox == nil {
+				t.Errorf("%s: 浮动图片缺 Prov.BBox", tc.name)
+			} else {
+				want := Rect{X0: 281.8, Y0: 42.5, X1: 341.75, Y1: 78.45}
+				near := func(a, b float64) bool {
+					d := a - b
+					return d > -1e-6 && d < 1e-6
+				}
+				if !near(gotBox.X0, want.X0) || !near(gotBox.Y0, want.Y0) ||
+					!near(gotBox.X1, want.X1) || !near(gotBox.Y1, want.Y1) {
+					t.Errorf("%s: 浮动图片 BBox = %+v，期望 %+v", tc.name, *gotBox, want)
+				}
+			}
+		} else if gotBox != nil {
+			t.Errorf("%s（%s）不应有 Prov.BBox: %+v", tc.name, tc.kind, *gotBox)
 		}
 		if len(doc.Media) != 1 || doc.Media[0].MIMEType != "image/png" {
 			t.Fatalf("%s（%s）Media = %+v", tc.name, tc.kind, doc.Media)

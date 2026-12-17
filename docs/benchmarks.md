@@ -1361,7 +1361,11 @@ RapidAI ModelScope 仓库 `RapidAI/RapidOCR` 的 `onnx/PP-OCRv5/rec/` 下 13 个
 - **贴边文本 det 框切字**：泰文样本裁紧到字形边界后识别成乱码，加 12px 白
   边即精确（留白窗口下韩文反而失准、裁紧后精确）——det 对文字贴边的图像
   裁剪框不稳，属 det 既有边界行为，与多语言无关，不属本批。
-- **latin 档**（越南语等拉丁扩展语种）已下载未做样本验证。
+- **latin 档小样本验证（2026-12-17 补测）**：PP-OCRv5 latin rec 的 `character`
+  表 502 行（408 非 ASCII），越南语带调组合字仅含 `Ạ`，`ế/ộ/ữ/ậ` 等不在表内；
+  Edge headless 合成三行样本（印尼语 / 越南语 / 土耳其语，36px）实测**印尼语、
+  土耳其语逐字精确**，**越南语丢/换声调**（`thế giới`→`thé giói`、`một`→`mt`、
+  `tiếng Việt`→`tiéng Vit`）；短行加大字号复测仍同——字典覆盖所限，非管线缺陷。
 - **内嵌档字典 vs ONNX character 元数据**：内嵌 PP-OCRv6 rec 的 `character`
   元数据（18708 行）与 `dict.txt` 行数一致；缺省路径维持读 dict.txt 不变
   （逐位回归保证：非 RTL 行 rtlNormalize 原样返回，缺省模型加载路径未改）。
@@ -1404,3 +1408,73 @@ RapidAI ModelScope 仓库 `RapidAI/RapidOCR` 的 `onnx/PP-OCRv5/rec/` 下 13 个
 
 - 表格分页不重复表头；嵌套表在 PDF 表格格内平铺为行文本；
   reflow 无显式开关（按是否有版面几何自动选择）。
+
+## 2026-12-17 · DOC 浮动图片 SPA 矩形→Prov.BBox + 小批量验证评测
+
+### FSPA/SPA→Prov.BBox（输入侧深度余项 ⑤ 小项）
+
+- **SPA 项解析**（`internal/doc/images.go`，PlcfSpaMom 26 字节）：
+  `lid 4 + Rca 16（left/top/right/bottom，twips）+ 位标志 2 + cTxbx 4`
+  （[MS-DOC] 2.8.27 PlcfSpa / 2.9.227 Spa）；位标志按 LSB 编号
+  `bx=(flags>>1)&3`、`by=(flags>>3)&3`；空/负矩形不产出 BBox。
+- **原点解析**：bx/by=1（页边）直接取 rca；bx=0/2（页边距/栏首）加节左
+  边距，by=0/2（页上边距/段落顶）加节上边距——DOC 无排版引擎，栏首与
+  段落顶按节边距近似；节边距来自 PlcfSed（FIB 第 6 对，CP+12 字节 SED）
+  → SEPX（WordDocument 流 `fcSepx`，`cb`+grpprl）的 `sprmSDxaLeft`
+  （0xB021）/ `sprmSDyaTop`（0x9023，负值取绝对值），按锚点 CP 选节；
+  twips→pt 除以 20。
+- **投影**：浮动 picture 节点挂 `Prov.BBox`（内联图片与无量纲形状无
+  BBox）；content_list 输出 `bbox`。
+- **实测**（testdata/doc/sample-doc-image-float.doc，LO 26.8.3 渲染 PDF
+  对照）：SPA rca=(4502,283,5701,1002) twips、bx/by=栏首/段落顶（节边距
+  左 1134 / 上 567 twips）→ owl BBox=(281.8,42.5,341.75,78.45) pt；
+  LO PDF 实绘图像 bbox x=281.9（x 对齐），y 顶=82.1（段落顶锚定需要
+  全文排版，owl 按节上边距近似，偏差为已知限制）。
+- **测试**：TestSampleDOCImages（浮动 BBox / 内联无 BBox）+
+  TestSpaBoxOrigins（原点三态与空矩形）；`go vet ./...`、
+  `go test ./... -count=1` 全绿。
+
+### 小批量验证与评测（按优先级；全量 1651 页端到端未跑）
+
+- **层①**：`gofmt -l .` 空；`go vet ./...` 通过；`go test ./... -count=1`
+  全绿（含 ocr）。
+- **多语言 latin 档小样本**（P2 遗留）：PP-OCRv5 latin rec 的 character
+  表 502 行（408 非 ASCII，越南语带调字仅含 `Ạ`）——印尼语、土耳其语
+  逐字精确，越南语丢/换声调（`thế giới`→`thé giói`、`một`→`mt`），
+  字典覆盖所限（详见上方多语言 OCR 节）。
+- **665 表 GT 裁剪单变量 TEDS（层③，全量 665，当前 HEAD 重编
+  `GOEXPERIMENT=simd`）**：全文 TEDS **0.8056**（中位 **0.8886**；
+  ≥0.9 47.5% / 0.5–0.9 41.2% / <0.5 11.3%）/ 结构 TEDS **0.8897**
+  （中位 **1.0000**；≥0.9 66.9%）——比 2026-12-15 br 基线
+  （0.7945 / 0.8767）全文 +1.11pt、结构 +1.30pt（报纸/笔记几何兜底与
+  方向归正收益）；预测与报纸/笔记批产物 `table-pred-geo.jsonl` 逐条
+  HTML 0 差异（确定性复核；预测中断后由 JSONL 断点续跑补齐）。
+- **18 页分层 OmniDocBench 子集端到端 A/B**（newspaper 2 / note 2 /
+  exam_paper 2 / research_report 2 / academic_literature 2 / book 2 /
+  PPT2PDF 2 / colorful_textbook 2 / magazine 1 / historical_document 1；
+  旧 = 2026-12-15 `pred/`，新 = 当前 HEAD 同版面模型 + OCR、无公式
+  模型；`omnidocbench-eval quick_match`）：
+
+  | 指标 | 旧 pred（12-15） | 当前 HEAD |
+  |---|---|---|
+  | text_block Edit_dist | 0.2402 | **0.1743** |
+  | table TEDS | 0.7058 | **0.7400**（+3.42pt） |
+  | table TEDS 结构 | 0.8016 | **0.8404**（+3.88pt） |
+  | reading_order Edit_dist | 0.6012 | **0.4552** |
+
+  逐页表 TEDS 17 个有表页：**8 升 / 5 降 / 4 平**（升：book
+  0.549→0.856、scihub 0.889→0.996、colorful 1417 0.535→0.668、
+  Chicago Tribune 0.759→0.834 等；降：Boston Globe 0.296→0.245、
+  Economist 0.856→0.794、colorful 383 0.818→0.794、notes_33
+  0.649→0.645、PPT 0.325→0.325）。小样本非官方基线，只作回归信号。
+- **PDF 全量对拍（1127，poppler 26.03.0）**：不崩溃率 **98.1%**
+  （21 失败，与基线同集）；双侧有文本子集 410 样本 trigram **93.6%** /
+  反向 **92.1%** / 相似度 **81.4%**——与 12-13 钉版基线
+  （93.8/92.2/82.0）的差异来自语料快照不同（本机 `/tmp/pdf-corpus` 为
+  手动解压的 pdf.js-master 快照，见上文 2026-12-16 节的同源说明），
+  本批不触 PDF 路径，复跑确认保持一致。
+- **非 PDF 全量基线复核（2026-12-17 当前 HEAD，语料按脚本重新拉取并过
+  manifest 校验）**：OOXML 全量 582 文件解析成功率 **545/582 = 93.6%**
+  （37 失败全为损坏 zip；与 12-12 基线一致）；readability 127 页标题
+  命中 **115/124 = 92.7%**（no_title 3、miss 9，与 12-12 基线一致；
+  miss 清单未变）。

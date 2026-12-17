@@ -220,6 +220,12 @@ func docProjectImages(ctx context.Context, doc *Document, store ResourceStore, p
 		pn.Layer = LayerBody
 		pn.Type = LabelPicture
 		pn.Media = &MediaRef{Index: idx}
+		if img.Box != nil {
+			pn.Prov = []Provenance{{BBox: &Rect{
+				X0: img.Box.X0, Y0: img.Box.Y0,
+				X1: img.Box.X1, Y1: img.Box.Y1,
+			}}}
+		}
 		doc.AddChild(parent, pid)
 	}
 	return nil
