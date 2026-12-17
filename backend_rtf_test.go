@@ -246,3 +246,77 @@ func TestParseRTFMetadata(t *testing.T) {
 		t.Error("元数据捕获影响正文段落")
 	}
 }
+
+// TestParseRTFMathAndObject 验证 RTF Office Math（\mmath→OMML→LaTeX）、
+// 纯公式段提升为公式块与 \object \result 缓存文本保留。
+func TestParseRTFMathAndObject(t *testing.T) {
+	data := `{\rtf1\ansi pre{\mmath {\*\moMath {\mr{\mt x}}{\mr +}{\mf {\mnum {\mr 1}}{\mden {\mr 2}}}}}post\par` +
+		`{\mmath {\*\moMathPara {\moMath {\mr{\mt y}}}}}` +
+		`{\object\objemb{\*\objclass Equation.3}{\*\objdata 0105000002000000}{\result {\rtf1 cached text}}}\par}`
+	doc := parseSource(t, "math.rtf", data)
+	var formulas []string
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelFormula {
+			formulas = append(formulas, n.Text)
+		}
+		return true
+	})
+	if len(formulas) != 1 || !strings.Contains(formulas[0], `y`) {
+		t.Fatalf("行间公式节点不符: %q", formulas)
+	}
+	txt := collectText(doc)
+	if !strings.Contains(txt, `pre$x+\frac{1}{2}$post`) {
+		t.Errorf("行内公式未进入段落文本: %q", txt)
+	}
+	if !strings.Contains(txt, "cached text") {
+		t.Errorf("\\object \\result 缓存文本丢失: %q", txt)
+	}
+}
+
+// TestSampleRTFMath 验证 LibreOffice 导出的 \mmath 公式夹具（含 fallback pict，
+// 公式解析成功时不应泄漏为图片）。
+func TestSampleRTFMath(t *testing.T) {
+	doc := parseFile(t, "testdata/rtf/sample-rtf-math.rtf")
+	var formulas []string
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelFormula {
+			formulas = append(formulas, n.Text)
+		}
+		return true
+	})
+	if len(formulas) != 1 || !strings.Contains(formulas[0], `\sqrt{a}`) {
+		t.Fatalf("公式节点不符: %q", formulas)
+	}
+	txt := collectText(doc)
+	if !strings.Contains(txt, `$\begin{aligned}x \\ +\frac{1}{2}\end{aligned}$`) {
+		t.Errorf("行内公式文本不符: %q", txt)
+	}
+	if len(doc.Media) != 0 {
+		t.Errorf("mmath fallback pict 不应泄漏为图片: %+v", doc.Media)
+	}
+}
+
+// TestParseRTFNonShppictAndMathPictFallback 验证 nonshppict 不重复提图，
+// 以及 \mmath 解析失败时回退组内 pict。
+func TestParseRTFNonShppictAndMathPictFallback(t *testing.T) {
+	data := `{\rtf1\ansi {\*\shppict{\pict\pngblip 89504e47}}{\nonshppict{\pict\pngblip 89504e47}}\par` +
+		`{\mmath {\pict\pngblip 89504e47}}\par}`
+	store := newMemStore()
+	doc, err := Parse(t.Context(), NewSource("p.rtf", strings.NewReader(data)), WithResourceStore(store))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(doc.Media) != 2 {
+		t.Fatalf("媒体数 = %d, 期望 2（shppict 一张 + 公式失败 fallback 一张）: %+v", len(doc.Media), doc.Media)
+	}
+	pics := 0
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelPicture {
+			pics++
+		}
+		return true
+	})
+	if pics != 2 {
+		t.Errorf("picture 节点数 = %d, 期望 2", pics)
+	}
+}

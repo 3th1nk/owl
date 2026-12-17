@@ -22,12 +22,13 @@ type Kind int
 const (
 	Paragraph Kind = iota
 	Table
+	Formula
 )
 
-// Block 为解析产出的块：段落或表格（互斥）。
+// Block 为解析产出的块：段落、表格或公式（互斥）。
 type Block struct {
 	Kind Kind
-	Text string // 段落文本（表格为空）
+	Text string // 段落文本（Formula 为其 LaTeX；表格为空）
 	// Style 为段落样式信息。
 	FontName string
 	FontSize float64
@@ -151,6 +152,7 @@ const (
 	modeNotes
 	modeFurniture
 	modeInfo
+	modeObject // \object 目标内：默认抑制，仅 \result 子组恢复正文
 )
 
 type state struct {
@@ -167,7 +169,8 @@ type state struct {
 	listID       int
 	listLevel    int
 	inTable      bool
-	tableDepth   int // \itap：表格嵌套深度（1 外层，0 不在表内）
+	tableDepth   int  // \itap：表格嵌套深度（1 外层，0 不在表内）
+	noPict       bool // \nonshppict 组内：抑制 \pict 捕获
 }
 
 type fontInfo struct {
@@ -217,6 +220,7 @@ type parser struct {
 	pict         *pictCapture // 正在捕获的 \pict 目标
 	paraImages   []Image      // 当前段落已捕获图片
 	pendingLinks []string     // 当前段落待挂载的 HYPERLINK 目标
+	math         *mathCapture // 正在捕获的 \mmath 公式组
 
 	meta        map[string]string         // \info 字段文本
 	metaDates   map[string]map[string]int // \creatim/\revtim 日期部件
@@ -362,9 +366,140 @@ type textStyle struct {
 	Italic   bool
 }
 
+// suppressing 判断当前模式是否抑制普通文本与控制字处理。
+func (m mode) suppressing() bool {
+	return m == modeSkip || m == modeObject
+}
+
+// mathCapture 为 \mmath 组捕获状态：depth 为所在组深度，start 为
+// \mmath 控制字之后的原始字节起点。
+type mathCapture struct {
+	depth int
+	start int
+}
+
+// captureMath 扫描 \mmath 组剩余字节直到匹配的右花括号，再交给数学
+// 解析；右花括号本身留给主循环按常规弹栈处理。
+func (p *parser) captureMath() {
+	mc := p.math
+	data := p.data
+	depth := mc.depth
+	i := p.pos
+	for i < len(data) {
+		switch data[i] {
+		case '{':
+			depth++
+			i++
+		case '}':
+			if depth == mc.depth {
+				raw := data[mc.start:i]
+				p.math = nil
+				p.pos = i
+				p.finishMath(raw)
+				return
+			}
+			depth--
+			i++
+		case '\\':
+			next := i + 1
+			if next >= len(data) {
+				i = len(data)
+				break
+			}
+			if isAlpha(data[next]) {
+				ws := next
+				for next < len(data) && isAlpha(data[next]) {
+					next++
+				}
+				word := strings.ToLower(string(data[ws:next]))
+				param, hasParam := 0, false
+				if next < len(data) && (data[next] == '-' || isDigit(data[next])) {
+					neg := false
+					if data[next] == '-' {
+						neg = true
+						next++
+					}
+					ns := next
+					for next < len(data) && isDigit(data[next]) {
+						next++
+					}
+					if next > ns {
+						v, _ := strconv.Atoi(string(data[ns:next]))
+						if neg {
+							v = -v
+						}
+						param, hasParam = v, true
+					}
+				}
+				if next < len(data) && data[next] == ' ' {
+					next++
+				}
+				if word == "bin" && hasParam && param > 0 {
+					next += param
+					if next > len(data) {
+						next = len(data)
+					}
+				}
+				i = next
+			} else if data[next] == '\'' && next+2 < len(data) {
+				i = next + 3
+			} else {
+				i = next + 1
+			}
+		default:
+			i++
+		}
+	}
+	raw := data[mc.start:]
+	p.math = nil
+	p.pos = len(data)
+	p.finishMath(raw)
+}
+
+// finishMath 把捕获的 \mmath 组内容转为 LaTeX：行间（oMathPara）产出
+// 公式块，行内追加 $...$ 到当前段落文本；解析失败时回退组内 \pict。
+func (p *parser) finishMath(raw []byte) {
+	formulas, display := parseRTFMath(raw, p.decode)
+	if len(formulas) == 0 {
+		if imgs := mathPicts(raw); len(imgs) > 0 {
+			p.paraImages = append(p.paraImages, imgs...)
+		}
+		return
+	}
+	if p.st.inTable {
+		display = false
+	}
+	if !display {
+		for _, latex := range formulas {
+			p.textBuf.WriteString("$" + latex + "$")
+		}
+		return
+	}
+	p.flushParagraph()
+	for _, latex := range formulas {
+		p.blocks = append(p.blocks, Block{Kind: Formula, Text: latex})
+	}
+}
+
+// rtfSingleInlineFormula 判断段落文本是否恰为单个行内公式 $...$。
+func rtfSingleInlineFormula(text string) (string, bool) {
+	if len(text) < 3 || text[0] != '$' || text[len(text)-1] != '$' {
+		return "", false
+	}
+	inner := text[1 : len(text)-1]
+	if strings.TrimSpace(inner) == "" || strings.Contains(inner, "$") {
+		return "", false
+	}
+	return inner, true
+}
+
 func (p *parser) run() {
 	// token 循环：内联实现词法，便于处理 \binN 与原始字节。
 	for p.pos < len(p.data) {
+		if p.math != nil {
+			p.captureMath()
+			continue
+		}
 		c := p.data[p.pos]
 		switch c {
 		case '{':
@@ -525,6 +660,14 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		}
 		return
 	}
+	// \mmath 公式组：整组字节交给数学解析（\* 前缀下也识别）。
+	if word == "mmath" {
+		if p.math == nil {
+			p.flushPending()
+			p.math = &mathCapture{depth: p.depth, start: p.pos}
+		}
+		return
+	}
 	// \info 组内的字段捕获与日期部件。
 	if p.st.mode == modeInfo {
 		switch word {
@@ -557,7 +700,9 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		p.st.mode = modeFontTbl
 		return
 	case "pict":
-		p.pict = &pictCapture{depth: p.depth}
+		if !p.st.noPict {
+			p.pict = &pictCapture{depth: p.depth}
+		}
 		return
 	case "fldinst":
 		p.startCapture("fldinst", -1)
@@ -582,7 +727,21 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		p.st.mode = modeFurniture
 		p.startCapture("furniture", -1)
 		return
-	case "object", "objdata", "colortbl",
+	case "object":
+		// OLE 对象：直接内容抑制，\result 子组内的缓存文本照常输出。
+		p.st.mode = modeObject
+		return
+	case "result":
+		if p.st.mode == modeObject {
+			p.st.mode = modeNormal
+		}
+		return
+	case "nonshppict":
+		// 屏蔽非形状图片回退（与 shppict 重复），也不允许其内 \pict 捕获。
+		p.st.mode = modeSkip
+		p.st.noPict = true
+		return
+	case "objdata", "colortbl",
 		"xmlnstbl", "themedata", "colorschememapping", "latentstyles",
 		"datastore", "pgdsctbl", "generator", "listtable", "listoverridetable",
 		"rsidtbl", "revtbl", "filetbl", "bkmkstart", "bkmkend", "listlevel",
@@ -599,7 +758,7 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		return
 	}
 
-	if p.st.mode == modeSkip {
+	if p.st.mode.suppressing() {
 		return
 	}
 
@@ -964,7 +1123,7 @@ func (p *parser) handleChar(b byte) {
 		p.pict.feedHex(b)
 		return
 	}
-	if p.st.mode == modeSkip {
+	if p.st.mode.suppressing() {
 		return
 	}
 	// \uN 之后的回退字符按 \ucN 跳过。
@@ -982,7 +1141,7 @@ func (p *parser) handleChar(b byte) {
 
 // emitRune 输出一个 Unicode 码位（处理代理对）。
 func (p *parser) emitRune(r rune) {
-	if p.st.mode == modeSkip {
+	if p.st.mode.suppressing() {
 		return
 	}
 	if p.highSur != 0 {
@@ -1015,7 +1174,7 @@ func (p *parser) appendRune(r rune) {
 }
 
 func (p *parser) appendText(s string) {
-	if p.st.mode == modeSkip {
+	if p.st.mode.suppressing() {
 		return
 	}
 	if p.capturable() {
@@ -1054,6 +1213,15 @@ func (p *parser) flushParagraph() {
 		return
 	}
 	p.flushTables()
+	// 纯行内公式段（无其它文本/图片）提升为公式块，与 ODF 纯公式段口径一致。
+	if len(p.paraImages) == 0 {
+		if latex, ok := rtfSingleInlineFormula(text); ok {
+			p.listMarker = ""
+			p.pendingLinks = nil
+			p.blocks = append(p.blocks, Block{Kind: Formula, Text: latex})
+			return
+		}
+	}
 	level := p.headingLevel()
 	marker := strings.TrimSpace(p.listMarker)
 	if marker == "" && p.st.listID != 0 {

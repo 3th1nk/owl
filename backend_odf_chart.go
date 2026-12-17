@@ -221,3 +221,13 @@ func (op *odfParse) odfAddChartTable(parent NodeID, td *TableData) {
 	n.Attrs = Attrs{"odf.part": "chart"}
 	op.doc.AddChild(parent, id)
 }
+
+// odsCellCharts 把工作表单元格内 draw:frame/draw:object 图表对象投影为
+// 数据表节点（附在 sheet 容器内，对齐 DocVortex 单元格锚定图表语义）。
+func (op *odfParse) odsCellCharts(tbl *ooxml.TreeNode, parent NodeID) {
+	for _, frame := range tbl.Descendants("frame") {
+		if td := op.odfChartTable(frame); td != nil {
+			op.odfAddChartTable(parent, td)
+		}
+	}
+}

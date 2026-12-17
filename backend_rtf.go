@@ -39,6 +39,15 @@ func parseRTF(ctx context.Context, doc *Document, data []byte, store ResourceSto
 			n.Table = rtfRowsTableData(b.Rows)
 			doc.AddChild(doc.Root, id)
 
+		case rtf.Formula:
+			list = 0
+			id := doc.NewNode()
+			n := doc.Node(id)
+			n.Layer = LayerBody
+			n.Type = LabelFormula
+			n.Text = strings.TrimSpace(b.Text)
+			doc.AddChild(doc.Root, id)
+
 		case rtf.Paragraph:
 			text := strings.TrimSpace(b.Text)
 			if text == "" && len(b.Images) == 0 {

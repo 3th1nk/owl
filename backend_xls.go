@@ -3,13 +3,15 @@ package owl
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"github.com/3th1nk/owl/internal/cfb"
 	"github.com/3th1nk/owl/internal/xls"
 )
 
-// parseXLS 解析 Excel 97-2003 二进制工作簿：每表一个 sheet 容器加表格节点。
-func parseXLS(ctx context.Context, doc *Document, data []byte) error {
+// parseXLS 解析 Excel 97-2003 二进制工作簿：每表一个 sheet 容器加表格
+// 节点与嵌入图片节点。
+func parseXLS(ctx context.Context, doc *Document, data []byte, store ResourceStore) error {
 	if err := ctxErr(ctx); err != nil {
 		return err
 	}
@@ -59,12 +61,35 @@ func parseXLS(ctx context.Context, doc *Document, data []byte) error {
 			}
 			td.Cells[i] = cells
 		}
-		tableID := doc.NewNode()
-		t := doc.Node(tableID)
-		t.Layer = LayerBody
-		t.Type = LabelTable
-		t.Table = td
-		doc.AddChild(groupID, tableID)
+		if td.Rows > 0 || td.Cols > 0 {
+			tableID := doc.NewNode()
+			t := doc.Node(tableID)
+			t.Layer = LayerBody
+			t.Type = LabelTable
+			t.Table = td
+			doc.AddChild(groupID, tableID)
+		}
+		for _, img := range sh.Images {
+			if err := ctxErr(ctx); err != nil {
+				return err
+			}
+			idx := len(doc.Media)
+			ext := img.Ext
+			if ext == "" {
+				ext = "bin"
+			}
+			ref := "xls-img-" + strconv.Itoa(idx) + "." + ext
+			m := Media{Ref: ref, MIMEType: img.MIME}
+			storeMedia(ctx, store, &m, ref, img.Data)
+			doc.Media = append(doc.Media, m)
+			id := doc.NewNode()
+			n := doc.Node(id)
+			n.Layer = LayerBody
+			n.Type = LabelPicture
+			n.Media = &MediaRef{Index: idx}
+			n.Attrs = Attrs{"xls.row": img.Row, "xls.col": img.Col}
+			doc.AddChild(groupID, id)
+		}
 	}
 	return nil
 }

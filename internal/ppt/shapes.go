@@ -9,6 +9,8 @@ package ppt
 import (
 	"encoding/binary"
 	"sort"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/3th1nk/owl/internal/officeart"
 )
@@ -62,13 +64,15 @@ type groupSpace struct {
 
 // shapeInfo 为收集到的叶子形状。
 type shapeInfo struct {
-	order      int
-	container  officeart.Record
-	sh         officeart.Shape
-	bbox       [4]float64 // left,top,right,bottom
-	hasBox     bool
-	text       []Block
-	background bool
+	order       int
+	container   officeart.Record
+	sh          officeart.Shape
+	bbox        [4]float64 // left,top,right,bottom
+	hasBox      bool
+	text        []Block
+	authTitle   bool
+	placeholder bool
+	background  bool
 }
 
 // groupInfo 为一个 SpgrContainer 组及其直接成员形状下标。
@@ -292,33 +296,80 @@ func isBackgroundShape(container officeart.Record) bool {
 	return false
 }
 
-// shapeTextBlocks 收集 shape 的 ClientTextbox 内文本原子为块列表。
-func shapeTextBlocks(container officeart.Record) []Block {
-	for _, c := range officeart.Children(container.Payload) {
+// shapeTextBlocks 收集 shape 的 ClientTextbox 文本并按 StyleTextPropAtom
+// 与母版默认样式解析为带样式/列表/链接的段落块；authTitle 表示文本类型
+// 为权威标题（TextHeaderAtom 0/6）。多条文本内容按文档序拼接。
+func shapeTextBlocks(containerPayload []byte, masters map[int][]masterLevel, hyperlinks map[uint32]string) ([]Block, bool) {
+	for _, c := range officeartChildren(containerPayload) {
 		if c.Type != officeart.RecordClientTextbox {
 			continue
 		}
+		var recs []officeartRecord
+		flattenOfficeArt(c.Payload, &recs)
+		numbering := shapeNumberingStyles(containerPayload)
 		var out []Block
-		textType := uint32(1)
-		officeart.Walk(c.Payload, func(r officeart.Record) {
-			switch r.Type {
-			case recTextHeaderAtom:
+		textType := uint32(4)
+		auth := false
+		for i := 0; i < len(recs); i++ {
+			r := recs[i]
+			if r.Type == recTextHeaderAtom {
 				if len(r.Payload) >= 4 {
 					textType = binary.LittleEndian.Uint32(r.Payload)
 				}
-			case recTextCharsAtom:
-				out = append(out, splitTextBlocks(decodeUTF16LE(r.Payload), textType == 0)...)
-			case recTextBytesAtom:
-				out = append(out, splitTextBlocks(decodeBytes(r.Payload), textType == 0)...)
+				continue
 			}
-		})
-		return out
+			var text string
+			switch r.Type {
+			case recTextCharsAtom:
+				text = decodeUTF16LE(r.Payload)
+			case recTextBytesAtom:
+				text = decodeBytes(r.Payload)
+			default:
+				continue
+			}
+			j := i + 1
+			for ; j < len(recs); j++ {
+				t := recs[j].Type
+				if t == recTextCharsAtom || t == recTextBytesAtom || t == recSlidePersistAtom {
+					break
+				}
+			}
+			related := recs[i+1 : j]
+			var styles styleRuns
+			for _, rel := range related {
+				if rel.Type == recStyleTextPropAtom {
+					styles = parseStyleText(rel.Payload, utf16Width(text))
+					break
+				}
+			}
+			spans := interactiveSpans(related, hyperlinks)
+			blocks := buildParagraphBlocks(text, styles, masters[int(textType)], spans, numbering)
+			if textType == 0 || textType == 6 {
+				auth = true
+			}
+			out = append(out, blocks...)
+			i = j - 1
+		}
+		if auth {
+			markFirstTitle(out)
+		}
+		return out, auth
 	}
-	return nil
+	return nil, false
+}
+
+// markFirstTitle 把首个非列表段落标记为标题。
+func markFirstTitle(blocks []Block) {
+	for i := range blocks {
+		if !blocks[i].List {
+			blocks[i].Title = true
+			return
+		}
+	}
 }
 
 // collectSlideShapes 递归收集 slide 的形状（含组坐标映射与组-成员关系）。
-func collectSlideShapes(slideData []byte) ([]shapeInfo, []groupInfo) {
+func collectSlideShapes(slideData []byte, masters map[int][]masterLevel, hyperlinks map[uint32]string) ([]shapeInfo, []groupInfo) {
 	ppd, ok := findContainerRecord(slideData, recPPDrawing, 0)
 	if !ok {
 		return nil, nil
@@ -356,14 +407,17 @@ func collectSlideShapes(slideData []byte) ([]shapeInfo, []groupInfo) {
 					continue
 				}
 				bbox, has := shapeBBox(c, newSpace)
+				text, authTitle := shapeTextBlocks(c.Payload, masters, hyperlinks)
 				shapes = append(shapes, shapeInfo{
-					order:      len(shapes),
-					container:  c,
-					sh:         sh,
-					bbox:       bbox,
-					hasBox:     has,
-					text:       shapeTextBlocks(c),
-					background: isBackgroundShape(c),
+					order:       len(shapes),
+					container:   c,
+					sh:          sh,
+					bbox:        bbox,
+					hasBox:      has,
+					text:        text,
+					authTitle:   authTitle,
+					placeholder: isPlaceholderShape(c.Payload),
+					background:  isBackgroundShape(c),
 				})
 				groups[gIdx].members = append(groups[gIdx].members, len(shapes)-1)
 			}
@@ -539,8 +593,8 @@ func isSmallPicture(b [4]float64, slideW, slideH float64) bool {
 
 // slideElements 从 slide 的 OfficeArt 形状提取有序元素（表格/文本/图片）。
 // 无法从形状获得任何文本/表格/图片时返回 nil，由旧文本原子路径兜底。
-func slideElements(slideData []byte, images map[int]Image, slideW, slideH float64) []Element {
-	shapes, groups := collectSlideShapes(slideData)
+func slideElements(slideData []byte, images map[int]Image, slideW, slideH float64, masters map[int][]masterLevel, hyperlinks map[uint32]string) []Element {
+	shapes, groups := collectSlideShapes(slideData, masters, hyperlinks)
 	if len(shapes) == 0 {
 		return nil
 	}
@@ -585,15 +639,21 @@ func slideElements(slideData []byte, images map[int]Image, slideW, slideH float6
 		}
 		elems = append(elems, orderedElement{order: g.order, el: Element{Kind: ElementTable, Table: tbl}})
 	}
+	textSeen := false
 	for i := range shapes {
 		if consumed[i] || shapes[i].background {
 			continue
 		}
 		sh := &shapes[i]
 		if len(sh.text) > 0 {
+			if !textSeen && !sh.authTitle && sh.placeholder && sh.hasBox && sh.bbox[1] <= slideH*0.35 &&
+				!sh.text[0].List && utf8.RuneCountInString(strings.TrimSpace(sh.text[0].Text)) <= 200 {
+				markFirstTitle(sh.text)
+			}
 			for _, b := range sh.text {
 				elems = append(elems, orderedElement{order: sh.order, el: Element{Kind: ElementText, Block: b}})
 			}
+			textSeen = true
 		}
 		if sh.sh.HasPib && sh.hasBox {
 			img, ok := images[sh.sh.Pib]

@@ -43,6 +43,7 @@ type Sheet struct {
 	Rows   int
 	Cols   int
 	Cells  [][]Cell
+	Images []Image
 }
 
 const (
@@ -86,6 +87,7 @@ type sheetBuilder struct {
 	cells  map[int]map[int]rawCell
 	merges [][4]int // r1, r2, c1, c2
 	links  map[[2]int]string
+	images []Image
 }
 
 // Parse 解析 Workbook 流（BIFF8 或 BIFF5）。
@@ -96,18 +98,20 @@ func Parse(workbook []byte) ([]Sheet, error) {
 	// 全局子流。
 	off := 0
 	var (
-		sheets     []boundSheet
-		sstSegs    [][]byte
-		inSST      bool
-		formats    = map[int]string{}
-		xfFmts     []int
-		xfFonts    []int
-		fonts      []Font
-		date1904   bool
-		reachedEOF bool
-		biff8      = true // BOF 版本 0x0600；0x0500 为 BIFF5（Excel 5.0/95）
-		codepage   = 1252
-		seenBOF    bool
+		sheets       []boundSheet
+		sstSegs      [][]byte
+		inSST        bool
+		drawingGroup [][]byte
+		inDrawingGrp bool
+		formats      = map[int]string{}
+		xfFmts       []int
+		xfFonts      []int
+		fonts        []Font
+		date1904     bool
+		reachedEOF   bool
+		biff8        = true // BOF 版本 0x0600；0x0500 为 BIFF5（Excel 5.0/95）
+		codepage     = 1252
+		seenBOF      bool
 	)
 	for off+4 <= len(workbook) {
 		typ := binary.LittleEndian.Uint16(workbook[off:])
@@ -143,12 +147,19 @@ func Parse(workbook []byte) ([]Sheet, error) {
 		case recSST:
 			inSST = true
 			sstSegs = [][]byte{data}
+		case recMSODrawingGroup:
+			inDrawingGrp = true
+			drawingGroup = append(drawingGroup, data)
 		case recContinue:
 			if inSST {
 				sstSegs = append(sstSegs, data)
 			}
+			if inDrawingGrp {
+				drawingGroup = append(drawingGroup, data)
+			}
 		default:
 			inSST = false
+			inDrawingGrp = false
 		}
 		if off == 0 {
 			break
@@ -186,13 +197,18 @@ func Parse(workbook []byte) ([]Sheet, error) {
 		return nil, fmt.Errorf("xls: 全局子流不完整")
 	}
 	sst := parseSST(sstSegs)
+	var groupData []byte
+	for _, seg := range drawingGroup {
+		groupData = append(groupData, seg...)
+	}
+	bstore := decodeExcelBStore(groupData)
 	out := make([]Sheet, 0, len(sheets))
 	for _, bs := range sheets {
 		if bs.offset < 0 || bs.offset+4 > len(workbook) {
 			continue
 		}
 		sb := &sheetBuilder{cells: map[int]map[int]rawCell{}, links: map[[2]int]string{}}
-		if err := parseSheet(workbook, bs.offset, sb, sst, xfFmts, formats, date1904, biff8, codepage); err != nil {
+		if err := parseSheet(workbook, bs.offset, sb, sst, xfFmts, formats, date1904, biff8, codepage, bstore); err != nil {
 			continue // 单表失败不拖垮整簿
 		}
 		out = append(out, sb.build(bs.name, bs.hidden, xfFonts, fonts))
@@ -243,7 +259,7 @@ func parseBoundSheet(data []byte, biff8 bool, codepage int) (boundSheet, bool) {
 	return boundSheet{name: name, offset: pos, hidden: state != 0}, true
 }
 
-func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFmts []int, formats map[int]string, date1904, biff8 bool, codepage int) error {
+func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFmts []int, formats map[int]string, date1904, biff8 bool, codepage int, bstore map[int]Image) error {
 	if start+4 > len(workbook) {
 		return errors.New("xls: 工作表偏移越界")
 	}
@@ -252,6 +268,8 @@ func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFm
 		return errors.New("xls: 工作表不以 BOF 开始")
 	}
 	var pending *[3]int // 公式字符串结果的 (row,col,xf)
+	var drawingChunks [][]byte
+	var objects []xlsObject
 	off := start
 	for off+4 <= len(workbook) {
 		typ := binary.LittleEndian.Uint16(workbook[off:])
@@ -396,8 +414,46 @@ func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFm
 			}
 		case recHLink:
 			applyHLink(sb, data)
+		case recMSODrawing:
+			// MSODRAWING 可跟 CONTINUE 延续段：收集后统一提取形状。
+			segs := [][]byte{data}
+			for off+4 <= len(workbook) {
+				t2 := binary.LittleEndian.Uint16(workbook[off:])
+				l2 := int(binary.LittleEndian.Uint16(workbook[off+2:]))
+				if t2 != recContinue || off+4+l2 > len(workbook) {
+					break
+				}
+				segs = append(segs, workbook[off+4:off+4+l2])
+				off += 4 + l2
+			}
+			drawingChunks = append(drawingChunks, segs...)
+		case recObj:
+			if obj, ok := parseXLSObject(data); ok {
+				objects = append(objects, obj)
+			}
+		case recTXO:
+			segs := [][]byte{data}
+			for off+4 <= len(workbook) {
+				t2 := binary.LittleEndian.Uint16(workbook[off:])
+				l2 := int(binary.LittleEndian.Uint16(workbook[off+2:]))
+				if t2 != recContinue || off+4+l2 > len(workbook) {
+					break
+				}
+				segs = append(segs, workbook[off+4:off+4+l2])
+				off += 4 + l2
+			}
+			if len(objects) > 0 {
+				if text, ok := readXLSTxoText(data, segs[1:]); ok {
+					objects[len(objects)-1].text = text
+				}
+			}
 		}
 	}
+	var drawingData []byte
+	for _, chunk := range drawingChunks {
+		drawingData = append(drawingData, chunk...)
+	}
+	bindXLSObjects(sb, objects, drawingData, bstore)
 	return nil
 }
 
@@ -436,7 +492,7 @@ func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, fonts []F
 			maxCol = mg[3]
 		}
 	}
-	sh := Sheet{Name: name, Hidden: hidden}
+	sh := Sheet{Name: name, Hidden: hidden, Images: sb.images}
 	if maxRow < 0 || maxCol < 0 {
 		return sh
 	}

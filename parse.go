@@ -80,7 +80,7 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	case FormatDOC:
 		err = parseDOC(ctx, doc, data, o.store)
 	case FormatXLS:
-		err = parseXLS(ctx, doc, data)
+		err = parseXLS(ctx, doc, data, o.store)
 	default:
 		// 已识别但尚无后端的格式，与无法识别的格式区分报错。
 		if doc.Format != FormatUnknown {

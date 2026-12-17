@@ -27,10 +27,19 @@ const (
 	recTextBytesAtom     = 0x0FA8
 )
 
-// Block 为幻灯片内一段文本。
+// Block 为幻灯片内一段文本，携带段落级样式与列表/链接语义。
 type Block struct {
-	Text  string
-	Title bool
+	Text      string
+	Title     bool
+	Bold      bool
+	Italic    bool
+	Underline bool
+	Strike    bool
+	Baseline  int // >0 上标，<0 下标
+	Depth     int // 列表缩进层级（0 基）
+	List      bool
+	Ordered   bool
+	Links     []string
 }
 
 // Slide 为一页幻灯片。
@@ -97,6 +106,7 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 	}
 	var order []slideOrder
 	var noteRefs []uint32
+	var masterOrder []masterEntry
 	if docRec != nil {
 		var find func(off, end, depth int)
 		find = func(off, end, depth int) {
@@ -135,11 +145,32 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 							}
 						case recTextCharsAtom:
 							if cur >= 0 {
-								order[cur].blocks = append(order[cur].blocks, splitTextBlocks(decodeUTF16LE(c.data), textType == 0)...)
+								order[cur].blocks = append(order[cur].blocks, splitTextBlocks(decodeUTF16LE(c.data), textType == 0 || textType == 6)...)
 							}
 						case recTextBytesAtom:
 							if cur >= 0 {
-								order[cur].blocks = append(order[cur].blocks, splitTextBlocks(decodeBytes(c.data), textType == 0)...)
+								order[cur].blocks = append(order[cur].blocks, splitTextBlocks(decodeBytes(c.data), textType == 0 || textType == 6)...)
+							}
+						}
+						coff += 8 + c.length
+					}
+					off += 8 + r.length
+					continue
+				}
+				if r.typ == recSlideListWithText && r.inst == 1 {
+					// MasterListWithText：主母版持久化引用与 master id。
+					coff := r.off + 8
+					cend := coff + r.length
+					for coff+8 <= cend {
+						c, ok := readRecordAt(stream, coff)
+						if !ok || coff+8+c.length > cend {
+							break
+						}
+						if c.typ == recSlidePersistAtom && c.length >= 16 {
+							ref := binary.LittleEndian.Uint32(c.data)
+							mid := int(binary.LittleEndian.Uint32(c.data[12:]))
+							if ref != 0 && mid != 0 {
+								masterOrder = append(masterOrder, masterEntry{ref: ref, id: mid})
 							}
 						}
 						coff += 8 + c.length
@@ -212,6 +243,8 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 		slideW, slideH = slideSize(docData)
 	}
 	images := pictureMap(docData, pictures)
+	hyperlinks := hyperlinkTargets(docData)
+	masters, fallbackMaster := collectMasterStyles(stream, persist, masterOrder)
 	// 按持久化目录顺序解析幻灯片；失败则退回顶层 Slide 容器的流序。
 	seen := map[int]bool{}
 	unboundIdx := 0
@@ -230,7 +263,11 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 			if len(sl.Blocks) == 0 && len(entry.blocks) > 0 {
 				sl.Blocks = entry.blocks // 文本只在 SlideListWithText 中
 			}
-			setSlideElements(&sl, r.data, images, slideW, slideH)
+			ms := fallbackMaster
+			if st, ok := masters[slideMasterID(r.data)]; ok {
+				ms = st
+			}
+			setSlideElements(&sl, r.data, images, slideW, slideH, ms, hyperlinks)
 			if notes, ok := notesBySlide[entry.slideID]; ok {
 				sl.Notes = notes
 			} else if unboundIdx < len(unboundNotes) {
@@ -244,7 +281,7 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 		for i := range top {
 			if top[i].typ == recSlide {
 				sl := parseSlide(stream, top[i])
-				setSlideElements(&sl, top[i].data, images, slideW, slideH)
+				setSlideElements(&sl, top[i].data, images, slideW, slideH, fallbackMaster, hyperlinks)
 				slides = append(slides, sl)
 			}
 		}
@@ -257,8 +294,8 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 
 // setSlideElements 计算形状级元素；若形状元素无文本但旧路径有外置文本
 // （SlideListWithText / 全局文本原子），把文本块置前并入元素，避免丢字。
-func setSlideElements(sl *Slide, slideData []byte, images map[int]Image, slideW, slideH float64) {
-	elems := slideElements(slideData, images, slideW, slideH)
+func setSlideElements(sl *Slide, slideData []byte, images map[int]Image, slideW, slideH float64, masters map[int][]masterLevel, hyperlinks map[uint32]string) {
+	elems := slideElements(slideData, images, slideW, slideH, masters, hyperlinks)
 	if len(elems) > 0 && len(sl.Blocks) > 0 {
 		hasText := false
 		for _, el := range elems {
@@ -420,10 +457,10 @@ func parseSlide(stream []byte, slide record) Slide {
 				}
 			case recTextCharsAtom:
 				text := decodeUTF16LE(r.data)
-				out.Blocks = append(out.Blocks, splitTextBlocks(text, textType == 0)...)
+				out.Blocks = append(out.Blocks, splitTextBlocks(text, textType == 0 || textType == 6)...)
 			case recTextBytesAtom:
 				text := decodeBytes(r.data)
-				out.Blocks = append(out.Blocks, splitTextBlocks(text, textType == 0)...)
+				out.Blocks = append(out.Blocks, splitTextBlocks(text, textType == 0 || textType == 6)...)
 			}
 			off += 8 + r.length
 		}

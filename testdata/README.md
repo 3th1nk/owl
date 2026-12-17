@@ -234,3 +234,28 @@ TestSampleXLSBIFF5 与 backend_rtf_test.go 的合成 TestParseRTFListNumbering
 ```
 5fe2466e268bd15be063549cec719cab0a388d2530c0c15c76381817a3cc5ca5  xls/sample-xls-biff5.xls
 ```
+
+### 输入侧深度第四批样本（2026-12-17）
+
+来源：`rtf/sample-rtf-math.rtf` 由本项目手写 ODT（段落 "前文 [Math 对象
+x+1/2] 后文" 与独立 Math 对象 sqrt(a) 段落，内容原创）经 LibreOffice
+26.8.3 转 RTF，覆盖 \mmath 组（含 \meqArr/\mrad 与 fallback pict）解析；
+`ppt/sample-ppt-style-list.ppt` 由本项目手写 ODP（标题占位符、outline
+列表含二级嵌套与超链接）经 LibreOffice 26.8.3 转 PPT，覆盖
+StyleTextPropAtom 段落 bullet/depth、InteractiveInfo/ExternalHyperlink
+超链接、下划线与嵌套列表投影；`xls/sample-xls-image.xls` 由本项目手写
+ODS（两列表格 + 单元格内 PNG 图片 + table:shapes 文本框）经 LibreOffice
+26.8.3 转 XLS，覆盖 MSODRAWINGGROUP BStore 图片 + MSODRAWING 形状锚点 +
+OBJ 绑定（LO 导出的 XLS 保留图片而丢弃文本框，文本框/复选框由
+internal/xls 合成单测覆盖）。断言 backend_input_depth_test.go 的
+TestSamplePPTStyleListLinks / TestSampleXLSImage / TestParseODSCellChart，
+backend_rtf_test.go 的 TestSampleRTFMath，internal/ppt 的
+TestParseStyleText/TestParseMasterStyle/TestSlideElementsPlaceholderTitle/
+TestStyleText9Numbering，internal/xls 的 TestParseXLSObject/
+TestReadXLSTxoText/TestBindXLSObjects/TestDecodeExcelBStore。
+
+```
+0eef79e1272683e2e9791a6564585c6de2ea30e9e6dd9878334aa73dcc02d797  rtf/sample-rtf-math.rtf
+f1bd5df0c8d4151d0bab5b2a1607a8136ee6a9f1a0b4b1094ea191cdd6c49469  ppt/sample-ppt-style-list.ppt
+240889dea00067ac9f1baf0d0caa93be5914027142c8b4e6380308c1557818a3  xls/sample-xls-image.xls
+```

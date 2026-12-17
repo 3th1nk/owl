@@ -298,3 +298,167 @@ func TestSamplePPTTableImage(t *testing.T) {
 		t.Errorf("PPT 标题文本丢失:\n%s", collectText(doc))
 	}
 }
+
+// TestParseODSCellChart 验证 ODS 单元格内 draw:object 图表对象投影为
+// 数据表节点（附在 sheet 容器内）。
+func TestParseODSCellChart(t *testing.T) {
+	content := `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+ xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+ xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+ xmlns:xlink="http://www.w3.org/1999/xlink">
+ <office:body><office:spreadsheet>
+  <table:table table:name="Sheet1">
+   <table:table-row>
+    <table:table-cell><text:p>A1</text:p><draw:frame draw:name="Chart1"><draw:object xlink:href="Object 1/"/></draw:frame></table:table-cell>
+    <table:table-cell><text:p>B1</text:p></table:table-cell>
+   </table:table-row>
+  </table:table>
+ </office:spreadsheet></office:body>
+</office:document-content>`
+	obj := `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0"
+ xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+ <office:body><office:chart><chart:chart chart:class="chart:bar">
+  <chart:plot-area>
+   <chart:series chart:values-cell-range-address="local-table.$B$2:$B$3" chart:label-cell-address="local-table.$A$2:$A$3"/>
+  </chart:plot-area>
+  <table:table table:name="local-table">
+   <table:table-row><table:table-cell><text:p>Name</text:p></table:table-cell><table:table-cell><text:p>Value</text:p></table:table-cell></table:table-row>
+   <table:table-row><table:table-cell><text:p>甲</text:p></table:table-cell><table:table-cell><text:p>1</text:p></table:table-cell></table:table-row>
+   <table:table-row><table:table-cell><text:p>乙</text:p></table:table-cell><table:table-cell><text:p>2</text:p></table:table-cell></table:table-row>
+  </table:table>
+ </chart:chart></office:chart></office:body>
+</office:document-content>`
+	data := buildODFZipFiles(t, "application/vnd.oasis.opendocument.spreadsheet", content, map[string][]byte{
+		"Object 1/content.xml": []byte(obj),
+	})
+	doc, err := Parse(t.Context(), NewSource("cellchart.ods", bytes.NewReader(data)))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	var chart, sheet *TableData
+	var chartNode *Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable && n.Table != nil {
+			if n.Attrs != nil && n.Attrs["odf.part"] == "chart" {
+				chart = n.Table
+				chartNode = n
+			} else if sheet == nil {
+				sheet = n.Table
+			}
+		}
+		return true
+	})
+	if sheet == nil || sheet.Rows != 1 || len(sheet.Cells[0]) < 2 || sheet.Cells[0][0].Text != "A1" || sheet.Cells[0][1].Text != "B1" {
+		t.Fatalf("工作表网格不符: %+v", sheet)
+	}
+	if chart == nil || chartNode == nil {
+		t.Fatalf("ODS 单元格图表未产出数据表节点:\n%s", collectText(doc))
+	}
+	if chart.Rows != 2 || chart.Cols != 2 {
+		t.Fatalf("图表网格 = %dx%d，期望 2x2: %+v", chart.Rows, chart.Cols, chart.Cells)
+	}
+	joined := chart.Cells[0][0].Text + "|" + chart.Cells[0][1].Text + "|" + chart.Cells[1][0].Text + "|" + chart.Cells[1][1].Text
+	if joined != "甲|1|乙|2" {
+		t.Errorf("图表裁剪内容不符: %q", joined)
+	}
+	if parent := doc.Node(chartNode.Parent); parent == nil || parent.Group == nil || parent.Group.Kind != GroupSheet {
+		t.Errorf("ODS 图表节点未挂在 sheet 容器下: %+v", doc.Node(chartNode.Parent))
+	}
+}
+
+// TestSamplePPTStyleListLinks 验证 PPT 的 StyleTextPropAtom 列表层级与
+// 超链接（LO 导出夹具）：嵌套列表结构、链接与下划线属性。
+func TestSamplePPTStyleListLinks(t *testing.T) {
+	doc := parseFile(t, "testdata/ppt/sample-ppt-style-list.ppt")
+	var (
+		lists    []*Node
+		items    []*Node
+		linkItem *Node
+	)
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelGroup && n.Group != nil && n.Group.Kind == GroupList {
+			lists = append(lists, n)
+		}
+		if n.Type == LabelListItem {
+			items = append(items, n)
+			if n.Text == "链接" {
+				linkItem = n
+			}
+		}
+		return true
+	})
+	if len(lists) != 2 {
+		t.Fatalf("列表容器数 = %d, 期望 2（外层 + 嵌套）: %s", len(lists), collectText(doc))
+	}
+	if len(items) != 3 {
+		t.Fatalf("列表项数 = %d, 期望 3", len(items))
+	}
+	// 嵌套列表挂在 "第一项 加粗" 项下，子项在其内。
+	var parentItem *Node
+	for _, it := range items {
+		if it.Text == "第一项 加粗" {
+			parentItem = it
+		}
+	}
+	if parentItem == nil || len(parentItem.Children) != 1 {
+		t.Fatalf("嵌套列表未挂在首项下: %+v", parentItem)
+	}
+	nested := doc.Node(parentItem.Children[0])
+	if nested == nil || nested.Type != LabelGroup || nested.Group == nil || nested.Group.Kind != GroupList {
+		t.Fatalf("嵌套列表节点不符: %+v", nested)
+	}
+	if len(nested.Children) != 1 || doc.Node(nested.Children[0]).Text != "子项一" {
+		t.Errorf("嵌套列表项不符: %+v", nested.Children)
+	}
+	if linkItem == nil {
+		t.Fatal("未找到链接列表项")
+	}
+	links, _ := linkItem.Attrs["ppt.links"].([]string)
+	if len(links) != 1 || links[0] != "https://example.com/x" {
+		t.Errorf("PPT 超链接不符: %v", linkItem.Attrs)
+	}
+	if u, _ := linkItem.Attrs["ppt.underline"].(bool); !u {
+		t.Errorf("超链接下划线未标记: %v", linkItem.Attrs)
+	}
+}
+
+// TestSampleXLSImage 验证 XLS 嵌入图片（MSODRAWINGGROUP BStore + MSODRAWING
+// 形状锚点 + OBJ 绑定）：图片媒体与锚点属性。
+func TestSampleXLSImage(t *testing.T) {
+	data, err := os.ReadFile("testdata/xls/sample-xls-image.xls")
+	if err != nil {
+		t.Fatalf("读夹具: %v", err)
+	}
+	store := newMemStore()
+	doc, err := Parse(t.Context(), NewSource("sample.xls", bytes.NewReader(data)), WithResourceStore(store))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	var pic *Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelPicture {
+			pic = n
+		}
+		return true
+	})
+	if pic == nil {
+		t.Fatalf("XLS 图片节点缺失:\n%s", collectText(doc))
+	}
+	if len(doc.Media) != 1 || doc.Media[0].MIMEType != "image/png" {
+		t.Fatalf("XLS 图片媒体不符: %+v", doc.Media)
+	}
+	if img := store.written["xls-img-0.png"]; !bytes.HasPrefix(img, []byte{0x89, 'P', 'N', 'G'}) {
+		t.Errorf("XLS 图片字节非 PNG: % x", img)
+	}
+	if row, _ := pic.Attrs["xls.row"].(int); row != 2 {
+		t.Errorf("XLS 图片锚点行 = %v，期望 2: %v", pic.Attrs["xls.row"], pic.Attrs)
+	}
+	if !strings.Contains(collectText(doc), "带图") {
+		t.Errorf("XLS 表格文本丢失:\n%s", collectText(doc))
+	}
+}

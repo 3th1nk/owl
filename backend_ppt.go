@@ -28,7 +28,86 @@ func parsePPT(ctx context.Context, doc *Document, data []byte, store ResourceSto
 	if err != nil {
 		return err
 	}
-	addBlock := func(groupID NodeID, b ppt.Block) {
+	applyBlockStyle := func(n *Node, b ppt.Block) {
+		if b.Bold || b.Italic {
+			n.Style = &Style{Bold: b.Bold, Italic: b.Italic}
+		}
+		var attrs Attrs
+		add := func(k string, v any) {
+			if attrs == nil {
+				attrs = Attrs{}
+			}
+			attrs[k] = v
+		}
+		if len(b.Links) > 0 {
+			add("ppt.links", append([]string(nil), b.Links...))
+		}
+		if b.Underline {
+			add("ppt.underline", true)
+		}
+		if b.Strike {
+			add("ppt.strike", true)
+		}
+		if b.Baseline != 0 {
+			add("ppt.baseline", b.Baseline)
+		}
+		if attrs != nil {
+			n.Attrs = attrs
+		}
+	}
+	// slideWriter 维护一页内的列表层级栈（与 DocVortex 列表投影对齐，
+	// 嵌套列表挂在上一层列表项下，符合 IR/导出器约定）。
+	type listFrame struct {
+		id       NodeID
+		ordered  bool
+		lastItem NodeID
+	}
+	var listStack []listFrame
+	var addBlock func(groupID NodeID, b ppt.Block)
+	addBlock = func(groupID NodeID, b ppt.Block) {
+		if b.List {
+			depth := b.Depth
+			if depth < 0 {
+				depth = 0
+			}
+			for len(listStack) > depth+1 {
+				listStack = listStack[:len(listStack)-1]
+			}
+			for len(listStack) < depth+1 {
+				parent := groupID
+				if len(listStack) > 0 {
+					top := listStack[len(listStack)-1]
+					if top.lastItem != 0 {
+						parent = top.lastItem
+					} else {
+						parent = top.id
+					}
+				}
+				gid := doc.NewNode()
+				gn := doc.Node(gid)
+				gn.Layer = LayerBody
+				gn.Type = LabelGroup
+				gn.Group = &Group{Kind: GroupList}
+				gn.Attrs = Attrs{"ppt.ordered": b.Ordered, "md.ordered": b.Ordered}
+				doc.AddChild(parent, gid)
+				listStack = append(listStack, listFrame{id: gid, ordered: b.Ordered})
+			}
+			if listStack[depth].ordered != b.Ordered {
+				listStack = listStack[:depth]
+				addBlock(groupID, b)
+				return
+			}
+			id := doc.NewNode()
+			n := doc.Node(id)
+			n.Layer = LayerBody
+			n.Type = LabelListItem
+			n.Text = b.Text
+			applyBlockStyle(n, b)
+			doc.AddChild(listStack[depth].id, id)
+			listStack[depth].lastItem = id
+			return
+		}
+		listStack = listStack[:0]
 		id := doc.NewNode()
 		n := doc.Node(id)
 		n.Layer = LayerBody
@@ -39,6 +118,7 @@ func parsePPT(ctx context.Context, doc *Document, data []byte, store ResourceSto
 			n.Type = LabelText
 		}
 		n.Text = b.Text
+		applyBlockStyle(n, b)
 		doc.AddChild(groupID, id)
 	}
 	addPicture := func(groupID NodeID, img *ppt.Image) error {
@@ -66,6 +146,7 @@ func parsePPT(ctx context.Context, doc *Document, data []byte, store ResourceSto
 		if err := ctxErr(ctx); err != nil {
 			return err
 		}
+		listStack = listStack[:0]
 		groupID := doc.NewNode()
 		g := doc.Node(groupID)
 		g.Layer = LayerBody
@@ -75,6 +156,9 @@ func parsePPT(ctx context.Context, doc *Document, data []byte, store ResourceSto
 		doc.AddChild(doc.Root, groupID)
 		if len(sl.Elements) > 0 {
 			for _, el := range sl.Elements {
+				if el.Kind != ppt.ElementText {
+					listStack = listStack[:0]
+				}
 				switch el.Kind {
 				case ppt.ElementText:
 					addBlock(groupID, el.Block)

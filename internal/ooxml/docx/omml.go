@@ -19,6 +19,23 @@ func ommlToLatex(n *ooxml.TreeNode) string {
 	return strings.TrimSpace(renderOMML(n, 0))
 }
 
+// OMMLToLatex 供其他内部后端（如 RTF Office Math）复用 OMML→LaTeX 转换。
+func OMMLToLatex(n *ooxml.TreeNode) string { return ommlToLatex(n) }
+
+// mathNodeText 收集 t 元素及其嵌套子元素的文本。docx 的 m:t 是叶子，
+// 但 RTF→OMML 构造可能产生 t 包 run 的嵌套形态（对齐 DocVortex 的构造）。
+func mathNodeText(n *ooxml.TreeNode) string {
+	if n == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(n.Text.String())
+	for _, c := range n.Children {
+		b.WriteString(mathNodeText(c))
+	}
+	return b.String()
+}
+
 // renderOMML 递归渲染 OMML 节点，depth 为嵌套深度守卫。
 func renderOMML(n *ooxml.TreeNode, depth int) string {
 	if n == nil || depth > 64 {
@@ -43,7 +60,7 @@ func renderOMML(n *ooxml.TreeNode, depth int) string {
 		return renderMathRun(n)
 
 	case "t":
-		return mathTextToLatex(n.Text.String())
+		return mathTextToLatex(mathNodeText(n))
 
 	case "f": // 分数
 		num := strings.TrimSpace(renderOMML(n.Child("num"), depth+1))
@@ -275,7 +292,7 @@ func renderMathRun(r *ooxml.TreeNode) string {
 	for _, c := range r.Children {
 		switch c.Name {
 		case "t":
-			raw.WriteString(c.Text.String())
+			raw.WriteString(mathNodeText(c))
 		case "br":
 			raw.WriteString(` \\ `)
 		}

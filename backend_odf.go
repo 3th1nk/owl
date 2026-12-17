@@ -632,6 +632,7 @@ func (op *odfParse) odsSheets(sheet *ooxml.TreeNode) error {
 		t.Type = LabelTable
 		t.Table = td
 		op.doc.AddChild(groupID, tableID)
+		op.odsCellCharts(tbl, groupID)
 		for _, shapes := range tbl.ChildrenOf("shapes") {
 			for _, href := range op.collectODFImages(shapes) {
 				op.addPicture(groupID, href)
