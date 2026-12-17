@@ -7,7 +7,19 @@ import (
 
 // parseCSV 把 CSV 解析为 IR：整个文件投影为一个表格节点，首行作表头。
 func parseCSV(doc *Document, data []byte) error {
+	return parseDelimited(doc, data, ',')
+}
+
+// parseTSV 把 TSV 解析为 IR，与 CSV 同构，分隔符为制表符。
+func parseTSV(doc *Document, data []byte) error {
+	return parseDelimited(doc, data, '\t')
+}
+
+// parseDelimited 按分隔符解析表格文本：首行作表头，行宽取各记录最大列数，
+// 短行补空单元格。
+func parseDelimited(doc *Document, data []byte, comma rune) error {
 	r := csv.NewReader(strings.NewReader(string(data)))
+	r.Comma = comma
 	r.FieldsPerRecord = -1 // 允许各行列数不同，短列由下方补空单元格。
 	records, err := r.ReadAll()
 	if err != nil {

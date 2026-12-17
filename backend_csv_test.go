@@ -47,3 +47,27 @@ func TestParseCSVQuoting(t *testing.T) {
 		t.Errorf("短行应补空单元格: %+v", td.Cells[2])
 	}
 }
+
+func TestParseTSV(t *testing.T) {
+	doc := parseSource(t, "数据.tsv", "姓名\t年龄\n张三\t30\n李四\t25\n")
+	if doc.Format != FormatTSV {
+		t.Fatalf("Format = %q, 期望 tsv", doc.Format)
+	}
+	if doc.Source.MIME != "text/tab-separated-values" {
+		t.Errorf("MIME = %q", doc.Source.MIME)
+	}
+	n := doc.Node(doc.Node(doc.Root).Children[0])
+	if n.Type != LabelTable || n.Table == nil {
+		t.Fatalf("应为表格节点: %+v", n)
+	}
+	td := n.Table
+	if td.Rows != 3 || td.Cols != 2 {
+		t.Errorf("表格规模 = %dx%d, 期望 3x2", td.Rows, td.Cols)
+	}
+	if td.Cells[0][0].Text != "姓名" || td.Cells[0][1].Text != "年龄" || !td.Cells[0][0].Header {
+		t.Errorf("表头不符: %+v", td.Cells[0])
+	}
+	if td.Cells[1][0].Text != "张三" || td.Cells[1][1].Text != "30" {
+		t.Errorf("数据行不符: %+v", td.Cells[1])
+	}
+}

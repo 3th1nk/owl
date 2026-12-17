@@ -1,0 +1,970 @@
+// Package rtf 解析 RTF（Rich Text Format）文档为轻量块模型：段落
+// （含标题层级与列表项标记）与表格。覆盖 Word/LibreOffice 导出的常见
+// 控制字：字符集与 Unicode、段落/字符样式、\outlinelevel 标题、
+// \ls/\listtext 列表、\trowd/\cell/\row 表格及 \clmgf/\clmrg 水平合并。
+package rtf
+
+import (
+	"bytes"
+	"fmt"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/htmlindex"
+)
+
+// Kind 为块类型。
+type Kind int
+
+const (
+	Paragraph Kind = iota
+	Table
+)
+
+// Block 为解析产出的块：段落或表格（互斥）。
+type Block struct {
+	Kind Kind
+	Text string // 段落文本（表格为空）
+	// Style 为段落样式信息。
+	FontName string
+	FontSize float64
+	Bold     bool
+	Italic   bool
+	// Level 为标题层级（1 起；0 表示正文）。
+	Level int
+	// List 标记列表项与其编号/项目符号文本。
+	List   bool
+	Marker string
+	// Rows 为表格行（Kind == Table）。
+	Rows [][]Cell
+}
+
+// Cell 为表格单元格。
+type Cell struct {
+	Text    string
+	ColSpan int
+	Header  bool
+}
+
+// Parse 解析 RTF 字节流。宽容处理未知控制字与截断；无法读取时返回错误。
+func Parse(data []byte) ([]Block, error) {
+	b := bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	trimmed := bytes.TrimLeft(b, " \t\r\n")
+	if !bytes.HasPrefix(trimmed, []byte("{\\rtf")) {
+		return nil, fmt.Errorf("rtf: 缺少 {\\rtf 头")
+	}
+	p := &parser{
+		data:       trimmed,
+		fonts:      map[int]fontInfo{},
+		styles:     map[int]styleInfo{},
+		encCache:   map[string]encoding.Encoding{},
+		capOutline: -1,
+		capDepth:   -1,
+	}
+	p.st = state{
+		mode:         modeNormal,
+		codepage:     1252,
+		fontCharset:  0,
+		fontSize:     12,
+		ucSkip:       1,
+		outlineLevel: -1,
+	}
+	p.run()
+	return p.blocks, nil
+}
+
+type mode int
+
+const (
+	modeNormal mode = iota
+	modeSkip
+	modeFontTbl
+	modeStyleSheet
+	modeListText
+)
+
+type state struct {
+	mode         mode
+	codepage     int
+	fontIdx      int
+	fontCharset  int
+	fontSize     float64
+	bold         bool
+	italic       bool
+	ucSkip       int
+	styleNum     int
+	outlineLevel int // -1 未设置
+	listID       int
+	listLevel    int
+	inTable      bool
+}
+
+type fontInfo struct {
+	Name    string
+	Charset int
+}
+
+type styleInfo struct {
+	Name     string
+	Outline  int // -1 未设置
+	Bold     bool
+	Italic   bool
+	FontSize float64
+	FontIdx  int
+	HasFont  bool
+}
+
+type cellProp struct {
+	mergeFirst bool
+	mergeCont  bool
+}
+
+type parser struct {
+	data []byte
+	pos  int
+
+	st    state
+	stack []state
+	depth int
+
+	blocks []Block
+
+	textBuf      strings.Builder // 当前段落文本
+	cellBuf      strings.Builder // 当前单元格已完结段落文本
+	pendingBytes []byte          // 待解码文本字节
+	highSur      rune
+	ucSkipLeft   int
+
+	// 文本/样式采集（字体表、样式表、listtext）。
+	capKind     string // "", "font", "style", "listtext"
+	capDepth    int
+	capIndex    int
+	capCharset  int
+	capOutline  int // -1 未设置
+	capBold     bool
+	capItalic   bool
+	capFontSize float64
+	capFontIdx  int
+	capHasFont  bool
+	capBytes    []byte
+	capText     strings.Builder
+
+	fonts     map[int]fontInfo
+	styles    map[int]styleInfo
+	encCache  map[string]encoding.Encoding
+	defaultFn int
+
+	// 段落属性。
+	listMarker string
+
+	// 表格构造。
+	tableRows   [][]Cell   // 已完结的行，等待成块
+	rowCells    []Cell     // 当前行已产出单元格
+	rowProps    []cellProp // 当前行各单元格定义（\trowd ... \cellx）
+	curCellProp cellProp
+	rowHasProps bool
+	rowHeader   bool
+	cellIdx     int
+}
+
+// textStyle 为段落最终采用的字符样式。
+type textStyle struct {
+	FontName string
+	FontSize float64
+	Bold     bool
+	Italic   bool
+}
+
+func (p *parser) run() {
+	// token 循环：内联实现词法，便于处理 \binN 与原始字节。
+	for p.pos < len(p.data) {
+		c := p.data[p.pos]
+		switch c {
+		case '{':
+			p.flushPending()
+			p.stack = append(p.stack, p.st)
+			p.depth++
+			p.pos++
+		case '}':
+			p.flushPending()
+			p.flushCaptureIfDepth()
+			if len(p.stack) > 0 {
+				p.st = p.stack[len(p.stack)-1]
+				p.stack = p.stack[:len(p.stack)-1]
+			}
+			if p.depth > 0 {
+				p.depth--
+			}
+			p.ucSkipLeft = 0
+			p.pos++
+		case '\\':
+			p.pos++
+			p.readControl()
+		case '\r', '\n':
+			p.pos++ // RTF 文本流中的原始换行忽略
+		default:
+			p.pos++
+			p.handleChar(c)
+		}
+	}
+	p.flushPending()
+	p.flushCaptureIfDepth()
+	p.flushParagraph()
+	p.flushTable()
+}
+
+// readControl 解析 '\' 后的控制字/控制符号。
+func (p *parser) readControl() {
+	if p.pos >= len(p.data) {
+		return
+	}
+	c := p.data[p.pos]
+	if isAlpha(c) {
+		start := p.pos
+		for p.pos < len(p.data) && isAlpha(p.data[p.pos]) {
+			p.pos++
+		}
+		word := strings.ToLower(string(p.data[start:p.pos]))
+		param, hasParam := 0, false
+		if p.pos < len(p.data) && (p.data[p.pos] == '-' || isDigit(p.data[p.pos])) {
+			neg := false
+			if p.data[p.pos] == '-' {
+				neg = true
+				p.pos++
+			}
+			numStart := p.pos
+			for p.pos < len(p.data) && isDigit(p.data[p.pos]) {
+				p.pos++
+			}
+			if p.pos > numStart {
+				v, _ := strconv.Atoi(string(p.data[numStart:p.pos]))
+				if neg {
+					v = -v
+				}
+				param, hasParam = v, true
+			}
+		}
+		// 控制字的分隔符：空格被消费；其余字符留给主循环。
+		if p.pos < len(p.data) && p.data[p.pos] == ' ' {
+			p.pos++
+		}
+		if word == "bin" && param > 0 {
+			p.pos += param
+			if p.pos > len(p.data) {
+				p.pos = len(p.data)
+			}
+			return
+		}
+		p.flushPending()
+		p.processCtrl(word, param, hasParam)
+		return
+	}
+	// 控制符号。
+	p.pos++
+	switch c {
+	case '\'':
+		// \'hh 十六进制字节。
+		if p.pos+1 < len(p.data) {
+			if h, ok := hexByte(p.data[p.pos], p.data[p.pos+1]); ok {
+				p.pos += 2
+				p.handleChar(h)
+				return
+			}
+		}
+		// 非法则跳过 1-2 个字符。
+	case '\\', '{', '}':
+		p.flushPending()
+		p.handleChar(c)
+	case '~':
+		p.flushPending()
+		p.emitRune('\u00a0')
+	case '-':
+		// 可选连字符：不输出
+	case '_':
+		p.flushPending()
+		p.emitRune('-')
+	case ':':
+	case '|':
+	case '*':
+		p.st.mode = modeSkip
+	case '\r':
+		if p.pos < len(p.data) && p.data[p.pos] == '\n' {
+			p.pos++
+		}
+		p.flushPending()
+		p.processCtrl("par", 0, false)
+	case '\n':
+		p.flushPending()
+		p.processCtrl("par", 0, false)
+	default:
+		// 未知控制符号忽略。
+	}
+}
+
+func (p *parser) processCtrl(word string, param int, hasParam bool) {
+	// 跳过目标：\* 之后或已知非内容目标。
+	if p.st.mode == modeSkip && word != "u" {
+		// 仍可在 skip 内嵌套关闭，无需解析。
+	}
+	if word != "u" {
+		p.ucSkipLeft = 0
+	}
+
+	switch word {
+	// 目标切换
+	case "fonttbl":
+		p.st.mode = modeFontTbl
+		return
+	case "stylesheet":
+		p.st.mode = modeStyleSheet
+		return
+	case "listtext":
+		p.st.mode = modeListText
+		p.startCapture("listtext", -1)
+		return
+	case "pict", "object", "objdata", "colortbl", "info", "header", "headerl", "headerr",
+		"headerf", "footer", "footerl", "footerr", "footerf", "footnote", "annotation",
+		"fldinst", "xmlnstbl", "themedata", "colorschememapping", "latentstyles",
+		"datastore", "pgdsctbl", "generator", "listtable", "listoverridetable",
+		"rsidtbl", "revtbl", "filetbl", "bkmkstart", "bkmkend", "listlevel",
+		"mmathPr", "panose":
+		p.st.mode = modeSkip
+		return
+	case "fldrslt":
+		p.st.mode = modeNormal
+		return
+	}
+
+	if p.st.mode == modeSkip {
+		return
+	}
+
+	// 字体表/样式表条目内控制字处理。
+	if p.st.mode == modeFontTbl {
+		switch word {
+		case "f":
+			p.startCapture("font", param)
+			return
+		case "fcharset":
+			p.capCharset = param
+			return
+		}
+		return
+	}
+	if p.st.mode == modeStyleSheet {
+		switch word {
+		case "s":
+			p.startCapture("style", param)
+			p.capOutline = -1
+			return
+		case "outlinelevel":
+			if p.capKind == "style" {
+				p.capOutline = param
+			}
+			return
+		}
+		if p.capKind != "style" {
+			return
+		}
+		switch word {
+		case "b":
+			p.capBold = !(hasParam && param == 0)
+		case "i":
+			p.capItalic = !(hasParam && param == 0)
+		case "fs":
+			if param > 0 {
+				p.capFontSize = float64(param) / 2
+			}
+		case "f":
+			p.capFontIdx = param
+			p.capHasFont = true
+		}
+		return
+	}
+	if p.st.mode == modeListText {
+		switch word {
+		case "tab":
+			p.capText.WriteByte(' ')
+		case "par", "line":
+			p.capText.WriteByte(' ')
+		}
+		return
+	}
+
+	// 段落/字符属性与结构控制字。
+	switch word {
+	case "par":
+		p.flushParagraph()
+	case "line":
+		p.appendText("\n")
+	case "tab":
+		p.appendText("\t")
+	case "sect", "page":
+		p.flushParagraph()
+	case "cell":
+		p.finishCell()
+	case "row":
+		p.finishRow()
+	case "intbl":
+		p.st.inTable = true
+	case "trowd":
+		p.st.inTable = true
+		p.rowProps = nil
+		p.curCellProp = cellProp{}
+		p.rowHasProps = true
+		p.rowHeader = false
+	case "cellx":
+		if p.rowHasProps {
+			p.rowProps = append(p.rowProps, p.curCellProp)
+			p.curCellProp = cellProp{}
+		}
+	case "clmgf":
+		if p.rowHasProps {
+			p.curCellProp.mergeFirst = true
+		}
+	case "clmrg":
+		if p.rowHasProps {
+			p.curCellProp.mergeCont = true
+		}
+	case "trhdr":
+		p.rowHeader = true
+	case "pard":
+		p.st.styleNum = 0
+		p.st.outlineLevel = -1
+		p.st.listID = 0
+		p.st.listLevel = 0
+		p.st.inTable = false
+	case "plain":
+		p.st.bold = false
+		p.st.italic = false
+		p.st.fontSize = 12
+		p.st.fontIdx = p.defaultFn
+		p.st.fontCharset = 0
+		if f, ok := p.fonts[p.st.fontIdx]; ok {
+			p.st.fontCharset = f.Charset
+		}
+	case "b":
+		p.st.bold = !(hasParam && param == 0)
+	case "i":
+		p.st.italic = !(hasParam && param == 0)
+	case "fs":
+		if param > 0 {
+			p.st.fontSize = float64(param) / 2
+		}
+	case "f":
+		p.st.fontIdx = param
+		p.st.fontCharset = 0
+		if f, ok := p.fonts[param]; ok {
+			p.st.fontCharset = f.Charset
+		}
+	case "s":
+		p.st.styleNum = param
+		if st, ok := p.styles[param]; ok && param > 0 {
+			p.st.bold = st.Bold
+			p.st.italic = st.Italic
+			if st.FontSize > 0 {
+				p.st.fontSize = st.FontSize
+			}
+			if st.HasFont {
+				p.st.fontIdx = st.FontIdx
+				p.st.fontCharset = 0
+				if f, ok := p.fonts[st.FontIdx]; ok {
+					p.st.fontCharset = f.Charset
+				}
+			}
+		}
+	case "outlinelevel":
+		p.st.outlineLevel = param
+	case "ls":
+		p.st.listID = param
+	case "ilvl":
+		p.st.listLevel = param
+	case "uc":
+		if param >= 0 {
+			p.st.ucSkip = param
+		}
+	case "ansicpg":
+		p.st.codepage = param
+		p.st.fontCharset = 0
+	case "ansi":
+		p.st.codepage = 1252
+	case "pc":
+		p.st.codepage = 437
+	case "mac":
+		p.st.codepage = 10000
+	case "deff":
+		p.defaultFn = param
+	case "u":
+		v := param
+		if v < 0 {
+			v += 65536
+		}
+		p.emitRune(rune(v))
+		p.ucSkipLeft = p.st.ucSkip
+	case "emdash":
+		p.emitRune('\u2014')
+	case "endash":
+		p.emitRune('\u2013')
+	case "lquote":
+		p.emitRune('\u2018')
+	case "rquote":
+		p.emitRune('\u2019')
+	case "ldblquote":
+		p.emitRune('\u201c')
+	case "rdblquote":
+		p.emitRune('\u201d')
+	case "bullet":
+		p.emitRune('\u2022')
+	case "emspace":
+		p.emitRune('\u2003')
+	case "enspace":
+		p.emitRune('\u2002')
+	case "qmspace":
+		p.emitRune('\u2005')
+	}
+}
+
+// startCapture 开始一次字体/样式/listtext 捕获。
+func (p *parser) startCapture(kind string, index int) {
+	p.capKind = kind
+	p.capDepth = p.depth
+	p.capIndex = index
+	p.capCharset = 0
+	p.capOutline = -1
+	p.capBold = false
+	p.capItalic = false
+	p.capFontSize = 0
+	p.capFontIdx = 0
+	p.capHasFont = false
+	p.capBytes = p.capBytes[:0]
+	p.capText.Reset()
+}
+
+func (p *parser) capturable() bool {
+	return p.capKind != "" && p.depth >= p.capDepth
+}
+
+// flushCapture 把当前捕获内容落入字体/样式/列表标记。
+func (p *parser) flushCapture() {
+	if p.capKind == "" {
+		return
+	}
+	p.flushCapBytes()
+	text := strings.TrimSpace(p.capText.String())
+	switch p.capKind {
+	case "font":
+		name := strings.TrimSpace(strings.TrimSuffix(text, ";"))
+		p.fonts[p.capIndex] = fontInfo{Name: name, Charset: p.capCharset}
+	case "style":
+		name := strings.TrimSpace(strings.TrimSuffix(text, ";"))
+		p.styles[p.capIndex] = styleInfo{
+			Name:     name,
+			Outline:  p.capOutline,
+			Bold:     p.capBold,
+			Italic:   p.capItalic,
+			FontSize: p.capFontSize,
+			FontIdx:  p.capFontIdx,
+			HasFont:  p.capHasFont,
+		}
+	case "listtext":
+		m := strings.TrimSpace(text)
+		if m != "" {
+			p.listMarker = m
+		}
+	}
+	p.capKind = ""
+	p.capDepth = -1
+	p.capBytes = p.capBytes[:0]
+	p.capText.Reset()
+}
+
+// flushCaptureIfDepth 在组关闭时结算对应深度的捕获；嵌套子组关闭不结算。
+func (p *parser) flushCaptureIfDepth() {
+	if p.capKind != "" && p.depth == p.capDepth {
+		p.flushCapture()
+	}
+}
+
+// maybeEndCaptureOnSemi 遇到分号时结束当前字体/样式条目（listtext 不因分号结束）。
+func (p *parser) maybeEndCaptureOnSemi() {
+	if p.capKind == "font" || p.capKind == "style" {
+		p.flushCapture()
+	}
+}
+
+func (p *parser) flushPending() {
+	p.flushTextBytes()
+	p.flushCapBytes()
+}
+
+func (p *parser) flushTextBytes() {
+	if len(p.pendingBytes) == 0 {
+		return
+	}
+	s := p.decode(p.pendingBytes)
+	p.pendingBytes = p.pendingBytes[:0]
+	if p.capturable() {
+		p.capText.WriteString(s)
+		return
+	}
+	if p.st.mode != modeNormal {
+		return
+	}
+	p.textBuf.WriteString(s)
+}
+
+func (p *parser) flushCapBytes() {
+	if len(p.capBytes) == 0 {
+		return
+	}
+	s := p.decode(p.capBytes)
+	p.capBytes = p.capBytes[:0]
+	p.capText.WriteString(s)
+}
+
+// decode 用当前字体字符集/代码页解码字节串。
+func (p *parser) decode(b []byte) string {
+	cp := p.st.codepage
+	if p.st.fontCharset != 0 {
+		if c := charsetCodepage(p.st.fontCharset); c != 0 {
+			cp = c
+		}
+	}
+	label := codepageLabel(cp)
+	enc, ok := p.encCache[label]
+	if !ok {
+		if e, err := htmlindex.Get(label); err == nil {
+			enc = e
+		}
+		p.encCache[label] = enc
+	}
+	if enc == nil {
+		return string(b)
+	}
+	out, err := enc.NewDecoder().Bytes(b)
+	if err != nil {
+		return string(b)
+	}
+	return string(out)
+}
+
+// handleChar 处理一个原文字节（含 \'hh）。
+func (p *parser) handleChar(b byte) {
+	if p.st.mode == modeSkip {
+		return
+	}
+	// \uN 之后的回退字符按 \ucN 跳过。
+	if p.ucSkipLeft > 0 {
+		p.ucSkipLeft--
+		return
+	}
+	p.pendingBytes = append(p.pendingBytes, b)
+	// 分号结束字体/样式条目（可能转义为 \'3b）。
+	if b == ';' && (p.capKind == "font" || p.capKind == "style") {
+		p.flushPending()
+		p.maybeEndCaptureOnSemi()
+	}
+}
+
+// emitRune 输出一个 Unicode 码位（处理代理对）。
+func (p *parser) emitRune(r rune) {
+	if p.st.mode == modeSkip {
+		return
+	}
+	if p.highSur != 0 {
+		if r >= 0xDC00 && r <= 0xDFFF {
+			combined := 0x10000 + (p.highSur-0xD800)<<10 + (r - 0xDC00)
+			p.highSur = 0
+			p.appendRune(combined)
+			return
+		}
+		p.appendRune(p.highSur)
+		p.highSur = 0
+	}
+	if r >= 0xD800 && r <= 0xDBFF {
+		p.highSur = r
+		return
+	}
+	p.appendRune(r)
+}
+
+func (p *parser) appendRune(r rune) {
+	if p.capturable() {
+		var buf [utf8.UTFMax]byte
+		n := utf8.EncodeRune(buf[:], r)
+		p.capText.Write(buf[:n])
+		return
+	}
+	var buf [utf8.UTFMax]byte
+	n := utf8.EncodeRune(buf[:], r)
+	p.textBuf.Write(buf[:n])
+}
+
+func (p *parser) appendText(s string) {
+	if p.st.mode == modeSkip {
+		return
+	}
+	if p.capturable() {
+		p.capText.WriteString(s)
+		return
+	}
+	p.textBuf.WriteString(s)
+}
+
+// flushParagraph 结束当前段落：在表格内并入单元格文本，否则产出段落块。
+func (p *parser) flushParagraph() {
+	if p.highSur != 0 {
+		p.appendRune('\uFFFD')
+		p.highSur = 0
+	}
+	raw := p.textBuf.String()
+	p.textBuf.Reset()
+	if p.st.inTable {
+		if cellText := strings.TrimSpace(raw); cellText != "" {
+			if p.cellBuf.Len() > 0 {
+				p.cellBuf.WriteString("\n")
+			}
+			p.cellBuf.WriteString(cellText)
+		}
+		return
+	}
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		p.listMarker = ""
+		return
+	}
+	p.flushTable()
+	level := p.headingLevel()
+	marker := strings.TrimSpace(p.listMarker)
+	p.listMarker = ""
+	isList := marker != "" || p.st.listID != 0
+	style := p.currentStyle()
+	b := Block{
+		Kind:     Paragraph,
+		Text:     text,
+		FontName: style.FontName,
+		FontSize: style.FontSize,
+		Bold:     style.Bold,
+		Italic:   style.Italic,
+		Level:    level,
+		List:     isList,
+		Marker:   marker,
+	}
+	p.blocks = append(p.blocks, b)
+}
+
+func (p *parser) currentStyle() textStyle {
+	s := textStyle{
+		FontSize: p.st.fontSize,
+		Bold:     p.st.bold,
+		Italic:   p.st.italic,
+	}
+	if f, ok := p.fonts[p.st.fontIdx]; ok {
+		s.FontName = f.Name
+	}
+	return s
+}
+
+func (p *parser) headingLevel() int {
+	if p.st.outlineLevel >= 0 {
+		return clampLevel(p.st.outlineLevel + 1)
+	}
+	if st, ok := p.styles[p.st.styleNum]; ok {
+		if st.Outline >= 0 {
+			return clampLevel(st.Outline + 1)
+		}
+		name := strings.ToLower(strings.TrimSpace(st.Name))
+		if strings.HasPrefix(name, "heading") {
+			n := strings.TrimSpace(strings.TrimPrefix(name, "heading"))
+			if v, err := strconv.Atoi(n); err == nil && v >= 1 && v <= 9 {
+				return v
+			}
+		}
+		if name == "title" {
+			return 1
+		}
+	}
+	return 0
+}
+
+func clampLevel(l int) int {
+	if l < 1 {
+		return 1
+	}
+	if l > 9 {
+		return 9
+	}
+	return l
+}
+
+// finishCell 结束当前表格单元格。
+func (p *parser) finishCell() {
+	cellText := strings.TrimSpace(p.textBuf.String())
+	if cellText != "" {
+		if p.cellBuf.Len() > 0 {
+			p.cellBuf.WriteString("\n")
+		}
+		p.cellBuf.WriteString(cellText)
+	}
+	p.textBuf.Reset()
+	text := strings.TrimSpace(p.cellBuf.String())
+	p.cellBuf.Reset()
+	var prop cellProp
+	if p.rowHasProps && p.cellIdx < len(p.rowProps) {
+		prop = p.rowProps[p.cellIdx]
+	}
+	p.cellIdx++
+	switch {
+	case prop.mergeCont && len(p.rowCells) > 0:
+		// 先找到被合并的首格（可能已有若干占位格），累加跨度并补零值占位。
+		idx := len(p.rowCells) - 1
+		for idx > 0 && p.rowCells[idx].Text == "" && p.rowCells[idx].ColSpan == 0 {
+			idx--
+		}
+		if p.rowCells[idx].ColSpan < 1 {
+			p.rowCells[idx].ColSpan = 1
+		}
+		p.rowCells[idx].ColSpan++
+		p.rowCells = append(p.rowCells, Cell{})
+	case prop.mergeCont:
+		p.rowCells = append(p.rowCells, Cell{})
+	case prop.mergeFirst:
+		p.rowCells = append(p.rowCells, Cell{Text: text, ColSpan: 1})
+	default:
+		p.rowCells = append(p.rowCells, Cell{Text: text})
+	}
+}
+
+// finishRow 结束当前表格行。
+func (p *parser) finishRow() {
+	if len(p.rowCells) > 0 {
+		row := make([]Cell, len(p.rowCells))
+		copy(row, p.rowCells)
+		if p.rowHeader {
+			for i := range row {
+				row[i].Header = true
+			}
+		}
+		p.tableRows = append(p.tableRows, row)
+	}
+	p.rowCells = nil
+	p.rowProps = nil
+	p.rowHasProps = false
+	p.rowHeader = false
+	p.cellIdx = 0
+	p.curCellProp = cellProp{}
+	p.st.inTable = false
+	p.textBuf.Reset()
+	p.cellBuf.Reset()
+}
+
+// flushTable 把累积的表格行产出为一个表格块。
+func (p *parser) flushTable() {
+	if len(p.tableRows) == 0 {
+		return
+	}
+	rows := p.tableRows
+	p.tableRows = nil
+	// 只保留有内容或跨度的行，整表空则跳过。
+	hasContent := false
+	for _, row := range rows {
+		for _, c := range row {
+			if c.Text != "" || c.ColSpan > 1 {
+				hasContent = true
+				break
+			}
+		}
+	}
+	if hasContent {
+		p.blocks = append(p.blocks, Block{Kind: Table, Rows: rows})
+	}
+}
+
+func isAlpha(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+func hexByte(a, b byte) (byte, bool) {
+	hi, ok1 := hexVal(a)
+	lo, ok2 := hexVal(b)
+	if !ok1 || !ok2 {
+		return 0, false
+	}
+	return hi<<4 | lo, true
+}
+
+func hexVal(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
+}
+
+// charsetCodepage 把 RTF \fcharsetN 映射到 Windows 代码页（0 表示未指定）。
+func charsetCodepage(charset int) int {
+	switch charset {
+	case 0, 1, 2:
+		return 1252
+	case 77:
+		return 10000
+	case 128:
+		return 932
+	case 129, 130:
+		return 949
+	case 134:
+		return 936
+	case 136:
+		return 950
+	case 161:
+		return 1253
+	case 162:
+		return 1254
+	case 163:
+		return 1258
+	case 177:
+		return 1255
+	case 178:
+		return 1256
+	case 186:
+		return 1257
+	case 204:
+		return 1251
+	case 222:
+		return 874
+	}
+	return 0
+}
+
+// codepageLabel 把代码页映射到 htmlindex 可识别的编码标签。
+func codepageLabel(cp int) string {
+	switch cp {
+	case 936:
+		return "gbk"
+	case 54936:
+		return "gb18030"
+	case 950:
+		return "big5"
+	case 932:
+		return "shift_jis"
+	case 949:
+		return "euc-kr"
+	case 65001:
+		return "utf-8"
+	case 10000:
+		return "macintosh"
+	case 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258, 874:
+		return "windows-" + strconv.Itoa(cp)
+	case 28591:
+		return "iso-8859-1"
+	}
+	return "windows-1252"
+}

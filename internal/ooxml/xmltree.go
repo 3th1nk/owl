@@ -15,7 +15,16 @@ type TreeNode struct {
 	Attrs    map[string]string
 	Children []*TreeNode
 	Text     strings.Builder // 直接文本内容（CharData 累积）
-	Parent   *TreeNode
+	// Content 按文档序保留文本段与子元素的交错顺序（混合内容，如 ODF
+	// 段落的 text:s/text:tab/span）；Children/Text 仍保留便于既有遍历。
+	Content []TreeNodeContent
+	Parent  *TreeNode
+}
+
+// TreeNodeContent 为混合内容的一项：Node 非空为子元素，否则为文本段。
+type TreeNodeContent struct {
+	Text string
+	Node *TreeNode
 }
 
 // ParseTree 把 XML 字节解析为树，返回文档根元素。空输入返回空节点；
@@ -54,6 +63,7 @@ func ParseTree(data []byte) (*TreeNode, error) {
 				}
 			}
 			cur.Children = append(cur.Children, node)
+			cur.Content = append(cur.Content, TreeNodeContent{Node: node})
 			cur = node
 			if root == sentinel {
 				root = node // 记录文档根元素
@@ -64,6 +74,9 @@ func ParseTree(data []byte) (*TreeNode, error) {
 			}
 		case xml.CharData:
 			cur.Text.Write(t)
+			if len(t) > 0 {
+				cur.Content = append(cur.Content, TreeNodeContent{Text: string(t)})
+			}
 		}
 	}
 	root.Parent = nil // 断开哨兵，根元素即树顶

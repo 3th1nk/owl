@@ -35,7 +35,7 @@
 ### 1.3 目标
 
 - **G1 统一 IR**：所有格式输出同一结构，下游（导出、检索、分块）写一份代码通吃；格式特有信息不丢失。
-- **G2 格式覆盖**：一期为 PDF（数字版 + 扫描版）、DOCX、XLSX、PPTX、HTML、Markdown、TXT、CSV；二期为旧版二进制 Office（.doc/.xls/.ppt）、EPUB、EML、图片。
+- **G2 格式覆盖**：一期为 PDF（数字版 + 扫描版）、DOCX、XLSX、PPTX、HTML、Markdown、TXT、CSV；二期（2026-12-17 输入侧广度批已交付）为旧版二进制 Office（.doc/.xls/.ppt）、RTF、MHTML、TSV、EML、EPUB、ODF（ODT/ODS/ODP）、OFD 与图片。
 - **G3 质量对标**：数字版 PDF 对齐 docling-parse / pymupdf4llm；扫描件 OCR 对标 PaddleOCR 官方 PP-OCRv6 管线（验收细则见第八章）；Office 对齐 docling 对应后端。
 - **G4 工程属性**：输出确定性（同输入同输出）、支持 `context` 取消、资源占用有上限、可 fuzz、交叉编译无障碍。
 - **G5 可评测**：在公开基准上有可复现的分数，并维护回归样本集。
@@ -508,8 +508,13 @@ S0-b 的可行性与选型已经过入场探测（引擎实测、权重来源闭
 | XLSX | 自研最小读取器 | 每个 sheet 投影为容器加表格；合并单元格转跨度；保留单元格类型与公式缓存值；识别表头行 |
 | HTML | x/net/html 加自研正文抽取 | 正文抽取（原 Go 移植 `go-readability` 已归档，需自行移植 Readability.js 的逻辑，Apache-2.0）；标题层级、表格跨度、代码块、链接 |
 | Markdown | goldmark | 语法树转 IR |
-| TXT、CSV | 标准库 | TXT 做段落切分与标题启发式；CSV 首行作表头 |
-| 二期 | 旧版 Office、EPUB、EML、图片 | 旧版格式移植 craft-libs 的 doc-binary、ppt-binary、xls 等库；Go 现成的 .doc 读取库有的不带许可证（如 `bytexlee/doc`），不可直接依赖 |
+| TXT、CSV、TSV | 标准库 | TXT 做段落切分与标题启发式；CSV/TSV 首行作表头（分隔符区分） |
+| RTF | 自研 tokenizer（internal/rtf） | 控制字/代码页与 Unicode、字体与样式表（样式名识别标题）、列表（listtext）、表格与水平合并；图片/脚注/页眉页脚跳过 |
+| MHTML、EML | 标准库 MIME + 自研递归解析（backend_mime.go） | MHTML 取主 HTML 部件走 HTML 后端（无 HTML 回退文本）；EML 头进根 Attrs、Subject 标题、HTML 优先纯文本兜底；附件不抽取 |
+| EPUB | 自研 zip/OPF 读取（zipread.go + backend_epub.go） | mimetype/container.xml/OPF manifest+spine，按 spine 阅读序逐章走 HTML 后端，linear=no 跳过 |
+| ODF（ODT/ODS/ODP） | 自研 content.xml 读取（backend_odf.go） | ODT 段落/标题/列表/表格；ODS 工作表/表格（重复列行、跨度、值类型）；ODP 幻灯片标题/列表/备注；样式与图像不解析 |
+| OFD | 自研 zip/XML 读取（backend_ofd.go） | OFD.xml→Document.xml→页面与模板页 Content.xml 的 TextObject，行聚类+x 排序，页尺寸 mm→pt；不重建表格 |
+| 旧版二进制 Office（.doc/.xls/.ppt） | 自研 CFB + 格式读取（internal/cfb、doc、xls、ppt） | DOC 片段表/Word6 fallback 提取正文段落；XLS BIFF8 SST/合并/日期格式；PPT 持久化目录定位幻灯片、TextChars/TextBytes 与 SlideListWithText 回退；深度语义简化边界见 AGENTS.md |
 
 Office 格式的实现细节参照 craft-libs 对应库，源码规模：DOCX 约 1.4MB，旧版 DOC 约 1.7MB，PPTX 与 DrawingML 合计约 1.3MB，XLSX 与旧版 XLS 合计约 0.7MB。
 

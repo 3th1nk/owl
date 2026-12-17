@@ -1,0 +1,340 @@
+// Package cfb 读取 OLE2 复合文档（Compound File Binary，[MS-CFB]）容器，
+// 供旧版二进制 Office（.doc/.xls/.ppt）后端共享。只实现读取所需最小集：
+// FAT/DIFAT 链、目录项与常规流/Mini 流解出。
+package cfb
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf16"
+)
+
+var signature = []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}
+
+const (
+	endOfChain = 0xFFFFFFFE
+	freeSect   = 0xFFFFFFFF
+	noStream   = 0xFFFFFFFF
+)
+
+// File 为打开的复合文档。
+type File struct {
+	data         []byte
+	majorVersion uint16
+	sectorSize   int
+	miniSector   int
+	miniCutoff   uint32
+	fat          []uint32
+	miniFAT      []uint32
+	dirs         []dirEntry
+	rootStream   []byte
+	streamByName map[string][]byte
+}
+
+type dirEntry struct {
+	name  string
+	typ   byte // 1=storage, 2=stream, 5=root
+	start uint32
+	size  uint64
+	child uint32
+	left  uint32
+	right uint32
+}
+
+// Kind 识别复合文档承载的 Office 应用类型："doc"、"xls"、"ppt" 或空。
+func Kind(data []byte) string {
+	f, err := Open(data)
+	if err != nil {
+		return ""
+	}
+	names := f.Names()
+	for _, n := range names {
+		switch strings.ToLower(n) {
+		case "worddocument":
+			return "doc"
+		case "workbook", "book":
+			return "xls"
+		case "powerpoint document":
+			return "ppt"
+		}
+	}
+	return ""
+}
+
+// Open 解析复合文档容器并建立流索引。
+func Open(data []byte) (*File, error) {
+	if len(data) < 512 || !bytes.Equal(data[:8], signature) {
+		return nil, errors.New("cfb: 非法头签名")
+	}
+	secShift := binary.LittleEndian.Uint16(data[0x1E:])
+	miniShift := binary.LittleEndian.Uint16(data[0x20:])
+	if secShift < 7 || secShift > 16 {
+		return nil, fmt.Errorf("cfb: 非法扇区大小指数 %d", secShift)
+	}
+	if miniShift < 3 || miniShift > secShift {
+		return nil, fmt.Errorf("cfb: 非法 Mini 扇区指数 %d", miniShift)
+	}
+	f := &File{
+		data:         data,
+		majorVersion: binary.LittleEndian.Uint16(data[0x1A:]),
+		sectorSize:   1 << secShift,
+		miniSector:   1 << miniShift,
+		miniCutoff:   binary.LittleEndian.Uint32(data[0x38:]),
+		streamByName: map[string][]byte{},
+	}
+	if f.miniCutoff == 0 {
+		f.miniCutoff = 4096
+	}
+	if err := f.readFAT(); err != nil {
+		return nil, err
+	}
+	if err := f.readDirs(); err != nil {
+		return nil, err
+	}
+	if err := f.readMiniFAT(); err != nil {
+		return nil, err
+	}
+	// 根目录项的流即 Mini 流容器。
+	for _, d := range f.dirs {
+		if d.typ == 5 {
+			b, err := f.readRegular(d.start, d.size)
+			if err != nil {
+				return nil, fmt.Errorf("cfb: Mini 流读取失败: %w", err)
+			}
+			f.rootStream = b
+			break
+		}
+	}
+	return f, nil
+}
+
+// Names 返回全部流名称。
+func (f *File) Names() []string {
+	out := make([]string, 0, len(f.dirs))
+	for _, d := range f.dirs {
+		if d.typ == 2 {
+			out = append(out, d.name)
+		}
+	}
+	return out
+}
+
+// Stream 按名称（不区分大小写）读取流字节。
+func (f *File) Stream(name string) ([]byte, error) {
+	key := strings.ToLower(name)
+	for _, d := range f.dirs {
+		if d.typ != 2 || strings.ToLower(d.name) != key {
+			continue
+		}
+		var (
+			b   []byte
+			err error
+		)
+		if int(d.size) < int(f.miniCutoff) {
+			b, err = f.readMini(d.start, d.size)
+		} else {
+			b, err = f.readRegular(d.start, d.size)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return b, nil
+	}
+	return nil, fmt.Errorf("cfb: 流不存在: %s", name)
+}
+
+// Has 报告是否存在指定名称的流。
+func (f *File) Has(name string) bool {
+	key := strings.ToLower(name)
+	for _, d := range f.dirs {
+		if d.typ == 2 && strings.ToLower(d.name) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// readFAT 组装 FAT 扇区表（含 DIFAT 扩展链）。
+func (f *File) readFAT() error {
+	headerEntries := 109
+	difat := make([]uint32, 0, headerEntries)
+	for i := 0; i < headerEntries; i++ {
+		id := binary.LittleEndian.Uint32(f.data[0x4C+i*4:])
+		if id != freeSect {
+			difat = append(difat, id)
+		}
+	}
+	next := binary.LittleEndian.Uint32(f.data[0x44:])
+	seen := map[uint32]bool{}
+	for next != endOfChain && next != freeSect && next != 0 {
+		if seen[next] || len(difat) > 1<<20 {
+			return errors.New("cfb: DIFAT 链成环")
+		}
+		seen[next] = true
+		off := f.sectorOffset(next)
+		if off < 0 || off+f.sectorSize > len(f.data) {
+			return errors.New("cfb: DIFAT 扇区越界")
+		}
+		sec := f.data[off : off+f.sectorSize]
+		n := f.sectorSize/4 - 1
+		for i := 0; i < n; i++ {
+			id := binary.LittleEndian.Uint32(sec[i*4:])
+			if id != freeSect {
+				difat = append(difat, id)
+			}
+		}
+		next = binary.LittleEndian.Uint32(sec[n*4:])
+	}
+	per := f.sectorSize / 4
+	f.fat = make([]uint32, 0, len(difat)*per)
+	for _, sid := range difat {
+		off := f.sectorOffset(sid)
+		if off < 0 || off+f.sectorSize > len(f.data) {
+			return errors.New("cfb: FAT 扇区越界")
+		}
+		sec := f.data[off : off+f.sectorSize]
+		for i := 0; i < per; i++ {
+			f.fat = append(f.fat, binary.LittleEndian.Uint32(sec[i*4:]))
+		}
+	}
+	return nil
+}
+
+// readDirs 沿目录链解析全部 128 字节目录项。
+func (f *File) readDirs() error {
+	start := binary.LittleEndian.Uint32(f.data[0x30:])
+	raw, err := f.readRegular(start, 0)
+	if err != nil {
+		return fmt.Errorf("cfb: 目录流读取失败: %w", err)
+	}
+	for i := 0; i+128 <= len(raw); i += 128 {
+		e := raw[i : i+128]
+		typ := e[0x42]
+		if typ == 0 {
+			continue
+		}
+		d := dirEntry{
+			typ:   typ,
+			left:  binary.LittleEndian.Uint32(e[0x44:]),
+			right: binary.LittleEndian.Uint32(e[0x48:]),
+			child: binary.LittleEndian.Uint32(e[0x4C:]),
+			start: binary.LittleEndian.Uint32(e[0x74:]),
+			size:  binary.LittleEndian.Uint64(e[0x78:]),
+		}
+		// v3 目录项高 4 字节大小未定义（可能为垃圾），只取低 32 位。
+		if f.majorVersion == 3 {
+			d.size = uint64(binary.LittleEndian.Uint32(e[0x78:]))
+		}
+		nameLen := int(binary.LittleEndian.Uint16(e[0x40:]))
+		if nameLen >= 2 && nameLen <= 64 {
+			u := make([]uint16, 0, nameLen/2-1)
+			for j := 0; j+1 < nameLen-1 && j+1 < 64; j += 2 {
+				u = append(u, binary.LittleEndian.Uint16(e[j:]))
+			}
+			d.name = string(utf16.Decode(u))
+		}
+		f.dirs = append(f.dirs, d)
+	}
+	return nil
+}
+
+// readMiniFAT 读取 Mini FAT 链。
+func (f *File) readMiniFAT() error {
+	start := binary.LittleEndian.Uint32(f.data[0x3C:])
+	if start == endOfChain || start == freeSect || start == 0 {
+		return nil
+	}
+	raw, err := f.readRegular(start, 0)
+	if err != nil {
+		return fmt.Errorf("cfb: MiniFAT 读取失败: %w", err)
+	}
+	for i := 0; i+4 <= len(raw); i += 4 {
+		f.miniFAT = append(f.miniFAT, binary.LittleEndian.Uint32(raw[i:]))
+	}
+	return nil
+}
+
+func (f *File) sectorOffset(sid uint32) int {
+	return int(sid+1) * f.sectorSize
+}
+
+// readChain 按 FAT/MiniFAT 链拼接扇区；size 为 0 表示读完整条链。
+func (f *File) readChain(start uint32, size uint64, mini bool) ([]byte, error) {
+	table := f.fat
+	ss := f.sectorSize
+	base := f.data
+	if mini {
+		table = f.miniFAT
+		ss = f.miniSector
+		base = f.rootStream
+	}
+	var out []byte
+	seen := map[uint32]bool{}
+	cur := start
+	limit := len(base)
+	if size > 0 && int(size) <= len(base) {
+		limit = int(size)
+	}
+	for cur != endOfChain && cur != freeSect {
+		if int(cur) >= len(table) {
+			return nil, errors.New("cfb: 扇区链指向表外")
+		}
+		if seen[cur] {
+			return nil, errors.New("cfb: 扇区链成环")
+		}
+		seen[cur] = true
+		var off int
+		if mini {
+			off = int(cur) * ss
+		} else {
+			off = f.sectorOffset(cur)
+		}
+		if off < 0 || off+ss > len(base) {
+			if size > 0 && off < limit && off < len(base) {
+				out = append(out, base[off:minInt(off+ss, len(base))]...)
+				break
+			}
+			return nil, errors.New("cfb: 扇区越界")
+		}
+		out = append(out, base[off:off+ss]...)
+		if size > 0 && len(out) >= limit {
+			out = out[:limit]
+			break
+		}
+		cur = table[cur]
+	}
+	if size > 0 {
+		if uint64(len(out)) < size {
+			return out, nil // 容错：截断流按实有字节返回
+		}
+		out = out[:size]
+	}
+	return out, nil
+}
+
+func (f *File) readRegular(start uint32, size uint64) ([]byte, error) {
+	if start == endOfChain || start == freeSect {
+		return nil, nil
+	}
+	return f.readChain(start, size, false)
+}
+
+func (f *File) readMini(start uint32, size uint64) ([]byte, error) {
+	if start == endOfChain || start == freeSect || start == noStream {
+		return nil, nil
+	}
+	if len(f.rootStream) == 0 {
+		return f.readRegular(start, size)
+	}
+	return f.readChain(start, size, true)
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

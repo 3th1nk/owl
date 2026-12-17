@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"path"
 	"strings"
+
+	"github.com/3th1nk/owl/internal/cfb"
 )
 
 // Format 为格式标识，取值与根包 owl.Format 一致。
@@ -21,7 +23,19 @@ const (
 	Markdown Format = "markdown"
 	Text     Format = "text"
 	CSV      Format = "csv"
+	TSV      Format = "tsv"
 	Image    Format = "image"
+	RTF      Format = "rtf"
+	MHTML    Format = "mhtml"
+	EML      Format = "eml"
+	EPUB     Format = "epub"
+	ODT      Format = "odt"
+	ODS      Format = "ods"
+	ODP      Format = "odp"
+	OFD      Format = "ofd"
+	DOC      Format = "doc"
+	XLS      Format = "xls"
+	PPT      Format = "ppt"
 	Unknown  Format = "unknown"
 )
 
@@ -33,12 +47,15 @@ func Sniff(name string, data []byte) Format {
 		return f
 	}
 	switch ext {
-	case "pdf", "docx", "xlsx", "pptx", "html", "htm", "xhtml", "md", "markdown", "csv", "txt",
-		"jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp":
+	case "pdf", "docx", "xlsx", "pptx", "html", "htm", "xhtml", "md", "markdown", "csv", "tsv", "txt",
+		"jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp",
+		"rtf", "mht", "mhtml", "eml", "epub", "odt", "ods", "odp", "ofd", "doc", "xls", "ppt":
 		return byExt(ext)
 	}
-	// 无魔数且扩展名不认识：若内容形如 HTML 仍识别为 HTML；
-	// 含 NUL 字节的二进制流报无法识别；其余按纯文本。
+	// 无魔数且扩展名不认识：MIME 头（MHTML/EML）→ HTML → 纯文本。
+	if f := looksLikeMIME(data); f != Unknown {
+		return f
+	}
 	if looksLikeHTML(data) {
 		return HTML
 	}
@@ -65,6 +82,10 @@ func byMagic(data []byte) Format {
 		return PDF
 	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
 		return sniffZip(data)
+	case looksLikeRTF(data):
+		return RTF
+	case bytes.HasPrefix(data, []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")):
+		return sniffCFB(data)
 	case bytes.HasPrefix(data, []byte("\xff\xd8\xff")):
 		return Image // JPEG
 	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
@@ -108,21 +129,73 @@ func byExt(ext string) Format {
 		return Markdown
 	case "csv":
 		return CSV
+	case "tsv":
+		return TSV
 	case "jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp":
 		return Image
+	case "rtf":
+		return RTF
+	case "mht", "mhtml":
+		return MHTML
+	case "eml":
+		return EML
+	case "epub":
+		return EPUB
+	case "odt":
+		return ODT
+	case "ods":
+		return ODS
+	case "odp":
+		return ODP
+	case "ofd":
+		return OFD
+	case "doc":
+		return DOC
+	case "xls":
+		return XLS
+	case "ppt":
+		return PPT
 	default:
 		return Text
 	}
 }
 
-// sniffZip 打开 zip 容器，按 OOXML 各部件的所在目录区分格式。
+// sniffZip 打开 zip 容器，按 OOXML 部件目录或 OCF 的 mimetype 条目
+// 区分格式；EPUB/ODF 以 mimetype 为准（OCF 规范要求首条目明文存储），
+// OFD 以 OFD.xml 存在为准，EPUB 兜底识别 META-INF/container.xml。
 func sniffZip(data []byte) Format {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return Unknown
 	}
+	hasContainer, hasOFD := false, false
 	for _, f := range zr.File {
-		name := path.Clean(f.Name)
+		name := path.Clean(strings.TrimPrefix(f.Name, "/"))
+		switch {
+		case name == "mimetype":
+			if m := readZipHead(f, 128); m != "" {
+				switch {
+				case m == "application/epub+zip":
+					return EPUB
+				case strings.HasPrefix(m, "application/vnd.oasis.opendocument."):
+					switch strings.TrimPrefix(m, "application/vnd.oasis.opendocument.") {
+					case "text", "text-template":
+						return ODT
+					case "spreadsheet", "spreadsheet-template":
+						return ODS
+					case "presentation", "presentation-template":
+						return ODP
+					}
+				}
+			}
+		case strings.EqualFold(name, "OFD.xml"):
+			hasOFD = true
+		case strings.EqualFold(name, "META-INF/container.xml"):
+			hasContainer = true
+		}
+	}
+	for _, f := range zr.File {
+		name := path.Clean(strings.TrimPrefix(f.Name, "/"))
 		switch {
 		case strings.HasPrefix(name, "word/"):
 			return DOCX
@@ -131,6 +204,92 @@ func sniffZip(data []byte) Format {
 		case strings.HasPrefix(name, "ppt/"):
 			return PPTX
 		}
+	}
+	if hasOFD {
+		return OFD
+	}
+	if hasContainer {
+		return EPUB
+	}
+	return Unknown
+}
+
+// readZipHead 读 zip 条目开头最多 n 字节并裁剪空白。
+func readZipHead(f *zip.File, n int) string {
+	rc, err := f.Open()
+	if err != nil {
+		return ""
+	}
+	defer rc.Close()
+	buf := make([]byte, n)
+	m, _ := rc.Read(buf)
+	return strings.TrimSpace(string(buf[:m]))
+}
+
+// looksLikeRTF 判断内容是否为 RTF：跳过 BOM 与空白后以 {\rtf 开头。
+func looksLikeRTF(data []byte) bool {
+	b := bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	b = bytes.TrimLeft(b, " \t\r\n")
+	return bytes.HasPrefix(b, []byte("{\\rtf"))
+}
+
+// sniffCFB 依据复合文档流名区分旧版 Office 三格式。
+func sniffCFB(data []byte) Format {
+	switch cfb.Kind(data) {
+	case "doc":
+		return DOC
+	case "xls":
+		return XLS
+	case "ppt":
+		return PPT
+	}
+	return Unknown
+}
+
+// looksLikeMIME 识别 MIME 头（MHTML 与 EML）：MIME-Version 或
+// multipart Content-Type 是可靠信号；含多封邮件常见头时保守归 EML。
+func looksLikeMIME(data []byte) Format {
+	head := data
+	if len(head) > 8192 {
+		head = head[:8192]
+	}
+	if i := bytes.Index(head, []byte("\r\n\r\n")); i >= 0 {
+		head = head[:i]
+	} else if i := bytes.Index(head, []byte("\n\n")); i >= 0 {
+		head = head[:i]
+	} else {
+		return Unknown
+	}
+	lines := strings.Split(strings.ReplaceAll(string(head), "\r\n", "\n"), "\n")
+	if len(lines) == 0 {
+		return Unknown
+	}
+	ct, mimeVersion, mailHeaders := "", false, 0
+	for _, ln := range lines {
+		if ln == "" || (ln[0] == ' ' || ln[0] == '\t') {
+			continue // 折叠续行忽略
+		}
+		i := strings.IndexByte(ln, ':')
+		if i <= 0 {
+			return Unknown
+		}
+		key := strings.ToLower(strings.TrimSpace(ln[:i]))
+		val := strings.TrimSpace(ln[i+1:])
+		switch key {
+		case "content-type":
+			ct = strings.ToLower(val)
+		case "mime-version":
+			mimeVersion = true
+			mailHeaders++
+		case "from", "to", "subject", "date", "message-id", "reply-to", "cc", "return-path", "received":
+			mailHeaders++
+		}
+	}
+	if strings.HasPrefix(ct, "multipart/related") {
+		return MHTML
+	}
+	if mimeVersion || mailHeaders >= 2 {
+		return EML
 	}
 	return Unknown
 }

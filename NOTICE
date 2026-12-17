@@ -192,3 +192,10 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    补齐、RTC/ELR 同步）；行尾流尽的剩余字节冲刷为本库对 pdf.js
    纯 JS 版截断缺陷的修正。
    登记日期：2026-12-15
+16. ofdrw 测试资源（OFD 解析回归样本）
+   来源：ofdrw/ofdrw（Java OFD 读写库）ofdrw-converter/src/test/resources/helloworld.ofd
+   地址：https://github.com/ofdrw/ofdrw
+   许可：MIT License（Copyright (c) 2020 Quan guanyu）
+   用法：testdata/ofd/ofdrw-helloworld.ofd 作输入侧广度批 OFD 解析回归样本，
+   SHA-256 见 testdata/README.md。
+   登记日期：2026-12-17

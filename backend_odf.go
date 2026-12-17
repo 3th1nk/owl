@@ -1,0 +1,739 @@
+package owl
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/3th1nk/owl/internal/ooxml"
+)
+
+// parseODF 解析 OpenDocument（ODT/ODS/ODP）输入：读取 content.xml（可选
+// styles.xml 补充列表样式），按格式投影为 IR。
+func parseODF(ctx context.Context, doc *Document, data []byte, format Format) error {
+	z, err := openZipPackage(data, 20000, 256<<20, 512<<20)
+	if err != nil {
+		return err
+	}
+	contentData, err := z.Read("content.xml")
+	if err != nil {
+		return fmt.Errorf("odf: 读取 content.xml 失败: %w", err)
+	}
+	contentTree, err := ooxml.ParseTree(decodeXMLCharset(contentData))
+	if err != nil && contentTree == nil {
+		return fmt.Errorf("odf: content.xml 解析失败: %w", err)
+	}
+	listStyles := map[string]bool{} // 列表样式名 → 是否有序
+	collectODFListStyles(contentTree, listStyles)
+	if stylesData, err := z.Read("styles.xml"); err == nil {
+		if stylesTree, err := ooxml.ParseTree(decodeXMLCharset(stylesData)); stylesTree != nil {
+			collectODFListStyles(stylesTree, listStyles)
+			_ = err
+		}
+	}
+	body := findODFElement(contentTree, "body")
+	if body == nil {
+		return fmt.Errorf("odf: content.xml 无 office:body")
+	}
+	switch format {
+	case FormatODT:
+		text := findODFChild(body, "text")
+		if text == nil {
+			return fmt.Errorf("odt: 无 office:text 正文")
+		}
+		odtBlocks(doc, text, doc.Root, listStyles)
+	case FormatODS:
+		sheet := findODFChild(body, "spreadsheet")
+		if sheet == nil {
+			return fmt.Errorf("ods: 无 office:spreadsheet 正文")
+		}
+		return odsSheets(ctx, doc, sheet)
+	case FormatODP:
+		pres := findODFChild(body, "presentation")
+		if pres == nil {
+			return fmt.Errorf("odp: 无 office:presentation 正文")
+		}
+		return odpSlides(ctx, doc, pres)
+	default:
+		return fmt.Errorf("odf: 未知格式 %s", format)
+	}
+	return nil
+}
+
+// findODFElement 深度优先查找首个指定 Local 名的元素。
+func findODFElement(n *ooxml.TreeNode, name string) *ooxml.TreeNode {
+	if n == nil {
+		return nil
+	}
+	if n.Name == name {
+		return n
+	}
+	for _, c := range n.Children {
+		if r := findODFElement(c, name); r != nil {
+			return r
+		}
+	}
+	return nil
+}
+
+// findODFChild 返回直接子元素中首个指定名者。
+func findODFChild(n *ooxml.TreeNode, name string) *ooxml.TreeNode {
+	if n == nil {
+		return nil
+	}
+	for _, c := range n.Children {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+// collectODFListStyles 收集 text:list-style 定义的有序性（level 1 的
+// list-level-style-number 为有序，bullet/image 为无序）。
+func collectODFListStyles(root *ooxml.TreeNode, out map[string]bool) {
+	if root == nil {
+		return
+	}
+	for _, ls := range root.Descendants("list-style") {
+		name := ls.Attr("name")
+		if name == "" {
+			continue
+		}
+		for _, c := range ls.Children {
+			switch c.Name {
+			case "list-level-style-number":
+				if lv := c.Attr("level"); lv == "" || lv == "1" {
+					out[name] = true
+					goto next
+				}
+			case "list-level-style-bullet", "list-level-style-image":
+				if lv := c.Attr("level"); lv == "" || lv == "1" {
+					out[name] = false
+					goto next
+				}
+			}
+		}
+	next:
+	}
+}
+
+// odfStyleHeadingLevel 从 ODF 样式名推断标题层级（Heading_20_N /
+// "Heading N" / Title）。
+func odfStyleHeadingLevel(style string) int {
+	if style == "" {
+		return 0
+	}
+	s := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(style, "_20_", " ")))
+	if s == "title" {
+		return 1
+	}
+	if !strings.HasPrefix(s, "heading") {
+		return 0
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(s, "heading"))
+	rest = strings.TrimLeft(rest, "_ -")
+	if rest == "" {
+		return 1
+	}
+	if n, err := strconv.Atoi(rest); err == nil && n >= 1 && n <= 9 {
+		return n
+	}
+	return 0
+}
+
+// odfInlineText 提取段落/单元格内行内元素文本（text:s 重复空格、tab、
+// line-break；note/annotation/frame 跳过）。按 TreeNode.Content 的混合
+// 内容顺序拼接，保证 text:s/text:tab 落在正确位置。
+func odfInlineText(n *ooxml.TreeNode) string {
+	var b strings.Builder
+	var walk func(*ooxml.TreeNode)
+	walk = func(p *ooxml.TreeNode) {
+		for _, seg := range p.Content {
+			c := seg.Node
+			if c == nil {
+				b.WriteString(seg.Text)
+				continue
+			}
+			switch c.Name {
+			case "s":
+				count := 1
+				if v, err := strconv.Atoi(c.Attr("c")); err == nil && v > 0 {
+					count = v
+				}
+				if count > 4096 {
+					count = 4096
+				}
+				b.WriteString(strings.Repeat(" ", count))
+			case "tab":
+				b.WriteByte('\t')
+			case "line-break":
+				b.WriteByte('\n')
+			case "soft-page-break", "note", "annotation", "frame", "image", "drawing", "bookmark", "bookmark-start", "bookmark-end", "reference-mark", "reference-mark-start", "reference-mark-end":
+				// 跳过脚注/批注/图形与标记元素
+			default:
+				walk(c)
+			}
+		}
+	}
+	walk(n)
+	return b.String()
+}
+
+// odtBlockElement 把块级元素投影到 parent。
+func odtBlocks(doc *Document, n *ooxml.TreeNode, parent NodeID, listStyles map[string]bool) {
+	for _, c := range n.Children {
+		switch c.Name {
+		case "p":
+			text := strings.TrimSpace(odfInlineText(c))
+			if text == "" {
+				continue
+			}
+			level := odfStyleHeadingLevel(c.Attr("style-name"))
+			odtAddTextNode(doc, parent, text, level)
+		case "h":
+			text := strings.TrimSpace(odfInlineText(c))
+			if text == "" {
+				continue
+			}
+			level := 1
+			if v, err := strconv.Atoi(c.Attr("outline-level")); err == nil && v >= 1 && v <= 9 {
+				level = v
+			} else if l := odfStyleHeadingLevel(c.Attr("style-name")); l > 0 {
+				level = l
+			}
+			odtAddTextNode(doc, parent, text, level)
+		case "list":
+			odtList(doc, c, parent, listStyles)
+		case "table":
+			if td := odfTable(c, false); td != nil {
+				id := doc.NewNode()
+				node := doc.Node(id)
+				node.Layer = LayerBody
+				node.Type = LabelTable
+				node.Table = td
+				doc.AddChild(parent, id)
+			}
+		case "section", "index-body", "table-of-content", "alphabetical-index", "bibliography", "illustration-index", "user-index", "object-index":
+			odtBlocks(doc, c, parent, listStyles)
+		}
+	}
+}
+
+func odtAddTextNode(doc *Document, parent NodeID, text string, level int) {
+	id := doc.NewNode()
+	n := doc.Node(id)
+	n.Layer = LayerBody
+	if level > 0 {
+		if level == 1 {
+			n.Type = LabelTitle
+		} else {
+			n.Type = LabelSectionHeader
+		}
+		n.Level = level
+	} else {
+		n.Type = LabelText
+	}
+	n.Text = text
+	doc.AddChild(parent, id)
+}
+
+// odtList 投影 ODF 列表：列表容器 + 列表项（可嵌套子列表）。
+func odtList(doc *Document, n *ooxml.TreeNode, parent NodeID, listStyles map[string]bool) {
+	ordered := false
+	if st := n.Attr("style-name"); st != "" {
+		if v, ok := listStyles[st]; ok {
+			ordered = v
+		}
+	} else {
+		ordered = true // 缺省编号列表
+	}
+	id := doc.NewNode()
+	g := doc.Node(id)
+	g.Layer = LayerBody
+	g.Type = LabelGroup
+	g.Group = &Group{Kind: GroupList}
+	g.Attrs = Attrs{"odf.ordered": ordered}
+	doc.AddChild(parent, id)
+
+	for _, item := range n.Children {
+		if item.Name != "list-item" && item.Name != "list-header" {
+			continue
+		}
+		var paras []string
+		for _, child := range item.Children {
+			if child.Name == "p" {
+				if t := strings.TrimSpace(odfInlineText(child)); t != "" {
+					paras = append(paras, t)
+				}
+			}
+		}
+		// 列表项即使无直接段落（仅嵌套子列表）也保留容器关系。
+		itemID := doc.NewNode()
+		it := doc.Node(itemID)
+		it.Layer = LayerBody
+		it.Type = LabelListItem
+		it.Text = strings.Join(paras, "\n")
+		doc.AddChild(id, itemID)
+		for _, child := range item.Children {
+			if child.Name == "list" {
+				odtList(doc, child, itemID, listStyles)
+			}
+		}
+	}
+}
+
+// odfCellInfo 为构建表格行时的单元格数据与类型线索。
+type odfCellInfo struct {
+	cell    Cell
+	isValue bool // 数值/日期等非文本值（ODS 表头启发式用）
+}
+
+// odfTable 解析 ODF 表格：行/单元格/重复与跨度，覆盖格子作零值占位
+// （网格对齐）；表头来自 table-header-rows 或单元格标题样式。
+func odfTable(tbl *ooxml.TreeNode, ods bool) *TableData {
+	var rows [][]odfCellInfo
+	addRow := func(rowNode *ooxml.TreeNode, headerRow bool) {
+		var row []odfCellInfo
+		pendingEmpty := 0
+		flushEmpty := func() {
+			if pendingEmpty > 0 && len(row) < 4096 {
+				if len(row)+pendingEmpty > 4096 {
+					pendingEmpty = 4096 - len(row)
+				}
+				for i := 0; i < pendingEmpty; i++ {
+					row = append(row, odfCellInfo{})
+				}
+			}
+			pendingEmpty = 0
+		}
+		for _, cellNode := range rowNode.Children {
+			if cellNode.Name != "table-cell" && cellNode.Name != "covered-table-cell" {
+				continue
+			}
+			rep := 1
+			if v, err := strconv.Atoi(cellNode.Attr("number-columns-repeated")); err == nil && v > 0 {
+				rep = v
+			}
+			if cellNode.Name == "covered-table-cell" {
+				// 覆盖格：显式零值占位（网格对齐）；重复覆盖格同样补齐。
+				flushEmpty()
+				for k := 0; k < rep && len(row) < 4096; k++ {
+					row = append(row, odfCellInfo{})
+				}
+				continue
+			}
+			text := odfCellText(cellNode)
+			colSpan := 1
+			if v, err := strconv.Atoi(cellNode.Attr("number-columns-spanned")); err == nil && v > 1 {
+				colSpan = v
+			}
+			rowSpan := 0
+			if v, err := strconv.Atoi(cellNode.Attr("number-rows-spanned")); err == nil && v > 1 {
+				rowSpan = v
+			}
+			vt := strings.ToLower(cellNode.Attr("value-type"))
+			isValue := odtIsValueType(vt)
+			header := headerRow || odtCellHeadingStyle(cellNode)
+			if text == "" && colSpan == 1 && rowSpan == 0 && !header {
+				pendingEmpty += rep
+				continue
+			}
+			flushEmpty()
+			for k := 0; k < rep && len(row) < 4096; k++ {
+				c := Cell{Text: text, ColSpan: colSpan, RowSpan: rowSpan, Header: header}
+				row = append(row, odfCellInfo{cell: c, isValue: isValue})
+			}
+		}
+		if len(row) > 0 {
+			rows = append(rows, row)
+		}
+	}
+	var walkRows func(*ooxml.TreeNode, bool)
+	walkRows = func(n *ooxml.TreeNode, header bool) {
+		for _, c := range n.Children {
+			switch c.Name {
+			case "table-row":
+				rep := 1
+				if v, err := strconv.Atoi(c.Attr("number-rows-repeated")); err == nil && v > 1 {
+					rep = v
+				}
+				before := len(rows)
+				addRow(c, header)
+				if len(rows) > before && rep > 1 {
+					// 重复行：保留内容行（封顶防病态膨胀）。
+					if rep > 1024 {
+						rep = 1024
+					}
+					base := rows[before]
+					for i := 1; i < rep; i++ {
+						cp := make([]odfCellInfo, len(base))
+						copy(cp, base)
+						rows = append(rows, cp)
+					}
+				}
+			case "table-header-rows":
+				walkRows(c, true)
+			case "table-row-group", "table-rows", "table-header-columns":
+				walkRows(c, header)
+			}
+		}
+	}
+	walkRows(tbl, false)
+	if len(rows) == 0 {
+		return nil
+	}
+	td := &TableData{Cells: make([][]Cell, len(rows)), Rows: len(rows)}
+	for i, r := range rows {
+		td.Cells[i] = make([]Cell, len(r))
+		for j, ci := range r {
+			td.Cells[i][j] = ci.cell
+		}
+		if len(r) > td.Cols {
+			td.Cols = len(r)
+		}
+	}
+	if ods {
+		// 表头启发式（对齐 XLSX）：首行无值类型单元格且非空时标记表头。
+		first := rows[0]
+		hasText, hasValue := false, false
+		for _, ci := range first {
+			if ci.cell.Text != "" {
+				hasText = true
+			}
+			if ci.isValue {
+				hasValue = true
+			}
+		}
+		if hasText && !hasValue && len(rows) > 1 {
+			for j := range td.Cells[0] {
+				if td.Cells[0][j].Text != "" {
+					td.Cells[0][j].Header = true
+				}
+			}
+		}
+	}
+	return td
+}
+
+func odtIsValueType(vt string) bool {
+	switch vt {
+	case "float", "percentage", "currency", "date", "time", "boolean":
+		return true
+	}
+	return false
+}
+
+func odtCellHeadingStyle(cellNode *ooxml.TreeNode) bool {
+	for _, p := range cellNode.Children {
+		if p.Name == "p" || p.Name == "h" {
+			if odfStyleHeadingLevel(p.Attr("style-name")) > 0 || p.Name == "h" {
+				return true
+			}
+			if strings.Contains(strings.ToLower(strings.ReplaceAll(p.Attr("style-name"), "_20_", " ")), "heading") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// odfCellText 提取单元格文本（多段落以换行连接）；无 text:p 时按
+// value-type 回退到 office:value / *-value 属性。
+func odfCellText(cellNode *ooxml.TreeNode) string {
+	var paras []string
+	for _, c := range cellNode.Children {
+		if c.Name == "p" || c.Name == "h" {
+			if t := strings.TrimSpace(odfInlineText(c)); t != "" {
+				paras = append(paras, t)
+			}
+		}
+	}
+	if len(paras) > 0 {
+		return strings.Join(paras, "\n")
+	}
+	if v := cellNode.Attr("value"); v != "" {
+		return v
+	}
+	for _, k := range []string{"string-value", "date-value", "time-value", "boolean-value", "formula"} {
+		if v := cellNode.Attr(k); v != "" {
+			if k == "formula" {
+				continue
+			}
+			return v
+		}
+	}
+	return ""
+}
+
+// odsSheets 投影 ODS 工作表：每个 table:table 一个 sheet 容器 + 表格节点。
+func odsSheets(ctx context.Context, doc *Document, sheet *ooxml.TreeNode) error {
+	for _, tbl := range sheet.Children {
+		if err := ctxErr(ctx); err != nil {
+			return err
+		}
+		if tbl.Name != "table" {
+			continue
+		}
+		td := odfTable(tbl, true)
+		if td == nil {
+			continue
+		}
+		name := tbl.Attr("name")
+		groupID := doc.NewNode()
+		g := doc.Node(groupID)
+		g.Layer = LayerBody
+		g.Type = LabelGroup
+		g.Group = &Group{Kind: GroupSheet, Label: name}
+		g.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorSheet, Value: name}}}}
+		doc.AddChild(doc.Root, groupID)
+
+		tableID := doc.NewNode()
+		t := doc.Node(tableID)
+		t.Layer = LayerBody
+		t.Type = LabelTable
+		t.Table = td
+		doc.AddChild(groupID, tableID)
+	}
+	return nil
+}
+
+// odpSlides 投影 ODP 幻灯片：每页一个 slide 容器，标题占位符产 title，
+// outline 占位符按列表项投影，备注进 notes 层。
+func odpSlides(ctx context.Context, doc *Document, pres *ooxml.TreeNode) error {
+	idx := 0
+	for _, page := range pres.Children {
+		if page.Name != "page" {
+			continue
+		}
+		if err := ctxErr(ctx); err != nil {
+			return err
+		}
+		idx++
+		label := page.Attr("name")
+		if label == "" {
+			label = "slide-" + strconv.Itoa(idx)
+		}
+		groupID := doc.NewNode()
+		g := doc.Node(groupID)
+		g.Layer = LayerBody
+		g.Type = LabelGroup
+		g.Group = &Group{Kind: GroupSlide, Label: label}
+		g.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: "slide:" + strconv.Itoa(idx)}}}}
+		doc.AddChild(doc.Root, groupID)
+		for _, child := range page.Children {
+			odpNode(doc, child, groupID, "")
+		}
+	}
+	return nil
+}
+
+// odpNode 递归处理幻灯片页内元素。class 为继承的占位符语义
+// （title/outline/notes 等）。
+func odpNode(doc *Document, n *ooxml.TreeNode, parent NodeID, class string) {
+	if n == nil {
+		return
+	}
+	switch n.Name {
+	case "notes":
+		for _, c := range n.Children {
+			odpNode(doc, c, parent, "notes")
+		}
+		return
+	case "frame", "custom-shape", "rect", "ellipse", "line", "polygon", "polyline", "connector", "caption", "measure", "page-thumbnail", "path":
+		cls := n.Attr("class")
+		if class == "notes" && cls == "" {
+			cls = "notes"
+		}
+		if cls == "page-number" || cls == "footer" || cls == "date" || cls == "header" || n.Name == "page-thumbnail" {
+			return
+		}
+		if n.Name == "frame" || n.Name == "custom-shape" || n.Name == "caption" {
+			odpFrame(doc, n, parent, cls)
+			return
+		}
+		// 其他形状容器：递归子节点
+		for _, c := range n.Children {
+			odpNode(doc, c, parent, cls)
+		}
+		return
+	case "g", "group", "page":
+		for _, c := range n.Children {
+			odpNode(doc, c, parent, class)
+		}
+		return
+	case "text-box":
+		// 无 frame 包裹的文本框：直接按段落投影
+		odpTextContainer(doc, n, parent, class)
+		return
+	case "p":
+		// 直接出现的段落（少见）
+		odpTextContainer(doc, n, parent, class)
+		return
+	}
+}
+
+// odpFrame 处理 draw:frame：按占位符 class 投影标题/列表/正文/备注，
+// 内部还可能包含表格与列表。
+func odpFrame(doc *Document, frame *ooxml.TreeNode, parent NodeID, class string) {
+	// 先收集 frame 内（含 text-box）段落/列表/表格。
+	title := class == "title"
+	notes := class == "notes"
+	var paras []string
+	for _, c := range frame.Children {
+		switch c.Name {
+		case "text-box":
+			if notes {
+				odpTextContainer(doc, c, parent, "notes")
+				continue
+			}
+			if class == "outline" {
+				odpOutline(doc, c, parent)
+				continue
+			}
+			paras = append(paras, odpParagraphTexts(c)...)
+		case "table":
+			if td := odfTable(c, false); td != nil {
+				id := doc.NewNode()
+				tn := doc.Node(id)
+				tn.Layer = LayerBody
+				tn.Type = LabelTable
+				tn.Table = td
+				doc.AddChild(parent, id)
+			}
+		case "image", "page-thumbnail":
+		default:
+			if c.Name == "p" || c.Name == "h" {
+				paras = append(paras, strings.TrimSpace(odfInlineText(c)))
+			} else {
+				odpNode(doc, c, parent, class)
+			}
+		}
+	}
+	for _, t := range paras {
+		if t == "" {
+			continue
+		}
+		id := doc.NewNode()
+		node := doc.Node(id)
+		node.Layer = LayerBody
+		if title {
+			node.Type = LabelTitle
+			node.Level = 1
+		} else {
+			node.Type = LabelText
+		}
+		if notes {
+			node.Layer = LayerNotes
+			node.Attrs = Attrs{"odp.notes": true}
+		}
+		node.Text = t
+		doc.AddChild(parent, id)
+	}
+}
+
+// odpTextContainer 处理 text-box 或直接 text:p：段落输出（notes 层
+// 或普通正文）。
+func odpTextContainer(doc *Document, n *ooxml.TreeNode, parent NodeID, class string) {
+	if n.Name == "p" || n.Name == "h" {
+		text := strings.TrimSpace(odfInlineText(n))
+		if text == "" {
+			return
+		}
+		id := doc.NewNode()
+		node := doc.Node(id)
+		node.Layer = LayerBody
+		if class == "notes" {
+			node.Layer = LayerNotes
+			node.Attrs = Attrs{"odp.notes": true}
+		}
+		node.Type = LabelText
+		node.Text = text
+		doc.AddChild(parent, id)
+		return
+	}
+	for _, t := range odpParagraphTexts(n) {
+		if t == "" {
+			continue
+		}
+		id := doc.NewNode()
+		node := doc.Node(id)
+		node.Layer = LayerBody
+		if class == "notes" {
+			node.Layer = LayerNotes
+			node.Attrs = Attrs{"odp.notes": true}
+		}
+		node.Type = LabelText
+		node.Text = t
+		doc.AddChild(parent, id)
+	}
+	for _, c := range n.Children {
+		switch c.Name {
+		case "list":
+			odtList(doc, c, parent, map[string]bool{})
+		case "table":
+			if td := odfTable(c, false); td != nil {
+				id := doc.NewNode()
+				tn := doc.Node(id)
+				tn.Layer = LayerBody
+				tn.Type = LabelTable
+				tn.Table = td
+				doc.AddChild(parent, id)
+			}
+		}
+	}
+}
+
+// odpParagraphTexts 收集子树内全部 text:p/h 的文本（不含表格/列表内部）。
+func odpParagraphTexts(n *ooxml.TreeNode) []string {
+	var out []string
+	var walk func(*ooxml.TreeNode)
+	walk = func(p *ooxml.TreeNode) {
+		for _, c := range p.Children {
+			switch c.Name {
+			case "p", "h":
+				if t := strings.TrimSpace(odfInlineText(c)); t != "" {
+					out = append(out, t)
+				}
+			case "table", "list":
+				// 由调用方单独处理
+			default:
+				walk(c)
+			}
+		}
+	}
+	walk(n)
+	return out
+}
+
+// odpOutline 处理 outline 占位符：每个段落/列表项投影为无序列表项。
+func odpOutline(doc *Document, n *ooxml.TreeNode, parent NodeID) {
+	var items []string
+	// 先看显式 text:list，没有则把段落当列表项。
+	for _, c := range n.Children {
+		if c.Name == "list" {
+			odtList(doc, c, parent, map[string]bool{})
+			return
+		}
+	}
+	items = odpParagraphTexts(n)
+	if len(items) == 0 {
+		return
+	}
+	id := doc.NewNode()
+	g := doc.Node(id)
+	g.Layer = LayerBody
+	g.Type = LabelGroup
+	g.Group = &Group{Kind: GroupList}
+	g.Attrs = Attrs{"odf.ordered": false}
+	doc.AddChild(parent, id)
+	for _, t := range items {
+		itemID := doc.NewNode()
+		it := doc.Node(itemID)
+		it.Layer = LayerBody
+		it.Type = LabelListItem
+		it.Text = t
+		doc.AddChild(id, itemID)
+	}
+}

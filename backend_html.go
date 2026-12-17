@@ -16,6 +16,12 @@ import (
 // 失败时回退到全文档转换（剥除明显非正文的元素）。
 // 抽取是否生效记录在根节点的 "html.mode" 属性。
 func parseHTML(doc *Document, data []byte) error {
+	return parseHTMLWith(doc, data, doc.Root, true)
+}
+
+// parseHTMLWith 把 HTML 字节投影为 IR 节点挂到 parent。withTitle 控制
+// 是否从文档元数据产出标题节点（EPUB 多章与 EML 正文不重复取 <title>）。
+func parseHTMLWith(doc *Document, data []byte, parent NodeID, withTitle bool) error {
 	parsed, err := xhtml.Parse(bytes.NewReader(data))
 	if err != nil {
 		return err
@@ -33,23 +39,33 @@ func parseHTML(doc *Document, data []byte) error {
 		content = fullDocumentContent(parsed)
 		h.mode = "full"
 	}
-	doc.Node(doc.Root).Attrs = Attrs{"html.mode": h.mode}
+	if parent == doc.Root {
+		root := doc.Node(doc.Root)
+		if root.Attrs == nil {
+			root.Attrs = Attrs{}
+		}
+		if _, ok := root.Attrs["html.mode"]; !ok {
+			root.Attrs["html.mode"] = h.mode
+		}
+	}
 
 	// 文档标题：按 readability.js 的 metadata title 优先级链选择
 	//（jsonld → dc:title → dcterm:title → og:title → weibo 系 →
 	// meta title → twitter:title → parsely-title → <title> 元素带
 	// 分隔符截断）。此前只输出 <title> 原文，同源基准对照仅 17.1%。
-	if s := htmlTitle(parsed); s != "" {
-		id := doc.NewNode()
-		n := doc.Node(id)
-		n.Layer = LayerBody
-		n.Type = LabelTitle
-		n.Level = 1
-		n.Text = s
-		doc.AddChild(doc.Root, id)
+	if withTitle {
+		if s := htmlTitle(parsed); s != "" {
+			id := doc.NewNode()
+			n := doc.Node(id)
+			n.Layer = LayerBody
+			n.Type = LabelTitle
+			n.Level = 1
+			n.Text = s
+			doc.AddChild(parent, id)
+		}
 	}
 
-	h.block(content, doc.Root)
+	h.block(content, parent)
 	return nil
 }
 

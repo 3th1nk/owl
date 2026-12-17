@@ -143,3 +143,29 @@ base14 宽度兜底的直接受益路径），正文用嵌入 Type1C 且 charset
 ```
 c9855ae258cde8aa5091026c445ba0b5bf0ac2a5f78c11383eadbb4cf59a8693  pdf/pdfjs-issue10175-base14.pdf
 ```
+
+### 输入侧广度样本（2026-12-17）
+
+来源：`rtf/sample-rtf.rtf`、`odt/sample-odt.odt`、`ods/sample-ods.ods`、
+`odp/sample-odp.odp`、`doc/sample-doc.doc`、`xls/sample-xls.xls` 均由
+本项目自写 HTML/XLSX/PPTX（后三者源自 Apache POI test-data，NOTICE
+第 8 项，Apache-2.0）经 LibreOffice 26.8.3 转换得到；`ppt/poi-49648.ppt`、
+`ppt/poi-45537-footer.ppt`、`xls/poi-1900-date.xls` 直接来自 Apache POI
+test-data（Apache-2.0，NOTICE 第 8 项），分别覆盖幻灯片文本、
+SlideListWithText 文本回退与 1900 日期窗口；`ofd/ofdrw-helloworld.ofd`
+来自 ofdrw 仓库测试资源（MIT，NOTICE 第 16 项）。断言
+backend_input_breadth_test.go（另见 backend_ofd_test.go 的合成模板/行排序
+用例与 backend_{rtf,mime,odf,epub}_test.go 的合成用例）。
+
+```
+7c2bdfb092b2370402ac36c2b6643f2c7b64946955beeb98fe5c4d30786bd3d3  rtf/sample-rtf.rtf
+d7cc53e9bdf7a0cf8bcef54c140844e4d8b513213e913f842d74caa42a408fb6  odt/sample-odt.odt
+c0bc8fe7075761e9e2526008f4bf37f5e706b003df7286f5b177772ad11f802e  ods/sample-ods.ods
+1772ecb0d9742ff4c93d17c005647bf6b52648b72e2b022ad322066e43343b9b  odp/sample-odp.odp
+ed9f36351c1ffa94a2900e20ab670cfc7e61c958df447930c1251cf3ddbbd44a  doc/sample-doc.doc
+47b19dcb8f040ea88f92f64495e6843fe23a6ecdc1be7e2025599306bbaeeaa9  xls/sample-xls.xls
+7fe0d8901353b8846e8e0543b893eea4283008bc89ae971674b8a9b480fcd15c  xls/poi-1900-date.xls
+bcee8a39557549fd58a4bef87ed87280ff039134df40a885cdee433c42322baa  ppt/poi-49648.ppt
+89d579ec321c5436e4ad5a0220e22cae2c0133ee10c6d8718fffe8f661eeaf0d  ppt/poi-45537-footer.ppt
+a7b6f9eceb7ca4eafc73a318ac06f5476af6010d0dbcc99337912049748e141e  ofd/ofdrw-helloworld.ofd
+```

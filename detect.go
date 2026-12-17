@@ -15,6 +15,18 @@ const (
 	FormatMarkdown = detect.Markdown
 	FormatText     = detect.Text
 	FormatCSV      = detect.CSV
+	FormatTSV      = detect.TSV
 	FormatImage    = detect.Image
+	FormatRTF      = detect.RTF
+	FormatMHTML    = detect.MHTML
+	FormatEML      = detect.EML
+	FormatEPUB     = detect.EPUB
+	FormatODT      = detect.ODT
+	FormatODS      = detect.ODS
+	FormatODP      = detect.ODP
+	FormatOFD      = detect.OFD
+	FormatDOC      = detect.DOC
+	FormatXLS      = detect.XLS
+	FormatPPT      = detect.PPT
 	FormatUnknown  = detect.Unknown
 )

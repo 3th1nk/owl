@@ -47,6 +47,8 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 		err = parseText(doc, data)
 	case FormatCSV:
 		err = parseCSV(doc, data)
+	case FormatTSV:
+		err = parseTSV(doc, data)
 	case FormatXLSX:
 		err = parseXLSX(ctx, doc, data)
 	case FormatDOCX:
@@ -61,6 +63,24 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 		err = parseHTML(doc, data)
 	case FormatImage:
 		err = parseImage(ctx, doc, data, o)
+	case FormatRTF:
+		err = parseRTF(doc, data)
+	case FormatMHTML:
+		err = parseMHTML(doc, data)
+	case FormatEML:
+		err = parseEML(doc, data)
+	case FormatEPUB:
+		err = parseEPUB(doc, data)
+	case FormatODT, FormatODS, FormatODP:
+		err = parseODF(ctx, doc, data, doc.Format)
+	case FormatOFD:
+		err = parseOFD(ctx, doc, data)
+	case FormatPPT:
+		err = parsePPT(doc, data)
+	case FormatDOC:
+		err = parseDOC(doc, data)
+	case FormatXLS:
+		err = parseXLS(doc, data)
 	default:
 		// 已识别但尚无后端的格式，与无法识别的格式区分报错。
 		if doc.Format != FormatUnknown {
@@ -109,6 +129,30 @@ func mimeOf(f Format) string {
 		return "text/markdown"
 	case FormatCSV:
 		return "text/csv"
+	case FormatTSV:
+		return "text/tab-separated-values"
+	case FormatRTF:
+		return "application/rtf"
+	case FormatMHTML:
+		return "multipart/related"
+	case FormatEML:
+		return "message/rfc822"
+	case FormatEPUB:
+		return "application/epub+zip"
+	case FormatODT:
+		return "application/vnd.oasis.opendocument.text"
+	case FormatODS:
+		return "application/vnd.oasis.opendocument.spreadsheet"
+	case FormatODP:
+		return "application/vnd.oasis.opendocument.presentation"
+	case FormatOFD:
+		return "application/ofd"
+	case FormatPPT:
+		return "application/vnd.ms-powerpoint"
+	case FormatDOC:
+		return "application/msword"
+	case FormatXLS:
+		return "application/vnd.ms-excel"
 	case FormatImage:
 		// MIME 细分到具体子格式，由图片后端解码后回填 doc.Source.MIME。
 		return ""
