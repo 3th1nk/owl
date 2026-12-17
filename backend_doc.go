@@ -27,7 +27,7 @@ func parseDOC(doc *Document, data []byte) error {
 		}
 	}
 	table, err := f.Stream(tableName)
-	var paras []string
+	var blocks []docbin.Block
 	if err != nil {
 		other := "1Table"
 		if tableName == "1Table" {
@@ -37,7 +37,7 @@ func parseDOC(doc *Document, data []byte) error {
 			table = tb
 		} else if len(wd) >= 2 && binary.LittleEndian.Uint16(wd) == 0xA5DC {
 			// Word 6/95 无表流：正文直接存于 WordDocument 的 fcMin..fcMac。
-			paras, err = docbin.ParseSimple(wd)
+			blocks, err = docbin.ParseSimple(wd)
 			if err != nil {
 				return err
 			}
@@ -47,17 +47,26 @@ func parseDOC(doc *Document, data []byte) error {
 		}
 	}
 	if table != nil {
-		paras, err = docbin.Parse(wd, table)
+		blocks, err = docbin.Parse(wd, table)
 		if err != nil {
 			return err
 		}
 	}
-	for _, text := range paras {
+	for _, b := range blocks {
 		id := doc.NewNode()
 		n := doc.Node(id)
 		n.Layer = LayerBody
-		n.Type = LabelText
-		n.Text = text
+		switch {
+		case b.Level == 1:
+			n.Type = LabelTitle
+			n.Level = 1
+		case b.Level > 1:
+			n.Type = LabelSectionHeader
+			n.Level = b.Level
+		default:
+			n.Type = LabelText
+		}
+		n.Text = b.Text
 		doc.AddChild(doc.Root, id)
 	}
 	return nil

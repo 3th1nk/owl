@@ -339,6 +339,48 @@ func (s *Styles) parseFormatID(id uint64) *excelFormat {
 	return &excelFormat{sections: []*section{{kind: secDate, date: date}}}
 }
 
+// RenderNumber 按 Excel 数字格式渲染数值（供 XLSX 之外同格式的旧版
+// Office 后端复用）：numFmtID 为内置编号，code 为自定义格式码（非空
+// 优先）；口径与 XLSX 单元格一致——日期时间走 ISO、百分比与货币显示
+// 变换生效，普通数字格式返回 false 交调用方输出原值。
+func RenderNumber(numFmtID int, code string, v float64, date1904 bool) (string, bool) {
+	var f *excelFormat
+	if code != "" {
+		f = parseFormat(code)
+	} else {
+		id := uint64(numFmtID)
+		if c, ok := builtinFormatCodes[id]; ok {
+			f = parseFormat(c)
+		} else if builtinDateFmt(id) {
+			date := dateFlags{hasDate: true}
+			switch builtinDateKind(id) {
+			case 1:
+				date = dateFlags{hasTime: true}
+			case 2:
+				date = dateFlags{hasDate: true, hasTime: true}
+			case 3:
+				date = dateFlags{hasElapsed: true}
+			}
+			f = &excelFormat{sections: []*section{{kind: secDate, date: date}}}
+		}
+	}
+	if f == nil {
+		return "", false
+	}
+	idx, ok := f.pick(v)
+	if !ok {
+		return "", false
+	}
+	sec := f.sections[idx]
+	if sec.kind == secDate {
+		return sec.render(v, idx == 0, date1904), true
+	}
+	if sec.pct == 0 && !hasCurrencyMark(sec) {
+		return "", false
+	}
+	return sec.render(v, idx == 0, date1904), true
+}
+
 // attrVal 取元素属性值（按 Local 名匹配），缺失返回空串。
 func attrVal(se xml.StartElement, name string) string {
 	for _, a := range se.Attr {

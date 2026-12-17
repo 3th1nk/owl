@@ -24,14 +24,18 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format) er
 	if err != nil && contentTree == nil {
 		return fmt.Errorf("odf: content.xml 解析失败: %w", err)
 	}
-	listStyles := map[string]bool{} // 列表样式名 → 是否有序
+	listStyles := map[string]bool{}     // 列表样式名 → 是否有序
+	styleParents := map[string]string{} // 段落样式名 → 父样式名
 	collectODFListStyles(contentTree, listStyles)
+	collectODFStyleParents(contentTree, styleParents)
 	if stylesData, err := z.Read("styles.xml"); err == nil {
 		if stylesTree, err := ooxml.ParseTree(decodeXMLCharset(stylesData)); stylesTree != nil {
 			collectODFListStyles(stylesTree, listStyles)
+			collectODFStyleParents(stylesTree, styleParents)
 			_ = err
 		}
 	}
+	styleLevels := resolveODFStyleLevels(styleParents)
 	body := findODFElement(contentTree, "body")
 	if body == nil {
 		return fmt.Errorf("odf: content.xml 无 office:body")
@@ -42,7 +46,7 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format) er
 		if text == nil {
 			return fmt.Errorf("odt: 无 office:text 正文")
 		}
-		odtBlocks(doc, text, doc.Root, listStyles)
+		odtBlocks(doc, text, doc.Root, listStyles, styleLevels)
 	case FormatODS:
 		sheet := findODFChild(body, "spreadsheet")
 		if sheet == nil {
@@ -119,6 +123,41 @@ func collectODFListStyles(root *ooxml.TreeNode, out map[string]bool) {
 	}
 }
 
+// collectODFStyleParents 收集段落样式继承关系（style:style family=paragraph）。
+func collectODFStyleParents(root *ooxml.TreeNode, out map[string]string) {
+	if root == nil {
+		return
+	}
+	for _, st := range root.Descendants("style") {
+		if st.Attr("family") != "paragraph" {
+			continue
+		}
+		name := st.Attr("name")
+		parent := st.Attr("parent-style-name")
+		if name != "" && parent != "" {
+			out[name] = parent
+		}
+	}
+}
+
+// resolveODFStyleLevels 沿 parent-style-name 链把段落样式解析为标题层级。
+func resolveODFStyleLevels(parents map[string]string) map[string]int {
+	out := map[string]int{}
+	for name := range parents {
+		cur := name
+		seen := map[string]bool{}
+		for cur != "" && !seen[cur] {
+			seen[cur] = true
+			if lv := odfStyleHeadingLevel(cur); lv > 0 {
+				out[name] = lv
+				break
+			}
+			cur = parents[cur]
+		}
+	}
+	return out
+}
+
 // odfStyleHeadingLevel 从 ODF 样式名推断标题层级（Heading_20_N /
 // "Heading N" / Title）。
 func odfStyleHeadingLevel(style string) int {
@@ -181,8 +220,8 @@ func odfInlineText(n *ooxml.TreeNode) string {
 	return b.String()
 }
 
-// odtBlockElement 把块级元素投影到 parent。
-func odtBlocks(doc *Document, n *ooxml.TreeNode, parent NodeID, listStyles map[string]bool) {
+// odtBlocks 把块级元素投影到 parent。
+func odtBlocks(doc *Document, n *ooxml.TreeNode, parent NodeID, listStyles map[string]bool, styleLevels map[string]int) {
 	for _, c := range n.Children {
 		switch c.Name {
 		case "p":
@@ -190,7 +229,7 @@ func odtBlocks(doc *Document, n *ooxml.TreeNode, parent NodeID, listStyles map[s
 			if text == "" {
 				continue
 			}
-			level := odfStyleHeadingLevel(c.Attr("style-name"))
+			level := odfStyleLevel(c.Attr("style-name"), styleLevels)
 			odtAddTextNode(doc, parent, text, level)
 		case "h":
 			text := strings.TrimSpace(odfInlineText(c))
@@ -200,7 +239,7 @@ func odtBlocks(doc *Document, n *ooxml.TreeNode, parent NodeID, listStyles map[s
 			level := 1
 			if v, err := strconv.Atoi(c.Attr("outline-level")); err == nil && v >= 1 && v <= 9 {
 				level = v
-			} else if l := odfStyleHeadingLevel(c.Attr("style-name")); l > 0 {
+			} else if l := odfStyleLevel(c.Attr("style-name"), styleLevels); l > 0 {
 				level = l
 			}
 			odtAddTextNode(doc, parent, text, level)
@@ -216,9 +255,20 @@ func odtBlocks(doc *Document, n *ooxml.TreeNode, parent NodeID, listStyles map[s
 				doc.AddChild(parent, id)
 			}
 		case "section", "index-body", "table-of-content", "alphabetical-index", "bibliography", "illustration-index", "user-index", "object-index":
-			odtBlocks(doc, c, parent, listStyles)
+			odtBlocks(doc, c, parent, listStyles, styleLevels)
 		}
 	}
+}
+
+// odfStyleLevel 解析样式名或其继承链对应的标题层级。
+func odfStyleLevel(style string, levels map[string]int) int {
+	if style == "" {
+		return 0
+	}
+	if lv := odfStyleHeadingLevel(style); lv > 0 {
+		return lv
+	}
+	return levels[style]
 }
 
 func odtAddTextNode(doc *Document, parent NodeID, text string, level int) {

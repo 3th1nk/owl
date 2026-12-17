@@ -69,14 +69,25 @@ func TestSampleODT(t *testing.T) {
 		}
 	}
 	foundTable := false
+	var h1, h2 bool
 	Walk(doc, func(n *Node) bool {
 		if n.Table != nil && n.Table.Rows == 3 && n.Table.Cols == 2 {
 			foundTable = true
+		}
+		if n.Type == LabelTitle && n.Level == 1 && n.Text == "标题一" {
+			h1 = true
+		}
+		if n.Type == LabelSectionHeader && n.Level == 2 && n.Text == "小节一" {
+			h2 = true
 		}
 		return true
 	})
 	if !foundTable {
 		t.Error("ODT 应解析出 3x2 表格")
+	}
+	// P1 段落样式经 parent-style-name=Heading_20_1 继承识别为标题。
+	if !h1 || !h2 {
+		t.Errorf("ODT 标题层级不符: h1=%v h2=%v", h1, h2)
 	}
 }
 
@@ -128,6 +139,20 @@ func TestSampleDOC(t *testing.T) {
 		if !strings.Contains(txt, want) {
 			t.Errorf("DOC 缺少 %q:\n%s", want, txt)
 		}
+	}
+	// 样式表 + PAPX FKP 标题层级：Heading 1 → Title L1、Heading 2 → SectionHeader L2。
+	var h1, h2 bool
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTitle && n.Level == 1 && n.Text == "标题一" {
+			h1 = true
+		}
+		if n.Type == LabelSectionHeader && n.Level == 2 && n.Text == "小节一" {
+			h2 = true
+		}
+		return true
+	})
+	if !h1 || !h2 {
+		t.Errorf("DOC 标题层级未识别: h1=%v h2=%v", h1, h2)
 	}
 }
 

@@ -80,6 +80,60 @@ func TestParseRTFTable(t *testing.T) {
 	}
 }
 
+func TestParseRTFVerticalMerge(t *testing.T) {
+	data := `{\rtf1\ansi\trowd\clvmgf\cellx1000\cellx2000\pard\intbl A\cell B\cell\row\trowd\clvmrg\cellx1000\cellx2000\pard\intbl\cell C\cell\row\pard End\par}`
+	doc := parseSource(t, "v.rtf", data)
+	var td *TableData
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable {
+			td = n.Table
+			return false
+		}
+		return true
+	})
+	if td == nil {
+		t.Fatal("未找到表格")
+	}
+	if td.Rows != 2 || td.Cols != 2 {
+		t.Fatalf("表格规模 = %dx%d: %+v", td.Rows, td.Cols, td.Cells)
+	}
+	if td.Cells[0][0].RowSpan != 2 || td.Cells[0][0].Text != "A" {
+		t.Errorf("垂直合并首格不符: %+v", td.Cells[0][0])
+	}
+	if td.Cells[1][0].Text != "" || td.Cells[1][1].Text != "C" {
+		t.Errorf("垂直合并覆盖格/邻格不符: %+v", td.Cells[1])
+	}
+}
+
+func TestParseRTFLayers(t *testing.T) {
+	data := `{\rtf1\ansi Body\par{\footnote Note text}\par{\header Head text}\par More\par}`
+	doc := parseSource(t, "l.rtf", data)
+	var body, notes, furniture []string
+	Walk(doc, func(n *Node) bool {
+		if n.Text == "" {
+			return true
+		}
+		switch n.Layer {
+		case LayerNotes:
+			notes = append(notes, n.Text)
+		case LayerFurniture:
+			furniture = append(furniture, n.Text)
+		default:
+			body = append(body, n.Text)
+		}
+		return true
+	})
+	if len(body) != 2 || body[len(body)-1] != "More" || body[0] != "Body" {
+		t.Errorf("正文不符: %q", body)
+	}
+	if len(notes) != 1 || notes[0] != "Note text" {
+		t.Errorf("脚注层不符: %q", notes)
+	}
+	if len(furniture) != 1 || furniture[0] != "Head text" {
+		t.Errorf("页眉页脚层不符: %q", furniture)
+	}
+}
+
 func TestParseRTFList(t *testing.T) {
 	data := `{\rtf1\ansi{\listtext\tab \'b7}{\ls1\ilvl0 Item one\par}\pard{\listtext\tab \'b7}{\ls1\ilvl0 Item two\par}`
 	doc := parseSource(t, "l.rtf", data)

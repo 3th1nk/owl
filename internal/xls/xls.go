@@ -10,8 +10,9 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf16"
+
+	xlsx "github.com/3th1nk/owl/internal/ooxml/xlsx"
 )
 
 // Cell 为表格单元格。
@@ -668,89 +669,18 @@ func errText(code byte) string {
 	return "#ERR"
 }
 
-// formatNumber 按单元格格式索引渲染数值；日期/时间格式转为 ISO 形态
-// （与 XLSX 后端口径一致），其余按最短浮点表示。
+// formatNumber 按单元格格式索引渲染数值：复用 XLSX 数字格式引擎
+// （日期时间 ISO、百分比/货币显示变换生效），普通数字格式按最短浮点表示。
 func formatNumber(v float64, xf int, xfFmts []int, formats map[int]string, date1904 bool) string {
 	fmtIdx := 0
 	if xf >= 0 && xf < len(xfFmts) {
 		fmtIdx = xfFmts[xf]
 	}
-	isDate, isTime := dateFormatFlags(fmtIdx, formats[fmtIdx])
-	if isDate || isTime {
-		base := time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC)
-		if date1904 {
-			base = time.Date(1904, 1, 1, 0, 0, 0, 0, time.UTC)
-		}
-		secs := math.Round(v * 86400)
-		t := base.Add(time.Duration(secs) * time.Second)
-		switch {
-		case isDate && isTime:
-			return t.Format("2006-01-02 15:04:05")
-		case isDate:
-			return t.Format("2006-01-02")
-		default:
-			return t.Format("15:04:05")
-		}
+	if text, ok := xlsx.RenderNumber(fmtIdx, formats[fmtIdx], v, date1904); ok {
+		return text
 	}
 	if v == math.Trunc(v) && math.Abs(v) < 1e15 {
 		return strconv.FormatInt(int64(v), 10)
 	}
 	return strconv.FormatFloat(v, 'g', -1, 64)
-}
-
-// dateFormatFlags 判断格式索引/自定义格式串是否日期、时间。
-func dateFormatFlags(fmtIdx int, custom string) (isDate, isTime bool) {
-	switch fmtIdx {
-	case 14, 15, 16, 17, 27, 28, 29, 30, 31, 34, 35, 36, 50, 51, 52, 53, 54, 55, 56, 57, 58:
-		return true, false
-	case 18, 19, 20, 21, 45, 46, 47:
-		return false, true
-	case 22, 164:
-		// 22 = m/d/yy h:mm；164 视格式串而定
-		if fmtIdx == 22 {
-			return true, true
-		}
-	}
-	s := strings.ToLower(custom)
-	if s == "" {
-		return false, false
-	}
-	// 去掉引号字面量、转义与方括号节。
-	var b strings.Builder
-	inQuote, inBracket := false, false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c == '\\':
-			i++
-		case c == '"':
-			inQuote = !inQuote
-		case c == '[':
-			inBracket = !inBracket
-		case !inQuote && !inBracket:
-			b.WriteByte(c)
-		}
-	}
-	core := b.String()
-	for _, r := range core {
-		switch r {
-		case 'y':
-			isDate = true
-		case 'd':
-			isDate = true
-		case 'h', 's':
-			isTime = true
-		case 'm':
-			// 有 y/d 时是月份，有 h/s 时是分钟；单独 m 无法区分，默认日期。
-			if isTime && !isDate {
-				isTime = true
-			} else {
-				isDate = true
-			}
-		}
-	}
-	if !isDate && !isTime && strings.ContainsAny(core, "0#") && strings.Contains(core, ".") {
-		return false, false
-	}
-	return isDate, isTime
 }

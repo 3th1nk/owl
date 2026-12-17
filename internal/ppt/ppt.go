@@ -9,9 +9,6 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf16"
-
-	"golang.org/x/text/encoding/htmlindex"
-	"golang.org/x/text/transform"
 )
 
 // 记录类型。
@@ -338,42 +335,13 @@ func decodeUTF16LE(b []byte) string {
 	return string(utf16.Decode(u))
 }
 
-// decodeBytes 解码 TextBytesAtom（8 位字符；优先按 UTF-8，否则 Windows-1252）。
+// decodeBytes 解码 TextBytesAtom：每个字节是一个 UTF-16 码元的低字节
+// （码位 U+0000–U+00FF），直接按字节值转 Unicode 码点。
 func decodeBytes(b []byte) string {
-	// 简单判断合法 UTF-8。
-	valid := true
-	for i := 0; i < len(b); {
-		c := b[i]
-		if c < 0x80 {
-			i++
-			continue
-		}
-		if c >= 0xC2 && c <= 0xF4 {
-			n := 2
-			if c >= 0xE0 {
-				n = 3
-			}
-			if c >= 0xF0 {
-				n = 4
-			}
-			if i+n <= len(b) {
-				i += n
-				continue
-			}
-		}
-		valid = false
-		break
+	var sb strings.Builder
+	sb.Grow(len(b))
+	for _, c := range b {
+		sb.WriteRune(rune(c))
 	}
-	if valid {
-		return string(b)
-	}
-	enc, err := htmlindex.Get("windows-1252")
-	if err != nil {
-		return string(b)
-	}
-	out, _, err := transform.Bytes(enc.NewDecoder(), b)
-	if err != nil {
-		return string(b)
-	}
-	return string(out)
+	return sb.String()
 }

@@ -37,6 +37,8 @@ type Block struct {
 	// List 标记列表项与其编号/项目符号文本。
 	List   bool
 	Marker string
+	// Layer 为所属层（空为正文；"notes" 脚注；"furniture" 页眉页脚）。
+	Layer string
 	// Rows 为表格行（Kind == Table）。
 	Rows [][]Cell
 }
@@ -44,6 +46,7 @@ type Block struct {
 // Cell 为表格单元格。
 type Cell struct {
 	Text    string
+	RowSpan int
 	ColSpan int
 	Header  bool
 }
@@ -83,6 +86,8 @@ const (
 	modeFontTbl
 	modeStyleSheet
 	modeListText
+	modeNotes
+	modeFurniture
 )
 
 type state struct {
@@ -117,8 +122,17 @@ type styleInfo struct {
 }
 
 type cellProp struct {
-	mergeFirst bool
-	mergeCont  bool
+	mergeFirst    bool
+	mergeCont     bool
+	verticalFirst bool
+	verticalCont  bool
+}
+
+// cellMeta 记录当前行每格的垂直合并角色与列下标。
+type cellMeta struct {
+	col    int
+	vFirst bool
+	vCont  bool
 }
 
 type parser struct {
@@ -167,6 +181,8 @@ type parser struct {
 	rowHasProps bool
 	rowHeader   bool
 	cellIdx     int
+	rowMeta     []cellMeta
+	vmerge      map[int]int // 列 → 进行中的垂直合并首行下标
 }
 
 // textStyle 为段落最终采用的字符样式。
@@ -324,8 +340,15 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		p.st.mode = modeListText
 		p.startCapture("listtext", -1)
 		return
-	case "pict", "object", "objdata", "colortbl", "info", "header", "headerl", "headerr",
-		"headerf", "footer", "footerl", "footerr", "footerf", "footnote", "annotation",
+	case "footnote", "annotation":
+		p.st.mode = modeNotes
+		p.startCapture("note", -1)
+		return
+	case "header", "headerl", "headerr", "headerf", "footer", "footerl", "footerr", "footerf":
+		p.st.mode = modeFurniture
+		p.startCapture("furniture", -1)
+		return
+	case "pict", "object", "objdata", "colortbl", "info",
 		"fldinst", "xmlnstbl", "themedata", "colorschememapping", "latentstyles",
 		"datastore", "pgdsctbl", "generator", "listtable", "listoverridetable",
 		"rsidtbl", "revtbl", "filetbl", "bkmkstart", "bkmkend", "listlevel",
@@ -392,6 +415,15 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		}
 		return
 	}
+	if p.st.mode == modeNotes || p.st.mode == modeFurniture {
+		switch word {
+		case "tab":
+			p.capText.WriteByte(' ')
+		case "par", "line", "sect", "page":
+			p.capText.WriteByte('\n')
+		}
+		return
+	}
 
 	// 段落/字符属性与结构控制字。
 	switch word {
@@ -427,6 +459,14 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 	case "clmrg":
 		if p.rowHasProps {
 			p.curCellProp.mergeCont = true
+		}
+	case "clvmgf":
+		if p.rowHasProps {
+			p.curCellProp.verticalFirst = true
+		}
+	case "clvmrg":
+		if p.rowHasProps {
+			p.curCellProp.verticalCont = true
 		}
 	case "trhdr":
 		p.rowHeader = true
@@ -572,6 +612,14 @@ func (p *parser) flushCapture() {
 		m := strings.TrimSpace(text)
 		if m != "" {
 			p.listMarker = m
+		}
+	case "note":
+		if text != "" {
+			p.blocks = append(p.blocks, Block{Kind: Paragraph, Text: text, Layer: "notes"})
+		}
+	case "furniture":
+		if text != "" {
+			p.blocks = append(p.blocks, Block{Kind: Paragraph, Text: text, Layer: "furniture"})
 		}
 	}
 	p.capKind = ""
@@ -816,7 +864,11 @@ func (p *parser) finishCell() {
 		prop = p.rowProps[p.cellIdx]
 	}
 	p.cellIdx++
+	col := len(p.rowCells)
+	meta := cellMeta{col: col, vFirst: prop.verticalFirst, vCont: prop.verticalCont}
 	switch {
+	case prop.verticalCont:
+		p.rowCells = append(p.rowCells, Cell{})
 	case prop.mergeCont && len(p.rowCells) > 0:
 		// 先找到被合并的首格（可能已有若干占位格），累加跨度并补零值占位。
 		idx := len(p.rowCells) - 1
@@ -835,9 +887,10 @@ func (p *parser) finishCell() {
 	default:
 		p.rowCells = append(p.rowCells, Cell{Text: text})
 	}
+	p.rowMeta = append(p.rowMeta, meta)
 }
 
-// finishRow 结束当前表格行。
+// finishRow 结束当前表格行，并按 \clvmgf/\clvmrg 现算垂直合并跨度。
 func (p *parser) finishRow() {
 	if len(p.rowCells) > 0 {
 		row := make([]Cell, len(p.rowCells))
@@ -848,8 +901,48 @@ func (p *parser) finishRow() {
 			}
 		}
 		p.tableRows = append(p.tableRows, row)
+		rowIdx := len(p.tableRows) - 1
+		contSet := map[int]bool{}
+		for _, m := range p.rowMeta {
+			if m.vCont {
+				contSet[m.col] = true
+			}
+		}
+		for col := range p.vmerge {
+			if !contSet[col] {
+				delete(p.vmerge, col)
+			}
+		}
+		seen := map[[2]int]bool{}
+		for _, m := range p.rowMeta {
+			if !m.vCont {
+				continue
+			}
+			sr, ok := p.vmerge[m.col]
+			if !ok || sr >= rowIdx || m.col >= len(p.tableRows[sr]) {
+				continue
+			}
+			if seen[[2]int{sr, m.col}] {
+				continue
+			}
+			seen[[2]int{sr, m.col}] = true
+			c := &p.tableRows[sr][m.col]
+			if c.RowSpan < 1 {
+				c.RowSpan = 1
+			}
+			c.RowSpan++
+		}
+		for _, m := range p.rowMeta {
+			if m.vFirst && !m.vCont {
+				if p.vmerge == nil {
+					p.vmerge = map[int]int{}
+				}
+				p.vmerge[m.col] = rowIdx
+			}
+		}
 	}
 	p.rowCells = nil
+	p.rowMeta = nil
 	p.rowProps = nil
 	p.rowHasProps = false
 	p.rowHeader = false
@@ -867,11 +960,12 @@ func (p *parser) flushTable() {
 	}
 	rows := p.tableRows
 	p.tableRows = nil
+	p.vmerge = nil
 	// 只保留有内容或跨度的行，整表空则跳过。
 	hasContent := false
 	for _, row := range rows {
 		for _, c := range row {
-			if c.Text != "" || c.ColSpan > 1 {
+			if c.Text != "" || c.ColSpan > 1 || c.RowSpan > 1 {
 				hasContent = true
 				break
 			}

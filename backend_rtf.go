@@ -22,7 +22,7 @@ func parseRTF(doc *Document, data []byte) error {
 			for _, row := range b.Rows {
 				cells := make([]Cell, len(row))
 				for i, c := range row {
-					cells[i] = Cell{Text: c.Text, ColSpan: c.ColSpan, Header: c.Header}
+					cells[i] = Cell{Text: c.Text, RowSpan: c.RowSpan, ColSpan: c.ColSpan, Header: c.Header}
 				}
 				td.Cells = append(td.Cells, cells)
 			}
@@ -46,6 +46,23 @@ func parseRTF(doc *Document, data []byte) error {
 				continue
 			}
 			style := &Style{FontName: b.FontName, FontSize: b.FontSize, Bold: b.Bold, Italic: b.Italic}
+			if b.Layer != "" {
+				list = 0
+				id := doc.NewNode()
+				n := doc.Node(id)
+				switch b.Layer {
+				case "notes":
+					n.Layer = LayerNotes
+				case "furniture":
+					n.Layer = LayerFurniture
+				default:
+					n.Layer = LayerBody
+				}
+				n.Type = LabelText
+				n.Text = text
+				doc.AddChild(doc.Root, id)
+				continue
+			}
 			if b.Level > 0 {
 				list = 0
 				id := doc.NewNode()
