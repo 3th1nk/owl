@@ -52,6 +52,89 @@ func TestSampleDOCImages(t *testing.T) {
 	}
 }
 
+// TestSampleDOCNestedTable 验证 DOC tableDepth 递归组装为格内嵌套表。
+func TestSampleDOCNestedTable(t *testing.T) {
+	doc := parseFile(t, "testdata/doc/sample-doc-image-inline.doc")
+	var outer, nested *TableData
+	Walk(doc, func(n *Node) bool {
+		if n.Type != LabelTable || n.Table == nil {
+			return true
+		}
+		for _, row := range n.Table.Cells {
+			for _, c := range row {
+				if len(c.NestedTables) > 0 {
+					outer, nested = n.Table, c.NestedTables[0]
+				}
+			}
+		}
+		return true
+	})
+	if outer == nil || nested == nil {
+		t.Fatalf("未找到 DOC 嵌套表:\n%s", collectText(doc))
+	}
+	if nested.Rows != 2 || nested.Cols != 2 {
+		t.Errorf("嵌套表网格 = %dx%d，期望 2x2", nested.Rows, nested.Cols)
+	}
+	var inner []string
+	for _, row := range nested.Cells {
+		for _, c := range row {
+			inner = append(inner, c.Text)
+		}
+	}
+	joined := strings.Join(inner, "|")
+	for _, want := range []string{"inner A", "inner B", "inner C", "inner D"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("嵌套表缺少 %q: %q", want, joined)
+		}
+	}
+	if outer.Rows != 2 || outer.Cols != 2 {
+		t.Errorf("外层网格 = %dx%d，期望 2x2", outer.Rows, outer.Cols)
+	}
+	txt := collectText(doc)
+	for _, want := range []string{"outer1", "r2c1", "r2c2"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("外层表文本缺少 %q:\n%s", want, txt)
+		}
+	}
+}
+
+// TestSampleXLSBIFF5 验证 BIFF5（Excel 5.0/95）版本识别、代码页字节串、
+// FORMAT/FONT/XF 与 LABEL/RK/NUMBER 单元格解析。
+func TestSampleXLSBIFF5(t *testing.T) {
+	doc := parseFile(t, "testdata/xls/sample-xls-biff5.xls")
+	if doc.Format != FormatXLS {
+		t.Fatalf("Format = %q", doc.Format)
+	}
+	var tbl *TableData
+	var sheetName string
+	Walk(doc, func(n *Node) bool {
+		if n.Group != nil && n.Group.Kind == GroupSheet {
+			sheetName = n.Group.Label
+		}
+		if n.Type == LabelTable {
+			tbl = n.Table
+		}
+		return true
+	})
+	if sheetName != "Sheet" {
+		t.Errorf("sheet 名 = %q，期望 Sheet", sheetName)
+	}
+	if tbl == nil || tbl.Rows != 3 || tbl.Cols != 2 {
+		t.Fatalf("网格 = %+v", tbl)
+	}
+	want := [][]string{{"Title", ""}, {"café", "1234.5"}, {"42", "ok"}}
+	for r := 0; r < 3; r++ {
+		for c := 0; c < 2; c++ {
+			if got := tbl.Cells[r][c].Text; got != want[r][c] {
+				t.Errorf("BIFF5 单元格[%d][%d] = %q，期望 %q", r, c, got, want[r][c])
+			}
+		}
+	}
+	if st := tbl.Cells[1][0].Style; st == nil || st.FontName != "Arial" {
+		t.Errorf("BIFF5 字体样式 = %+v，期望 Arial", st)
+	}
+}
+
 // TestSampleRTFNestedTable 验证 \itap 深度嵌套表进入外层格
 // Cell.NestedTables（2×2 内表）且外层网格与文本完整。
 func TestSampleRTFNestedTable(t *testing.T) {

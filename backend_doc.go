@@ -81,17 +81,7 @@ func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result, st
 		}
 		if b.Table != nil {
 			resetList()
-			td := &TableData{Cells: make([][]Cell, len(b.Table.Rows)), Rows: len(b.Table.Rows)}
-			for i, row := range b.Table.Rows {
-				cells := make([]Cell, len(row))
-				for j, c := range row {
-					cells[j] = Cell{Text: c.Text, RowSpan: c.RowSpan, ColSpan: c.ColSpan, Header: c.Header}
-				}
-				td.Cells[i] = cells
-				if len(cells) > td.Cols {
-					td.Cols = len(cells)
-				}
-			}
+			td := docTableToData(b.Table)
 			id := doc.NewNode()
 			n := doc.Node(id)
 			n.Layer = LayerBody
@@ -187,6 +177,26 @@ func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result, st
 		doc.AddChild(doc.Root, id)
 	}
 	return nil
+}
+
+// docTableToData 把 DOC 内部表格（含格内嵌套表）转为 IR 表格网格。
+func docTableToData(t *docbin.Table) *TableData {
+	td := &TableData{Cells: make([][]Cell, len(t.Rows)), Rows: len(t.Rows)}
+	for i, row := range t.Rows {
+		cells := make([]Cell, len(row))
+		for j, c := range row {
+			oc := Cell{Text: c.Text, RowSpan: c.RowSpan, ColSpan: c.ColSpan, Header: c.Header}
+			for k := range c.Nested {
+				oc.NestedTables = append(oc.NestedTables, docTableToData(&c.Nested[k]))
+			}
+			cells[j] = oc
+		}
+		td.Cells[i] = cells
+		if len(cells) > td.Cols {
+			td.Cols = len(cells)
+		}
+	}
+	return td
 }
 
 // docProjectImages 把 DOC 内联/浮动图片投影为 Media + picture 节点

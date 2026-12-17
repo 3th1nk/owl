@@ -183,18 +183,19 @@ func fibPair(wordDoc []byte, idx int) (int, int) {
 
 // para 为扫描出的段落及其段落属性。
 type para struct {
-	text     string
-	cpStart  int
-	level    int
-	bold     bool
-	italic   bool
-	list     *ListInfo
-	links    []string
-	images   []Image
-	inTable  bool
-	rowMark  bool
-	cellMark bool
-	tfmt     *rowTableFormat
+	text       string
+	cpStart    int
+	level      int
+	bold       bool
+	italic     bool
+	list       *ListInfo
+	links      []string
+	images     []Image
+	inTable    bool
+	tableDepth int
+	rowMark    bool
+	cellMark   bool
+	tfmt       *rowTableFormat
 }
 
 // charProps 为 CHPX 解析出的字符属性（对齐 DocVortex apply_character_sprms
@@ -383,6 +384,7 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 				merged.outline = base.outline
 				merged.ilfo = base.ilfo
 				merged.ilvl = base.ilvl
+				merged.tableDepth = base.tableDepth
 			}
 			if hasProp {
 				if prop.outlineSet {
@@ -398,6 +400,7 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 				merged.rowMark = prop.rowMark
 				merged.innerCell = prop.innerCell
 				merged.innerRow = prop.innerRow
+				merged.tableDepth = prop.tableDepth
 				merged.tfmt = prop.tfmt
 			}
 			if lv := styleLevels[istd]; lv >= 1 && lv <= 9 {
@@ -408,10 +411,16 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 			p.inTable = merged.inTable || merged.innerCell
 			p.rowMark = merged.rowMark || merged.innerRow
 			p.tfmt = merged.tfmt
+			p.tableDepth = merged.tableDepth
 		}
-		if term == 0x07 {
+		// 顶层单元格以 0x07 终止；嵌套表（inner cell）的单元格段落以
+		// sprmPFInnerTableCell 标记，段落正文本身即格内容（对齐 DocVortex）。
+		if term == 0x07 || (main && merged.innerCell) {
 			p.cellMark = true
 			p.inTable = true
+		}
+		if p.inTable && p.tableDepth < 1 {
+			p.tableDepth = 1
 		}
 		if len(curLinks) > 0 {
 			p.links = append([]string(nil), curLinks...)
@@ -630,71 +639,41 @@ func unquoteFieldToken(tok string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(tok, `\"`, `"`), `\\`, `\`)
 }
 
+// rawCellContent 为单元格内容：段落列表与格内嵌套表格（更深 tableDepth）。
+type rawCellContent struct {
+	paras  []para
+	nested []Table
+}
+
 // rawTableRow 为应用全表统一列边界之前的一行单元格。
 type rawTableRow struct {
-	cells  [][]para
+	cells  []rawCellContent
 	format *rowTableFormat
 }
 
-// buildMainBlocks 把主文档段落组装为块：连续表格段落收敛为表格，
-// 其余为段落（带标题/列表信息）；图片（段落内联与按 CP 锚定的浮动）
-// 挂到对应块上，表格内图片挂到表格块。
+// buildMainBlocks 把主文档段落组装为块：表格段落按 tableDepth 递归收敛
+// 为表格（更深深度为格内嵌套表），其余为段落；图片（段落内联与按 CP
+// 锚定的浮动）挂到对应块上，表格内图片挂到表格块。
 func buildMainBlocks(paras []para, floating []positionedImage) []Block {
-	var (
-		blocks    []Block
-		parasCP   []int // 与 blocks 平行：非表格块起始 CP（表格块 -1）
-		rows      []rawTableRow
-		rowCells  [][]para
-		cellParas []para
-		tableImgs []Image
-	)
-	flushTable := func() {
-		if len(cellParas) > 0 {
-			rowCells = append(rowCells, cellParas)
-			cellParas = nil
-		}
-		if len(rowCells) > 0 {
-			rows = append(rows, rawTableRow{cells: rowCells})
-			rowCells = nil
-		}
-		if len(rows) > 0 {
-			if tbl := buildTable(rows); tbl != nil {
+	var blocks []Block
+	var parasCP []int // 与 blocks 平行：非表格块起始 CP（表格块 -1）
+	for i := 0; i < len(paras); {
+		p := paras[i]
+		if p.inTable && p.tableDepth > 0 {
+			var tableImgs []Image
+			tbl, next := parseDocTable(paras, i, 1, &tableImgs)
+			if tbl != nil {
 				blocks = append(blocks, Block{Table: tbl, Images: tableImgs})
 				parasCP = append(parasCP, -1)
-				tableImgs = nil
 			}
-			rows = nil
-		}
-	}
-	for _, p := range paras {
-		if p.inTable {
-			tableImgs = append(tableImgs, p.images...)
-			switch {
-			case p.rowMark:
-				if p.text != "" {
-					cellParas = append(cellParas, p)
-				}
-				if len(cellParas) > 0 {
-					rowCells = append(rowCells, cellParas)
-					cellParas = nil
-				}
-				if len(rowCells) > 0 {
-					rows = append(rows, rawTableRow{cells: rowCells, format: p.tfmt})
-					rowCells = nil
-				}
-			case p.cellMark:
-				if p.text != "" {
-					cellParas = append(cellParas, p)
-				}
-				rowCells = append(rowCells, cellParas)
-				cellParas = nil
-			default:
-				cellParas = append(cellParas, p)
+			if next <= i {
+				next = i + 1
 			}
+			i = next
 			continue
 		}
-		flushTable()
 		if p.text == "" && len(p.images) == 0 {
+			i++
 			continue
 		}
 		blocks = append(blocks, Block{
@@ -702,8 +681,8 @@ func buildMainBlocks(paras []para, floating []positionedImage) []Block {
 			List: p.list, Links: p.links, Images: append([]Image(nil), p.images...),
 		})
 		parasCP = append(parasCP, p.cpStart)
+		i++
 	}
-	flushTable()
 	// 浮动图片按锚点 CP 挂到最近的前序正文块；无前序取首个正文块；
 	// 无正文块时追加纯图片块。
 	for _, fi := range floating {
@@ -729,6 +708,80 @@ func buildMainBlocks(paras []para, floating []positionedImage) []Block {
 		blocks[target].Images = append(blocks[target].Images, fi.img)
 	}
 	return blocks
+}
+
+// parseDocTable 从 paras[start:] 按指定 tableDepth 递归组装表格：更深深度
+// 的表格段落成为当前格的嵌套表（对齐 DocVortex _parse_table）。返回
+// 表格与下一个未消费段落下标；表格图片收集到 images。
+func parseDocTable(paras []para, start, depth int, images *[]Image) (*Table, int) {
+	if depth > 16 {
+		return nil, start
+	}
+	var rows []rawTableRow
+	var rowCells []rawCellContent
+	var cur rawCellContent
+	appendPara := func(p para) {
+		if len(p.images) > 0 {
+			*images = append(*images, p.images...)
+		}
+		if p.text != "" {
+			cur.paras = append(cur.paras, p)
+		}
+	}
+	curHasContent := func() bool {
+		return len(cur.paras) > 0 || len(cur.nested) > 0
+	}
+	i := start
+	for i < len(paras) {
+		p := paras[i]
+		d := p.tableDepth
+		if d < 1 && p.inTable {
+			d = 1
+		}
+		if !p.inTable || d < depth {
+			break
+		}
+		if d > depth {
+			nested, next := parseDocTable(paras, i, d, images)
+			if nested != nil {
+				cur.nested = append(cur.nested, *nested)
+			}
+			if next <= i {
+				next = i + 1
+			}
+			i = next
+			continue
+		}
+		switch {
+		case p.rowMark:
+			appendPara(p)
+			if curHasContent() {
+				rowCells = append(rowCells, cur)
+				cur = rawCellContent{}
+			}
+			if len(rowCells) > 0 {
+				rows = append(rows, rawTableRow{cells: rowCells, format: p.tfmt})
+				rowCells = nil
+			}
+		case p.cellMark:
+			appendPara(p)
+			rowCells = append(rowCells, cur)
+			cur = rawCellContent{}
+		default:
+			appendPara(p)
+		}
+		i++
+	}
+	if curHasContent() {
+		rowCells = append(rowCells, cur)
+	}
+	if len(rowCells) > 0 {
+		rows = append(rows, rawTableRow{cells: rowCells})
+	}
+	if len(rows) == 0 {
+		return nil, i
+	}
+	return buildTable(rows), i
 }
 
 // joinCellParas 把单元格内多段落文本以换行连接。
@@ -800,7 +853,7 @@ func buildTable(rows []rawTableRow) *Table {
 	for i, row := range rows {
 		v := views[i]
 		prevCol := -1
-		for c, ps := range row.cells {
+		for c, content := range row.cells {
 			left := edgeIdx[v.boundaries[c]]
 			right := edgeIdx[v.boundaries[c+1]]
 			if right <= left {
@@ -811,7 +864,7 @@ func buildTable(rows []rawTableRow) *Table {
 			if c < len(v.fmts) {
 				fmt = v.fmts[c]
 			}
-			text := joinCellParas(ps)
+			text := joinCellParas(content.paras)
 			if fmt.horizontalContinue && prevCol >= 0 && prevCol < cols {
 				g := &grid[i][prevCol]
 				if g.ColSpan < 1 {
@@ -824,29 +877,37 @@ func buildTable(rows []rawTableRow) *Table {
 					}
 					g.Text += text
 				}
+				g.Nested = append(g.Nested, content.nested...)
 				hasContent = true
 				continue
 			}
 			if fmt.verticalContinue {
 				key := [2]int{left, right}
 				if p, ok := origin[key]; ok {
-					c := &grid[p.row][p.col]
-					if c.RowSpan < 1 {
-						c.RowSpan = 1
+					g := &grid[p.row][p.col]
+					if g.RowSpan < 1 {
+						g.RowSpan = 1
 					}
-					c.RowSpan++
+					g.RowSpan++
+					if text != "" {
+						if g.Text != "" {
+							g.Text += "\n"
+						}
+						g.Text += text
+					}
+					g.Nested = append(g.Nested, content.nested...)
 					continue
 				}
 			}
 			if left >= cols {
 				continue
 			}
-			cell := Cell{Text: text, Header: v.header}
+			cell := Cell{Text: text, Header: v.header, Nested: append([]Table(nil), content.nested...)}
 			if colSpan > 1 {
 				cell.ColSpan = colSpan
 			}
 			grid[i][left] = cell
-			if text != "" || colSpan > 1 {
+			if text != "" || colSpan > 1 || len(content.nested) > 0 {
 				hasContent = true
 			}
 			if fmt.verticalFirst {

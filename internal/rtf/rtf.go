@@ -79,14 +79,16 @@ func Parse(data []byte) ([]Block, map[string]string, error) {
 		return nil, nil, fmt.Errorf("rtf: 缺少 {\\rtf 头")
 	}
 	p := &parser{
-		data:       trimmed,
-		fonts:      map[int]fontInfo{},
-		styles:     map[int]styleInfo{},
-		encCache:   map[string]encoding.Encoding{},
-		meta:       map[string]string{},
-		metaDates:  map[string]map[string]int{},
-		capOutline: -1,
-		capDepth:   -1,
+		data:         trimmed,
+		fonts:        map[int]fontInfo{},
+		styles:       map[int]styleInfo{},
+		encCache:     map[string]encoding.Encoding{},
+		meta:         map[string]string{},
+		metaDates:    map[string]map[string]int{},
+		listDefs:     parseRTFLists(trimmed),
+		listCounters: map[[2]int]int{},
+		capOutline:   -1,
+		capDepth:     -1,
 	}
 	p.st = state{
 		mode:         modeNormal,
@@ -240,7 +242,9 @@ type parser struct {
 	defaultFn int
 
 	// 段落属性。
-	listMarker string
+	listMarker   string
+	listDefs     map[int]rtfListDef // \ls 覆写号 → 层级编号定义
+	listCounters map[[2]int]int     // (ls, level) → 已生成编号计数
 
 	// 表格构造：按 \itap 嵌套深度分桶（深度 1 为外层表格）。
 	tables map[int]*tableBuilder
@@ -1052,6 +1056,11 @@ func (p *parser) flushParagraph() {
 	p.flushTables()
 	level := p.headingLevel()
 	marker := strings.TrimSpace(p.listMarker)
+	if marker == "" && p.st.listID != 0 {
+		if def, ok := p.listDefs[p.st.listID]; ok {
+			marker = p.nextListMarker(p.st.listID, p.st.listLevel, def)
+		}
+	}
 	p.listMarker = ""
 	isList := marker != "" || p.st.listID != 0
 	style := p.currentStyle()

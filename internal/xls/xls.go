@@ -1,6 +1,6 @@
-// Package xls 解析 Excel 97-2003 二进制工作簿（[MS-XLS]，BIFF8）的
-// Workbook 流：BOUNDSHEET/SST/XF/FORMAT 与工作表单元格记录，输出
-// 逻辑网格表格（含合并跨度与日期/数值格式化）。
+// Package xls 解析 Excel 97-2003 二进制工作簿（[MS-XLS]，BIFF8）与
+// Excel 5.0/95 工作簿（BIFF5）的 Workbook 流：BOUNDSHEET/SST/XF/FORMAT
+// 与工作表单元格记录，输出逻辑网格表格（含合并跨度与日期/数值格式化）。
 package xls
 
 import (
@@ -11,6 +11,9 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf16"
+
+	"golang.org/x/text/encoding/htmlindex"
+	"golang.org/x/text/transform"
 
 	xlsx "github.com/3th1nk/owl/internal/ooxml/xlsx"
 )
@@ -64,6 +67,7 @@ const (
 	recBoolErr     = 0x0205
 	recMergedCells = 0x00E5
 	recFilePass    = 0x002F
+	recCodePage    = 0x0042
 )
 
 type boundSheet struct {
@@ -84,7 +88,7 @@ type sheetBuilder struct {
 	links  map[[2]int]string
 }
 
-// Parse 解析 Workbook 流（BIFF8）。
+// Parse 解析 Workbook 流（BIFF8 或 BIFF5）。
 func Parse(workbook []byte) ([]Sheet, error) {
 	if len(workbook) < 8 {
 		return nil, errors.New("xls: 流过短")
@@ -101,6 +105,9 @@ func Parse(workbook []byte) ([]Sheet, error) {
 		fonts      []Font
 		date1904   bool
 		reachedEOF bool
+		biff8      = true // BOF 版本 0x0600；0x0500 为 BIFF5（Excel 5.0/95）
+		codepage   = 1252
+		seenBOF    bool
 	)
 	for off+4 <= len(workbook) {
 		typ := binary.LittleEndian.Uint16(workbook[off:])
@@ -114,11 +121,23 @@ func Parse(workbook []byte) ([]Sheet, error) {
 			reachedEOF = true
 			break
 		}
+		if typ == recBOF && !seenBOF {
+			seenBOF = true
+			if len(data) >= 2 && binary.LittleEndian.Uint16(data) == 0x0500 {
+				biff8 = false
+			}
+		}
 		switch typ {
 		case recFilePass:
 			return nil, errors.New("xls: 加密工作簿暂不支持")
+		case recCodePage:
+			if len(data) >= 2 {
+				if cp := int(binary.LittleEndian.Uint16(data)); cp > 0 {
+					codepage = cp
+				}
+			}
 		case recBoundSheet:
-			if bs, ok := parseBoundSheet(data); ok {
+			if bs, ok := parseBoundSheet(data, biff8, codepage); ok {
 				sheets = append(sheets, bs)
 			}
 		case recSST:
@@ -139,12 +158,19 @@ func Parse(workbook []byte) ([]Sheet, error) {
 		case recFormat:
 			if len(data) >= 4 {
 				ifmt := int(binary.LittleEndian.Uint16(data))
-				if s, ok := readXLUnicodeString(data[2:]); ok {
+				var s string
+				var ok bool
+				if biff8 {
+					s, ok = readXLUnicodeString(data[2:])
+				} else {
+					s, ok = readXLSByteString(data[2:], true, codepage)
+				}
+				if ok {
 					formats[ifmt] = s
 				}
 			}
 		case recFont:
-			fonts = append(fonts, parseFont(data))
+			fonts = append(fonts, parseFont(data, biff8, codepage))
 		case recXF:
 			if len(data) >= 4 {
 				xfFonts = append(xfFonts, int(binary.LittleEndian.Uint16(data)))
@@ -166,7 +192,7 @@ func Parse(workbook []byte) ([]Sheet, error) {
 			continue
 		}
 		sb := &sheetBuilder{cells: map[int]map[int]rawCell{}, links: map[[2]int]string{}}
-		if err := parseSheet(workbook, bs.offset, sb, sst, xfFmts, formats, date1904); err != nil {
+		if err := parseSheet(workbook, bs.offset, sb, sst, xfFmts, formats, date1904, biff8, codepage); err != nil {
 			continue // 单表失败不拖垮整簿
 		}
 		out = append(out, sb.build(bs.name, bs.hidden, xfFonts, fonts))
@@ -177,17 +203,26 @@ func Parse(workbook []byte) ([]Sheet, error) {
 	return out, nil
 }
 
-func parseBoundSheet(data []byte) (boundSheet, bool) {
+func parseBoundSheet(data []byte, biff8 bool, codepage int) (boundSheet, bool) {
 	if len(data) < 8 {
 		return boundSheet{}, false
 	}
 	pos := int(binary.LittleEndian.Uint32(data))
 	state := data[4]
 	cch := int(data[6])
+	var name string
+	if !biff8 {
+		raw := data[7:]
+		n := cch
+		if n > len(raw) {
+			n = len(raw)
+		}
+		name = decodeXLSBytes(raw[:n], codepage)
+		return boundSheet{name: name, offset: pos, hidden: state != 0}, true
+	}
 	flags := data[7]
 	high := flags&1 != 0
 	raw := data[8:]
-	var name string
 	if high {
 		n := cch * 2
 		if n > len(raw) {
@@ -208,7 +243,7 @@ func parseBoundSheet(data []byte) (boundSheet, bool) {
 	return boundSheet{name: name, offset: pos, hidden: state != 0}, true
 }
 
-func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFmts []int, formats map[int]string, date1904 bool) error {
+func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFmts []int, formats map[int]string, date1904, biff8 bool, codepage int) error {
 	if start+4 > len(workbook) {
 		return errors.New("xls: 工作表偏移越界")
 	}
@@ -243,11 +278,18 @@ func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFm
 				sb.set(row, col, rawCell{text: text, xf: xf})
 			}
 		case recLabel, recRString:
-			if len(data) >= 9 {
+			if len(data) >= 8 {
 				row := int(binary.LittleEndian.Uint16(data))
 				col := int(binary.LittleEndian.Uint16(data[2:]))
 				xf := int(binary.LittleEndian.Uint16(data[4:]))
-				if s, ok := readXLUnicodeString(data[6:]); ok {
+				var s string
+				var ok bool
+				if biff8 {
+					s, ok = readXLUnicodeString(data[6:])
+				} else {
+					s, ok = readXLSByteString(data[6:], false, codepage)
+				}
+				if ok {
 					sb.set(row, col, rawCell{text: s, xf: xf})
 				}
 			}
@@ -326,7 +368,14 @@ func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFm
 			}
 		case recString:
 			if pending != nil {
-				if s, ok := readXLUnicodeString(data); ok {
+				var s string
+				var ok bool
+				if biff8 {
+					s, ok = readXLUnicodeString(data)
+				} else {
+					s, ok = readXLSByteString(data, false, codepage)
+				}
+				if ok {
 					sb.set(pending[0], pending[1], rawCell{text: s, xf: pending[2]})
 				}
 				pending = nil
@@ -487,9 +536,10 @@ func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, fonts []F
 	return sh
 }
 
-// parseFont 解析 BIFF8 FONT 记录：高度（twips/20 → pt）、grbit 斜体位、
-// bls 字重（≥700 粗体）与字体名（XLUnicodeStringNoCch：cch u8 + flags）。
-func parseFont(data []byte) Font {
+// parseFont 解析 FONT 记录：高度（twips/20 → pt）、grbit 斜体位、
+// bls 字重（≥700 粗体）与字体名；BIFF8 为 XLUnicodeStringNoCch（cch u8 +
+// flags + 数据），BIFF5 为单字节码页字符串（cch u8 + 代码页字节）。
+func parseFont(data []byte, biff8 bool, codepage int) Font {
 	var f Font
 	if len(data) < 14 {
 		return f
@@ -500,6 +550,18 @@ func parseFont(data []byte) Font {
 	f.Size = float64(height) / 20
 	f.Bold = weight >= 700
 	f.Italic = flags&0x0002 != 0
+	if !biff8 {
+		if len(data) >= 15 {
+			cch := int(data[14])
+			raw := data[15:]
+			n := cch
+			if n > len(raw) {
+				n = len(raw)
+			}
+			f.Name = decodeXLSBytes(raw[:n], codepage)
+		}
+		return f
+	}
 	if len(data) >= 16 {
 		cch := int(data[14])
 		high := data[15]&1 != 0
@@ -523,6 +585,76 @@ func parseFont(data []byte) Font {
 		}
 	}
 	return f
+}
+
+// xlsCodepageLabel 把 BIFF CODEPAGE 值映射为 x/text 编码标签。
+func xlsCodepageLabel(cp int) string {
+	switch cp {
+	case 874:
+		return "windows-874"
+	case 932:
+		return "shift_jis"
+	case 936:
+		return "gbk"
+	case 949:
+		return "euc-kr"
+	case 950:
+		return "big5"
+	case 1250:
+		return "windows-1250"
+	case 1251:
+		return "windows-1251"
+	case 1252:
+		return "windows-1252"
+	case 1253:
+		return "windows-1253"
+	case 1254:
+		return "windows-1254"
+	case 1255:
+		return "windows-1255"
+	case 1256:
+		return "windows-1256"
+	case 1257:
+		return "windows-1257"
+	case 1258:
+		return "windows-1258"
+	}
+	return "windows-1252"
+}
+
+// decodeXLSBytes 按 BIFF5 代码页解码单字节串（去尾部 NUL）。
+func decodeXLSBytes(b []byte, cp int) string {
+	if enc, err := htmlindex.Get(xlsCodepageLabel(cp)); err == nil {
+		if out, _, err := transform.Bytes(enc.NewDecoder(), b); err == nil {
+			return strings.TrimRight(string(out), "\x00")
+		}
+	}
+	var sb strings.Builder
+	for _, c := range b {
+		sb.WriteRune(rune(c))
+	}
+	return strings.TrimRight(sb.String(), "\x00")
+}
+
+// readXLSByteString 读取 BIFF5 单字节字符串：short 为 u8 字符数，否则
+// u16 字符数，随后按当前代码页解码。
+func readXLSByteString(data []byte, short bool, cp int) (string, bool) {
+	var cch, start int
+	if short {
+		if len(data) < 1 {
+			return "", false
+		}
+		cch, start = int(data[0]), 1
+	} else {
+		if len(data) < 2 {
+			return "", false
+		}
+		cch, start = int(binary.LittleEndian.Uint16(data)), 2
+	}
+	if cch < 0 || start+cch > len(data) {
+		return "", false
+	}
+	return decodeXLSBytes(data[start:start+cch], cp), true
 }
 
 // applyHLink 解析 HLINK 记录：Ref8 行列范围 + Hyperlink 对象目标

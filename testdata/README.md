@@ -219,3 +219,18 @@ ce177c03f5a36b8ac6c8c81b397c88e4594f0541ec730f765cc32e972fe9b6fe  doc/sample-doc
 6b62e7e056be1eddf8b9a183178104b5054537617686617d03baa7351e144234  rtf/sample-rtf-nested.rtf
 588505626c31844765178f19e0f34934c258d0a42472c08e0ee2ed9892d123fc  ppt/sample-ppt-table-image.ppt
 ```
+
+### 输入侧深度第三批样本（2026-12-17）
+
+来源：DOC 嵌套表复用 `doc/sample-doc-image-inline.doc`（同一 ODT 的
+两层嵌套表格，断言嵌套 2×2 恢复）；`xls/sample-xls-biff5.xls` 为本项目
+手写最小 CFB 容器 + BIFF5 Workbook 流（BOF 0x0500、CODEPAGE 1252、
+FONT/FORMAT/XF、BIFF5 BOUNDSHEET 单字节表名、LABEL/NUMBER/RK 与 EOF；
+含 cp1252 "café"、数值 1234.5 与 RK 整数 42），覆盖 BIFF5 解析路径。
+断言 backend_input_depth_test.go 的 TestSampleDOCNestedTable /
+TestSampleXLSBIFF5 与 backend_rtf_test.go 的合成 TestParseRTFListNumbering
+（listtable/listoverridetable 无 listtext 编号）。
+
+```
+5fe2466e268bd15be063549cec719cab0a388d2530c0c15c76381817a3cc5ca5  xls/sample-xls-biff5.xls
+```

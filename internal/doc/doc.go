@@ -38,12 +38,13 @@ type ListInfo struct {
 }
 
 // Cell 为表格单元格（网格口径：行内下标即列下标，跨度覆盖位以零值
-// 占位）。
+// 占位）；Nested 为格内嵌套表格（tableDepth 更深的表格段落）。
 type Cell struct {
 	Text    string
 	RowSpan int
 	ColSpan int
 	Header  bool
+	Nested  []Table
 }
 
 // Table 为表格块的逻辑网格。

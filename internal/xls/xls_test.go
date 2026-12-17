@@ -14,9 +14,19 @@ func TestParseFont(t *testing.T) {
 	data[14] = 5
 	data[15] = 0 // 压缩单字节名字
 	copy(data[16:], "Arial")
-	f := parseFont(data)
+	f := parseFont(data, true, 1252)
 	if f.Name != "Arial" || f.Size != 14 || !f.Bold || !f.Italic {
 		t.Errorf("parseFont = %+v", f)
+	}
+	// BIFF5：14 字节头 + cch u8 + 代码页单字节名。
+	legacy := make([]byte, 15+5)
+	binary.LittleEndian.PutUint16(legacy[0:], 220)
+	binary.LittleEndian.PutUint16(legacy[6:], 700)
+	legacy[14] = 5
+	copy(legacy[15:], "Arial")
+	lf := parseFont(legacy, false, 1252)
+	if lf.Name != "Arial" || lf.Size != 11 || !lf.Bold || lf.Italic {
+		t.Errorf("parseFont BIFF5 = %+v", lf)
 	}
 }
 

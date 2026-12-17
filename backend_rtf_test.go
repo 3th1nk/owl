@@ -157,6 +157,29 @@ func TestParseRTFList(t *testing.T) {
 	}
 }
 
+// TestParseRTFListNumbering 无 \listtext 时按 listtable/listoverridetable
+// 定义生成编号标记（含 \lfolevel 起始值覆盖）。
+func TestParseRTFListNumbering(t *testing.T) {
+	data := `{\rtf1\ansi{\*\listtable{\list\listid123\listtemplateid1{\listlevel\levelnfc0\levelstartat1}{\listlevel\levelnfc23\levelstartat1}}}` +
+		`{\*\listoverridetable{\listoverride\listid123\ls1\listoverridecount0}` +
+		`{\listoverride\listid123\ls2\listoverridecount1{\lfolevel\listoverrideformat0\levelnfc0\levelstartat5}}}` +
+		`\pard\ls1\ilvl0 First\par\pard\ls1\ilvl0 Second\par\pard\ls2\ilvl0 Fifth\par}`
+	doc := parseSource(t, "ln.rtf", data)
+	var markers []string
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelListItem {
+			if m, _ := n.Attrs["rtf.marker"].(string); m != "" {
+				markers = append(markers, m)
+			}
+		}
+		return true
+	})
+	got := strings.Join(markers, ",")
+	if got != "1.,2.,5." {
+		t.Errorf("列表标记 = %q, 期望 1.,2.,5.", got)
+	}
+}
+
 // TestParseRTFPictAndLink 验证 RTF HYPERLINK 域（rtf.links）与 \pict
 // 图片（Media/ResourceStore 与 picture 节点）。
 func TestParseRTFPictAndLink(t *testing.T) {
