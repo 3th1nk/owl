@@ -1180,7 +1180,19 @@ JSON/HTML 预测路径，MinerU 上榜同为 md 形态），转换器按各格�
 - **EPUB 导出的外部交叉校验**：CLI 产出的 EPUB（`testdata/docx/poi-55733.docx`
   → `-format epub`）经 **Python `xml.dom.minidom`（独立于 owl 实现的解析器）**
   复核：container.xml / content.opf / nav.xhtml / content.xhtml 四件**均为良构
-  XML**（epubcheck 仍需 JDK，本机无）。
+  XML**。
+- **EPUB 导出经 epubcheck 5.2.1 校验（2026-12-17，JDK 21 Corretto）**：
+  覆盖 testdata 三个 docx + 带图片的 PDF 导出产物（OEBPS/images/img-0.png），
+  全部 **0 错误 0 警告**。**当场抓出并修掉一个真缺陷**：mimetype 条目带了
+  ZIP extra field——`archive/zip` 仅在条目 `Modified` 非零时写扩展时间戳
+  （0x5455），而 OCF 规范禁止 mimetype 带 extra field（epubcheck **PKG-005**）；
+  修为 mimetype 条目用零时间戳（其余条目仍用固定 epoch，保持导出字节确定性）。
+  另注：**LibreOffice 的 headless 模式无 EPUB 导入滤镜**——对 epubcheck 判定
+  完全合法的手工 EPUB 同样报 "source file could not be loaded"，故 EPUB 的外部
+  验证以 epubcheck 为准，LibreOffice 不构成 EPUB 判据。
+- **LibreOffice 26.8.3 打开验证（2026-12-17）**：owl 的 DOCX 导出 → LO 打开并
+  转 PDF 成功（表格样例 1 页；33 页富文档样例转出 33 页 PDF、内容齐备）；
+  owl 的 PDF 导出 → LO（Draw PDF 导入）打开并重渲染成功（1 页 → 38KB PDF）。
 
 ### 回归面（同语料 A/B，改前 vs 改后）
 

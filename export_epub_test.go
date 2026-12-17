@@ -147,6 +147,29 @@ func TestEPUBStructure(t *testing.T) {
 }
 
 // TestEPUBDeterminism 同文档两次导出逐字节一致。
+// mimetype 条目按 OCF 规范不得带 ZIP extra field（epubcheck PKG-005）：
+// archive/zip 仅在条目 Modified 非零时写扩展时间戳字段（0x5455）。
+func TestEPUBMimetypeNoExtraField(t *testing.T) {
+	doc, src := epubFixture(t)
+	var buf bytes.Buffer
+	if err := EPUB(doc, &buf, WithMediaSource(src)); err != nil {
+		t.Fatalf("EPUB: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatalf("zip 打开失败: %v", err)
+	}
+	if zr.File[0].Name != "mimetype" {
+		t.Fatalf("首条目 = %q, 期望 mimetype", zr.File[0].Name)
+	}
+	if len(zr.File[0].Extra) != 0 {
+		t.Errorf("mimetype 条目带 %d 字节 extra field（OCF 规范禁止，epubcheck PKG-005）", len(zr.File[0].Extra))
+	}
+	if zr.File[0].Method != zip.Store {
+		t.Errorf("mimetype 条目未压缩（method=%v）", zr.File[0].Method)
+	}
+}
+
 func TestEPUBDeterminism(t *testing.T) {
 	doc, src := epubFixture(t)
 	var a, b bytes.Buffer

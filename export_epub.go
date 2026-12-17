@@ -26,6 +26,12 @@ import (
 // 承担（同为固定值）。
 var epubEpoch = time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 
+// epubZeroTime 为 ZIP 条目用的零时间戳：archive/zip 仅在条目 Modified 非零
+// 时写扩展时间戳 extra field（0x5455），而 OCF 规范禁止 mimetype 条目带
+// extra field（epubcheck PKG-005）。mimetype 条目用零时间戳——既无 extra
+// field，又保持导出字节确定性。
+var epubZeroTime = time.Time{}
+
 // epubUUID 由文档节点数、文件名与内容摘要派生的确定性 UUID（v4 格式位）。
 func epubUUID(doc *Document) string {
 	h := sha256.New()
@@ -144,8 +150,9 @@ p.formula { text-align: center; }
 `
 
 	zw := zip.NewWriter(w)
-	// mimetype 必须为首个条目且不压缩（EPUB 规范）。
-	mh := &zip.FileHeader{Name: "mimetype", Method: zip.Store, Modified: epubEpoch}
+	// mimetype 必须为首个条目、不压缩、且不带 extra field（EPUB/OCF 规范；
+	// epubcheck PKG-005）——用零时间戳让 archive/zip 不写扩展时间戳字段。
+	mh := &zip.FileHeader{Name: "mimetype", Method: zip.Store, Modified: epubZeroTime}
 	mf, err := zw.CreateHeader(mh)
 	if err != nil {
 		return err

@@ -48,6 +48,12 @@ ModelScope 镜像按 jsonl 引用拉取（runner 直连通常可达，不依赖�
 SIMD 构建；回归门缺省 0.40（同 workflow_dispatch 的缺省输入；2026-12-16
 修正——原为 0.60，与首跑基线 0.421 冲突导致定时触发必红）。
 
+语料清单 `tools/olmocr-bench.sha256`（1410 项 = 1403 份 PDF + 7 份 jsonl，
+路径相对**语料根目录**）已入库（2026-12-17），校验命令
+`sh tools/fetch-olmocr-bench.sh --verify` 实跑通过；同批修掉拉取脚本的三处
+缺陷（PDF 落盘路径双前缀、清单生成漏收 jsonl、校验基准目录错位），并在
+仓库根与语料根两处口径下都验证过正常/失败两种用例。
+
 ## 基线（2026-12-15 首跑，owl main @ 2026-12-15，SIMD，-format md -ocr）
 
 | 类别 | 通过/总数 | 分数 | 说明 |
