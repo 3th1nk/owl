@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"path"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -159,6 +158,34 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 			contentCache[p] = items
 			return items
 		}
+		pageClip := ofdBox{x0: -1e9, y0: -1e9, x1: 1e9, y1: 1e9}
+		if pageW > 0 && pageH > 0 {
+			pageClip = ofdBox{x0: 0, y0: 0, x1: pageW, y1: pageH}
+		}
+		pathCache := map[string][]ofdAxisLine{}
+		loadPaths := func(p string) []ofdAxisLine {
+			key := fmt.Sprintf("%s|%.3f,%.3f,%.3f,%.3f", p, pageClip.x0, pageClip.y0, pageClip.x1, pageClip.y1)
+			if lines, ok := pathCache[key]; ok {
+				return lines
+			}
+			raw, err := z.Read(p)
+			if err != nil {
+				pathCache[key] = nil
+				return nil
+			}
+			tree, err := ooxml.ParseTree(decodeXMLCharset(raw))
+			if tree == nil {
+				pathCache[key] = nil
+				return nil
+			}
+			_ = err
+			var lines []ofdAxisLine
+			for idx, obj := range tree.Descendants("PathObject") {
+				lines = append(lines, ofdPathAxisLines(obj, pageClip, idx)...)
+			}
+			pathCache[key] = lines
+			return lines
+		}
 		for _, pageNode := range pages.ChildrenOf("Page") {
 			if err := ctxErr(ctx); err != nil {
 				return err
@@ -176,24 +203,25 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 			pageNo++
 			var items []ofdTextItem
 			var images []ofdImageItem
+			var axisLines []ofdAxisLine
 			if pageTree != nil {
-				// 页面可引用模板页（背景/前景），模板文本与图片一并纳入。
+				// 页面可引用模板页（背景/前景），模板文本/图片/路径一并纳入。
 				for _, tpl := range pageTree.Descendants("Template") {
 					if id := tpl.Attr("TemplateID"); id != "" {
 						if loc, ok := templates[id]; ok {
 							tplPath := normalizeZipName(path.Join(baseDir, strings.TrimPrefix(loc, "/")))
 							items = append(items, loadItems(tplPath)...)
 							images = append(images, loadImages(tplPath)...)
+							axisLines = append(axisLines, loadPaths(tplPath)...)
 						}
 					}
 				}
 			}
 			items = append(items, loadItems(pagePath)...)
 			images = append(images, loadImages(pagePath)...)
-			ofdEmitPage(doc, items, pageNo)
-			ofdEmitImages(doc, ctx, store, z, mediaIdx, images, resources, pageNo)
+			axisLines = append(axisLines, loadPaths(pagePath)...)
+			ofdProjectPage(doc, ctx, store, z, mediaIdx, resources, pageNo, items, images, axisLines)
 			if pageW > 0 && pageH > 0 {
-				const mmToPt = 72.0 / 25.4
 				doc.Pages = append(doc.Pages, Page{Width: pageW * mmToPt, Height: pageH * mmToPt})
 			} else {
 				doc.Pages = append(doc.Pages, Page{})
@@ -214,75 +242,67 @@ func ofdObjectText(obj *ooxml.TreeNode) string {
 	return strings.Join(parts, "\n")
 }
 
-// ofdEmitPage 按版面位置排序文本对象并产出文本节点：先按垂直中心聚类
-// 成行，行内按 x 排序；行间按 y 排序。
-func ofdEmitPage(doc *Document, items []ofdTextItem, pageNo int) {
-	if len(items) == 0 {
-		return
-	}
-	sort.SliceStable(items, func(i, j int) bool {
-		ci := items[i].y + items[i].h/2
-		cj := items[j].y + items[j].h/2
-		if math.Abs(ci-cj) > 1e-9 {
-			return ci < cj
-		}
-		return items[i].x < items[j].x
-	})
-	type line struct {
-		centerY float64
-		items   []ofdTextItem
-	}
-	var lines []line
-	for _, it := range items {
-		cy := it.y + it.h/2
-		placed := false
-		if len(lines) > 0 {
-			last := &lines[len(lines)-1]
-			tol := 0.6 * math.Max(it.h, 1)
-			if tol < 0.8 {
-				tol = 0.8
-			}
-			if math.Abs(cy-last.centerY) <= tol {
-				last.items = append(last.items, it)
-				placed = true
-			}
-		}
-		if !placed {
-			lines = append(lines, line{centerY: cy, items: []ofdTextItem{it}})
+// ofdProjectPage 把一页的文本行、边框表格与图片统一按 XYCut 阅读序
+// 投影为 IR 节点：表格消费其包围盒内的文字行；其余行/图/表参与排序。
+func ofdProjectPage(doc *Document, ctx context.Context, store ResourceStore, z *zipPackage, mediaIdx map[string]int, resources map[int]string, pageNo int, items []ofdTextItem, images []ofdImageItem, axisLines []ofdAxisLine) {
+	rawLines := ofdBuildRawLines(items)
+	tables := ofdRecoverTables(axisLines, rawLines)
+	consumed := map[int]bool{}
+	for _, t := range tables {
+		for idx := range t.consumed {
+			consumed[idx] = true
 		}
 	}
-	const mmToPt = 72.0 / 25.4
-	for _, ln := range lines {
-		sort.SliceStable(ln.items, func(i, j int) bool { return ln.items[i].x < ln.items[j].x })
-		var parts []string
-		for _, it := range ln.items {
-			if t := strings.TrimSpace(it.text); t != "" {
-				parts = append(parts, t)
+	var remaining []ofdTextLine
+	for i, line := range rawLines {
+		if !consumed[i] {
+			remaining = append(remaining, line)
+		}
+	}
+	lines := ofdMergeVisualLines(remaining)
+	var entries []ofdPageEntry
+	for _, t := range tables {
+		entries = append(entries, ofdPageEntry{kind: 1, table: t, box: t.box, hasBox: true, order: t.order})
+	}
+	for i, line := range lines {
+		entries = append(entries, ofdPageEntry{kind: 0, lineIdx: i, box: line.box, hasBox: line.hasBox, order: line.order})
+	}
+	for i, img := range images {
+		box := ofdBox{x0: img.x, y0: img.y, x1: img.x + img.w, y1: img.y + img.h}
+		entries = append(entries, ofdPageEntry{
+			kind: 2, img: img, box: box, hasBox: img.w > 0 && img.h > 0, order: 100000 + i,
+		})
+	}
+	for _, idx := range ofdSortPageEntries(entries) {
+		e := entries[idx]
+		switch e.kind {
+		case 0:
+			line := lines[e.lineIdx]
+			id := doc.NewNode()
+			n := doc.Node(id)
+			n.Layer = LayerBody
+			n.Type = LabelText
+			n.Text = line.text
+			prov := Provenance{Page: pageNo}
+			if line.hasBox {
+				prov.BBox = ofdProvBox(line.box)
 			}
-		}
-		text := strings.Join(parts, " ")
-		if text == "" {
-			continue
-		}
-		id := doc.NewNode()
-		n := doc.Node(id)
-		n.Layer = LayerBody
-		n.Type = LabelText
-		n.Text = text
-		prov := Provenance{Page: pageNo}
-		if len(ln.items) > 0 {
-			it := ln.items[0]
-			if it.w > 0 || it.h > 0 {
-				prov.BBox = &Rect{
-					X0: it.x * mmToPt,
-					Y0: it.y * mmToPt,
-					X1: (it.x + it.w) * mmToPt,
-					Y1: (it.y + it.h) * mmToPt,
-				}
+			n.Prov = []Provenance{prov}
+			doc.AddChild(doc.Root, id)
+		case 1:
+			if e.table == nil || e.table.td == nil {
+				continue
 			}
+			id := doc.NewNode()
+			n := doc.Node(id)
+			n.Layer = LayerBody
+			n.Type = LabelTable
+			n.Table = e.table.td
+			n.Prov = []Provenance{{Page: pageNo, BBox: ofdProvBox(e.table.box)}}
+			doc.AddChild(doc.Root, id)
+		case 2:
+			ofdEmitPicture(doc, ctx, store, z, mediaIdx, e.img, resources, pageNo)
 		}
-		n.Prov = []Provenance{prov}
-		doc.AddChild(doc.Root, id)
 	}
 }
 
@@ -341,40 +361,37 @@ func ofdLoadResources(z *zipPackage, docTree *ooxml.TreeNode, baseDir string) ma
 
 // ofdEmitImages 输出页面图片节点：媒体按包内路径去重，字节写入
 // ResourceStore，节点携带页号与 Boundary 包围盒（mm→pt）。
-func ofdEmitImages(doc *Document, ctx context.Context, store ResourceStore, z *zipPackage, mediaIdx map[string]int, images []ofdImageItem, resources map[int]string, pageNo int) {
-	const mmToPt = 72.0 / 25.4
-	for _, it := range images {
-		part, ok := resources[it.resID]
-		if !ok || part == "" {
-			continue
-		}
-		idx, ok := mediaIdx[part]
-		if !ok {
-			idx = len(doc.Media)
-			m := Media{Ref: part}
-			if data, err := z.Read(part); err == nil {
-				storeMedia(ctx, store, &m, part, data)
-			}
-			mediaIdx[part] = idx
-			doc.Media = append(doc.Media, m)
-		}
-		id := doc.NewNode()
-		n := doc.Node(id)
-		n.Layer = LayerBody
-		n.Type = LabelPicture
-		n.Media = &MediaRef{Index: idx}
-		prov := Provenance{Page: pageNo}
-		if it.w > 0 || it.h > 0 {
-			prov.BBox = &Rect{
-				X0: it.x * mmToPt,
-				Y0: it.y * mmToPt,
-				X1: (it.x + it.w) * mmToPt,
-				Y1: (it.y + it.h) * mmToPt,
-			}
-		}
-		n.Prov = []Provenance{prov}
-		doc.AddChild(doc.Root, id)
+func ofdEmitPicture(doc *Document, ctx context.Context, store ResourceStore, z *zipPackage, mediaIdx map[string]int, it ofdImageItem, resources map[int]string, pageNo int) {
+	part, ok := resources[it.resID]
+	if !ok || part == "" {
+		return
 	}
+	idx, ok := mediaIdx[part]
+	if !ok {
+		idx = len(doc.Media)
+		m := Media{Ref: part}
+		if data, err := z.Read(part); err == nil {
+			storeMedia(ctx, store, &m, part, data)
+		}
+		mediaIdx[part] = idx
+		doc.Media = append(doc.Media, m)
+	}
+	id := doc.NewNode()
+	n := doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelPicture
+	n.Media = &MediaRef{Index: idx}
+	prov := Provenance{Page: pageNo}
+	if it.w > 0 || it.h > 0 {
+		prov.BBox = &Rect{
+			X0: it.x * mmToPt,
+			Y0: it.y * mmToPt,
+			X1: (it.x + it.w) * mmToPt,
+			Y1: (it.y + it.h) * mmToPt,
+		}
+	}
+	n.Prov = []Provenance{prov}
+	doc.AddChild(doc.Root, id)
 }
 
 // parseOFDFloats 解析 OFD 属性中的空格分隔数值列表。
