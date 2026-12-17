@@ -21,6 +21,7 @@ func main() {
 	rtlDst := flag.String("rtl-dst", "visual", "RTL 连字 dst 序：visual（跟随 poppler 反转）| logical（规范逻辑序直出，修复 lam-alef 颠倒）")
 	useOCR := flag.Bool("ocr", false, "启用扫描页 OCR（无文本层的整页图像页）")
 	ocrModelDir := flag.String("ocr-model-dir", "", "OCR 模型目录（含 det.onnx/rec.onnx/cls.onnx/dict.txt；缺省用内嵌 small 权重）")
+	ocrRecModelDir := flag.String("ocr-rec-model-dir", "", "识别模型目录（含 rec.onnx；多语种识别用，优先于 -ocr-model-dir 的 rec.onnx；模型自带字符表，无需另备 dict.txt；检测与方向分类沿用内嵌权重）")
 	ocrBackend := flag.String("ocr-backend", "", "OCR 推理后端（compute 注册名，如 mps；缺省 go=gobackend CPU）")
 	layoutModelDir := flag.String("layout-model-dir", "", "版面模型目录（含 layout.onnx，PP-DocLayoutV2 官方 ONNX；设置后扫描页/图片按版面区域装配：区域路由、标题升级、阅读序）")
 	formulaModelDir := flag.String("formula-model-dir", "", "公式识别模型目录（含 formula.onnx 与 tokenizer.json，PP-FormulaNet_plus-M；须配 -layout-model-dir，display_formula 区域出 LaTeX 块、inline_formula 区域写回行文本）")
@@ -53,6 +54,9 @@ func main() {
 		engOpts := []ocr.Option{}
 		if *ocrModelDir != "" {
 			engOpts = append(engOpts, ocr.WithModelDir(*ocrModelDir))
+		}
+		if *ocrRecModelDir != "" {
+			engOpts = append(engOpts, ocr.WithRecModelDir(*ocrRecModelDir))
 		}
 		if *ocrBackend != "" {
 			engOpts = append(engOpts, ocr.WithBackend(*ocrBackend))

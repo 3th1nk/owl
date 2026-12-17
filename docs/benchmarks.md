@@ -1305,3 +1305,63 @@ page-b9d507e7 0.425→0.348（0.69）——序号列数字占比也高，**说�
   识别，非结构形状错。
 - **端到端口径**（对外可比）未重跑：全量 1651 页属攒批窗口（层④），本批按
   层③ 单变量量化收口。
+
+## 2026-12-17 · 多语言 OCR 批（外部识别模型 + RTL 归一）
+
+### 背景
+
+内嵌 rec 字典（`ocr/weights/dict.txt`，18708 字符）逐码位统计：汉字 15565 /
+假名 180 / 拉丁扩展A 128 / ASCII 94 / 希腊 76 / 越南带调 2；**谚文、西里尔、
+阿拉伯、泰文、天城文各 0**——此类文档走 OCR 路径不可用（实测内嵌档对韩文
+样本输出为空）。
+
+### 资产（外部档，不内嵌）
+
+RapidAI ModelScope 仓库 `RapidAI/RapidOCR` 的 `onnx/PP-OCRv5/rec/` 下 13 个
+多语种 rec ONNX（PP-OCRv5 mobile 档，每个 8~13MB）。下载改名 `rec.onnx` 放
+目录，用 `ocr.WithRecModelDir(dir)`（CLI `-ocr-rec-model-dir`）加载。模型自带
+字符表（ONNX `character` 元数据，Paddle 导出惯例；行数 + blank + space = 输出
+类数），无需另配 dict.txt。实测资产：
+
+| 语种 | 模型文件（源） | 大小 | SHA-256 前 16 位 |
+|---|---|---|---|
+| 韩 | `korean_PP-OCRv5_rec_mobile.onnx` | 13488748 | `cd6e2ea50f6943ca` |
+| 西里尔 | `cyrillic_PP-OCRv5_rec_mobile.onnx` | 8074092 | `90f761b4bfcce0c8` |
+| 阿拉伯 | `arabic_PP-OCRv5_rec_mobile.onnx` | 8023828 | `c1192e632d0baa91` |
+| 泰 | `th_PP-OCRv5_rec_mobile.onnx` | 7915294 | `de541dd83161c241` |
+| 拉丁扩展 | `latin_PP-OCRv5_rec_mobile.onnx` | 7904513 | `b20bd37c168a570f` |
+
+（URL：`https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/master/onnx/PP-OCRv5/rec/<文件名>`）
+
+### 机制
+
+- **部分覆盖**：只换识别模型；det / cls 语言无关沿用内嵌权重。`recDir()`
+  优先 `RecModelDir` 再 `ModelDir`；字典取模型 `character` 元数据，无元数据
+  时回退 `dict.txt`（RecModelDir 目录内 → ModelDir → 内嵌）。
+- **类数校验**：rec 输出类数 ≠ 字符表长度直接报错（模型与字典不配套拦截）。
+- **RTL 归一**（`ocr/rtl.go`）：识别模型对 RTL 脚本（阿拉伯/希伯来等）按
+  **视觉序**输出（整行倒的）；`rtlNormalize` 按行判定 RTL 字符过半即整行
+  反转回逻辑序，非 RTL 行原样返回。PDF 文本路径早有同类处理（装配层
+  `isRTLText`/`bidiLine`），图像/扫描件路径此前缺。
+- **建图器兼容性**：PP-OCRv5 mobile rec 在本仓库建图器一次编译通过
+  （输入 [2,3,48,320] → 输出 [2,40,11947]，与内嵌 v6 同结构：同 REC_H=48、
+  动态宽）。无需改模型加载管线。
+
+### 实测（4 语种合成样本，Edge headless 渲染保证复杂文本整形）
+
+| 语种 | 期望 | 识别结果 |
+|---|---|---|
+| 韩文 | 안녕하세요 세계 / 오늘은 날씨가 좋습니다 | 逐字精确 |
+| 西里尔 | Привет мир / Это тестовая строка | 逐字精确 |
+| 阿拉伯 | مرحبا بالعالم / هذه تجربة للقراءة | **RTL 归一后**逐字精确（归一前两行均倒序） |
+| 泰文 | สวัสดีชาวโลก / นี่คือการทดสอบ | 逐字精确（图像四周留白 ≥12px） |
+
+### 观察项
+
+- **贴边文本 det 框切字**：泰文样本裁紧到字形边界后识别成乱码，加 12px 白
+  边即精确（留白窗口下韩文反而失准、裁紧后精确）——det 对文字贴边的图像
+  裁剪框不稳，属 det 既有边界行为，与多语言无关，不属本批。
+- **latin 档**（越南语等拉丁扩展语种）已下载未做样本验证。
+- **内嵌档字典 vs ONNX character 元数据**：内嵌 PP-OCRv6 rec 的 `character`
+  元数据（18708 行）与 `dict.txt` 行数一致；缺省路径维持读 dict.txt 不变
+  （逐位回归保证：非 RTL 行 rtlNormalize 原样返回，缺省模型加载路径未改）。

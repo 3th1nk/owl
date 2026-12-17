@@ -37,6 +37,10 @@ type Engine struct {
 
 	backend compute.Backend
 
+	// recModel 为外部识别模型的已解析形式（多语种档）：New 时解析一次，
+	// 供字符表与编译复用，避免重复解析。
+	recModel *onnx.Model
+
 	mu         sync.Mutex
 	detCache   map[[2]int]*build.Compiled
 	recCache   map[int]*build.Compiled
@@ -82,17 +86,40 @@ func New(opts ...Option) (*Engine, error) {
 	}
 	e.backend = b
 	e.dwGrouped = name == "mps"
-	// 字典:blank + 字典行 + 空格(CTCLabelDecode 的字符表组织)
-	dictData, err := readModel(o.ModelDir, "dict.txt")
-	if err != nil {
-		return nil, err
+	// 字典:blank + 字典行 + 空格(CTCLabelDecode 的字符表组织)。
+	// 外部识别模型(多语种)自带字符表:以其为准——用户只需随附 onnx,
+	// 也避免模型与字典错配;无元数据时回退 dict.txt。
+	if dir := o.recDir(); dir != "" {
+		recData, err := readModel(dir, "rec.onnx")
+		if err != nil {
+			return nil, fmt.Errorf("ocr: rec 模型: %w", err)
+		}
+		m, err := onnx.Parse(recData)
+		if err != nil {
+			return nil, fmt.Errorf("ocr: rec 模型: %w", err)
+		}
+		e.recModel = m
+		if ch := m.Metadata["character"]; ch != "" {
+			dict, err := parseDict([]byte(ch))
+			if err != nil {
+				return nil, fmt.Errorf("ocr: rec 模型字符表: %w", err)
+			}
+			e.chars = append([]string{"blank"}, dict...)
+			e.chars = append(e.chars, " ")
+		}
 	}
-	dict, err := parseDict(dictData)
-	if err != nil {
-		return nil, err
+	if len(e.chars) == 0 {
+		dictData, err := o.readDict()
+		if err != nil {
+			return nil, err
+		}
+		dict, err := parseDict(dictData)
+		if err != nil {
+			return nil, err
+		}
+		e.chars = append([]string{"blank"}, dict...)
+		e.chars = append(e.chars, " ")
 	}
-	e.chars = append([]string{"blank"}, dict...)
-	e.chars = append(e.chars, " ")
 	// cls 固定 80×160,预编译
 	clsData, err := readModel(o.ModelDir, "cls.onnx")
 	if err != nil {
@@ -209,10 +236,15 @@ func (e *Engine) Recognize(im *imops.Image) ([]Line, error) {
 		}
 		shape := out.Shape().Dimensions
 		steps, classes := shape[1], shape[2]
+		if classes != len(e.chars) {
+			return nil, fmt.Errorf("ocr: rec 输出类数 %d 与字符表 %d 不匹配(模型与字典不配套)", classes, len(e.chars))
+		}
 		for k, it := range batch {
 			text, score := pipeline.CTCDecode(f[k*steps*classes:(k+1)*steps*classes], steps, classes, e.chars)
 			if score >= e.opts.RecScoreThresh {
-				texts[it.Index] = text
+				// RTL 脚本（阿拉伯/希伯来等）：识别模型按视觉序输出，
+				// 整行反转回逻辑序（非 RTL 行原样返回，见 rtl.go）。
+				texts[it.Index] = rtlNormalize(text)
 				scores[it.Index] = score
 			}
 		}
@@ -271,11 +303,22 @@ func (e *Engine) recExec(width int) (*build.Compiled, error) {
 	if c, ok := e.recCache[width]; ok {
 		return c, nil
 	}
-	data, err := readModel(e.opts.ModelDir, "rec.onnx")
-	if err != nil {
-		return nil, fmt.Errorf("ocr: rec 模型: %w", err)
+	var m *onnx.Model
+	if e.recModel != nil {
+		m = e.recModel
+	} else {
+		data, err := readModel(e.opts.ModelDir, "rec.onnx")
+		if err != nil {
+			return nil, fmt.Errorf("ocr: rec 模型: %w", err)
+		}
+		m, err = onnx.Parse(data)
+		if err != nil {
+			return nil, fmt.Errorf("ocr: rec 模型: %w", err)
+		}
 	}
-	c, err := e.compileData(data, e.opts.RecBatchSize, []int{e.opts.RecBatchSize, 3, pipeline.REC_H, width})
+	c, err := build.Compile(e.backend.(compute.Backend), m, build.Options{
+		BatchSize: e.opts.RecBatchSize, InputNCHW: []int{e.opts.RecBatchSize, 3, pipeline.REC_H, width}, DwGrouped: e.dwGrouped,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("ocr: rec 模型: %w", err)
 	}

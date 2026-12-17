@@ -25,3 +25,23 @@ func readModel(dir, name string) ([]byte, error) {
 	}
 	return data, nil
 }
+
+// recDir 返回识别模型来源目录：多语种专用的 RecModelDir 优先于全量的
+// ModelDir；两者都缺省时为空（走内嵌权重）。
+func (o *Options) recDir() string {
+	if o.RecModelDir != "" {
+		return o.RecModelDir
+	}
+	return o.ModelDir
+}
+
+// readDict 取识别字典：外部识别目录的 dict.txt 优先，其次 ModelDir，
+// 最后内嵌。仅当识别模型未自带字符表时用到。
+func (o *Options) readDict() ([]byte, error) {
+	if o.RecModelDir != "" {
+		if data, err := os.ReadFile(filepath.Join(o.RecModelDir, "dict.txt")); err == nil {
+			return data, nil
+		}
+	}
+	return readModel(o.ModelDir, "dict.txt")
+}

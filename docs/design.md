@@ -475,6 +475,7 @@ S0-b 的可行性与选型已经过入场探测（引擎实测、权重来源闭
 | 分组 | 选项 | PaddleOCR 官方参数 | 缺省值 |
 |---|---|---|---|
 | 模型 | `WithModelDir(目录)` | `text_detection_model_dir` 等三项 | 内嵌 small 三件套 |
+| | `WithRecModelDir(目录)`（owl 扩展） | 仅换识别模型（多语种）；字符表取模型内嵌 `character` 元数据 | 内嵌 rec |
 | | `WithTextlineOrientation(bool)` | `use_textline_orientation` | true |
 | 检测 | `WithDetLimitSideLen(n)` | `text_det_limit_side_len` | 64 |
 | | `WithDetLimitType(min\|max)` | `text_det_limit_type` | min |

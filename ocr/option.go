@@ -9,6 +9,12 @@ package ocr
 type Options struct {
 	ModelDir string
 
+	// RecModelDir 为识别模型目录（含 rec.onnx）：多语种识别专用，优先于
+	// ModelDir 的 rec.onnx；检测与方向分类沿用内嵌权重（语言无关）。
+	// 多语种模型自带字符表（ONNX 的 character 元数据），目录内 dict.txt
+	// 仅在模型无元数据时使用。
+	RecModelDir string
+
 	// LayoutModelDir 为版面模型（PP-DocLayoutV2 官方 ONNX，204MB 不内嵌）
 	// 所在目录，文件名 layout.onnx。设置后引擎实现 owl.LayoutEngine。
 	LayoutModelDir string
@@ -87,6 +93,15 @@ func WithFormulaModelDir(dir string) Option {
 // 加载其它档位;缺省用内嵌 small 三件套。
 func WithModelDir(dir string) Option {
 	return func(o *Options) { o.ModelDir = dir }
+}
+
+// WithRecModelDir 指定识别模型目录(含 rec.onnx),用于多语种识别:
+// 内嵌字典只覆盖中英文与少量符号(实测谚文/西里尔/阿拉伯/泰文/天城文均为 0),
+// 换多语种识别模型即可覆盖。目录内模型自带字符表(ONNX 的 character 元数据),
+// 无需另备 dict.txt;检测与方向分类沿用内嵌权重(语言无关)。
+// 优先级高于 WithModelDir 的 rec.onnx。
+func WithRecModelDir(dir string) Option {
+	return func(o *Options) { o.RecModelDir = dir }
 }
 
 // WithTextlineOrientation 开关文本行方向分类(官方 use_textline_orientation)。
