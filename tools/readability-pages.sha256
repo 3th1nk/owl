@@ -2,7 +2,7 @@
 # 来源：mozilla/readability@test-pages@main（2026-12-11 经
 # tools/fetch-readability-pages.sh 拉取；127 个页面目录，每页 source.html
 # 与 expected-metadata.json 成对）。
-# 用途：语料完整性校验（design.md 第十章：语料按 commit 与 SHA-256 固定）。
+# 用途：语料完整性校验（语料按 commit 与 SHA-256 固定）。
 # 路径相对语料根目录（${RD_PAGES:-/tmp/readability-pages}/test-pages）。
 # 校验：sh tools/fetch-readability-pages.sh --verify
 # 重生成：cd "${RD_PAGES:-/tmp/readability-pages}/test-pages" && find . -type f | sed 's|^\./||' | sort | xargs shasum -a 256

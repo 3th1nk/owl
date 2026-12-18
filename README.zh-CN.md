@@ -1,0 +1,224 @@
+<div align="center">
+  <img src="docs/assets/lockup-horizontal.png" alt="owl · universal document parsing" width="440">
+</div>
+
+# owl
+
+**纯 Go 通用文档解析库。** 将主流文档格式解析为统一的树形中间表示（IR），再投影或导出为
+Markdown、HTML、JSON、DOCX、EPUB 与 PDF——内置纯 Go OCR 管线处理扫描件。
+
+[![Go Reference](https://pkg.go.dev/badge/github.com/3th1nk/owl.svg)](https://pkg.go.dev/github.com/3th1nk/owl)
+[![Go Version](https://img.shields.io/badge/go-1.27%2B-00ADD8?logo=go)](go.mod)
+[![CI](https://github.com/3th1nk/owl/actions/workflows/ci.yml/badge.svg)](https://github.com/3th1nk/owl/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
+[English](README.md) | 简体中文
+
+## 为什么选 owl
+
+- **纯 Go、单二进制**：`CGO_ENABLED=0`，无外部进程、服务或网络依赖，交叉编译无障碍。
+- **一个 import 即用全部内置格式**：`import "github.com/3th1nk/owl"` 即可解析 PDF、
+  Office、ODF、HTML、Markdown、电子书、旧版二进制 Office 与图片，格式自动探测分发。
+- **统一 IR**：标题、段落、列表、表格（跨度与嵌套表）、公式、图片、内容层（正文/页眉页脚/备注）
+  与溯源信息在所有格式间共用一套结构，下游检索、分块与导出代码只需写一份。
+- **内置 OCR 与模型**：可选 `ocr` 子包内嵌 PP-OCRv6 small + SLANet-plus 权重（纯 Go 推理，
+  支持 SIMD CPU 加速与可选纯 Go `mps`/`cuda` 后端）；版面、公式与多语言识别模型可按需经选项接入。
+- **解析 → 编辑 → 导出闭环**：Markdown、HTML、MinerU 兼容 `content_list` JSON、IR JSON，
+  以及确定性输出的 DOCX、EPUB 3、PDF 写出器与逐页 PDF 渲染。
+- **安全默认**：支持 `context` 取消；对嵌套深度、解压体积、内容流操作数、归档体积设硬上限；
+  不执行文档内脚本与宏；未提供媒体存储时不落盘。
+
+## 安装
+
+```sh
+go get github.com/3th1nk/owl
+```
+
+要求 Go 1.27 或更高版本。OCR 子包依赖 gomlx v0.28，因此模块最低工具链为 Go 1.27；
+使用 Go 1.21+ 且保持默认 `GOTOOLCHAIN=auto` 时，旧版本本地工具链会自动下载所需版本。
+
+## 快速开始
+
+### 解析文档为 Markdown 或 JSON
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+
+	"github.com/3th1nk/owl"
+)
+
+func main() {
+	ctx := context.Background()
+	f, err := os.Open("report.pdf")
+	if err != nil {
+		panic(err)
+	}
+	defer f.Close()
+
+	doc, err := owl.Parse(ctx, owl.NewSource("report.pdf", f))
+	if err != nil {
+		panic(err)
+	}
+
+	// 另提供 owl.HTML(doc)、owl.Text(doc)、owl.ContentList(doc)，
+	// 以及完整 IR 的 owl.MarshalJSON(doc)。
+	fmt.Print(owl.Markdown(doc))
+}
+```
+
+### 扫描件 PDF 与图片 OCR
+
+```go
+ctx := context.Background()
+eng, err := ocr.New() // 加载内嵌的 PP-OCRv6 small 与表格权重
+if err != nil {
+	panic(err)
+}
+defer eng.Close()
+
+doc, err := owl.Parse(ctx, owl.NewSource("scan.pdf", f), owl.WithOCR(eng))
+```
+
+通过下载好的模型目录启用可选版面检测与公式识别（见 [docs/models.md](docs/models.md)）：
+
+```go
+eng, err := ocr.New(
+	ocr.WithLayoutModelDir("/path/to/layout"),
+	ocr.WithFormulaModelDir("/path/to/formula"),
+)
+if err != nil {
+	panic(err)
+}
+defer eng.Close()
+
+doc, err := owl.Parse(ctx, src,
+	owl.WithOCR(eng),
+	owl.WithLayout(eng),
+	owl.WithFormula(eng),
+)
+```
+
+### 把 PDF 页面渲染为位图
+
+```go
+data, err := os.ReadFile("report.pdf")
+if err != nil {
+	panic(err)
+}
+res, err := owl.RenderPage(ctx, data, 1, owl.WithRenderDPI(150))
+if err != nil {
+	panic(err)
+}
+// res.Image 为 *image.RGBA；res.PageW/res.PageH 单位为 pt；res.Rotate 为角度。
+// PNG/JPEG/WebP 编码由业务层用标准库或任意编码器完成。
+```
+
+### 导出为 DOCX、EPUB 或 PDF
+
+```go
+var buf bytes.Buffer
+if err := owl.DOCX(doc, &buf); err != nil { // 内容保真 DOCX
+	panic(err)
+}
+
+if err := owl.EPUB(doc, &buf); err != nil { // 合法 EPUB 3 容器
+	panic(err)
+}
+
+if err := owl.PDF(doc, &buf, owl.WithPDFFont("NotoSansSC-Regular.ttf")); err != nil {
+	panic(err) // 中文需提供 TrueType 字体；西文走 base14 零嵌入
+}
+```
+
+### 命令行
+
+```sh
+go install github.com/3th1nk/owl/cmd/owl@latest
+
+owl -format md report.pdf > report.md
+owl -format content_list -ocr -layout-model-dir ./layout scan.pdf > blocks.json
+owl -format docx -o book.docx document.epub
+```
+
+常用 flag：`-format text|md|html|epub|docx|pdf|content_list|json`、`-ocr`、
+`-layout-model-dir`、`-formula-model-dir`、`-ocr-rec-model-dir`、`-render-dpi`、
+`-pages`、`-password`、`-media-dir`、`-pdf-font`、`-deskew`。
+
+## 支持格式
+
+| 输入 | 格式 |
+|---|---|
+| PDF | 数字版文本路径（加密 R2–R6、xref 修复、字体/CMap、Tagged 结构树、表格、多栏阅读序）；扫描页走 OCR |
+| Office（OOXML） | DOCX、XLSX、PPTX |
+| Office（旧版二进制） | DOC、XLS（BIFF5/BIFF8）、PPT |
+| OpenDocument | ODT、ODS、ODP |
+| 标记 / 文本 | HTML（Readability + DOM 兜底）、Markdown、TXT、CSV、TSV、RTF |
+| 电子书 / 邮件 | EPUB、MHTML、EML |
+| 中文 OFD | OFD |
+| 图片 | JPEG、PNG、GIF、BMP、TIFF、WebP（走 OCR） |
+
+| 输出 | 格式 |
+|---|---|
+| 投影 | Markdown（表格为 HTML-in-Markdown）、HTML、纯文本、MinerU 兼容 `content_list` JSON、IR JSON |
+| 文档 | DOCX、EPUB 3、PDF（按版面保真或 reflow）、PDF 页面渲染（`RenderPage`） |
+
+各格式的详细能力与明确边界见 [docs/formats.md](docs/formats.md)。
+
+## 架构
+
+```
+输入字节 ─► 格式探测 ─► 格式后端 ─► 页面/元素事实 ─► 结构装配 ─► IR
+                              │                              │
+                              └─ 可选模型（OCR / 版面 /      └─► 导出：
+                                 表格 / 公式）                    Markdown · HTML · Text
+                                                                   ContentList · IR JSON
+                                                                   DOCX · EPUB · PDF · RenderPage
+```
+
+根包承载全部公共 API；格式实现下沉在 `internal/`，包括
+`internal/pdf/{syntax,font,interpret,assemble,raster}`、`internal/ocr/*` 与各格式读取器。
+`ocr` 是唯一的公开可选子包，也是唯一带较重依赖（经 gomlx 的纯 Go ONNX 推理）的包。
+完整设计见 [docs/architecture.md](docs/architecture.md)。
+
+## 模型与资源
+
+默认 OCR/表格模型内嵌在二进制中，零配置可用。版面检测（PP-DocLayoutV2）、公式识别
+（PP-FormulaNet_plus-M）与多语言 PP-OCRv5 识别模型需另行下载，清单记录了 SHA-256 校验值。
+来源、约定文件名与加载选项见 [docs/models.md](docs/models.md)。
+
+## 基准
+
+| 领域 | 结果 |
+|---|---|
+| PDF 文本路径（pdf.js 语料 1127 文件） | 不崩溃率 98.1%；双侧有文本 410 文件相对 poppler trigram 覆盖 93.8% / 相似度 82.0% |
+| 标题层级（arXiv 150 篇） | 覆盖率 66.6%，命中层级精确一致 97.4% |
+| OOXML 解析（POI test-data 582 件） | 成功率 93.6%（失败全部为损坏 ZIP） |
+| OmniDocBench v1.6（1651 页，content_list） | text Edit 0.1144 · 读序 0.2283 · 表 TEDS 0.7341（结构 0.8282） |
+| PDF 渲染（pdf.js 语料） | 首页 1106/1106 全部成功；全页验证 1985/1985 页零失败 |
+
+口径、各语料细节与复现命令见 [docs/benchmarks.md](docs/benchmarks.md)。
+
+## 状态与边界
+
+owl 目前**处于开发中、尚未发布**。IR 带版本号（`SchemaVersion`），v1.0 前仍可能调整。
+当前边界（OCR 语种覆盖、可选模型要求、旧版 Office 缺口、PDF 导出与渲染近似等）见
+[docs/formats.md](docs/formats.md#deliberate-boundaries)。
+
+## 文档
+
+- [架构](docs/architecture.md)
+- [支持格式与边界](docs/formats.md)
+- [外部模型与资源](docs/models.md)
+- [基准与验证](docs/benchmarks.md)
+- [贡献指南](CONTRIBUTING.md) · [安全策略](SECURITY.md)
+- API 参考：<https://pkg.go.dev/github.com/3th1nk/owl>
+
+## 许可证
+
+以 **Apache License 2.0** 发布（[LICENSE](LICENSE)）。第三方代码、数据与模型溯源登记在
+[NOTICE](NOTICE) 与 [ATTRIBUTION.md](ATTRIBUTION.md)。

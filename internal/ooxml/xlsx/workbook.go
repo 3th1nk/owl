@@ -1,7 +1,6 @@
-// Package xlsx 提供 XLSX 工作簿的最小读取器：workbook、sharedStrings、
-// worksheet 与值的解析。移植语义参照 craft-libs/craft-xlsx
-// （MIT OR Apache-2.0），见 NOTICE；不含样式字体、批注、超链接与
-// 独立表格部件（见仓库 AGENTS.md 的欠账记录）。
+// Package xlsx 提供 XLSX 工作簿读取器：workbook、sharedStrings、worksheet、
+// 单元格值与格式、批注、超链接与独立表格部件。移植语义参照
+// craft-libs/craft-xlsx（MIT OR Apache-2.0），见 NOTICE。
 package xlsx
 
 import (

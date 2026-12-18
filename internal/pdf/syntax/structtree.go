@@ -19,8 +19,8 @@ import "strings"
 //
 // 属性（/A）按 14.8 读：/O owner 分派（Table→RowSpan/ColSpan，
 // List→ListNumbering），/A 为数组时混有修订号（整数）需跳过；无
-// owner 的裸键容忍（键义无歧义）。ClassMap 不展开（语料未出现，
-// 欠账）。列表有序性取 ListNumbering（14.8.5）：Decimal/罗马/字母计
+// owner 的裸键容忍（键义无歧义）。ClassMap 不展开（语料未出现）。
+// 列表有序性取 ListNumbering（14.8.5）：Decimal/罗马/字母计
 // 有序，Disc/Circle/Square/None 与缺省计无序；嵌套 /L 未写该属性时
 // 继承外层（生成器只在外层列表标注的 sloppy 形态）。
 
@@ -524,7 +524,7 @@ func (st *structWalk) role(el *Dict) string {
 
 // attrDicts 读元素的 /A 属性集合：字典单值；数组混有修订号（整数，
 // 14.8：属性数组可交错属性对象与修订号）只取字典。不做 ClassMap
-// 展开（欠账）。
+// 展开。
 func (st *structWalk) attrDicts(el *Dict) []*Dict {
 	v := st.d.Resolve(el.Get("A"))
 	switch t := v.(type) {

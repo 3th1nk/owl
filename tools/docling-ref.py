@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """docling 参照文本生成：为 owlcmp -refdir 预生成参照纯文本。
 
-用途（design.md 第十三章出口判据的外部参照）：
+用途（外部参照对拍）：
   pdf — docling-parse（docling 的 PDF 文本层）的阅读序文本行，逐行拼接；
         替代拿不到源 PDF 的 OmniDocBench 数字版子集（P2 分层对齐）。
   doc — docling 轻格式后端（DOCX/PPTX/XLSX/HTML/Markdown/CSV/TXT）的

@@ -14,8 +14,7 @@
 #   typst ≥ 0.15（TYPST 环境变量；缺省编译即产出 tagged PDF）
 #   Apache POI docx 语料（先跑 tools/fetch-ooxml-corpus.sh）
 # 产物：${TAGGED_CORPUS:-/tmp/tagged-corpus}/lo|edge|typst/
-# 评测：outline_gt.py（书签真值）+ headings + outline_eval.py，见
-# docs/benchmarks.md 结构树批次节。
+# 评测：outline_gt.py（书签真值）+ headings + outline_eval.py。
 set -e
 DEST="${TAGGED_CORPUS:-/tmp/tagged-corpus}"
 OOXML="${OOXML_CORPUS:-/tmp/ooxml-corpus/poi/document}"

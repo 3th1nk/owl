@@ -82,13 +82,13 @@ func TestHTMLFormulaMathML(t *testing.T) {
 	}
 }
 
-// TestLatexToMathMLExported 公开入口基础形态（mn/mi/msup 分标签）。
-func TestLatexToMathMLExported(t *testing.T) {
-	mml := LatexToMathML(`x^{2}`)
+// TestLatexToMathML 转换基础形态（mn/mi/msup 分标签）。
+func TestLatexToMathML(t *testing.T) {
+	mml := latexToMathML(`x^{2}`)
 	if !strings.Contains(mml, "<msup>") || !strings.Contains(mml, "<mi>x</mi>") || !strings.Contains(mml, "<mn>2</mn>") {
 		t.Errorf("MathML 形态不符: %s", mml)
 	}
-	if LatexToMathML(`\frac`) != "" {
+	if latexToMathML(`\frac`) != "" {
 		t.Errorf("非法输入应返回空串")
 	}
 }

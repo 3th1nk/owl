@@ -1,7 +1,7 @@
 package owl
 
-// PDF 导出（写方向第三件）：IR → PDF 1.7。按文档是否带版面几何
-// （正文/表格节点的 Prov.BBox）自动选择排版路径：带几何走一期行框
+// PDF 导出：IR → PDF 1.7。按文档是否带版面几何
+// （正文/表格节点的 Prov.BBox）自动选择排版路径：带几何走行框
 // 版面保真（正文节点按 Prov 包围盒放置文本）；无几何（DOCX/HTML/
 // Markdown/EPUB 等解析结果）走 reflow 排版（见 export_pdf_reflow.go）。
 // 西文走 base14 标准字体（零嵌入，度量复用 font.Base14Widths；代码块
@@ -281,7 +281,7 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 	}
 	var pp []pdfPage
 	if pdfHasGeometry(doc) {
-		// 行框版面保真（一期口径）。
+		// 行框版面保真。
 		pp = make([]pdfPage, len(pages))
 		for i, p := range pages {
 			pp[i].w, pp[i].h = p.Width, p.Height

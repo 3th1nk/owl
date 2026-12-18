@@ -1,6 +1,6 @@
 package owl
 
-// PDF reflow 排版（导出二期）：无版面几何的文档（DOCX/HTML/Markdown/
+// PDF reflow 排版：无版面几何的文档（DOCX/HTML/Markdown/
 // EPUB 等解析结果）按流式排版自动分页——A4（或文档首页尺寸）、页边距、
 // 按度量换行（CJK 逐字可断、标点避头尾）、标题层级字号、列表悬挂缩进、
 // 代码块等宽字体、公式居中、图片等比缩放、表格绘制真格线（行列跨度、

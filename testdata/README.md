@@ -22,8 +22,7 @@ testdata/
 
 1. **许可核对**：只收许可明确允许再分发的样本（ECMA-376 附录样例、
    CommonMark spec、Apache POI test-data、项目自带 Apache/MIT 夹具
-   等）；来源与许可登记进 NOTICE，每个样本记 SHA-256（design.md
-   第十一章资产登记）。
+   等）；来源与许可登记进 NOTICE / ATTRIBUTION.md，每个样本记 SHA-256。
 2. **OOXML 全量对拍语料**不入库：Apache POI test-data 三类别
    （document/slideshow/spreadsheet），经 tools/fetch-ooxml-corpus.sh
    拉取到本地（.gitignore 已忽略），完整性按 tools/ooxml-corpus.sha256
@@ -35,7 +34,7 @@ testdata/
 5. **测试锁定**：样本入库时同批加测试断言（至少解析成功 + 关键
    内容），防止样本只占目录不被使用。
 
-## 候选权威来源（待各格式批次落地时逐项核对）
+## 候选权威来源
 
 - PDF：pdf.js test/pdfs 精选（Apache-2.0，已在 /tmp 全量语料中）、
   pypdf 生成的加密样本（现有 pdf-rc4/pdf-aes 即此来源）。
@@ -88,7 +87,7 @@ TestSampleMarkdown / TestSampleCSVAndTxt。
 来源：本项目自生成（tools/gen-onnx-fixtures.py，onnx.helper 构造，无第三方
 版权内容），断言 internal/ocr/onnx/decode_test.go。真实模型不入库（体积），
 规模化实测走 OWL_S0B_MODELS 环境变量门控的 TestRealModels，期望值
-（算子清单等）见测试内注释与 AGENTS.md 台账。
+（算子清单等）见测试内注释。
 
 ```
 3c0697eb3f691bf2c91de5127887ffb8feeda359b2e01b8bd7781a7e1fb72943  onnx/conv_graph.onnx
@@ -97,7 +96,7 @@ aab5ae0ec622d6a81b7e1e4e4cddfc5959aee8e3b8fe9bcdae3af59594aca3f6  onnx/attr_grap
 
 ### Tagged PDF 结构树样本（2026-12-13）
 
-三族生成器的 tagged PDF（结构树标题批次的回归与评测样本；生成器
+三族生成器的 tagged PDF（结构树标题的回归与评测样本；生成器
 输出含时间戳不做字节复现，以本清单固定入库副本；批量生成走
 tools/fetch-tagged-corpus.sh，语料不入库）。断言
 backend_pdf_struct_test.go 的 TestPDFStructTreeSamples。
@@ -135,7 +134,7 @@ colspan 2/rowspan 2 与字形归格）。
 ### base14 宽度兜底样本（2026-12-13）
 
 来源：pdf.js test/pdfs 的 issue10175（NOTICE 第 1 项，Apache-2.0）。
-该样本即本批次根因样本：标题用非嵌入 Helvetica-Bold（无 /Widths，
+该样本即该缺陷的根因样本：标题用非嵌入 Helvetica-Bold（无 /Widths，
 base14 宽度兜底的直接受益路径），正文用嵌入 Type1C 且 charset 违例
 （声明 ISOAdobe 恒等而真实字形序是压缩子集序，文本层错位两边一致，
 与宽度无关）。断言 backend_pdf_test.go 的 TestParsePDFCFFBuiltinEncoding。

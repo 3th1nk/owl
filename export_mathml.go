@@ -13,10 +13,11 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml/docx"
 )
 
-// LatexToMathML 把 LaTeX 数学子集渲染为 MathML Presentation 片段
+// latexToMathML 把 LaTeX 数学子集渲染为 MathML Presentation 片段
 // （<math>…</math>，含 xmlns 声明）。解析失败返回空串（调用方降级
-// 为文本）。
-func LatexToMathML(latex string) string {
+// 为文本）。仅服务 HTML/EPUB 导出：方言与 OMML 读方向严格镜像，
+// 不是通用 LaTeX 转换器，不对外公开。
+func latexToMathML(latex string) string {
 	root, err := docx.ParseLatex(latex)
 	if err != nil || root == nil {
 		return ""

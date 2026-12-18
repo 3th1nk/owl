@@ -4,56 +4,240 @@
 
 # owl
 
-纯 Go 通用文档解析库：把主流文档格式解析为统一的树形结构化数据（IR），并提供 Markdown / JSON 等导出。
+**Pure-Go universal document parsing library.** Parse mainstream document formats into a
+unified, tree-shaped intermediate representation (IR), then project or export it to
+Markdown, HTML, JSON, DOCX, EPUB and PDF — with a built-in pure-Go OCR pipeline for
+scanned documents.
 
-> 吉祥物：戴圆框眼镜与学位帽、系领结的猫头鹰，站在一行文档上（品牌资产见 [docs/assets](docs/assets)）。
+[![Go Reference](https://pkg.go.dev/badge/github.com/3th1nk/owl.svg)](https://pkg.go.dev/github.com/3th1nk/owl)
+[![Go Version](https://img.shields.io/badge/go-1.27%2B-00ADD8?logo=go)](go.mod)
+[![CI](https://github.com/3th1nk/owl/actions/workflows/ci.yml/badge.svg)](https://github.com/3th1nk/owl/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-## 特性
+English | [简体中文](README.zh-CN.md)
 
-- 纯 Go、单二进制：`CGO_ENABLED=0`，无外部进程与服务依赖。
-- 一个 import 即用全部内置格式，自动探测并分发。
-- 统一 IR：导出、检索、分块等下游只需写一份代码。
-- 内嵌纯 Go OCR 与表格结构识别权重（`ocr` 子包），支持 SIMD CPU 推理与可选 GPU 加速（macOS `mps`、Linux/Windows `cuda`，均为纯 Go 接入）。
-- `Parse` 接受 `context` 响应取消；输入带资源上限（解析嵌套深度、流解压体积、内容流操作数、OOXML 条目与部件体积、XLSX 输出总量）；不执行文档内脚本与宏，不落盘。
+## Why owl
 
-## 状态
+- **Pure Go, single binary**: `CGO_ENABLED=0`, no external binaries, services or network
+  calls. Cross-compiles cleanly.
+- **One import, every built-in format**: `import "github.com/3th1nk/owl"` and parse PDF,
+  Office, ODF, HTML, Markdown, e-books, legacy binary Office and images — format detection
+  is automatic.
+- **Unified IR**: headings, paragraphs, lists, tables (spans, nested tables), formulas,
+  pictures, layers (body/furniture/notes) and provenance share one schema across formats.
+  Downstream search, chunking and export code is written once.
+- **Built-in OCR and models**: embedded PP-OCRv6 small + SLANet-plus weights in the
+  optional `ocr` subpackage (pure-Go inference with SIMD CPU acceleration and optional
+  pure-Go `mps`/`cuda` backends). Optional layout, formula and multilingual recognition
+  models plug in through options.
+- **Parse → edit → export closed loop**: Markdown, HTML, MinerU-compatible `content_list`
+  JSON, IR JSON, plus deterministic DOCX, EPUB 3 and PDF writers, and page-by-page PDF
+  rendering.
+- **Safe by construction**: `context` cancellation, hard limits on nesting depth,
+  decompression size, content-stream operands and archive sizes; no scripts or macros
+  executed; no disk writes unless you provide a media store.
 
-开发中，尚未发布。
-
-- 轻格式与图片已可用：HTML（Readability 正文抽取与原树 DOM 溯源）、DOCX（含编号/修订/OMML 公式转 LaTeX/内容控件/脚注批注）、XLSX（含数值格式/字体样式/独立表格部件/超链接批注）、PPTX（含分组/图表/SmartArt）、TXT、CSV、Markdown，以及原生图片（JPEG 含 EXIF 方向 / PNG / GIF / BMP / 多帧 TIFF / WebP，接入 OCR 引擎）。
-- 输入格式广度：另支持 TSV、RTF、MHTML、EML、EPUB（按 spine 阅读序）、ODF（ODT/ODS/ODP）、OFD 与旧版二进制 Office（.doc/.xls/.ppt）的文本/表格抽取。
-- PDF 数字版文本路径已可用：加密（R2–R6）、容错解析、字体与预定义 CMap/Base-14 度量、两段式词界、Tagged PDF 结构树（标题/列表/表格/跨页续表/Alt 替代文本）、书签层级锚定与校正、线框表格（含合并单元格）与多栏阅读顺序。
-- 扫描件 OCR（PP-OCRv6 small 三件套）与表格结构识别（SLANet-plus）随 `ocr` 子包提供：整页单图 PDF 与图片直接出文本（PDF 图文混排/多图页自动整页栅格化，缺省 200 DPI，`owl.WithRenderDPI`/CLI `-render-dpi` 可配），表格区域裁剪图出逻辑网格（行列跨度）与逐格文本。
-- PDF 页面光栅化（OCR 级）：内嵌图像/内联图像（Flate/CCITT/JBIG2/JPEG 2000）、路径填充/描边/裁剪、16 种混合模式与软蒙版 `/SMask`、Form XObject 递归、渐变着色（轴向/径向/网格 4–7）与平铺/渐变图案、注释 `/AP` 外观流与常用无 `/AP` 注释默认外观、嵌入字体轮廓（TrueType/OpenType、CFF、Type 1、Type 3、Type0 嵌入式/预定义 CMap、seac）；非嵌入字体以内嵌 Droid Sans Fallback（Apache-2.0）替代出字；`/CropBox` 与 `/Rotate` 按显示方向渲染。公共 API `owl.RenderPage` 按页输出位图（`*image.RGBA`，编码格式由业务层选择；`WithRenderDPI` 控制分辨率）。
-- 版面检测（PP-DocLayoutV2，Apache-2.0 官方 ONNX，204MB 不内嵌）随 `ocr` 子包可选提供：`owl.WithLayoutModelDir(dir)` + `owl.WithLayout(engine)` 注入后，扫描页按版面区域装配——标题区域升 `title`（doc_title L1 / paragraph_title L2）、页眉页脚页码进 `furniture` 层、区域阅读序双 key 排序；CLI 加 `-layout-model-dir` 启用。
-- 渲染降级边界：ICC 色彩管理精确转换（按分量数近似设备空间）与无色彩空间的多分量 JPEG 2000 色块按 OCR 级保真边界降级；超大 JPX 自动降分辨率渲染。
-
-对拍基线见 [docs/benchmarks.md](docs/benchmarks.md)，设计与里程碑见 [docs/design.md](docs/design.md)，外部模型与资源清单见 [docs/models.md](docs/models.md)。
-
-## 安装
+## Installation
 
 ```sh
 go get github.com/3th1nk/owl
 ```
 
-## 使用
+Requires Go 1.27 or later. The OCR subpackage depends on gomlx v0.28, which sets
+the module's minimum toolchain to Go 1.27. With Go 1.21+ and the default
+`GOTOOLCHAIN=auto`, older local toolchains download the required release automatically.
+
+## Quick start
+
+### Parse a document to Markdown or JSON
 
 ```go
-import "github.com/3th1nk/owl"
+package main
 
-// 一个 import 即可解析全部内置格式，自动探测并分发。
-doc, err := owl.Parse(ctx, owl.NewSource("手册.txt", f))
-md := owl.Markdown(doc)
+import (
+	"context"
+	"fmt"
+	"os"
+
+	"github.com/3th1nk/owl"
+)
+
+func main() {
+	ctx := context.Background()
+	f, err := os.Open("report.pdf")
+	if err != nil {
+		panic(err)
+	}
+	defer f.Close()
+
+	doc, err := owl.Parse(ctx, owl.NewSource("report.pdf", f))
+	if err != nil {
+		panic(err)
+	}
+
+	// Also available: owl.HTML(doc), owl.Text(doc), owl.ContentList(doc),
+	// owl.MarshalJSON(doc) for the full IR.
+	fmt.Print(owl.Markdown(doc))
+}
 ```
 
-把 PDF 页面渲染为位图（独立重新解析，页码 1 起始）：
+### OCR for scanned PDFs and images
 
 ```go
-res, err := owl.RenderPage(ctx, pdfData, 1, owl.WithRenderDPI(150))
-// res.Image 为 *image.RGBA；PNG/JPEG 等编码由业务层选择
+ctx := context.Background()
+eng, err := ocr.New() // loads the embedded PP-OCRv6 small + table weights
+if err != nil {
+	panic(err)
+}
+defer eng.Close()
+
+doc, err := owl.Parse(ctx, owl.NewSource("scan.pdf", f), owl.WithOCR(eng))
 ```
 
-## 许可证
+Enable optional layout detection and formula recognition by pointing to downloaded model
+directories (see [docs/models.md](docs/models.md)):
 
-本库以 **Apache-2.0** 发布，见 [LICENSE](LICENSE)。无强制复制义务的附加条款。
-第三方代码与数据的来源、许可见 [NOTICE](NOTICE) 与 [ATTRIBUTION.md](ATTRIBUTION.md)。
+```go
+eng, err := ocr.New(
+	ocr.WithLayoutModelDir("/path/to/layout"),
+	ocr.WithFormulaModelDir("/path/to/formula"),
+)
+if err != nil {
+	panic(err)
+}
+defer eng.Close()
+
+doc, err := owl.Parse(ctx, src,
+	owl.WithOCR(eng),
+	owl.WithLayout(eng),
+	owl.WithFormula(eng),
+)
+```
+
+### Render a PDF page to an image
+
+```go
+data, err := os.ReadFile("report.pdf")
+if err != nil {
+	panic(err)
+}
+res, err := owl.RenderPage(ctx, data, 1, owl.WithRenderDPI(150))
+if err != nil {
+	panic(err)
+}
+// res.Image is *image.RGBA; res.PageW/res.PageH are in pt; res.Rotate in degrees.
+// Encode to PNG/JPEG/WebP with the standard library or any encoder you prefer.
+```
+
+### Export to DOCX, EPUB or PDF
+
+```go
+var buf bytes.Buffer
+if err := owl.DOCX(doc, &buf); err != nil { // content-faithful DOCX
+	panic(err)
+}
+
+if err := owl.EPUB(doc, &buf); err != nil { // valid EPUB 3 container
+	panic(err)
+}
+
+if err := owl.PDF(doc, &buf, owl.WithPDFFont("NotoSansSC-Regular.ttf")); err != nil {
+	panic(err) // CJK text needs a TrueType font; Latin uses base-14 with zero embedding
+}
+```
+
+### Command line
+
+```sh
+go install github.com/3th1nk/owl/cmd/owl@latest
+
+owl -format md report.pdf > report.md
+owl -format content_list -ocr -layout-model-dir ./layout scan.pdf > blocks.json
+owl -format docx -o book.docx document.epub
+```
+
+Useful flags: `-format text|md|html|epub|docx|pdf|content_list|json`, `-ocr`,
+`-layout-model-dir`, `-formula-model-dir`, `-ocr-rec-model-dir`, `-render-dpi`,
+`-pages`, `-password`, `-media-dir`, `-pdf-font`, `-deskew`.
+
+## Supported formats
+
+| Input | Formats |
+|---|---|
+| PDF | Digital text path (encryption R2–R6, xref recovery, fonts/CMaps, tagged structure tree, tables, multi-column reading order) and scanned pages via OCR |
+| Office (OOXML) | DOCX, XLSX, PPTX |
+| Office (legacy binary) | DOC, XLS (BIFF5/BIFF8), PPT |
+| OpenDocument | ODT, ODS, ODP |
+| Markup / text | HTML (Readability + DOM fallback), Markdown, TXT, CSV, TSV, RTF |
+| E-books / mail | EPUB, MHTML, EML |
+| Chinese OFD | OFD |
+| Images | JPEG, PNG, GIF, BMP, TIFF, WebP (through OCR) |
+
+| Output | Formats |
+|---|---|
+| Projection | Markdown (HTML-in-Markdown tables), HTML, plain text, MinerU-compatible `content_list` JSON, IR JSON |
+| Documents | DOCX, EPUB 3, PDF (layout-preserving or reflow), PDF page rendering (`RenderPage`) |
+
+Detailed capabilities and deliberate boundaries per format:
+[docs/formats.md](docs/formats.md).
+
+## Architecture
+
+```
+input bytes ─► detect ─► format backend ─► page/element facts ─► structure assembly ─► IR
+                                        │                                    │
+                                        └─ optional models (OCR / layout /   └─► exports:
+                                           table / formula)                      Markdown · HTML · Text
+                                                                                 ContentList · IR JSON
+                                                                                 DOCX · EPUB · PDF · RenderPage
+```
+
+The root package holds the entire public API; format implementations live under
+`internal/`, including `internal/pdf/{syntax,font,interpret,assemble,raster}`,
+`internal/ocr/*` and per-format readers. The `ocr` subpackage is the only public optional
+subpackage and the only place with heavier dependencies (pure-Go ONNX inference through
+gomlx). See [docs/architecture.md](docs/architecture.md) for the full design.
+
+## Models and resources
+
+The default OCR/table models are embedded in the binary and need no setup. Layout
+detection (PP-DocLayoutV2), formula recognition (PP-FormulaNet_plus-M) and multilingual
+PP-OCRv5 recognition models are downloaded separately with recorded SHA-256 checksums.
+See [docs/models.md](docs/models.md) for sources, expected file names and loading
+options.
+
+## Benchmarks
+
+| Area | Result |
+|---|---|
+| PDF text path (pdf.js corpus, 1127 files) | 98.1% crash-free; trigram coverage 93.8% / similarity 82.0% vs poppler on 410 shared-text files |
+| Heading hierarchy (arXiv, 150 papers) | 66.6% coverage with 97.4% exact-level agreement |
+| OOXML parsing (POI test-data, 582 files) | 93.6% parsed successfully (all failures are corrupt ZIPs) |
+| OmniDocBench v1.6 (1651 pages, content_list) | text Edit 0.1144 · reading order 0.2283 · table TEDS 0.7341 (structure 0.8282) |
+| PDF rendering (pdf.js corpus) | 1106/1106 first pages rendered; 1985/1985 pages in full-page validation |
+
+Methodology, per-corpus details and reproduction commands:
+[docs/benchmarks.md](docs/benchmarks.md).
+
+## Status and boundaries
+
+owl is **under development and not yet released**. The IR schema is versioned
+(`SchemaVersion`) and may still change before v1.0. See
+[docs/formats.md](docs/formats.md#deliberate-boundaries) for the current boundaries,
+including OCR language coverage, optional model requirements, legacy Office gaps and
+PDF export/rendering approximations.
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Supported formats and boundaries](docs/formats.md)
+- [External models and resources](docs/models.md)
+- [Benchmarks and validation](docs/benchmarks.md)
+- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+- API reference: <https://pkg.go.dev/github.com/3th1nk/owl>
+
+## License
+
+Licensed under the **Apache License 2.0** ([LICENSE](LICENSE)). Third-party code, data
+and model provenance are recorded in [NOTICE](NOTICE) and
+[ATTRIBUTION.md](ATTRIBUTION.md).

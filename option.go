@@ -141,7 +141,7 @@ func WithPages(spec string) Option {
 }
 
 // WithRenderDPI 设置 PDF 扫描页栅格化（图文混排/多图页渲染）的 OCR
-// 分辨率，单位 DPI；缺省 200（design.md 7.3：OCR 级 150–200 DPI）。
+// 分辨率，单位 DPI；缺省 200（OCR 级 150–200 DPI）。
 // 仅对需要整页渲染的页面生效——规整的整页单图仍直接使用原始像素。
 func WithRenderDPI(dpi int) Option {
 	return func(o *options) {

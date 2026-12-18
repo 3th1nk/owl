@@ -3,6 +3,7 @@ package ocr
 import (
 	"image/png"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -46,8 +47,12 @@ func TestRotatedTablePoC(t *testing.T) {
 		}
 		t.Logf("%s: rows=%d cols=%d cells=%d 非空=%d", name, res.Rows, res.Cols, len(res.Cells), nonEmpty)
 	}
-	run("原样(旋转内容)", "/Users/tantao/owl-work/low-tables/7_crop.png")
-	run("转正后", "/Users/tantao/owl-work/low-tables/7_upright.png")
+	dir := os.Getenv("OWL_ROT_TABLE_DIR")
+	if dir == "" {
+		t.Skip("设置 OWL_ROT_TABLE_DIR 指向含 7_crop.png 与 7_upright.png 的样本目录")
+	}
+	run("原样(旋转内容)", filepath.Join(dir, "7_crop.png"))
+	run("转正后", filepath.Join(dir, "7_upright.png"))
 }
 
 // 旋转变换的纯数学守卫：3 宽 × 2 高标记图（像素值 = y*3+x+1）与一个

@@ -3,7 +3,7 @@ package main
 // olmOCR-Bench 测试判定（对齐 allenai/olmocr olmocr/bench/tests.py，
 // 2026-12-15 核对；math 类型需 KaTeX 渲染比对，Go 不移植——调用方跳过）。
 //
-// 与 Python 原版的刻意偏差（登记 docs/benchmarks.md）：partial_ratio 与
+// 与 Python 原版的刻意偏差：partial_ratio 与
 // find_near_matches 的原生实现为 rapidfuzz/fuzzysearch 库；此处以
 // Levenshtein 自由起点对齐 DP 等价实现（partial_ratio 的库实现基于
 // Indel 距离，替换计 2 分而非 1 分——对判定阈值的影响在等价性校验里

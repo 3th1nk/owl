@@ -95,7 +95,7 @@ func TestRealModelForward(t *testing.T) {
 	}
 	cases := []struct {
 		name string
-		file []string // ModelScope 原名 / 本机短名
+		file []string // ModelScope 原名 / 本地短名
 		in   []int    // 逻辑 NCHW 输入形状
 		tol  float64
 	}{

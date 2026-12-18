@@ -3,9 +3,10 @@ package owl
 // EPUB 导出的独立校验：用标准库 XML 解析器（严格模式）复查容器与 XHTML
 // 的良构性，并核对 manifest/spine 与包内条目。
 //
-// 背景：epubcheck（Java）在本机不可用（无 JDK），此前 EPUB 合法性只由
+// 背景：部分环境无 JDK，无法运行 epubcheck（Java）；此前 EPUB 合法性只由
 // 实现自身（同一套写出与读回）自证——XHTML 的严格性（自闭合标签、& 转义）
-// 未被任何独立解析器验证。本文件补上这一层；epubcheck 仍登记为待外部验证。
+// 未被独立解析器验证。本文件用标准库 XML 解析器补上这一层；外部仍可用
+// epubcheck 校验。
 
 import (
 	"archive/zip"

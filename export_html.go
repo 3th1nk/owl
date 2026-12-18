@@ -92,7 +92,7 @@ func htmlNode(doc *Document, id NodeID, b *strings.Builder) {
 	case LabelFormula:
 		// 公式：MathML 显示（解析失败降级 latex 原文——转义会破坏对
 		// 齐符等语义）。
-		if mml := LatexToMathML(n.Text); mml != "" {
+		if mml := latexToMathML(n.Text); mml != "" {
 			b.WriteString(`<p class="formula">` + mml + `</p>` + "\n")
 		} else {
 			b.WriteString(`<p class="formula">$$` + n.Text + `$$</p>` + "\n")

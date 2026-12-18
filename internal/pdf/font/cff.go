@@ -6,7 +6,7 @@ package font
 // 结构异常即返回 nil，回退到调用方原有的编码路径。字节布局按 CFF 规范
 // （Adobe TN 5176 第 7/8/9 节）实现，并与 pdf.js cff_parser.js 逐字节
 // 核对（2026-12-11）；Expert Encoding 与预定义 Expert/ExpertSubset
-// charset 未实现（仓库 AGENTS.md 欠账）。
+// charset 未实现。
 
 // cffBuiltinEncoding 解析 CFF 字体数据的内建编码，返回码位 → Rune
 // （未映射码位为 0）。编码为预定义 Standard（偏移 0，与内置表一致）、

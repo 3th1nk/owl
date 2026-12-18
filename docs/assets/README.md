@@ -1,29 +1,31 @@
-# 品牌资产 · owl 标识 v1.0
+# Brand Assets · owl Identity v1.0
 
-owl 的品牌标识：戴圆框眼镜与学位帽、系领结的猫头鹰，站在一行文档上。
-原创矢量造型（非 Gopher 衍生）。品牌配色：主体 `#00ADD8` / 翼羽
-`#0089AC` / 面盘 `#FFF7E8` / 描边 `#0E2A3A`。
+The owl mark: an owl wearing round glasses, a graduation cap and a bow tie, standing on
+a line of text. Original vector artwork (not derived from the Go Gopher). Colors:
+primary `#00ADD8`, wing `#0089AC`, facial disc `#FFF7E8`, outline `#0E2A3A`.
 
-## 文件
+## Files
 
-| 文件 | 用途 |
+| File | Use |
 |---|---|
-| `mark-color.svg` | 主标志 · 彩色。README / 站点 / pkg.go.dev 首选 |
-| `mark-reverse.svg` | 深色背景版（白描边），勿直接放白底 |
-| `mark-mono.svg` | 单色版，印刷 / 水印 |
-| `lockup-horizontal.svg` | 横向组合：Mark + owl 字标 + 英文副标（矢量源） |
-| `lockup-horizontal.png` | 上者的栅格锁定版——**README 头图用这张**：pkg.go.dev 的图片管线不放行 SVG，GitHub 双平台均确定渲染 |
-| `lockup-vertical.svg` | 竖向组合：同上竖排 |
-| `mark-512.png` | 彩色主标 512 px 透明 PNG（不便用 SVG 的场景） |
+| `mark-color.svg` | Primary mark, color. Preferred for README / site / pkg.go.dev |
+| `mark-reverse.svg` | Dark-background version (white outline); do not place on white |
+| `mark-mono.svg` | Monochrome version for print / watermark |
+| `lockup-horizontal.svg` | Horizontal lockup: mark + owl wordmark + English tagline (vector source) |
+| `lockup-horizontal.png` | Rasterized lockup — **use this for README headers**: pkg.go.dev's image pipeline does not serve SVG, and this PNG renders reliably on GitHub |
+| `lockup-vertical.svg` | Vertical lockup, same elements stacked |
+| `mark-512.png` | Color mark, 512 px transparent PNG (when SVG is not suitable) |
 
-## 使用规范
+## Usage rules
 
-- **间距**：Mark 与字标 ≥ 0.5 × mark 高度；四周保护距 ≥ 0.25 × mark 高度。
-- **最小尺寸**：主标 32 px；横向 lockup 宽 ≥ 240 px。
-- **深色底**：用 `mark-reverse` + 白色字标，不得直接用彩色版。
-- **禁止**：拉伸、旋转、换色、加投影、改眼镜形状。
+- **Spacing**: gap between mark and wordmark ≥ 0.5 × mark height; clear space on all
+  sides ≥ 0.25 × mark height.
+- **Minimum size**: mark 32 px; horizontal lockup width ≥ 240 px.
+- **Dark backgrounds**: use `mark-reverse` with a white wordmark; do not use the color
+  mark directly.
+- **Don'ts**: no stretching, rotating, recoloring, drop shadows or altering the glasses.
 
-字标为**owl**（库名小写），副标「UNIVERSAL DOCUMENT PARSING」；
-logo 内不使用中文文案。SVG 里的字标与副标为系统无衬线字体栈文字
-（非轮廓，渲染随平台字体），README 头图请用 PNG 锁定版；正式印刷
-前建议对 SVG 转曲。
+The wordmark is **owl** (lowercase); the tagline is "UNIVERSAL DOCUMENT PARSING".
+No Chinese text is used inside the logo. In the SVG files the wordmark and tagline are
+live system sans-serif text (not outlined, so rendering depends on platform fonts); use
+the PNG lockup for README headers. Convert text to outlines before professional print.

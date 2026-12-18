@@ -1,5 +1,5 @@
-// owl 命令行工具：解析文档并导出文本、Markdown、HTML、content_list 或 JSON。
-// 用法：owl [-format text|md|html|content_list|json] [-password pwd] [-o out] <input>
+// owl 命令行工具：解析文档并导出文本、Markdown、HTML、EPUB、DOCX、PDF、content_list 或 IR JSON。
+// 用法：owl [-format text|md|html|epub|docx|pdf|content_list|json] [-password pwd] [-o out] <input>
 package main
 
 import (

@@ -3,7 +3,6 @@
 //
 // 不是通用 ONNX 运行时：不做算子语义校验；子图（属性 g，Loop/If 循环体）
 // 仅解析供权重与结构探测，静态建图不支持子图执行。
-// 设计见 docs/design.md 8.2。
 package onnx
 
 import "math"

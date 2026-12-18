@@ -13,7 +13,7 @@
 # 输出以 rune（Unicode 码位）为键的排序并行数组，运行时经字体自身
 # 编码（simpleRune 链）把码位转 rune 查表——WinAnsi 高位段（引号、
 # 破折号、项目符号等）天然覆盖。Symbol/ZapfDingbats 不生成：owl 无
-# 这两个字体的编码表，码位反查会张冠李戴（欠账登记）。
+# 这两个字体的编码表，码位反查会张冠李戴。
 import sys
 import urllib.request
 

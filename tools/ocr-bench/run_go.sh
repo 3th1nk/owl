@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # OCR 引擎可行性的 Go 侧基准一键脚本：只用合成数据，不需要模型文件。
-# 各段量什么见同目录 README；对应的数字记在 AGENTS.md「调研环境备注」的
-# 「卷积核实测」「自写深度卷积核原型」「Go 侧对照」三条里。
+# 各段量什么见同目录 README。
 # 前提：Go 1.27（本模块声明要求）。gomlx 的 SIMD 核以 GOEXPERIMENT=simd 门控，不设会被静默编译掉、
 # 没有任何告警——A 段就是故意不带该标志，量"用户不设标志时"的性能。
 # 用法：bash run_go.sh（在任意目录下执行均可；二进制与 profile 写临时目录，不落在仓库里）
@@ -15,7 +14,7 @@ echo "================ 机器 ================"
 echo "$(uname -srm)  | $(go version)"
 case "$(uname -s)" in
   Linux) lscpu 2>/dev/null | grep -E "^(Architecture|CPU\(s\)|Model name|Thread|Core|Socket|Vendor|Flags)" | cut -c1-260 || true
-         tr ' ' '\n' < <(grep -m1 "^flags" /proc/cpuinfo) | grep -xE "avx2|avx512f|sve|sme|sme2|asimd" | sort -u | tr '\n' ' ' | sed 's/^/本机 SIMD 特性: /'; echo ;;
+         tr ' ' '\n' < <(grep -m1 "^flags" /proc/cpuinfo) | grep -xE "avx2|avx512f|sve|sme|sme2|asimd" | sort -u | tr '\n' ' ' | sed 's/^/CPU SIMD 特性: /'; echo ;;
   Darwin) sysctl -n machdep.cpu.brand_string; echo "核数: $(sysctl -n hw.ncpu)（性能核 $(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null) / 能效核 $(sysctl -n hw.perflevel1.physicalcpu 2>/dev/null)）" ;;
   *) echo "(未识别的系统: $(uname -a))" ;;
 esac

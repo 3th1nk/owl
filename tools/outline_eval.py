@@ -31,8 +31,8 @@ _GENERIC = re.compile(r"^(page|slide|sheet|folha) ?\d+$", re.I)
 
 
 def norm(s):
-    # 匹配与空白无关：owl 行装配在紧排粗体字上会丢词间空格（词界阈值
-    # 欠账，独立批次处理），本口径只量结构检测与层级，不量空格质量。
+    # 匹配与空白无关：owl 行装配在紧排粗体字上可能丢词间空格，本口径
+    # 只量结构检测与层级，不量空格质量。
     return "".join(s.lower().split())
 
 

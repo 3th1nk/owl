@@ -1,7 +1,7 @@
 # OOXML 全量对拍语料清单（Apache POI test-data 三类别，583 个文件）
 # 来源：apache/poi test-data@trunk（2026-12-11 经 tools/fetch-ooxml-corpus.sh
 # FULL=1 拉取；trunk 无固定 tag，以本清单的 SHA-256 为快照锚点）。
-# 用途：语料完整性校验（design.md 第十章：语料按 commit 与 SHA-256 固定）。
+# 用途：语料完整性校验（语料按 commit 与 SHA-256 固定）。
 # 路径相对语料根目录（${OOXML_CORPUS:-/tmp/ooxml-corpus}/poi）。
 # 校验：sh tools/fetch-ooxml-corpus.sh --verify
 # 重生成：cd "${OOXML_CORPUS:-/tmp/ooxml-corpus}/poi" && find document slideshow spreadsheet -type f | sort | xargs shasum -a 256

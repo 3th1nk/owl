@@ -1,6 +1,6 @@
 package owl
 
-// EPUB 3 导出（写方向首件，打通 writer 基建）：IR → ZIP 容器。
+// EPUB 3 导出：IR → ZIP 容器。
 // 结构为最小合法集——mimetype（首条目 STORED 不压缩）、META-INF/
 // container.xml、OEBPS/content.opf（元数据/清单/spine）、OEBPS/
 // nav.xhtml（一级标题锚点目录）、OEBPS/content.xhtml（单内容文件）、
@@ -69,7 +69,7 @@ type epubMedia struct {
 
 // EPUB 把文档投影为 EPUB 3 容器写入 w。媒体文件按 Media.Ref 经
 // WithMediaSource 注入的读取源取字节（缺省从磁盘路径读），读取失败
-// 的图片降级为替代文本段落。封面/章节拆分与样式定制为后续批次。
+// 的图片降级为替代文本段落。封面/章节拆分与样式定制未提供。
 func EPUB(doc *Document, w io.Writer, opts ...Option) error {
 	if doc == nil {
 		return ErrEmptySource
@@ -298,7 +298,7 @@ func epubBody(doc *Document, id NodeID, b *strings.Builder, mediaBy map[int]int,
 	case LabelFormula:
 		// 公式：MathML 显示（EPUB 3 允许；片段自带 xmlns 声明），解析
 		// 失败降级为转义 latex 文本。
-		if mml := LatexToMathML(n.Text); mml != "" {
+		if mml := latexToMathML(n.Text); mml != "" {
 			b.WriteString(`<p class="formula">` + mml + `</p>` + "\n")
 		} else if n.Text != "" {
 			b.WriteString(`<p class="formula">$$` + escapeHTML(n.Text) + `$$</p>` + "\n")

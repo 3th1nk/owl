@@ -3,7 +3,6 @@
 // 布局：全图采用 channels-last（NHWC）物理布局，gomlx 的快速卷积只认它；
 // ONNX 的轴语义（NCHW）经 build.go 的轴映射换算。动态算子（Shape/Reshape/
 // Slice）按静态输入形状在编译期解析——OCR 模型的输入形状固定。
-// 设计见 docs/design.md 8.2。
 package build
 
 import (

@@ -3,11 +3,11 @@
 # 文件名与 SHA 以拉取当日的仓库 master 为准），存放到 /tmp/pdf-corpus/。
 # 语料不入库；对拍基线记录见 docs/benchmarks.md。
 # 语料基点：mozilla/pdf.js@361b4734bd74b343241a034195da6857265b1e13
-# （2026-12-11 当日 master head；文件级 SHA-256 固定为欠账）。
+# （2026-12-11 当日 master head；完整性按 tools/pdfjs-corpus.sha256 固定）。
 #
 # FULL=1 时逐文件拉取全量 test/pdfs（容错层语料，1127 个 PDF，见
 # docs/benchmarks.md 全量基线节）到 ${PDF_CORPUS_FULL:-/tmp/pdf-corpus-full}/test/pdfs/。
-# 不用 sparse clone：批量 blob 单流在本机网络下反复停滞（20/45MB 两度
+# 不用 sparse clone：批量 blob 单流在部分网络下反复停滞（20/45MB 两度
 # 卡死）；逐文件小传输可靠但慢（单流 ~40-80KB/s，全量 149MB）。网络
 # 不便时更快的替代：手动下载 pdf.js-master.zip 后只解出
 # pdf.js-master/test/pdfs/*.pdf 到 $DEST——当前基线语料即来自
@@ -24,7 +24,7 @@ if [ "${FULL:-0}" = "1" ]; then
   pdfs_tree=$(gh api "repos/mozilla/pdf.js/git/trees/$test_tree" --jq '.tree[] | select(.path == "pdfs") | .sha')
   pdfs=$(gh api "repos/mozilla/pdf.js/git/trees/$pdfs_tree" --jq '.tree[].path | select(endswith(".pdf"))' | sort)
   echo "全量名单 $(printf '%s\n' "$pdfs" | wc -l | tr -d ' ') 个 PDF"
-  # 12 路并行（本机到 GitHub 单流仅 ~40-80KB/s，并行可数倍提速）。
+  # 12 路并行（到 GitHub 单流约 40-80KB/s 时可数倍提速）。
   printf '%s\n' "$pdfs" | xargs -P 12 -n 1 sh -c '
     dest="$0/$1"
     [ -s "$dest" ] && head -c 5 "$dest" | grep -q "%PDF-" && exit 0

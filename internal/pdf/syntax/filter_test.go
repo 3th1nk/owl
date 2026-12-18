@@ -40,9 +40,7 @@ func TestDecompressionBomb(t *testing.T) {
 		t.Errorf("RunLength 字面量长度+1 = %q", got)
 	}
 
-	// LZW 分支（本批顺带接回 decodeFilters——实现自欠账清扫批就在，
-	// 但 switch 里一直没有 LZWDecode 分支，LZW 流此前按未知滤镜
-	// 原样返回）。
+	// LZW 分支：decodeFilters 对 LZWDecode 流解码并应用 MaxStream 上限。
 	lzwDict := NewDict()
 	lzwDict.Set("Filter", Name("LZWDecode"))
 	if got := decodeFilters(lzwBomb(), lzwDict, nil, Limits{MaxStream: 16}); len(got) > 16 {

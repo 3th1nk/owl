@@ -5,6 +5,9 @@ on:
     - cron: "17 18 * * *" # 每日 UTC 18:17（北京时间凌晨 2:17，避开高峰）
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   fuzz:
     runs-on: ubuntu-latest
@@ -13,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.27"
+          go-version-file: go.mod
       # 设计十二章：对象层、内容流词法、CMap 解析启用原生 fuzz。
       # 种子语料（testdata/fuzz 与 f.Add 种子）在常规 CI 的 Test 步骤
       # 已运行；此处每日做增量模糊。崩溃输入由 Go 写入包内

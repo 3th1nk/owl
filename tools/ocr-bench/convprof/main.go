@@ -1,5 +1,5 @@
 // 核身份探针：channels-last 卷积实际调用的 SIMD 核（profile 写入当前工作目录；run_go.sh 在临时目录里运行它）。
-// （用于判断本机 Apple M4 的数字是否包含 SME 加成，能否外推到仅 NEON 的 Linux 服务器）。
+// （用于判断 Apple M4 上的数字是否包含 SME 加成，能否外推到仅 NEON 的 Linux 服务器）。
 package main
 
 import (

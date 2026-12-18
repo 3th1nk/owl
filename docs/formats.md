@@ -1,0 +1,94 @@
+# Supported Formats
+
+owl detects the input format from content (magic bytes first, extension fallback) and
+returns a unified IR regardless of the source format. This page lists what each backend
+extracts, what is exported, and where the deliberate boundaries are.
+
+## Input formats
+
+### PDF
+
+| Capability | Details |
+|---|---|
+| Digital text extraction | Object layer with xref/xref-stream parsing and recovery; Flate/LZW/RunLength/CCITT/JBIG2/JPX filters; standard encryption R2–R6 |
+| Fonts and encodings | Base-14 (AFM metrics and encodings), predefined CMaps, embedded TrueType/OpenType/CFF/Type 1/Type 3, ToUnicode, Symbol/ZapfDingbats |
+| Structure | Two-stage word segmentation, RTL bidi (visual/logical mode selectable), multi-column reading order, tagged-PDF structure tree (headings, lists, tables, cross-page continuations, `/ActualText`, `/Alt`), bookmarks for heading levels |
+| Tables | Ruled tables with merged cells and header detection, wireless/stream-aligned tables |
+| Annotations and media | Annotation text; optional image extraction (`WithPDFMedia` + store) with caption association |
+| Scanned pages | With `WithOCR(engine)`: single full-page images use native pixels; mixed/multi-image pages are rasterized at 200 DPI by default (`WithRenderDPI`) and then OCR'd. Optional layout, formula and multilingual models are described in [models.md](models.md) |
+| Page selection | `WithPages("1,3-5")`: only selected pages are parsed, original page numbers are preserved |
+| Page rendering | `RenderPage(ctx, data, page, opts...)` returns an `*image.RGBA`; rendering is OCR-level fidelity (see [architecture.md](architecture.md)) |
+
+### Office formats
+
+| Format | Extracted content |
+|---|---|
+| DOCX | Headings (style + outline level), numbering definitions and list items, accepted view of tracked changes, content controls (SDT), tables with `gridBefore`/`vMerge` and nested tables, images (inline/floating), footnotes/endnotes, comments, hyperlinks, OMML formulas converted to LaTeX, character styles (bold/italic/underline/strike/superscript/subscript) |
+| XLSX | Sheets, shared strings, number formats (date/percentage/currency), cell fonts and alignment, formulas and cached values, merged cells, hyperlinks, comments, independent table parts (`tableParts`), styles |
+| PPTX | Slide order, group shapes (recursive transforms), text styles and bullet levels, tables, charts (data tables), SmartArt, images, speaker notes, hyperlinks |
+| DOC (97–2003) | Word binary format via CFB: paragraph/character styles (UPX/CHPX: bold, italic, hidden, deleted revisions skipped), tables and nested tables, headers/footers, footnotes/endnotes, lists, fields and hyperlinks, inline and floating images (with anchor bounding boxes) |
+| XLS (BIFF5/BIFF8) | Sheets, shared strings, cell number formats via the XLSX formatter, fonts/styles, merged cells, hyperlinks, comments, charts, images/text boxes/check boxes |
+| PPT (97–2003) | Slide order, text styles and list levels, placeholders, speaker notes, hyperlinks, tables, images, embedded charts (with preview image) |
+
+### Markup and e-book formats
+
+| Format | Extracted content |
+|---|---|
+| HTML | Readability-style main-content extraction with original-DOM fallback, headings, lists, tables (spans/nested), links, images (including `srcset`/`picture` fallback), footnotes/endnotes semantics |
+| Markdown | CommonMark with GFM tables and strikethrough, headings, lists, code blocks, images, links |
+| RTF | Styles and headings, lists (including fallback numbering without `\listtext`), tables and nested tables, images (`\pict`: PNG/JPEG/EMF/WMF/BMP), fields and hyperlinks, document metadata, Office Math (`\mmath` → OMML → LaTeX), `\object` cached results |
+| MHTML | Multipart archive: `start` part selection, base URL/image resolution (`cid:`, Content-Location), delegated to the HTML backend |
+| EML | RFC 2047 header decoding, subject as title, HTML preferred with plain-text fallback |
+| EPUB | Container/OPF manifest and spine order, hidden spine items skipped, navigation, images, footnotes/endnotes, SVG spine extraction |
+| ODF (ODT/ODS/ODP) | Headings, lists, tables with spans and merged cells, rich text/paragraph styles, images, footnotes, master-page headers/footers, hidden sheets/pages filtering, MathML formulas converted to LaTeX, annotations, chart data tables |
+| OFD | Text objects clustered into lines, image objects with resource resolution, vector line segments recovered into ruled tables, XYCut++ reading order |
+| TXT / CSV / TSV | Plain text and delimited tables |
+
+### Images
+
+JPEG (EXIF orientation), PNG, GIF, BMP, TIFF (multi-frame, orientation) and WebP are
+parsed through the OCR pipeline. With `WithLayout`, regions are routed and ordered by
+the layout model; tables and formulas are recognized when their options are configured.
+
+## Output formats
+
+| Export | Notes |
+|---|---|
+| `Markdown(doc)` | Headings, lists, tables as HTML-in-Markdown (spans and nested tables preserved), formulas, images; `<br/>` for line breaks inside cells |
+| `HTML(doc)` | Semantic HTML document, `<thead>`/`<th>` table semantics, MathML formulas |
+| `Text(doc)` | Plain-text projection |
+| `ContentList(doc)` | MinerU-compatible block-level JSON (`type` + `bbox`, captions, image paths) |
+| `MarshalJSON(doc)` / `UnmarshalJSON` | Full IR JSON, round-trippable |
+| `DOCX(doc, w)` | Content-faithful DOCX: styles, numbering, tables (spans/header rows/nested), inline images, formulas as native OMML, page breaks |
+| `EPUB(doc, w)` | Valid EPUB 3 container: navigation from top-level headings, CSS, embedded media, deterministic output |
+| `PDF(doc, w)` | Layout-preserving placement when the document has page geometry, otherwise automatic reflow pagination; real ruled tables, images, embedded CJK subset font (`WithPDFFont`) |
+| `RenderPage(ctx, data, page)` | PDF page to `*image.RGBA` plus page width/height in pt and rotation |
+
+All writers are deterministic for identical input and options. Media bytes in EPUB,
+DOCX and PDF exports are read through `WithMediaSource` (default: from disk paths).
+
+## Deliberate boundaries
+
+- **Not a VLM pipeline.** owl does not run vision-language models; OCR is traditional
+  detection/classification/recognition with optional layout, table and formula models.
+- **OCR languages.** The embedded PP-OCRv6 small dictionary covers Chinese, Latin,
+  Japanese kana, Greek and common symbols. Other scripts (Cyrillic, Arabic, Korean, Thai,
+  Devanagari, etc.) require an external PP-OCRv5 recognition model (`WithRecModelDir`).
+  The Latin tier model lacks some Vietnamese combining/diacritic characters.
+- **Optional models are not bundled.** Layout (PP-DocLayoutV2) and formula
+  (PP-FormulaNet_plus-M) models are downloaded separately; see [models.md](models.md).
+- **Formulas.** Recognition and export support a common LaTeX subset aligned with the
+  OMML reader/writer; unsupported LaTeX constructs degrade to literal text during
+  DOCX/HTML/EPUB export.
+- **Legacy Office.** Encrypted DOC/XLS/PPT files return an error. OLE equations
+  (MTEF/Equation 3.0) and PPT master-placeholder font inheritance are not implemented.
+- **OFD.** Text is modeled at line level; vector-page rasterization and glyph-level
+  rotated text positioning are out of scope for the input path.
+- **PDF rendering.** Color management is approximate: ICCBased spaces map to device
+  spaces by component count; CMYK/RGB conversions use basic formulas. Multi-component
+  JPX images without an alternate color space degrade to blank regions.
+- **PDF export does not reproduce original pagination** for documents without geometry;
+  it produces clean reflow pages. CJK text requires a TrueType font path via
+  `WithPDFFont`; without it exporting non-Latin text fails fast.
+- **No Office layout engine.** Exporters preserve content and structure, not the exact
+  pixel layout of the source application.

@@ -168,7 +168,7 @@ func (in *Interpreter) SetImagePlacement(fn func(name string, bbox [4]float64, r
 func (in *Interpreter) SetXObjectRefs(fn func(name string) (syntax.Ref, bool)) { in.xoRef = fn }
 
 // SetContext 注入时间预算：Run/Do 循环检查取消，提前退出并保留已
-// 收集的 Glyph/Paths（页面降级，design.md G4）。
+// 收集的 Glyph/Paths（页面降级，保留已收集内容）。
 func (in *Interpreter) SetContext(ctx context.Context) { in.ctx = ctx }
 
 // Err 返回解析中断原因（ctx 取消）；nil 为正常跑完。

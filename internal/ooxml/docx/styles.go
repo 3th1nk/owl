@@ -1,8 +1,7 @@
-// Package docx 提供 DOCX（WordprocessingML）的最小读取器：样式（标题
-// 级别与编号引用）、正文块（段落/表格）、文本收集与页眉页脚。移植语义
-// 参照 craft-libs/craft-docx（MIT OR Apache-2.0），见 NOTICE；不含
-// 修订、公式、SmartArt（编号格式还原、脚注尾注、批注等已交付，现状见
-// 仓库 AGENTS.md 欠账记录）。
+// Package docx 提供 DOCX（WordprocessingML）读取器：样式（标题级别与
+// 编号引用）、正文块（段落/表格）、文本收集、页眉页脚、脚注尾注、批注、
+// 修订接受视图、编号格式还原与 OMML 公式转 LaTeX。移植语义参照
+// craft-libs/craft-docx（MIT OR Apache-2.0），见 NOTICE。
 package docx
 
 import (

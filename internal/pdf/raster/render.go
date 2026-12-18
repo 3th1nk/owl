@@ -12,7 +12,7 @@ import (
 
 // Options 为渲染参数。
 type Options struct {
-	// DPI 为输出分辨率；0 取缺省 200（design.md 7.3：OCR 级 150–200 DPI）。
+	// DPI 为输出分辨率；0 取缺省 200（OCR 级 150–200 DPI）。
 	DPI float64
 	// MaxPixels 为单页像素数上限（防病态页面声明）；0 取缺省 32M。
 	MaxPixels int

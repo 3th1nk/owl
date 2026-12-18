@@ -6,267 +6,288 @@ This product includes software developed as part of the owl project
 
 =======================================================================
 
-组件登记（design.md 第十一章：凡移植的代码逐项登记来源与许可）。
-每个移植项同时登记移植基点（上游默认分支 commit 与日期），作为日后
-核对上游修复是否波及本库的快照锚点；上游更新不自动同步（见
-design.md 风险登记 #9），以自有测试与对拍语料为准。
+Component registry: every ported component is listed with its source and
+license. Each entry also records the port base point (upstream default-branch
+commit and date) as a snapshot anchor for checking later upstream fixes;
+upstream updates are not synced automatically — tests and comparison corpora
+in this repository are authoritative.
 
-1. Readability 正文抽取算法
-   来源：mozilla/readability，Readability.js
-   地址：https://github.com/mozilla/readability
-   许可：Apache License, Version 2.0（文件头 Copyright (c) 2010 Arc90）
-   移植基点：ab4027a8b37669745016869a37a504727992b2ba（2026-12-11，默认分支当日 head）
-   用法：internal/html/ 包为其 Go 移植（x/net/html DOM 适配）。
-   裁剪：未移植 isProbablyReaderable、JSON-LD、meta/byline 提取、
-   懒加载图片处理与序列化输出。
-   登记日期：2026-12-11
-4. PDF 对象层、内容流解释器与字体层（语义移植）
-   来源：hayro（hayro-syntax、hayro-interpret、hayro-font）
-   地址：https://github.com/LaurenzV/hayro
-   许可：Apache License, Version 2.0
-   移植基点：bcb55ec00888fca2041090ab6b7d7c0bba914e06（2026-12-11，默认分支当日 head）
-   用法：internal/pdf/ 参照其模块拆分（syntax/font/interpret）与容错
-   语义（截断容忍、对象缺失跳过）按 ISO 32000 重写为 Go，未复制代码。
-   裁剪：不含 CCITT/JBIG2/JPX 图像滤镜（文本路径不需要；加密、LZW/
-   RunLength 滤镜、字宽度量与 Type3 字体支持已于后续批次交付，现状
-   见仓库 AGENTS.md 欠账记录）。
-   登记日期：2026-12-11
-2. OPC 容器与 XLSX 读取器（语义移植）
-   来源：craft-libs（crates/opc、crates/xlsx、crates/sheet）
-   地址：https://github.com/storytold/craft-libs
-   许可：MIT OR Apache-2.0
-   移植基点：09947505e1f81a1ad7c7be5297ca1de57ae8c405（2026-12-11，默认分支当日 head）
-   用法：internal/ooxml/ 与 internal/ooxml/xlsx/ 参照其解析路径、
-   关系回退次序、Limits 语义与单元格类型分派重写为 Go，未复制代码。
-   裁剪：不含单元格字体样式、独立表格部件与 xlsb（批注与超链接已于
-   后续批次交付；现状见仓库 AGENTS.md 欠账记录）。
-   登记日期：2026-12-11
-3. DOCX 与 PPTX 读取器（语义移植）
-   来源：craft-libs（crates/docx、crates/pptx、crates/wordmodel、craft-drawingml 文本层）
-   地址：https://github.com/storytold/craft-libs
-   许可：MIT OR Apache-2.0
-   移植基点：09947505e1f81a1ad7c7be5297ca1de57ae8c405（2026-12-11，默认分支当日 head）
-   用法：internal/ooxml/docx/ 与 internal/ooxml/pptx/ 参照其部件发现、
-   标题双路判定、文本清洗、表格合并与占位符语义重写为 Go，未复制代码。
-   裁剪：不含修订、公式、layout/master 占位符兜底继承、图表、动画
-   与 SmartArt（脚注尾注、批注、分组递归、文本框与编号格式还原已于
-   后续批次交付，编号语义另见第 10 项；现状见仓库 AGENTS.md 欠账
-   记录）。
-   登记日期：2026-12-11
-5. CFF 标准字符串表（数据移植）
-   来源：pdf.js（src/core/cff_parser.js 的 CFFStandardStrings，391 项）
-   地址：https://github.com/mozilla/pdf.js
-   许可：Apache License, Version 2.0
-   移植基点：361b4734bd74b343241a034195da6857265b1e13（2026-12-11，默认分支当日 head）
-   用法：internal/pdf/font/cff_stdstrings.go 为其 Go 数据表（CFF 规范
-   附录 D 的标准字符串，SID 0–390），解析逻辑本身按规范另写。
-   登记日期：2026-12-11
-6. 预定义 CMap 数据表（数据转换）
-   来源：adobe-type-tools/cmap-resources（全部 200 个 PostScript CMap
-   的 code→CID 编码表；Japan1/GB1/CNS1/Korea1 四个 collection 的
-   cid2code.txt 为 CID→Unicode 全表）
-   地址：https://github.com/adobe-type-tools/cmap-resources
-   许可：BSD 3-Clause（LICENSE.md）；各 CMap 内嵌 Adobe
-   "Copyright 1990-2019 Adobe. All rights reserved." 声明与再分发条款
-   （版权声明与免责声明须随分发保留）。
-   移植基点：master（2026-12-11，默认分支当日 head；cid2code 为
-   2022 修订版）
-   用法：tools/gen-cmaps.py 离线解析为范围表，flate 压缩内嵌于
-   internal/pdf/font/cmaps.bin（code→CID 与 CID→Unicode 两级，
-   运行时经 predef.go 二分查找），供无 ToUnicode 的 CID 字体按
-   ISO 32000 9.10.2 提取文本。
-   登记日期：2026-12-11
-7. Adobe Glyph List（AGL）与 MacRoman 编码表（数据转换）
-   来源：Adobe Glyph List（glyph 名→Unicode，AGL 授权条款随 Adobe
-   分发声明）；MacRomanEncoding 字节序取自 ISO 32000 附录 D.3，经
-   Mozilla pdf.js（src/core/encodings.js 数组序、src/core/glyphlist.js
-   的 AGL 数据载体，Apache-2.0）核对。
-   地址：https://github.com/mozilla/pdf.js
-   许可：AGL 数据为 Adobe 版权声明条款；pdf.js 为 Apache-2.0
-   （版权声明随分发保留）。
-   移植基点：pdf.js master（2026-12-11，默认分支当日 head）
-   用法：internal/pdf/font/encoding.go 的 macRomanDiff 表（0x80-0xFF
-   段字节→Rune），供 /Encoding /MacRomanEncoding 的简单字体解码。
-   登记日期：2026-12-11
-8. POI 测试样本与 OOXML 语料（测试夹具）
-   来源：Apache POI test-data（testdata/ 入库小样本与本地对拍语料，
-   拉取脚本 tools/fetch-ooxml-corpus.sh）
-   地址：https://github.com/apache/poi
-   许可：Apache License 2.0（版权声明随分发保留）。
-   移植基点：main（2026-12-11 当日 head；testdata/ 样本与清单见
-   tools/ooxml-corpus.sha256）
-   用法：testdata/docx|pptx|xlsx 下 7 个小样本为入库回归夹具
-   （datafile_test.go 断言）；全量语料不入库，仅本地对拍。
-   登记日期：2026-12-11
-9. readability 正文抽取测试页与 CommonMark spec（测试夹具）
-   来源：mozilla/readability test/test-pages（HTML 正文抽取基准，
-   owl HTML 后端的移植同源源）；commonmark/commonmark-spec 的
-   spec.txt（Markdown 权威规范文本，652 个示例）。
-   地址：https://github.com/mozilla/readability
-         https://github.com/commonmark/commonmark-spec
-   许可：readability 为 Apache-2.0；CommonMark spec 文本为
-   CC-BY-SA 4.0（引用原文作测试夹具，来源随 NOTICE 声明）。
-   移植基点：main（2026-12-11 当日 head）。全量测试页经
-   tools/fetch-readability-pages.sh 拉取（不入库）；testdata/html
-   与 testdata/markdown 下入库 4 个小样本。
-   登记日期：2026-12-11
-10. DOCX 编号格式语义（语义移植）
-   来源：docling（docling/backend/msword_backend.py 的编号计数与
-   CJK 计数格式实现：chineseCounting/Thousand/Legal、
-   japaneseCounting、字母与罗马公式、可见编号格式集）
-   地址：https://github.com/docling-project/docling
-   许可：MIT License
-   移植基点：v2.158.0（PyPI，2026-12-12 安装实测）
-   用法：internal/ooxml/docx/numbering.go 的 formatCounter/计数器
-   语义按其实现与 Word 实测行为重写为 Go（ECMA-376 §17.9 为协议
-   依据）；模板替换、startOverride 与深层复位为协议语义另写。
-   裁剪：numStyleLink/styleLink 命名样式映射未做（语料未出现）。
-   登记日期：2026-12-12
-11. PP-OCRv6 模型权重与识别字典（随库分发的模型文件）
-   来源：PaddleOCR（PaddlePaddle 团队）官方 PP-OCRv6 文本检测
-   small / 文本识别 small 权重与 ch_PP-LCNet_x1_0 文本行方向分类
-   权重、ppocrv6_dict.txt 识别字典；ONNX 版本取自 RapidAI/RapidOCR
-   v3.10.0 的 ModelScope 分发（SHA-256 与其 default_models.yaml
-   清单核对一致，未做任何改动）。
-   地址：https://github.com/PaddlePaddle/PaddleOCR
-         https://github.com/RapidAI/RapidOCR
-   许可：Apache License 2.0（两个上游项目同为 Apache-2.0）
-   用法：ocr/weights/ 四文件 go:embed 内嵌，`ocr.New` 缺省加载
-   （外部档位经 WithModelDir）；文件级 SHA-256 见 ATTRIBUTION.md
-   运行时数据表。
-   登记日期：2026-12-13
-12. Tagged PDF 结构树遍历语义（语义移植）
-   来源：pdf.js（src/core/struct_tree.js 的结构树遍历语义：RoleMap
-   单层解析、/K 子项形态判定（整数 MCID / MCR / OBJR / 子元素）、
-   遍历深度上限 40、对省略 /Type 的结构元素字典的容忍）
-   地址：https://github.com/mozilla/pdf.js
-   许可：Apache License 2.0
-   移植基点：master（2026-12-13 当日 head）
-   用法：internal/pdf/syntax/structtree.go 按其语义重写为 Go；
-   遍历方向改为自顶向下（不经 ParentTree，全文档装配无按页入口
-   需求）；裸整数 MCID 的祖先链 /Pg 回退为本库对 Edge 打印 PDF
-   实测形态的补强（该样本 H1 自身无 /Pg，pdf.js 按页遍历不触发
-   此缺陷路径）。
-   登记日期：2026-12-13
-13. Adobe Core 14 AFM 宽度表（数据转换）
-   来源：Adobe 官方 Core 14 字体 AFM 文件中的字符宽度数据，经
-   pdfminer.six 的 fontmetrics.py 转换（tools/gen-base14.py 生成
-   internal/pdf/font/base14_widths.go）。AFM 随附许可原文保留于
-   生成文件头：允许任何用途复制分发，保留版权声明、随附 ReadMe、
-   修改显著标注。
-   地址：https://github.com/pdfminer/pdfminer.six
-         http://www.ctan.org/tex-archive/fonts/adobe/afm/
-   许可：AFM 数据为 Adobe 版权声明条款（原文见 base14_widths.go
-   文件头）；pdfminer.six 为 MIT License
-   用法：非嵌入 base14 字体（含 Arial/TimesNewRoman/CourierNew 等
-   度量兼容别名）缺 /Widths 时的宽度兜底，internal/pdf/font/base14.go
-   查询；Symbol/ZapfDingbats 的码位直查宽度见 base14_symbol.go
-   （同批：其编码表为 pdf.js encodings.js + glyphlist.js，
-   Apache-2.0，见 NOTICE 第 1、7 项）。
-   登记日期：2026-12-13
-14. SLANet-plus 表格结构识别权重（随库分发的模型文件）
-   来源：PaddleOCR（PaddlePaddle 团队）官方 SLANet-plus 表格结构
-   识别权重；ONNX 版本取自 RapidAI/RapidTable v2.0.0 的 ModelScope
-   分发（slanet-plus.onnx，SHA-256 与其 default_models.yaml 清单
-   核对一致，未做任何改动）。结构 token 词表（48 项 HTML 结构
-   token）随模型 metadata（character 键）分发，运行时读取。
-   地址：https://github.com/PaddlePaddle/PaddleOCR
-         https://github.com/RapidAI/RapidTable
-   许可：Apache License 2.0（两个上游项目同为 Apache-2.0）
-   用法：ocr/weights/table.onnx go:embed 内嵌，`ocr.Engine` 表格
-   结构识别（RecognizeTable）惰性加载；encoder 经 build 包截断
-   编译走 gomlx，解码头（ONNX Loop 自回归 GRU）按权重手写解码；
-   文件级 SHA-256 见 ATTRIBUTION.md 运行时数据表。
-   登记日期：2026-12-13
-15. CCITT 传真码表（数据移植）
-   来源：pdf.js（src/core/ccitt.js 的 CCITTFaxDecoder 码表：T.4/T.6
-   白/黑终止与 makeup 码、二维模式码，谱系为 xpdf → pdf.js 移植；
-   码表数据本体为 ITU-T T.4/T.6 规范码字全集）
-   地址：https://github.com/mozilla/pdf.js
-   许可：Apache License 2.0
-   移植基点：v5.4.149 tag（2026-12-15 提取；该文件已由工具
-   tools/gen-ccitt.py 生成 internal/pdf/syntax/ccitt_tables.go，
-   生成前自检码字全集与前缀自由性）
-   用法：internal/pdf/syntax/ccitt.go 的 CCITTFaxDecode 解码器按
-   其解码流程与容错语义重写为 Go（极性、EndOfBlock 缺省、行字节
-   补齐、RTC/ELR 同步）；行尾流尽的剩余字节冲刷为本库对 pdf.js
-   纯 JS 版截断缺陷的修正。
-   登记日期：2026-12-15
-16. ofdrw 测试资源（OFD 解析回归样本）
-   来源：ofdrw/ofdrw（Java OFD 读写库）ofdrw-converter/src/test/resources/helloworld.ofd
-   地址：https://github.com/ofdrw/ofdrw
-   许可：MIT License（Copyright (c) 2020 Quan guanyu）
-   用法：testdata/ofd/ofdrw-helloworld.ofd 作输入侧广度批 OFD 解析回归样本，
-   SHA-256 见 testdata/README.md。
-   登记日期：2026-12-17
-17. 页面光栅化器（语义/算法参照）
-   来源：hayro（渲染器分层与 OCR 级保真边界）、pdf.js
-   （src/core/font_renderer.js 的 Type2 charstring 解释器算子语义与
-   字形坐标系约定）、fontTools（Lib/fontTools/misc/psCharStrings.py
-   的 Type 1/Type 2 算子参数展开公式）
-   地址：https://github.com/LaurenzV/hayro
-         https://github.com/mozilla/pdf.js
-         https://github.com/fonttools/fonttools
-   许可：hayro 与 pdf.js 为 Apache-2.0；fontTools 为 MIT
-   移植基点：hayro 82b252bc7431a7ba9e196620ae2a278d33e8905d、
-             pdf.js 79cabe3657648676ceaeb76d3677fd1abff73e77、
-             fonttools 0a57ed7bafc2cb51e7ae7c1d859edafbaf226f88
-             （2026-12-18 当日 head）
-   用法：internal/pdf/raster/ 的页面光栅化按 ISO 32000 第 8/9 章重写为
-   Go；CFF/Type 1 charstring 运算符与坐标语义对照 pdf.js/fontTools
-   实现核对，未复制代码；扫描线覆盖栅格化、裁剪、描边展开与字体轮廓
-   加载为本库实现。
-   登记日期：2026-12-18
-18. Macintosh 标准字形名表（数据移植）
-   来源：golang.org/x/image/font/sfnt（data.go 的 258 个标准 post 表
-   内置字形名）
-   地址：https://pkg.go.dev/golang.org/x/image/font/sfnt
-   许可：BSD-3-Clause（版权声明随 x/image 分发保留）
-   移植基点：golang.org/x/image v0.38.0
-   用法：internal/pdf/raster/macnames.go 为其 Go 数据表，供嵌入
-   TrueType 子集字体缺 cmap/Unicode 名时按 post 表字形名反查 GID。
-   登记日期：2026-12-18
-19. JBIG2 / JPEG 2000 图像解码（第三方依赖）
-   来源：github.com/dkrisman/gobig2（PDF 嵌入式 JBIG2 解码）
-         github.com/mrjoshuak/go-jpeg2000（JPEG 2000 主解码器）
-         github.com/d-fuji/jpeg2000（多分量/大尺寸回退解码器）
-   地址：https://github.com/dkrisman/gobig2
-         https://github.com/mrjoshuak/go-jpeg2000
-         https://github.com/d-fuji/jpeg2000
-   许可：三者均为 Apache License 2.0
-   版本：见 go.mod（gobig2 51e39052、mrjoshuak 2948150e、
-   d-fuji 0971f669，2026-12-18 取当日 head 的伪版本）
-   用法：internal/pdf/syntax/jbig2.go（JBIG2Decode 滤镜输出 PDF
-   约定 1bpp 样本）与 internal/pdf/raster/image.go（JPXDecode 图像
-   解码），未修改上游代码。
-   登记日期：2026-12-18
-20. 页面光栅化补全参照与 StandardEncoding 数据（语义/数据参照）
-   来源：pdf.js（src/core/pattern.js 渐变采样域映射、src/core/annotation.js
-   Markup/Geometry 注释默认外观与 /Accent、src/core/encodings.js
-   StandardEncoding 256 字形名表）；fontTools psCharStrings.py 的
-   Type 1/Type 2 seac 组件语义。
-   地址：https://github.com/mozilla/pdf.js
-         https://github.com/fonttools/fonttools
-   许可：pdf.js 为 Apache-2.0；fontTools 为 MIT
-   移植基点：pdf.js 79cabe3657648676ceaeb76d3677fd1abff73e77、
-             fonttools 0a57ed7bafc2cb51e7ae7c1d859edafbaf226f88
-             （2026-12-18 当日 head）
-   用法：internal/pdf/raster/{shading.go,annot_default.go} 按规范与
-   pdf.js 行为重写为 Go；internal/pdf/raster/stdnames.go 为
-   StandardEncoding 字形名 Go 数据表（seac 组件名）。
-   登记日期：2026-12-18
-21. 非嵌入字体替代字形字体（内嵌资源）
-   来源：Droid Sans Fallback（The Android Open Source Project 的
-   Droid 字体；经 Ghostscript ghostpdl 的 Resource/CIDFSubst 分发，
-   FontForge 处理版，许可条款不变）。GS/MuPDF 对非嵌入 CID 字体
-   的回退同用该字体。
-   地址：https://github.com/ArtifexSoftware/ghostpdl
-         （Resource/CIDFSubst/DroidSansFallback.ttf）
-         https://github.com/aosp-mirror/platform_frameworks_base
-   许可：Apache License 2.0
-   版本：SHA-256 378dd3c2eba2932639b98adcad726d03fbb34ec4c42b4936fa6cc4044ab976e0
-         （3927096 字节，2026-12-18 取用）
-   用法：internal/pdf/raster/data/DroidSansFallback.ttf 内嵌
-   （go:embed），非嵌入 Type0/CID 与 Symbol/ZapfDingbats 的替代
-   字形来源，未修改字体数据。
-   登记日期：2026-12-18
+1. Readability main-content extraction algorithm
+   Source: mozilla/readability, Readability.js
+   URL: https://github.com/mozilla/readability
+   License: Apache License, Version 2.0 (file header Copyright (c) 2010 Arc90)
+   Port base: ab4027a8b37669745016869a37a504727992b2ba (2026-12-11, default-branch HEAD that day)
+   Usage: internal/html/ is a Go port (adapted to the x/net/html DOM).
+   Omitted: isProbablyReaderable, JSON-LD, meta/byline extraction, lazy-loaded
+   image handling and serialization output.
+   Registered: 2026-12-11
+2. OPC container and XLSX reader (semantic port)
+   Source: craft-libs (crates/opc, crates/xlsx, crates/sheet)
+   URL: https://github.com/storytold/craft-libs
+   License: MIT OR Apache-2.0
+   Port base: 09947505e1f81a1ad7c7be5297ca1de57ae8c405 (2026-12-11, default-branch HEAD that day)
+   Usage: internal/ooxml/ and internal/ooxml/xlsx/ follow its parsing paths,
+   relationship fallback order, Limits semantics and cell type dispatch,
+   rewritten in Go; no code copied.
+   Omitted: cell font styles, independent table parts and xlsb were not in the
+   initial port (comments and hyperlinks were delivered in later batches — see
+   git history).
+   Registered: 2026-12-11
+3. DOCX and PPTX readers (semantic port)
+   Source: craft-libs (crates/docx, crates/pptx, crates/wordmodel, craft-drawingml text layer)
+   URL: https://github.com/storytold/craft-libs
+   License: MIT OR Apache-2.0
+   Port base: 09947505e1f81a1ad7c7be5297ca1de57ae8c405 (2026-12-11, default-branch HEAD that day)
+   Usage: internal/ooxml/docx/ and internal/ooxml/pptx/ follow its part
+   discovery, dual-path heading detection, text cleanup, table merging and
+   placeholder semantics, rewritten in Go; no code copied.
+   Omitted: tracked changes, formulas, layout/master placeholder fallback
+   inheritance, charts, animations and SmartArt were not in the initial port
+   (footnotes/endnotes, comments, group recursion, text boxes and numbering
+   format restoration were delivered in later batches; numbering semantics are
+   also item 10; see git history).
+   Registered: 2026-12-11
+4. PDF object layer, content-stream interpreter and font layer (semantic port)
+   Source: hayro (hayro-syntax, hayro-interpret, hayro-font)
+   URL: https://github.com/LaurenzV/hayro
+   License: Apache License, Version 2.0
+   Port base: bcb55ec00888fca2041090ab6b7d7c0bba914e06 (2026-12-11, default-branch HEAD that day)
+   Usage: internal/pdf/ follows its module split (syntax/font/interpret) and
+   fault-tolerance semantics (truncation tolerance, skipping missing objects),
+   rewritten in Go against ISO 32000; no code copied.
+   Omitted: CCITT/JBIG2/JPX image filters were not in the initial port (not
+   needed by the text path; encryption, LZW/RunLength filters, glyph width
+   metrics and Type 3 fonts were delivered in later batches — see git history).
+   Registered: 2026-12-11
+5. CFF standard strings table (data port)
+   Source: pdf.js (CFFStandardStrings, 391 entries, in src/core/cff_parser.js)
+   URL: https://github.com/mozilla/pdf.js
+   License: Apache License, Version 2.0
+   Port base: 361b4734bd74b343241a034195da6857265b1e13 (2026-12-11, default-branch HEAD that day)
+   Usage: internal/pdf/font/cff_stdstrings.go holds the Go data table (CFF spec
+   Appendix D standard strings, SID 0–390); parsing logic is written separately
+   from the spec.
+   Registered: 2026-12-11
+6. Predefined CMap data tables (data conversion)
+   Source: adobe-type-tools/cmap-resources (code→CID encodings of all 200
+   PostScript CMaps; cid2code.txt for the Japan1/GB1/CNS1/Korea1 collections
+   provides full CID→Unicode tables)
+   URL: https://github.com/adobe-type-tools/cmap-resources
+   License: BSD 3-Clause (LICENSE.md); each CMap includes Adobe's
+   "Copyright 1990-2019 Adobe. All rights reserved." notice and redistribution
+   terms (copyright and disclaimer must accompany distribution).
+   Port base: master (2026-12-11, default-branch HEAD that day; cid2code is the
+   2022 revision)
+   Usage: tools/gen-cmaps.py parses the data offline into range tables, flate-
+   compressed and embedded in internal/pdf/font/cmaps.bin (two levels:
+   code→CID and CID→Unicode; binary search in predef.go at runtime), used to
+   extract text from CID fonts without ToUnicode per ISO 32000 9.10.2.
+   Registered: 2026-12-11
+7. Adobe Glyph List (AGL) and MacRoman encoding table (data conversion)
+   Source: Adobe Glyph List (glyph name→Unicode; AGL license terms distributed
+   with Adobe's notice); MacRomanEncoding byte order from ISO 32000 Annex D.3,
+   cross-checked against Mozilla pdf.js (array order in src/core/encodings.js
+   and the AGL data carrier src/core/glyphlist.js, Apache-2.0).
+   URL: https://github.com/mozilla/pdf.js
+   License: AGL data under Adobe's copyright notice; pdf.js under Apache-2.0
+   (copyright notice retained on distribution).
+   Port base: pdf.js master (2026-12-11, default-branch HEAD that day)
+   Usage: macRomanDiff table (bytes 0x80-0xFF → rune) in
+   internal/pdf/font/encoding.go for simple fonts with /Encoding /MacRomanEncoding.
+   Registered: 2026-12-11
+8. POI test samples and OOXML corpus (test fixtures)
+   Source: Apache POI test-data (small samples committed under testdata/ and
+   the local comparison corpus; fetch script tools/fetch-ooxml-corpus.sh)
+   URL: https://github.com/apache/poi
+   License: Apache License 2.0 (copyright notice retained on distribution).
+   Port base: main (HEAD 2026-12-11; testdata/ samples and manifest in
+   tools/ooxml-corpus.sha256)
+   Usage: 7 small samples under testdata/docx|pptx|xlsx are in-repo regression
+   fixtures (asserted by datafile_test.go); the full corpus is not committed
+   and is used only for local comparison.
+   Registered: 2026-12-11
+9. readability test pages and CommonMark spec (test fixtures)
+   Source: mozilla/readability test/test-pages (HTML main-content extraction
+   benchmark, same lineage as the owl HTML backend port);
+   commonmark/commonmark-spec spec.txt (authoritative Markdown specification
+   text, 652 examples).
+   URL: https://github.com/mozilla/readability
+        https://github.com/commonmark/commonmark-spec
+   License: readability is Apache-2.0; the CommonMark spec text is CC-BY-SA 4.0
+   (quoted as test fixtures with attribution in this NOTICE).
+   Port base: main (HEAD 2026-12-11). Full test pages are fetched by
+   tools/fetch-readability-pages.sh (not committed); 4 small samples are
+   committed under testdata/html and testdata/markdown.
+   Registered: 2026-12-11
+10. DOCX numbering format semantics (semantic port)
+   Source: docling (numbering counters and CJK counting formats in
+   docling/backend/msword_backend.py: chineseCounting/Thousand/Legal,
+   japaneseCounting, letter and roman formulas, visible numbering formats)
+   URL: https://github.com/docling-project/docling
+   License: MIT License
+   Port base: v2.158.0 (PyPI, installed and observed 2026-12-12)
+   Usage: formatCounter/counter semantics in
+   internal/ooxml/docx/numbering.go were rewritten in Go from its implementation
+   and observed Word behavior (ECMA-376 §17.9 is the protocol basis); template
+   substitution, startOverride and deep resets are implemented separately from
+   the spec.
+   Omitted: numStyleLink/styleLink named style mapping (not observed in corpus).
+   Registered: 2026-12-12
+11. PP-OCRv6 model weights and recognition dictionary (bundled model files)
+   Source: PaddleOCR (PaddlePaddle team) official PP-OCRv6 text detection
+   small / text recognition small weights, ch_PP-LCNet_x1_0 text-line
+   orientation classification weights and ppocrv6_dict.txt dictionary; ONNX
+   versions from the RapidAI/RapidOCR v3.10.0 ModelScope distribution (SHA-256
+   verified against its default_models.yaml manifest; no modifications).
+   URL: https://github.com/PaddlePaddle/PaddleOCR
+        https://github.com/RapidAI/RapidOCR
+   License: Apache License 2.0 (both upstream projects are Apache-2.0)
+   Usage: four files embedded via go:embed in ocr/weights/, loaded by default by
+   `ocr.New` (other tiers via WithModelDir); per-file SHA-256 in the runtime
+   data table of ATTRIBUTION.md.
+   Registered: 2026-12-13
+12. Tagged PDF structure tree traversal semantics (semantic port)
+   Source: pdf.js (src/core/struct_tree.js traversal semantics: single-level
+   RoleMap resolution, /K child kind detection (integer MCID / MCR / OBJR /
+   child elements), traversal depth limit 40, tolerance for structure element
+   dictionaries omitting /Type)
+   URL: https://github.com/mozilla/pdf.js
+   License: Apache License 2.0
+   Port base: master (HEAD 2026-12-13)
+   Usage: internal/pdf/syntax/structtree.go rewritten in Go from these
+   semantics; traversal direction changed to top-down (without ParentTree,
+   since document-wide assembly has no per-page entry requirement); ancestor
+   /Pg fallback for bare integer MCIDs is an extension based on an Edge-printed
+   PDF observed in this repository (the sample's H1 has no /Pg of its own;
+   pdf.js's per-page traversal does not hit this defect path).
+   Registered: 2026-12-13
+13. Adobe Core 14 AFM width tables (data conversion)
+   Source: character width data from Adobe's official Core 14 AFM files,
+   converted by pdfminer.six fontmetrics.py (tools/gen-base14.py generates
+   internal/pdf/font/base14_widths.go). The AFM license text is preserved in the
+   generated file header: permission to copy and distribute for any purpose
+   provided the copyright notice, accompanying ReadMe and modification notices
+   are kept.
+   URL: https://github.com/pdfminer/pdfminer.six
+        http://www.ctan.org/tex-archive/fonts/adobe/afm/
+   License: AFM data under Adobe copyright notice (text in the base14_widths.go
+   header); pdfminer.six under MIT License
+   Usage: width fallback for non-embedded base14 fonts (including metric-
+   compatible aliases such as Arial/TimesNewRoman/CourierNew) lacking /Widths,
+   queried in internal/pdf/font/base14.go; direct code-point widths for
+   Symbol/ZapfDingbats are in base14_symbol.go (same batch: encoding tables
+   from pdf.js encodings.js + glyphlist.js, Apache-2.0, see NOTICE items 1 and 7).
+   Registered: 2026-12-13
+14. SLANet-plus table structure recognition weights (bundled model file)
+   Source: PaddleOCR (PaddlePaddle team) official SLANet-plus table structure
+   recognition weights; ONNX version from the RapidAI/RapidTable v2.0.0
+   ModelScope distribution (slanet-plus.onnx, SHA-256 verified against its
+   default_models.yaml manifest; no modifications). The structure token
+   vocabulary (48 HTML structure tokens) is distributed in the model metadata
+   (character key) and read at runtime.
+   URL: https://github.com/PaddlePaddle/PaddleOCR
+        https://github.com/RapidAI/RapidTable
+   License: Apache License 2.0 (both upstream projects are Apache-2.0)
+   Usage: ocr/weights/table.onnx embedded via go:embed, lazily loaded by
+   `ocr.Engine` table structure recognition (RecognizeTable); the encoder is
+   compiled through the build package's truncation path via gomlx, and the
+   decoder head (ONNX Loop autoregressive GRU) is hand-written from the weights;
+   per-file SHA-256 in the runtime data table of ATTRIBUTION.md.
+   Registered: 2026-12-13
+15. CCITT fax code tables (data port)
+   Source: pdf.js (CCITTFaxDecoder tables in src/core/ccitt.js: T.4/T.6
+   white/black terminating and makeup codes, two-dimensional mode codes;
+   lineage xpdf → pdf.js; the code words themselves are the complete ITU-T
+   T.4/T.6 code set)
+   URL: https://github.com/mozilla/pdf.js
+   License: Apache License 2.0
+   Port base: tag v5.4.149 (extracted 2026-12-15; tools/gen-ccitt.py generated
+   internal/pdf/syntax/ccitt_tables.go after self-checking completeness and
+   prefix-freedom of the code set)
+   Usage: CCITTFaxDecode decoder in internal/pdf/syntax/ccitt.go rewritten in Go
+   from its decode flow and tolerance semantics (polarity, default EndOfBlock,
+   row byte padding, RTC/ELR sync); flushing remaining bytes when the row
+   stream ends is an owl fix for a truncation defect in the pure-JS pdf.js
+   version.
+   Registered: 2026-12-15
+16. ofdrw test resource (OFD parsing regression sample)
+   Source: ofdrw/ofdrw (Java OFD reader/writer) ofdrw-converter/src/test/resources/helloworld.ofd
+   URL: https://github.com/ofdrw/ofdrw
+   License: MIT License (Copyright (c) 2020 Quan guanyu)
+   Usage: testdata/ofd/ofdrw-helloworld.ofd is an OFD parsing regression sample
+   from the input breadth batch; SHA-256 in testdata/README.md.
+   Registered: 2026-12-17
+17. Page rasterizer (semantic/algorithmic reference)
+   Source: hayro (renderer layering and OCR-level fidelity boundaries), pdf.js
+   (Type2 charstring interpreter operator semantics and glyph coordinate system
+   conventions in src/core/font_renderer.js), fontTools (Type 1/Type 2 operator
+   argument expansion formulas in Lib/fontTools/misc/psCharStrings.py)
+   URL: https://github.com/LaurenzV/hayro
+        https://github.com/mozilla/pdf.js
+        https://github.com/fonttools/fonttools
+   License: hayro and pdf.js are Apache-2.0; fontTools is MIT
+   Port bases: hayro 82b252bc7431a7ba9e196620ae2a278d33e8905d,
+               pdf.js 79cabe3657648676ceaeb76d3677fd1abff73e77,
+               fonttools 0a57ed7bafc2cb51e7ae7c1d859edafbaf226f88
+               (HEAD 2026-12-18)
+   Usage: page rasterization in internal/pdf/raster/ rewritten in Go per
+   ISO 32000 chapters 8/9; CFF/Type 1 charstring operators and coordinate
+   semantics checked against pdf.js/fontTools implementations, no code copied;
+   scanline coverage rasterization, clipping, stroke expansion and font outline
+   loading are implemented in this repository.
+   Registered: 2026-12-18
+18. Macintosh standard glyph name table (data port)
+   Source: golang.org/x/image/font/sfnt (258 standard post-table built-in glyph
+   names in data.go)
+   URL: https://pkg.go.dev/golang.org/x/image/font/sfnt
+   License: BSD-3-Clause (copyright notice retained with x/image distribution)
+   Port base: golang.org/x/image v0.38.0
+   Usage: internal/pdf/raster/macnames.go holds the Go data table, used to map
+   post-table glyph names back to GID for embedded TrueType subset fonts
+   lacking cmap/Unicode names.
+   Registered: 2026-12-18
+19. JBIG2 / JPEG 2000 image decoding (third-party dependencies)
+   Source: github.com/dkrisman/gobig2 (PDF embedded JBIG2 decoding)
+           github.com/mrjoshuak/go-jpeg2000 (primary JPEG 2000 decoder)
+           github.com/d-fuji/jpeg2000 (multi-component/large-image fallback decoder)
+   URL: https://github.com/dkrisman/gobig2
+        https://github.com/mrjoshuak/go-jpeg2000
+        https://github.com/d-fuji/jpeg2000
+   License: all three are Apache License 2.0
+   Versions: see go.mod (gobig2 51e39052, mrjoshuak 2948150e, d-fuji 0971f669 —
+   pseudo-versions taken from HEAD 2026-12-18)
+   Usage: internal/pdf/syntax/jbig2.go (JBIG2Decode filter output in PDF 1bpp
+   convention) and internal/pdf/raster/image.go (JPXDecode image decoding);
+   upstream code unmodified.
+   Registered: 2026-12-18
+20. Rasterizer completion references and StandardEncoding data (semantic/data reference)
+   Source: pdf.js (gradient sample-domain mapping in src/core/pattern.js,
+   default appearance for Markup/Geometry annotations and /Accent in
+   src/core/annotation.js, StandardEncoding 256-glyph-name table in
+   src/core/encodings.js); fontTools psCharStrings.py Type 1/Type 2 seac
+   component semantics.
+   URL: https://github.com/mozilla/pdf.js
+        https://github.com/fonttools/fonttools
+   License: pdf.js is Apache-2.0; fontTools is MIT
+   Port bases: pdf.js 79cabe3657648676ceaeb76d3677fd1abff73e77,
+               fonttools 0a57ed7bafc2cb51e7ae7c1d859edafbaf226f88
+               (HEAD 2026-12-18)
+   Usage: internal/pdf/raster/{shading.go,annot_default.go} rewritten in Go from
+   the spec and pdf.js behavior; internal/pdf/raster/stdnames.go is the
+   StandardEncoding glyph-name Go data table (seac component names).
+   Registered: 2026-12-18
+21. Fallback glyph font for non-embedded fonts (embedded resource)
+   Source: Droid Sans Fallback (the Android Open Source Project Droid font;
+   distributed via Ghostscript ghostpdl Resource/CIDFSubst as a FontForge-
+   processed version with unchanged license terms). GS/MuPDF use the same font
+   as fallback for non-embedded CID fonts.
+   URL: https://github.com/ArtifexSoftware/ghostpdl
+        (Resource/CIDFSubst/DroidSansFallback.ttf)
+        https://github.com/aosp-mirror/platform_frameworks_base
+   License: Apache License 2.0
+   Version: SHA-256 378dd3c2eba2932639b98adcad726d03fbb34ec4c42b4936fa6cc4044ab976e0
+            (3,927,096 bytes, obtained 2026-12-18)
+   Usage: embedded via go:embed at
+   internal/pdf/raster/data/DroidSansFallback.ttf; fallback glyph source for
+   non-embedded Type0/CID and Symbol/ZapfDingbats fonts; font data unmodified.
+   Registered: 2026-12-18

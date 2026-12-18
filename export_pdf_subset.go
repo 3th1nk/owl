@@ -1,6 +1,6 @@
 package owl
 
-// TrueType 字体子集化（PDF 导出二期）：按用到的字形（含复合字形
+// TrueType 字体子集化（PDF 导出）：按用到的字形（含复合字形
 // 递归依赖）重建稠密 GID 字体——重写 glyf/loca/hmtx/maxp/hhea/head，
 // 按用到的 rune 重建 cmap（format 4 + 12），保留 name/OS/2 与少量
 // hinting 表（cvt/fpgm/prep/gasp），post 压成 format 3.0。返回子集

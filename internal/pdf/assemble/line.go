@@ -1,7 +1,7 @@
 // Package assemble 提供 PDF 页面事实到结构的规则装配：行聚合、
 // 页眉页脚判定、字号标题推断与列表检测。规则思路参照
 // PdfCraft（text/order、reading，MIT OR Apache-2.0）与 docling，
-// 全部为保守启发式，见仓库 AGENTS.md 的参数说明。
+// 全部为保守启发式。
 package assemble
 
 import (

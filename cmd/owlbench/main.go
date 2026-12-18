@@ -12,7 +12,7 @@
 //   - footnote：marker 多形态出现 + 前后文锚定
 //   - math：KaTeX 渲染比对，Go 无移植——本运行器跳过并单独记账
 //     （arxiv_math / old_scans_math 两类整体为 math，总评分按已实现
-//     类别平均，基准登记见 docs/benchmarks.md）
+//     类别平均）
 //
 // 用法：owlbench [-bench /tmp/olmocr-bench] [-sut "owl -format md"] [-P 4]
 //

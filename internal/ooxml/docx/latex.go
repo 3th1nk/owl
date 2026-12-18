@@ -1,6 +1,6 @@
 package docx
 
-// LaTeX 数学子集解析器（写方向，与 omml.go 的 OMML→LaTeX 序列化方言
+// LaTeX 数学子集解析器（与 omml.go 的 OMML→LaTeX 序列化方言
 // 严格对齐）：结构覆盖 \frac、上下标 ^_、\sqrt（含可选次数）、
 // \left..\right 定界、\begin{matrix}/aligned、N 元算符（\sum \int 等
 // 带上下限）、函数应用（\sin 等）、\lim_、上下重音/划线、符号宏全集

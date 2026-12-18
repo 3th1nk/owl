@@ -1,8 +1,8 @@
 // Package ocr 提供纯 Go 的 OCR 引擎(PP-OCRv6 small 三件套,gomlx 推理),
 // 是本库唯一的公开子包:依赖重,仅在业务方需要处理扫描件时引入。
 //
-// 设计方案见 docs/design.md 第八章。引擎构造与参数遵循 O8:函数式选项与根包
-// owl.With* 同风格,缺省值取 PaddleOCR 官方缺省,非法值在 New 时返回错误。
+// 引擎构造与参数遵循函数式选项风格,与根包 owl.With* 一致,缺省值取
+// PaddleOCR 官方缺省,非法值在 New 时返回错误。
 package ocr
 
 // Options 为引擎选项的内部载体。
@@ -183,8 +183,8 @@ func WithThreads(n int) Option {
 // WithBackend 选择推理后端(compute 注册名,可带 ":config";缺省 "go" 即
 // gobackend CPU 路径)。"mps" 为 darwin 上的可选 GPU 后端(Apple
 // MPSGraph/Metal,经 gomlx/go-darwinml);"cuda" 为 Linux(amd64/arm64)/
-// Windows(amd64)上的可选 GPU 后端(纯 Go,经 gomlx/compute-cuda)。环境
-// 要求与配置见 docs/design.md 8.3。其余后端未注册时构造报错。
+// Windows(amd64)上的可选 GPU 后端(纯 Go,经 gomlx/compute-cuda)。
+// 其余后端未注册时构造报错。
 //
 // 本选项只通"同一引擎的执行后端"这一根轴:任何 compute 注册名均可传。
 // 不同 OCR 方案(VLM 等)的替换接入点是根包 owl.OCR 接口与各引擎自己的

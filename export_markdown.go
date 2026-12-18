@@ -57,7 +57,7 @@ func exportNode(doc *Document, id NodeID, b *strings.Builder, listCounter map[No
 		// 表格以语义 HTML 内嵌（HTML-in-md）：官方评测口径（MinerU 上榜
 		// md 同款）与 RAG 下游均按结构消费；管道表对无表头表强加合成
 		// 表头、对含 | / 换行的格失真（OmniDocBench 全量实测表 TEDS
-		// 0.695→0.733，见 benchmarks.md 2026-12-16 节）。真嵌套表在
+		// 0.695→0.733）。真嵌套表在
 		// HTML 中原生表达，不再平铺。
 		b.WriteString("\n" + tableHTML(n.Table) + "\n")
 	case LabelPicture:

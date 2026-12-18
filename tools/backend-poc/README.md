@@ -32,7 +32,7 @@ tools/backend-poc/run.sh cuda-run     # GPU 机器上直接构建运行(需 Go 1
   `OWL_POC_CUDA_CONFIG="device=0,tf32"`;另支持 `notf32`、`streams=1..8`、
   `nograph`、`nocudnn`。
 
-## 验收清单(结果入 AGENTS.md 台账)
+## 验收清单
 
 1. 三模型构图:全过 / 哪个算子失败(逐 `DwGrouped` 两路径)。
 2. 数值:对 gobackend 参照最大绝对差 ≤ 1e-3。

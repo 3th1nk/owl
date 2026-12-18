@@ -5,7 +5,7 @@
 //
 //	OWL_LAYOUT_REF  参照 dump 前缀（.image/.imshape/.scale/.dets/.counts）
 //	OWL_LAYOUT_MODEL 版面 ONNX 路径（缺省 /tmp/layout-onnx/pp_doc_layoutv2.onnx，
-//	                 官方 Apache-2.0 权重，获取方式见 AGENTS.md 版面模型批条目）
+//	                 官方 Apache-2.0 权重，获取方式见 docs/models.md）
 package build_test
 
 import (

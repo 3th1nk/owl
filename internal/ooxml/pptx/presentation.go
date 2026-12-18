@@ -1,7 +1,7 @@
 // Package pptx 提供 PPTX（PresentationML）的读取器：页序、幻灯片形状
 // （占位符/文本/表格/图片/图表/SmartArt）与演讲者备注。移植语义参照
 // craft-libs/craft-pptx（MIT OR Apache-2.0），见 NOTICE；不含
-// layout/master 占位符兜底继承与动画（见仓库 AGENTS.md 欠账）。
+// layout/master 占位符兜底继承与动画。
 package pptx
 
 import (

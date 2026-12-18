@@ -1,7 +1,7 @@
-// Package font 提供 PDF 字体的最小解码层：内置编码表、ToUnicode CMap
-// 与简单字体/复合字体（Type0 + Identity-H）的字节到 Unicode 映射。
-// 语义按 ISO 32000 第 9 章实现，容错参照 hayro-font（Apache-2.0，
-// 见 NOTICE）；不含字宽度量与 Type3 字形（见仓库 AGENTS.md 欠账）。
+// Package font 提供 PDF 字体解码与度量层：内置编码表、Base-14 AFM 宽度、
+// 预定义 CMap、ToUnicode，以及简单字体/复合字体（Type0 + CMap）的字节到
+// Unicode 与字宽映射。语义按 ISO 32000 第 9 章实现，容错参照 hayro-font
+// （Apache-2.0，见 NOTICE）。
 package font
 
 import (

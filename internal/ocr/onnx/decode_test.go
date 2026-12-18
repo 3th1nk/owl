@@ -227,7 +227,7 @@ var realModelOpCounts = map[string]map[string]int{
 // TestRealModels 用本地真实模型（small 三件套）实测解码：ir/opset、算子清单
 // 对上台账与 Python 参照；initializer 无外部数据、dtype 仅 Float/Int64。
 // 设 OWL_S0B_MODELS=<模型目录> 启用；CI 与无模型环境跳过。
-// 文件名两套并试：ModelScope 原名与本机短名。
+// 文件名两套并试：ModelScope 原名与本地短名。
 func TestRealModels(t *testing.T) {
 	dir := os.Getenv("OWL_S0B_MODELS")
 	if dir == "" {

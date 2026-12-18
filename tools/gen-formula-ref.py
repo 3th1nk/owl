@@ -2,7 +2,7 @@
 """生成公式前处理链的逐阶段参照 dump（Go 侧 formula_pre_test.go 对拍）。
 
 用法: <venv-python> tools/gen-formula-ref.py <输出目录>
-      （脚本依赖 Pillow 与 numpy，用装有二者的解释器跑，如 ~/owl-work/venv/bin/python）
+      （脚本依赖 Pillow 与 numpy，需使用装有二者的 Python 解释器）
 
 处理器逻辑内联自 MinerU mineru/model/mfr/pp_formulanet/processors.py
 （Apache-2.0），不改行为：crop_margin → 短边 resize(BILINEAR) →

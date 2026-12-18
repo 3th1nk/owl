@@ -18,6 +18,9 @@ on:
         description: "总评分回归门（低于此值失败）"
         default: "0.40"
 
+permissions:
+  contents: read
+
 jobs:
   bench:
     runs-on: ubuntu-latest
@@ -27,7 +30,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.27"
+          go-version-file: go.mod
 
       - name: Build owl（SIMD）
         run: |
@@ -75,23 +78,26 @@ jobs:
           PY
 
       - name: Run bench
+        env:
+          LIMIT: ${{ github.event.inputs.limit || '0' }}
         run: |
           owlbench -bench /tmp/olmocr-bench/bench_data -P 4 \
-            -limit "${{ github.event.inputs.limit || '0' }}" \
+            -limit "$LIMIT" \
             -out /tmp/olmocr-results.json | tee /tmp/olmocr-summary.txt
           cat /tmp/olmocr-summary.txt
 
       - name: Regression gate
+        env:
+          GATE: ${{ github.event.inputs.gate || '0.40' }}
         run: |
           score=$(grep -oP 'OVERALL.*= \K[0-9.]+' /tmp/olmocr-summary.txt || echo 0)
           echo "overall=$score"
           # 门值缺省须与 workflow_dispatch 的缺省一致（0.40）——定时触发时
           # inputs 为空，取 '0.60' 会与首跑基线 0.421 冲突导致每周必红。
-          gate="${{ github.event.inputs.gate || '0.40' }}"
-          if python3 -c "exit(0 if float('$score') >= float('$gate') else 1)"; then
-            echo "总评分 $score ≥ 门 $gate：通过"
+          if python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)' "$score" "$GATE"; then
+            echo "总评分 $score ≥ 门 $GATE：通过"
           else
-            echo "总评分 $score < 门 $gate：回归告警" >&2
+            echo "总评分 $score < 门 $GATE：回归告警" >&2
             exit 1
           fi
 

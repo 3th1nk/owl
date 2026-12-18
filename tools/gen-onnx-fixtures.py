@@ -6,7 +6,7 @@ floats/string/tensor）、initializer 的 raw_data 与 packed 数据两种存储
 输入输出与中间张量的固定维/符号维。真实模型不入库（体积），解码器的
 规模化验证用本地真实模型跑（见 decode_test.go 的 env 门控测试）。
 
-依赖：pip 包 onnx（本机验证用 Python 3.12 + onnx 1.23.2）。
+依赖：pip 包 onnx（验证环境：Python 3.12 + onnx 1.23.2）。
 用法：python3 tools/gen-onnx-fixtures.py internal/ocr/onnx/testdata
 """
 import sys

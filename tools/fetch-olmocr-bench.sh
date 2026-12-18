@@ -5,7 +5,7 @@
 #                           owlbench v1 跳过）
 #   bench_data/pdfs/<dir>/*.pdf  单页 PDF（共 1403 份 / ~338MB）
 #
-# 来源：HF 数据集 allenai/olmOCR-bench；本机 CLI 对 huggingface.co 不可
+# 来源：HF 数据集 allenai/olmOCR-bench；直连 huggingface.co 不可
 # 达时，jsonl 走 hf-mirror.com 镜像、PDF 走 ModelScope 镜像（两者均为
 # 官方仓库镜像，文件带 SHA-256，以 tools/olmocr-bench.sha256 清单校验）。
 #

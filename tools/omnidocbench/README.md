@@ -50,13 +50,13 @@ sh tools/fetch-omnidocbench.sh          # 缺省落 ${ODB_DATA:-/tmp/odb/data}
 ```sh
 gh repo clone opendatalab/OmniDocBench /tmp/odb/OmniDocBench -- --depth 1
 uv venv --python 3.12 /tmp/odb/venv
-# pyproject 把 lxml 钉在 4.9.1（本机编译失败），放宽为轮子版安装：
+# pyproject 把 lxml 钉在 4.9.1（部分环境编译失败），放宽为轮子版安装：
 uv pip install --python /tmp/odb/venv/bin/python --no-deps -e /tmp/odb/OmniDocBench
 uv pip install --python /tmp/odb/venv/bin/python \
   apted==1.0.3 beautifulsoup4 evaluate func-timeout Levenshtein loguru \
   lxml matplotlib nltk numpy pandas Pillow pylatexenc PyYAML scipy tabulate tqdm
 # demo 验证（本目录的 end2end-demo.yaml 去掉了 CDM 公式渲染指标：
-# 本机无 TeX；文本/表格/阅读序不受影响）：
+# 无 TeX 环境；文本/表格/阅读序不受影响）：
 cd /tmp/odb/OmniDocBench
 /tmp/odb/venv/bin/python pdf_validation.py --config <config.yaml>
 ```
@@ -127,6 +127,6 @@ omnidocbench-eval --config config-cl.yaml
 pre>code/table/img）机械转写，`<table>` 原样保留供评测器 html_table
 路径直通消费。两转换器产出与 owl 自身 md 导出逐行 diff 仅空行差异。
 
-口径结论与逐表归因见 docs/benchmarks.md「2026-12-16」节：两导出格式
-全轴优于 md 口径（表 TEDS 0.695→0.733、表 Edit 0.599→0.174），md
-口径表格被管道表渲染压低（官方口径改进候选：md 导出表格 HTML-in-md）。
+口径结论与逐表归因见 dev 开发记录与 git 历史：两导出格式全轴优于 md
+口径（表 TEDS 0.695→0.733、表 Edit 0.599→0.174），原因是 md 管道表渲染
+压低表格分数（md 导出表格现为 HTML-in-md）。

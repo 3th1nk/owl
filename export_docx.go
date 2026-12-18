@@ -1,13 +1,12 @@
 package owl
 
-// DOCX 导出（写方向第二件）：IR → WordprocessingML（OOXML）包。
-// 一期为内容保真——标题（pStyle HeadingN + outlineLvl 双路，读方向
-// 两种都认）、段落、列表（numbering.xml 真编号，每容器独立 numId，
-// 嵌套组 ilvl+1）、表格（gridSpan/vMerge/tblHeader，跨度占用与
-// tableHTML 同口径）、图片（inline drawing，宽高取 Prov 包围盒换
-// EMU）、分页格式页边界插分页符；公式 latex 以文本段落占位（OMML
-// 嵌入随 MathML 批次）。输出字节确定（固定时间戳、稳定 rId 分配）。
-// 验证靠往返：owl 自身的 DOCX 读取器解析导出产物对拍。
+// DOCX 导出：IR → WordprocessingML（OOXML）包。内容保真——标题
+// （pStyle HeadingN + outlineLvl 双路，读方向两种都认）、段落、列表
+// （numbering.xml 真编号，每容器独立 numId，嵌套组 ilvl+1）、表格
+// （gridSpan/vMerge/tblHeader，跨度占用与 tableHTML 同口径）、图片
+// （inline drawing，宽高取 Prov 包围盒换 EMU）、分页格式页边界插分页符、
+// 公式内嵌 OMML（解析失败降级为文本段落）。输出字节确定（固定时间戳、
+// 稳定 rId 分配）。验证靠往返：owl 自身的 DOCX 读取器解析导出产物对拍。
 
 import (
 	"archive/zip"
