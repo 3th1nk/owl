@@ -47,15 +47,15 @@ type outItem struct {
 }
 
 func main() {
-	listPath := flag.String("list", "", "清单 JSON")
-	pagesDir := flag.String("pages", "", "页图像目录")
-	outPath := flag.String("out", "", "输出 JSON")
-	limit := flag.Int("limit", 0, "只跑前 N 条（调试）")
-	jsonlPath := flag.String("jsonl", "", "逐条落盘的 JSONL（断点续跑与进度可见）")
-	threads := flag.Int("threads", 0, "推理线程数")
+	listPath := flag.String("list", "", "manifest JSON")
+	pagesDir := flag.String("pages", "", "page images directory")
+	outPath := flag.String("out", "", "output JSON")
+	limit := flag.Int("limit", 0, "only run the first N entries (debugging)")
+	jsonlPath := flag.String("jsonl", "", "JSONL sink for per-entry results (resumable, shows progress)")
+	threads := flag.Int("threads", 0, "inference threads")
 	flag.Parse()
 	if *listPath == "" || *pagesDir == "" || *outPath == "" {
-		fmt.Fprintln(os.Stderr, "需要 -list/-pages/-out")
+		fmt.Fprintln(os.Stderr, "owl-table: -list/-pages/-out are required")
 		os.Exit(2)
 	}
 	raw, err := os.ReadFile(*listPath)
@@ -79,7 +79,7 @@ func main() {
 				}
 			}
 		}
-		fmt.Fprintf(os.Stderr, "已有 %d 条完成,续跑剩余\n", len(doneIDs))
+		fmt.Fprintf(os.Stderr, "owl-table: %d entries already done, resuming the rest\n", len(doneIDs))
 	}
 	var jlMu sync.Mutex
 	var jl *os.File
@@ -102,7 +102,7 @@ func main() {
 			}
 			todo = append(todo, it)
 		}
-		fmt.Fprintf(os.Stderr, "待处理 %d 条（已完成 %d 条跳过）\n", len(todo), len(items)-len(todo))
+		fmt.Fprintf(os.Stderr, "owl-table: %d pending (%d done skipped)\n", len(todo), len(items)-len(todo))
 		items = todo
 	}
 
@@ -177,7 +177,7 @@ func main() {
 		data, err := json.MarshalIndent(all, "", " ")
 		must(err)
 		must(os.WriteFile(*outPath, data, 0644))
-		fmt.Printf("输出 %d 条 → %s\n", len(all), *outPath)
+		fmt.Printf("wrote %d entries -> %s\n", len(all), *outPath)
 		return
 	}
 	out := make([]outItem, len(results))
@@ -187,7 +187,7 @@ func main() {
 	data, err := json.MarshalIndent(out, "", " ")
 	must(err)
 	must(os.WriteFile(*outPath, data, 0644))
-	fmt.Printf("输出 %d 条 → %s\n", len(out), *outPath)
+	fmt.Printf("wrote %d entries -> %s\n", len(out), *outPath)
 }
 
 func runOne(eng *ocr.Engine, pagesDir string, it item) outItem {
@@ -201,12 +201,12 @@ func runOne(eng *ocr.Engine, pagesDir string, it item) outItem {
 	pngPath := filepath.Join(pagesDir, base+".png")
 	raw, err := os.ReadFile(pngPath)
 	if err != nil {
-		oi.Error = "读页图像: " + err.Error()
+		oi.Error = "read page image: " + err.Error()
 		return oi
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
-		oi.Error = "解码: " + err.Error()
+		oi.Error = "decode: " + err.Error()
 		return oi
 	}
 	b := img.Bounds()
@@ -215,7 +215,7 @@ func runOne(eng *ocr.Engine, pagesDir string, it item) outItem {
 	sx := float64(iw) / float64(it.AnnoW)
 	sy := float64(ih) / float64(it.AnnoH)
 	if it.AnnoW <= 0 || it.AnnoH <= 0 {
-		oi.Error = "标注尺寸非法"
+		oi.Error = "invalid ground-truth dimensions"
 		return oi
 	}
 	x0 := int(it.Poly[0]*sx) - 4
@@ -225,7 +225,7 @@ func runOne(eng *ocr.Engine, pagesDir string, it item) outItem {
 	x0, y0 = maxInt(x0, b.Min.X), maxInt(y0, b.Min.Y)
 	x1, y1 = minInt(x1, b.Max.X), minInt(y1, b.Max.Y)
 	if x1-x0 < 8 || y1-y0 < 8 {
-		oi.Error = "裁剪区域过小"
+		oi.Error = "crop region too small"
 		return oi
 	}
 	rect := image.Rect(x0, y0, x1, y1)
@@ -250,7 +250,7 @@ func runOne(eng *ocr.Engine, pagesDir string, it item) outItem {
 	// 此前因缺这一步而被系统性低估）
 	res, err := eng.RecognizeTableCrop(tim.W, tim.H, tim.RGB, lines)
 	if err != nil {
-		oi.Error = "表格: " + err.Error()
+		oi.Error = "table: " + err.Error()
 		return oi
 	}
 	oi.HTML = buildHTML(res)

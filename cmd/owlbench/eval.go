@@ -241,7 +241,7 @@ func runTest(tc *testcase, md string) (bool, string) {
 	case "table":
 		return runTable(tc, md)
 	case "math":
-		return false, "math 类型需 KaTeX 渲染比对，未实现"
+		return false, "math type requires KaTeX rendering comparison, not implemented"
 	}
 	return false, "unknown type " + tc.Type
 }
@@ -277,12 +277,12 @@ func runPresence(tc *testcase, md string, absent bool) (bool, string) {
 		if best < threshold {
 			return true, ""
 		}
-		return false, fmt.Sprintf("应不存在 %q（阈值 %.3f，最佳 %.3f）", trunc(query, 40), threshold, best)
+		return false, fmt.Sprintf("expected absent %q (threshold %.3f, best %.3f)", trunc(query, 40), threshold, best)
 	}
 	if best >= threshold {
 		return true, ""
 	}
-	return false, fmt.Sprintf("应存在 %q（阈值 %.3f，最佳 %.3f）", trunc(query, 40), threshold, best)
+	return false, fmt.Sprintf("expected present %q (threshold %.3f, best %.3f)", trunc(query, 40), threshold, best)
 }
 
 // runOrder order：before 与 after 双 near-match 且 before 在前。
@@ -293,10 +293,10 @@ func runOrder(tc *testcase, md string) (bool, string) {
 	bm := nearMatchStarts(before, doc, tc.MaxDiffs)
 	am := nearMatchStarts(after, doc, tc.MaxDiffs)
 	if len(bm) == 0 {
-		return false, fmt.Sprintf("before %q 未命中（max_l_dist %d）", trunc(before, 40), tc.MaxDiffs)
+		return false, fmt.Sprintf("before %q not matched (max_l_dist %d)", trunc(before, 40), tc.MaxDiffs)
 	}
 	if len(am) == 0 {
-		return false, fmt.Sprintf("after %q 未命中（max_l_dist %d）", trunc(after, 40), tc.MaxDiffs)
+		return false, fmt.Sprintf("after %q not matched (max_l_dist %d)", trunc(after, 40), tc.MaxDiffs)
 	}
 	for _, bs := range bm {
 		for _, as := range am {
@@ -305,7 +305,7 @@ func runOrder(tc *testcase, md string) (bool, string) {
 			}
 		}
 	}
-	return false, "未找到 before 在 after 之前的位置对"
+	return false, "no before/after position pair found in order"
 }
 
 func trunc(s string, n int) string {

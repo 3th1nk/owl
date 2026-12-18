@@ -33,24 +33,24 @@ func runBaseline(tc *testcase, md string) (bool, string) {
 			cnt = stripImageTags(content)
 		}
 		if alnum(cnt) > *tc.MaxLength {
-			return false, fmt.Sprintf("空白页输出了 %d 个字母数字字符", alnum(cnt))
+			return false, fmt.Sprintf("blank page produced %d alphanumeric characters", alnum(cnt))
 		}
 		return true, ""
 	}
 	if alnum(content) == 0 {
-		return false, "文本无字母数字字符"
+		return false, "text has no alphanumeric characters"
 	}
 	rd := newRepeatDetector(5)
 	rd.add(content)
 	for i, cnt := range rd.repeats() {
 		if cnt > tc.MaxRepeats {
-			return false, fmt.Sprintf("文本尾部 %d-gram 重复 %d 次", i+1, cnt)
+			return false, fmt.Sprintf("text tail %d-gram repeated %d times", i+1, cnt)
 		}
 	}
 	checkDisallowed := tc.CheckDisallowed == nil || *tc.CheckDisallowed
 	if checkDisallowed {
 		if bad := disallowedChars(content); bad != "" {
-			return false, "文本含禁用字符 " + bad
+			return false, "text contains forbidden characters " + bad
 		}
 	}
 	return true, ""
@@ -138,7 +138,7 @@ func runFormat(tc *testcase, md string) (bool, string) {
 	case "italic":
 		extracted = extractMarked(md, "*", "_", "<i>", "</i>", "<em>", "</em>")
 	default:
-		return false, "未知格式 " + tc.Format
+		return false, "unknown format " + tc.Format
 	}
 	best := 0.0
 	for _, ex := range extracted {
@@ -149,7 +149,7 @@ func runFormat(tc *testcase, md string) (bool, string) {
 	if best/100 >= threshold {
 		return true, ""
 	}
-	return false, fmt.Sprintf("格式 %s 中未命中 %q（阈值 %.3f，最佳 %.1f，候选 %d）", tc.Format, trunc(query, 40), threshold, best, len(extracted))
+	return false, fmt.Sprintf("format %s did not match %q (threshold %.3f, best %.1f, candidates %d)", tc.Format, trunc(query, 40), threshold, best, len(extracted))
 }
 
 // extractHeadings 抽取 markdown # 标题与 <h1-6> 标题。
@@ -250,7 +250,7 @@ func runFootnote(tc *testcase, md string) (bool, string) {
 		}
 	}
 	if len(positions) == 0 {
-		return false, fmt.Sprintf("脚注标记 %q 未以 [^m]/<sup>/上标形态出现", tc.Marker)
+		return false, fmt.Sprintf("footnote marker %q does not appear as [^m]/<sup>/superscript", tc.Marker)
 	}
 	if tc.BeforeMark == "" && tc.AfterMark == "" {
 		return true, ""
@@ -297,7 +297,7 @@ func runFootnote(tc *testcase, md string) (bool, string) {
 	if beforeOK && afterOK {
 		return true, ""
 	}
-	return false, fmt.Sprintf("脚注 %q 前后文锚定未满足（before=%v after=%v）", tc.Marker, beforeOK, afterOK)
+	return false, fmt.Sprintf("footnote %q before/after anchor not satisfied (before=%v after=%v)", tc.Marker, beforeOK, afterOK)
 }
 
 // runTable 对齐 TableTest：markdown 管道表 + HTML 表格的网格提取，
@@ -351,7 +351,7 @@ func runTable(tc *testcase, md string) (bool, string) {
 			}
 		}
 	}
-	return false, fmt.Sprintf("表格中未找到满足格关系的目标格 %q", trunc(tc.Cell, 40))
+	return false, fmt.Sprintf("target cell %q satisfying the grid relation not found in the table", trunc(tc.Cell, 40))
 }
 
 // parseMarkdownTables 提取全部管道表为网格。

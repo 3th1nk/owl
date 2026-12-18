@@ -1,5 +1,5 @@
 // owl 命令行工具：解析文档并导出文本、Markdown、HTML、content_list 或 JSON。
-// 用法：owl [-format text|md|html|content_list|json] [-password 密码] [-o 输出文件] <输入文件>
+// 用法：owl [-format text|md|html|content_list|json] [-password pwd] [-o out] <input>
 package main
 
 import (
@@ -15,24 +15,24 @@ import (
 )
 
 func main() {
-	format := flag.String("format", "text", "导出格式：text | md | html | epub | docx | pdf | content_list | json")
-	out := flag.String("o", "", "输出文件（缺省为标准输出）")
-	password := flag.String("password", "", "加密文档的密码")
-	rtlDst := flag.String("rtl-dst", "visual", "RTL 连字 dst 序：visual（跟随 poppler 反转）| logical（规范逻辑序直出，修复 lam-alef 颠倒）")
-	useOCR := flag.Bool("ocr", false, "启用扫描页 OCR（无文本层的扫描页；单张整页图用原始像素，图文混排/多图页整页渲染）")
-	renderDPI := flag.Int("render-dpi", 0, "PDF 扫描页栅格化 OCR 分辨率（DPI，缺省 200；仅图文混排/多图页需整页渲染时生效）")
-	ocrModelDir := flag.String("ocr-model-dir", "", "OCR 模型目录（含 det.onnx/rec.onnx/cls.onnx/dict.txt；缺省用内嵌 small 权重）")
-	ocrRecModelDir := flag.String("ocr-rec-model-dir", "", "识别模型目录（含 rec.onnx；多语种识别用，优先于 -ocr-model-dir 的 rec.onnx；模型自带字符表，无需另备 dict.txt；检测与方向分类沿用内嵌权重）")
-	ocrBackend := flag.String("ocr-backend", "", "OCR 推理后端（compute 注册名，如 mps、cuda；缺省 go=gobackend CPU）")
-	layoutModelDir := flag.String("layout-model-dir", "", "版面模型目录（含 layout.onnx，PP-DocLayoutV2 官方 ONNX；设置后扫描页/图片按版面区域装配：区域路由、标题升级、阅读序）")
-	formulaModelDir := flag.String("formula-model-dir", "", "公式识别模型目录（含 formula.onnx 与 tokenizer.json，PP-FormulaNet_plus-M；须配 -layout-model-dir，display_formula 区域出 LaTeX 块、inline_formula 区域写回行文本）")
-	altText := flag.Bool("alt", true, "Tagged PDF /Alt 替代文本（图像/公式的可读描述）作为正文产出")
-	mediaDir := flag.String("media-dir", "", "媒体根目录（设置后启用 PDF 图片提取；库托管 <root>/<文档名>-<摘要前8>/ 子目录隔离多文档）")
-	deskew := flag.Bool("deskew", false, "扫描页小角度倾斜矫正（投影法，±5° 内检测，达 0.3° 才旋转）")
-	pages := flag.String("pages", "", "PDF 页码选择（1,3-5 形式，1 基原文档页码；只解析选中页，IR 页码不重排）")
-	pdfFont := flag.String("pdf-font", "", "PDF 导出的 CJK 嵌入字体（TrueType 路径；文档含非拉丁文本时必须提供；导出时按用到字形子集嵌入）")
+	format := flag.String("format", "text", "export format: text | md | html | epub | docx | pdf | content_list | json")
+	out := flag.String("o", "", "output file (default stdout)")
+	password := flag.String("password", "", "password for encrypted documents")
+	rtlDst := flag.String("rtl-dst", "visual", "RTL ligature dst order: visual (reverse like poppler) | logical (emit spec logical order, fixes lam-alef reversal)")
+	useOCR := flag.Bool("ocr", false, "enable OCR for scanned pages (pages without a text layer; full-page images use raw pixels, mixed/multi-image pages are fully rasterized)")
+	renderDPI := flag.Int("render-dpi", 0, "rasterization DPI for scanned-page OCR (default 200; only applies to mixed/multi-image pages needing full-page rendering)")
+	ocrModelDir := flag.String("ocr-model-dir", "", "OCR model directory (det.onnx/rec.onnx/cls.onnx/dict.txt; default uses embedded small weights)")
+	ocrRecModelDir := flag.String("ocr-rec-model-dir", "", "recognition model directory (rec.onnx; for multilingual recognition, takes precedence over the rec.onnx in -ocr-model-dir; the model carries its own character table so no dict.txt is needed; det/cls keep embedded weights)")
+	ocrBackend := flag.String("ocr-backend", "", "OCR inference backend (compute registered name, e.g. mps, cuda; default go=gobackend CPU)")
+	layoutModelDir := flag.String("layout-model-dir", "", "layout model directory (layout.onnx, official PP-DocLayoutV2 ONNX; when set, scanned pages/images are assembled by layout region: region routing, heading promotion, reading order)")
+	formulaModelDir := flag.String("formula-model-dir", "", "formula model directory (formula.onnx + tokenizer.json, PP-FormulaNet_plus-M; requires -layout-model-dir; display_formula regions emit LaTeX blocks, inline_formula regions are written back into the line text)")
+	altText := flag.Bool("alt", true, "emit Tagged PDF /Alt alternative text (readable descriptions of images/formulas) as body content")
+	mediaDir := flag.String("media-dir", "", "media root directory (enables PDF image extraction; the library hosts <root>/<doc name>-<8-char digest>/ subdirectories to isolate documents)")
+	deskew := flag.Bool("deskew", false, "deskew small-angle scanned pages (projection method, detects within ±5°, rotates only above 0.3°)")
+	pages := flag.String("pages", "", "PDF page selection (e.g. 1,3-5, 1-based original page numbers; only selected pages are parsed, IR page numbers are not reordered)")
+	pdfFont := flag.String("pdf-font", "", "CJK font for PDF export (TrueType path; required when the document contains non-Latin text; embedded as a glyph subset on export)")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owl：纯 Go 通用文档解析库的命令行工具\n\n用法：owl [-format text|md|html|epub|docx|pdf|content_list|json] [-password 密码] [-rtl-dst visual|logical] [-ocr] [-o 输出文件] <输入文件>\n\n格式：\n  text          纯文本投影（缺省）\n  md            Markdown 投影\n  html          语义 HTML 投影\n  epub          EPUB 3 容器（媒体内嵌，配合 -media-dir 使用）\n  docx          DOCX 内容保真导出（标题/列表/表格/图片，公式为 latex 文本）\n  pdf           PDF 导出（带版面几何按原位排版，否则 reflow 自动分页；西文 base14 零嵌入；CJK 需 -pdf-font）\n  content_list  MinerU 兼容块级 JSON（type+bbox）\n  json          IR 序列化\n")
+		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -45,7 +45,7 @@ func main() {
 
 	f, err := os.Open(input)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "owl: 打开输入失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "owl: open input: %v\n", err)
 		os.Exit(1)
 	}
 	defer f.Close()
@@ -73,7 +73,7 @@ func main() {
 		}
 		engine, err := ocr.New(engOpts...)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "owl: OCR 引擎初始化失败: %v\n", err)
+			fmt.Fprintf(os.Stderr, "owl: init OCR engine: %v\n", err)
 			os.Exit(1)
 		}
 		hintRuntime()
@@ -102,7 +102,7 @@ func main() {
 	}
 	doc, err := owl.Parse(context.Background(), owl.NewSource(input, f), opts...)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "owl: 解析失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "owl: parse: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -117,34 +117,34 @@ func main() {
 	case "pdf":
 		var buf bytes.Buffer
 		if err := owl.PDF(doc, &buf, opts...); err != nil {
-			fmt.Fprintf(os.Stderr, "owl: PDF 导出失败: %v\n", err)
+			fmt.Fprintf(os.Stderr, "owl: PDF export: %v\n", err)
 			os.Exit(1)
 		}
 		data = buf.Bytes()
 	case "docx":
 		var buf bytes.Buffer
 		if err := owl.DOCX(doc, &buf); err != nil {
-			fmt.Fprintf(os.Stderr, "owl: DOCX 导出失败: %v\n", err)
+			fmt.Fprintf(os.Stderr, "owl: DOCX export: %v\n", err)
 			os.Exit(1)
 		}
 		data = buf.Bytes()
 	case "epub":
 		var buf bytes.Buffer
 		if err := owl.EPUB(doc, &buf); err != nil {
-			fmt.Fprintf(os.Stderr, "owl: EPUB 导出失败: %v\n", err)
+			fmt.Fprintf(os.Stderr, "owl: EPUB export: %v\n", err)
 			os.Exit(1)
 		}
 		data = buf.Bytes()
 	case "content_list":
 		data, err = owl.ContentList(doc)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "owl: content_list 序列化失败: %v\n", err)
+			fmt.Fprintf(os.Stderr, "owl: content_list serialization: %v\n", err)
 			os.Exit(1)
 		}
 	case "json":
 		data, err = owl.MarshalJSON(doc)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "owl: JSON 序列化失败: %v\n", err)
+			fmt.Fprintf(os.Stderr, "owl: JSON serialization: %v\n", err)
 			os.Exit(1)
 		}
 		// JSON 以行为单位阅读时换行美化。
@@ -155,7 +155,7 @@ func main() {
 			}
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "owl: 未知格式 %q（可选 text|md|html|epub|docx|pdf|content_list|json）\n", *format)
+		fmt.Fprintf(os.Stderr, "owl: unknown format %q (choose text|md|html|epub|docx|pdf|content_list|json)\n", *format)
 		os.Exit(2)
 	}
 
@@ -165,7 +165,7 @@ func main() {
 		return
 	}
 	if err := os.WriteFile(*out, data, 0o644); err != nil {
-		fmt.Fprintf(os.Stderr, "owl: 写出失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "owl: write output: %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -177,6 +177,6 @@ func main() {
 // ocr/determinism_test.go 保留作上游回归警报。
 func hintRuntime() {
 	if !ocr.Capabilities().SIMD {
-		fmt.Fprintln(os.Stderr, "owl: 提示:当前构建未启用 GOEXPERIMENT=simd,OCR 推理慢一到两个数量级(构建时设置 GOEXPERIMENT=simd 可启用 SIMD 核)")
+		fmt.Fprintln(os.Stderr, "owl: hint: this build lacks GOEXPERIMENT=simd; OCR inference is 1-2 orders of magnitude slower (set GOEXPERIMENT=simd at build time to enable SIMD kernels)")
 	}
 }

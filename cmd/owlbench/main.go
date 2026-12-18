@@ -75,12 +75,12 @@ type result struct {
 }
 
 func main() {
-	bench := flag.String("bench", "/tmp/olmocr-bench/bench_data", "bench_data 目录")
-	sut := flag.String("sut", "", "SUT 命令模板（{{pdf}} 占位；缺省 owl -format md -ocr）")
-	par := flag.Int("P", runtime.NumCPU()/2+1, "SUT 并发数")
-	category := flag.String("category", "", "只跑指定类别（逗号分隔）")
-	limit := flag.Int("limit", 0, "每类最多跑多少个 PDF（0 = 全部）")
-	outPath := flag.String("out", "", "结果 JSON 输出路径")
+	bench := flag.String("bench", "/tmp/olmocr-bench/bench_data", "bench_data directory")
+	sut := flag.String("sut", "", "SUT command template ({{pdf}} placeholder; default owl -format md -ocr)")
+	par := flag.Int("P", runtime.NumCPU()/2+1, "SUT parallelism")
+	category := flag.String("category", "", "run only these categories (comma separated)")
+	limit := flag.Int("limit", 0, "max PDFs per category (0 = all)")
+	outPath := flag.String("out", "", "result JSON output path")
 	flag.Parse()
 
 	cats := strings.Split(*category, ",")
@@ -100,7 +100,7 @@ func main() {
 		path := filepath.Join(*bench, cat+".jsonl")
 		data, err := os.ReadFile(path)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "owlbench: 跳过 %s（%v）\n", cat, err)
+			fmt.Fprintf(os.Stderr, "owlbench: skip %s (%v)\n", cat, err)
 			continue
 		}
 		catOrder = append(catOrder, cat)
@@ -174,7 +174,7 @@ func main() {
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "owlbench: SUT 失败 %s: %v\n", j.pdf, err)
+				fmt.Fprintf(os.Stderr, "owlbench: SUT failure %s: %v\n", j.pdf, err)
 			}
 			os.WriteFile(cachePath, out, 0o644)
 		}(j, cachePath)
@@ -190,7 +190,7 @@ func main() {
 		text, err := os.ReadFile(cachePath)
 		if err != nil {
 			for _, tc := range j.tests {
-				results = append(results, result{j.cat, tc.PDF, tc.Type, false, "SUT 未产出"})
+				results = append(results, result{j.cat, tc.PDF, tc.Type, false, "SUT produced no output"})
 			}
 			continue
 		}
@@ -232,7 +232,7 @@ func main() {
 	if implemented > 0 {
 		overall /= float64(implemented)
 	}
-	fmt.Printf("OVERALL(已实现 %d 类) = %.3f\n", implemented, overall)
+	fmt.Printf("OVERALL (%d categories implemented) = %.3f\n", implemented, overall)
 
 	if *outPath != "" {
 		outData, _ := json.MarshalIndent(map[string]any{

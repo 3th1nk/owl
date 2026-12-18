@@ -38,17 +38,17 @@ type result struct {
 }
 
 func main() {
-	pdftotext := flag.String("pdftotext", defaultPdftotext, "pdftotext 可执行文件路径")
-	refdir := flag.String("refdir", "", "外部参照文本目录：替代 pdftotext，按语料相对路径读 <文件名去扩展名>.txt（tools/docling-ref.py 产出）")
-	exts := flag.String("ext", ".pdf", "参与对拍的扩展名，逗号分隔")
-	password := flag.String("password", "", "加密文档的密码（owl 侧）")
-	timeoutSec := flag.Int("timeout", 30, "单文件看门狗超时秒数")
-	parallel := flag.Int("P", runtime.NumCPU(), "并发 worker 数")
-	full := flag.Bool("full", false, "汇总输出（大语料）：总数 / 失败清单 / 文本子集均值 / 最差清单")
-	noNotes := flag.Bool("no-notes", false, "owl 侧排除备注层文本（LayerNotes；P1 口径对齐用，docling 文本导出不含备注）")
-	dumpDir := flag.String("dump", "", "只导出 owl 文本到目录（不对比），配合 -no-notes 供 tools/p1-align.py 归一化比较")
+	pdftotext := flag.String("pdftotext", defaultPdftotext, "path to the pdftotext executable")
+	refdir := flag.String("refdir", "", "external reference text directory: replaces pdftotext, reads <name-without-ext>.txt by corpus relative path (produced by tools/docling-ref.py)")
+	exts := flag.String("ext", ".pdf", "extensions to compare, comma separated")
+	password := flag.String("password", "", "password for encrypted documents (owl side)")
+	timeoutSec := flag.Int("timeout", 30, "per-file watchdog timeout in seconds")
+	parallel := flag.Int("P", runtime.NumCPU(), "parallel workers")
+	full := flag.Bool("full", false, "summary output (large corpora): totals / failure list / text subset means / worst list")
+	noNotes := flag.Bool("no-notes", false, "exclude notes-layer text on the owl side (LayerNotes; for P1 metric alignment, docling text export has no notes)")
+	dumpDir := flag.String("dump", "", "export owl text to a directory only (no comparison); combine with -no-notes for tools/p1-align.py normalized comparison")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owlcmp：owl 文本提取与参照文本的对拍\n\n用法：owlcmp [-pdftotext 路径 | -refdir 目录] [-ext 扩展名列表] [-password 密码] [-timeout 秒] [-P 并发] [-full] <语料目录>\n")
+		fmt.Fprintf(os.Stderr, "owlcmp: compare owl text extraction against reference text\n\nUsage: owlcmp [-pdftotext path | -refdir dir] [-ext exts] [-password pwd] [-timeout sec] [-P n] [-full] <corpus dir>\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -68,7 +68,7 @@ func main() {
 	// 供 P1 口径对齐脚本做两侧同规则归一化后比较。
 	if *dumpDir != "" {
 		if err := dumpOwlTexts(dir, *exts, *password, *timeoutSec, *parallel, *noNotes, *dumpDir); err != nil {
-			fmt.Fprintf(os.Stderr, "owlcmp: 导出失败: %v\n", err)
+			fmt.Fprintf(os.Stderr, "owlcmp: export: %v\n", err)
 			os.Exit(1)
 		}
 		return
@@ -90,12 +90,12 @@ func main() {
 		return nil
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "owlcmp: 读取语料目录失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "owlcmp: read corpus directory: %v\n", err)
 		os.Exit(1)
 	}
 	sort.Strings(names)
 	if len(names) == 0 {
-		fmt.Fprintf(os.Stderr, "owlcmp: 语料目录中没有匹配 -ext %s 的文件\n", *exts)
+		fmt.Fprintf(os.Stderr, "owlcmp: no corpus files matching -ext %s\n", *exts)
 		os.Exit(1)
 	}
 
@@ -132,12 +132,12 @@ func main() {
 	}
 
 	// 汇总输出。
-	fmt.Printf("%-46s %9s %9s %8s %8s %8s\n", "样本", "owl字符", "ref字符", "覆盖", "反向", "相似")
+	fmt.Printf("%-46s %9s %9s %8s %8s %8s\n", "sample", "owl chars", "ref chars", "coverage", "reverse", "similar")
 	var sum, sumRev, sumSim float64
 	var n int
 	for _, r := range results {
 		if r.err != "" {
-			fmt.Printf("%-46s 错误: %s\n", r.name, r.err)
+			fmt.Printf("%-46s error: %s\n", r.name, r.err)
 			continue
 		}
 		fmt.Printf("%-46s %9d %9d %7.1f%% %7.1f%% %7.1f%%\n", r.name, r.owlChars, r.refChars, r.trigramCoverage*100, r.reverseCoverage*100, r.similarity*100)
@@ -147,7 +147,7 @@ func main() {
 		n++
 	}
 	if n > 0 {
-		fmt.Printf("\n均值：trigram 覆盖 %.1f%%，反向覆盖 %.1f%%，编辑距离相似度 %.1f%%（%d 个样本）\n",
+		fmt.Printf("\nMean: trigram coverage %.1f%%, reverse coverage %.1f%%, edit-distance similarity %.1f%% (%d samples)\n",
 			sum/float64(n)*100, sumRev/float64(n)*100, sumSim/float64(n)*100, n)
 	}
 }
@@ -181,15 +181,15 @@ func printSummary(results []result) {
 		}
 	}
 
-	fmt.Printf("总文件数 %d\n", len(results))
-	fmt.Printf("owl 解析失败 %d（不崩溃率 %.1f%%）\n", len(owlErrs),
+	fmt.Printf("total files %d\n", len(results))
+	fmt.Printf("owl parse failures %d (no-crash rate %.1f%%)\n", len(owlErrs),
 		float64(len(results)-len(owlErrs))/float64(len(results))*100)
 	for _, r := range owlErrs {
 		fmt.Printf("  %s: %s\n", r.name, strings.TrimPrefix(r.err, "owl: "))
 	}
-	fmt.Printf("参照失败 %d\n", len(refErrs))
+	fmt.Printf("reference failures %d\n", len(refErrs))
 	for _, r := range refErrs {
-		fmt.Printf("  %s: %s\n", r.name, strings.TrimPrefix(strings.TrimPrefix(r.err, "poppler: "), "参照: "))
+		fmt.Printf("  %s: %s\n", r.name, strings.TrimPrefix(strings.TrimPrefix(r.err, "poppler: "), "ref: "))
 	}
 
 	var sum, sumRev, sumSim float64
@@ -199,15 +199,15 @@ func printSummary(results []result) {
 		sumSim += r.similarity
 	}
 	if len(textRows) > 0 {
-		fmt.Printf("双侧有文本子集 %d：trigram 覆盖 %.1f%%，反向覆盖 %.1f%%，相似度 %.1f%%\n",
+		fmt.Printf("both-sided text subset %d: trigram coverage %.1f%%, reverse coverage %.1f%%, similarity %.1f%%\n",
 			len(textRows), sum/float64(len(textRows))*100, sumRev/float64(len(textRows))*100, sumSim/float64(len(textRows))*100)
 	} else {
-		fmt.Println("双侧有文本子集 0")
+		fmt.Println("both-sided text subset 0")
 	}
-	fmt.Printf("仅 owl 有文本 %d，仅参照有文本 %d，双侧无文本 %d\n", owlOnly, refOnly, bothEmpty)
+	fmt.Printf("owl-only text %d, ref-only text %d, both empty %d\n", owlOnly, refOnly, bothEmpty)
 
 	sort.Slice(textRows, func(i, j int) bool { return textRows[i].trigramCoverage < textRows[j].trigramCoverage })
-	fmt.Println("覆盖最差 20：")
+	fmt.Println("worst coverage 20:")
 	for i, r := range textRows {
 		if i >= 20 {
 			break
@@ -233,7 +233,7 @@ func compareOne(path, rel, pdftotext, refdir, password string, timeout time.Dura
 	if err != nil {
 		r.err = "poppler: " + err.Error()
 		if refdir != "" {
-			r.err = "参照: " + err.Error()
+			r.err = "ref: " + err.Error()
 		}
 		return r
 	}
