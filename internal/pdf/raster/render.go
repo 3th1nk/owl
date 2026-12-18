@@ -189,6 +189,8 @@ type gstate struct {
 	ctm                    matrix
 	fill, stroke           rgbColor
 	fillCS, strokeCS       colorSpace
+	fillPattern            *patternSpec
+	strokePattern          *patternSpec
 	fillAlpha, strokeAlpha float64
 	lineWidth              float64
 	lineCap, lineJoin      int
@@ -201,6 +203,7 @@ type gstate struct {
 	hScale                 float64
 	leading, rise          float64
 	renderMode             int
+	blend                  blendMode
 	clip                   *clipMask
 }
 
@@ -242,6 +245,11 @@ type renderer struct {
 	analyze bool
 	stats   *PageStats
 	ops     int
+
+	// 文本裁剪模式（Tr 4–7）字形轮廓累积：在 ET/q/Q/绘制前合并为裁剪蒙版
+	textClip       path
+	textClipBase   *clipMask
+	textClipActive bool
 }
 
 // errTooManyOps 为单页内容流算子数上限（防病态流长时间占用）。
@@ -360,6 +368,7 @@ func RenderPage(pdf *syntax.Document, pageDict *syntax.Dict, opts Options) (pg *
 			return nil, err
 		}
 	}
+	r.flushTextClip()
 	r.res = pageRes
 	if r.analyze {
 		r.countAnnotations(pageDict)
@@ -469,6 +478,10 @@ func colorFromComponents(cs colorSpace, vals []float64) rgbColor {
 			g := uint8(clamp01(vals[0]) * 255)
 			return rgbColor{g, g, g}
 		}
+	case csLab:
+		if len(vals) >= 3 {
+			return labToRGB(vals[0], vals[1], vals[2])
+		}
 	}
 	// 未知/缺省：首个分量按灰度，否则黑色
 	if len(vals) >= 1 {
@@ -501,6 +514,9 @@ func (r *renderer) applyExtGState(dict *syntax.Dict) {
 	if v, ok := numOf(r.resolve(dict.Get("ML"))); ok && v > 0 {
 		r.gs.miterLimit = v
 	}
+	if sm, ok := r.resolve(dict.Get("SMask")).(*syntax.Dict); ok {
+		r.applySoftMask(sm)
+	}
 	if arr, ok := r.resolve(dict.Get("D")).(syntax.Array); ok && len(arr) >= 2 {
 		if dashArr, ok := r.resolve(arr[0]).(syntax.Array); ok {
 			var dash []float64
@@ -515,9 +531,27 @@ func (r *renderer) applyExtGState(dict *syntax.Dict) {
 			r.gs.dashPhase = ph
 		}
 	}
-	// 混合模式：仅支持 Normal/Compatible；其余以 Normal 近似降级（OCR 级）。
-	if bm := nameOf(r.resolve(dict.Get("BM"))); bm != "" && bm != "Normal" && bm != "Compatible" {
-		r.warn("混合模式降级为 Normal（" + bm + "）")
+	// 混合模式：/BM 可为单一名字或名字数组（取首个受支持者）。
+	switch bm := r.resolve(dict.Get("BM")).(type) {
+	case syntax.Name:
+		if m, ok := blendModeOfName(string(bm)); ok {
+			r.gs.blend = m
+		} else {
+			r.gs.blend = blendNormal
+			r.warn("混合模式降级为 Normal（" + string(bm) + "）")
+		}
+	case syntax.Array:
+		found := false
+		for _, item := range bm {
+			if m, ok := blendModeOfName(nameOf(r.resolve(item))); ok {
+				r.gs.blend = m
+				found = true
+				break
+			}
+		}
+		if !found {
+			r.gs.blend = blendNormal
+		}
 	}
 }
 
@@ -556,6 +590,7 @@ func (r *renderer) drawAnnotations(pageDict *syntax.Dict, pageRes *resources) {
 		}
 		ap, _ := r.resolve(ann.Get("AP")).(*syntax.Dict)
 		if ap == nil {
+			r.drawDefaultAnnotation(ann)
 			continue
 		}
 		var stm *syntax.Stream
@@ -590,6 +625,7 @@ func (r *renderer) drawAnnotations(pageDict *syntax.Dict, pageRes *resources) {
 			}
 		}
 		if stm == nil {
+			r.drawDefaultAnnotation(ann)
 			continue
 		}
 		rectArr, ok := r.resolve(ann.Get("Rect")).(syntax.Array)
@@ -716,10 +752,13 @@ func (r *renderer) countAnnotations(pageDict *syntax.Dict) {
 			continue
 		}
 		ap, _ := r.resolve(ann.Get("AP")).(*syntax.Dict)
-		if ap == nil {
+		if ap != nil && r.resolve(ap.Get("N")) != nil {
+			r.stats.Annotations++
 			continue
 		}
-		if r.resolve(ap.Get("N")) != nil {
+		switch subtype {
+		case "Highlight", "Underline", "StrikeOut", "Squiggly",
+			"Square", "Circle", "Line", "Ink", "Polygon", "PolyLine", "FreeText":
 			r.stats.Annotations++
 		}
 	}

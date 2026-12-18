@@ -447,7 +447,7 @@ PDF 引擎的输出是**页面事实**，对单页包含：页面尺寸、字符
 
 渲染器以 hayro 为移植参照。hayro 自述有 1600 余个 PDF 的视觉回归测试集，明确不支持的只有 knockout 组、CMYK 混合、3D 内容等几乎仅 Acrobat 才支持的特性，与这里的保真边界一致。PdfCraft 在 pdf.js 语料 983 个文件上 0 崩溃、963 个可正常打开并渲染，可作本库容错验收的参照线。
 
-**落地（2026-12-18 起步批）**：`internal/pdf/raster` 实现 OCR 级页面光栅化——缺省 200 DPI（`owl.WithRenderDPI` / CLI `-render-dpi` 可配）、`/CropBox` 与 `/Rotate` 按显示方向、路径填充/描边/裁剪与基本透明（ExtGState ca/CA、SMask）、图像 XObject 与内联图像（Flate/CCITT/JBIG2/JPEG 2000、Indexed、ImageMask、软蒙版）、Form XObject 递归、注释 `/AP` 外观流、字体轮廓（嵌入 TrueType/OpenType、裸 CFF Type2、Type 1、Type 3；非嵌入 base14 用 Go 字体替代）。OCR 接入：`Analyze` 判定单张整页图像时保留原生像素快路径（OmniDocBench 1651 页全部命中，基线不变）；多图/图文混排/Form 包裹/旋转裁切页整页渲染后 OCR。pdf.js 语料 1106 个可打开文件的首页渲染 1106/1106 成功（0 失败）。
+**落地（2026-12-18 起步批）**：`internal/pdf/raster` 实现 OCR 级页面光栅化——缺省 200 DPI（`owl.WithRenderDPI` / CLI `-render-dpi` 可配）、`/CropBox` 与 `/Rotate` 按显示方向、路径填充/描边/裁剪与基本透明（ExtGState ca/CA、SMask）、图像 XObject 与内联图像（Flate/CCITT/JBIG2/JPEG 2000、Indexed、ImageMask、软蒙版）、Form XObject 递归、注释 `/AP` 外观流、字体轮廓（嵌入 TrueType/OpenType、裸 CFF Type2、Type 1、Type 3；非嵌入 base14 用 Go 字体替代）。OCR 接入：`Analyze` 判定单张整页图像时保留原生像素快路径（OmniDocBench 1651 页全部命中，基线不变）；多图/图文混排/Form 包裹/旋转裁切页整页渲染后 OCR。pdf.js 语料 1106 个可打开文件的首页渲染 1106/1106 成功（0 失败）。同日补全批（2026-12-18）补齐渐变着色 ShadingType 1/2/3 + FunctionType 0–4、平铺/渐变图案、16 种混合模式、ExtGState `/SMask` 软蒙版、无 `/AP` 注释默认外观、文本裁剪并集、Type0 嵌入式/预定义 CMap 与 Type1/Type2 seac；剩余网格渐变 4–7、非嵌入 CJK 字形、超大 JPX 上限等长尾降级。
 
 ### 7.4 路线对比
 

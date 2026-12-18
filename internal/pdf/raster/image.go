@@ -21,6 +21,8 @@ const (
 	csRGB
 	csCMYK
 	csIndexed
+	csLab
+	csPattern
 )
 
 // colorSpace 为图像/颜色算子解析后的色彩空间。
@@ -31,6 +33,7 @@ type colorSpace struct {
 	hival   int
 	palette []byte
 	palStep int
+	sub     *colorSpace // Pattern 的基色空间
 }
 
 // decodedImage 为解码后的图像像素（直通 RGBA）或模板蒙版。
@@ -77,12 +80,14 @@ func (r *renderer) parseColorSpaceDepth(obj syntax.Object, depth int) colorSpace
 		switch string(t) {
 		case "DeviceGray", "G", "CalGray":
 			return colorSpace{kind: csGray, comps: 1}
-		case "DeviceRGB", "RGB", "CalRGB", "Lab":
+		case "DeviceRGB", "RGB", "CalRGB":
 			return colorSpace{kind: csRGB, comps: 3}
+		case "Lab":
+			return colorSpace{kind: csLab, comps: 3}
 		case "DeviceCMYK", "CMYK":
 			return colorSpace{kind: csCMYK, comps: 4}
 		case "Pattern":
-			return colorSpace{kind: csGray, comps: 1}
+			return colorSpace{kind: csPattern, comps: 0}
 		default:
 			if r.res != nil {
 				if raw := r.res.lookup("ColorSpace", string(t)); raw != nil {
@@ -113,8 +118,10 @@ func (r *renderer) parseColorSpaceDepth(obj syntax.Object, depth int) colorSpace
 			return colorSpace{kind: csRGB, comps: 3}
 		case "CalGray", "G":
 			return colorSpace{kind: csGray, comps: 1}
-		case "CalRGB", "RGB", "Lab":
+		case "CalRGB", "RGB":
 			return colorSpace{kind: csRGB, comps: 3}
+		case "Lab":
+			return colorSpace{kind: csLab, comps: 3}
 		case "Indexed", "I":
 			cs := colorSpace{kind: csIndexed, comps: 1}
 			if len(t) < 4 {
@@ -153,7 +160,11 @@ func (r *renderer) parseColorSpaceDepth(obj syntax.Object, depth int) colorSpace
 			}
 			return colorSpace{kind: csGray, comps: 1}
 		case "Pattern":
-			return colorSpace{kind: csGray, comps: 1}
+			if len(t) >= 2 {
+				base := r.parseColorSpaceDepth(t[1], depth+1)
+				return colorSpace{kind: csPattern, comps: base.comps, sub: &base}
+			}
+			return colorSpace{kind: csPattern, comps: 0}
 		case "DeviceGray", "DeviceRGB", "DeviceCMYK":
 			return colorSpace{kind: csGray, comps: 1}
 		}
@@ -561,6 +572,102 @@ func decodeRawPixels(dict *syntax.Dict, resolve func(syntax.Object) syntax.Objec
 	return pix, nil
 }
 
+// csValsToRGB 按色彩空间把颜色分量（0..1 或 Lab/Indexed 自然量纲）换算为 RGB。
+func csValsToRGB(cs colorSpace, vals []float64) rgbColor {
+	get := func(i int) float64 {
+		if i < len(vals) {
+			return vals[i]
+		}
+		return 0
+	}
+	switch cs.kind {
+	case csGray:
+		g := uint8(clamp01(get(0))*255 + 0.5)
+		return rgbColor{g, g, g}
+	case csRGB, csPattern:
+		return rgbColor{
+			uint8(clamp01(get(0))*255 + 0.5),
+			uint8(clamp01(get(1))*255 + 0.5),
+			uint8(clamp01(get(2))*255 + 0.5),
+		}
+	case csCMYK:
+		rr, gg, bb := cmykToRGB(
+			uint8(clamp01(get(0))*255),
+			uint8(clamp01(get(1))*255),
+			uint8(clamp01(get(2))*255),
+			uint8(clamp01(get(3))*255),
+		)
+		return rgbColor{rr, gg, bb}
+	case csLab:
+		return labToRGB(get(0), get(1), get(2))
+	case csIndexed:
+		idx := int(get(0) + 0.5)
+		if idx < 0 {
+			idx = 0
+		}
+		if idx > cs.hival {
+			idx = cs.hival
+		}
+		off := idx * cs.palStep
+		if cs.palStep <= 0 || off+cs.palStep > len(cs.palette) {
+			if len(cs.palette) < cs.palStep {
+				return rgbColor{}
+			}
+			off = len(cs.palette) - cs.palStep
+		}
+		switch cs.base {
+		case csGray:
+			g := cs.palette[off]
+			return rgbColor{g, g, g}
+		case csCMYK:
+			rr, gg, bb := cmykToRGB(cs.palette[off], cs.palette[off+1], cs.palette[off+2], cs.palette[off+3])
+			return rgbColor{rr, gg, bb}
+		default:
+			return rgbColor{cs.palette[off], cs.palette[off+1], cs.palette[off+2]}
+		}
+	}
+	return rgbColor{}
+}
+
+// labToRGB 将 CIELAB（D65，L 0–100、a/b -100–100）近似换算为 sRGB。
+func labToRGB(L, a, b float64) rgbColor {
+	if L < 0 {
+		L = 0
+	}
+	if L > 100 {
+		L = 100
+	}
+	const (
+		xn = 0.95047
+		yn = 1.0
+		zn = 1.08883
+	)
+	fy := (L + 16) / 116
+	fx := fy + a/500
+	fz := fy - b/200
+	finv := func(t float64) float64 {
+		if t > 6.0/29.0 {
+			return t * t * t
+		}
+		return 3 * (6.0 / 29.0) * (6.0 / 29.0) * (t - 4.0/29.0)
+	}
+	X := xn * finv(fx)
+	Y := yn * finv(fy)
+	Z := zn * finv(fz)
+	r := 3.2406*X - 1.5372*Y - 0.4986*Z
+	g := -0.9689*X + 1.8758*Y + 0.0415*Z
+	bl := 0.0557*X - 0.2040*Y + 1.0570*Z
+	gamma := func(v float64) uint8 {
+		if v <= 0.0031308 {
+			v = 12.92 * v
+		} else {
+			v = 1.055*math.Pow(v, 1/2.4) - 0.055
+		}
+		return uint8(clamp01(v)*255 + 0.5)
+	}
+	return rgbColor{gamma(r), gamma(g), gamma(bl)}
+}
+
 func cmykToRGB(c, m, y, k uint8) (uint8, uint8, uint8) {
 	r := (255 - uint16(c)) * (255 - uint16(k)) / 255
 	g := (255 - uint16(m)) * (255 - uint16(k)) / 255
@@ -660,7 +767,7 @@ func toStraightRGBA(img image.Image) ([]uint8, int, int) {
 }
 
 // drawImage 把解码图像绘制到当前 CTM 定义的单位方上。
-func (r *renderer) drawImage(img *decodedImage, ctm matrix, fill rgbColor, alpha float64, clip *clipMask) {
+func (r *renderer) drawImage(img *decodedImage, ctm matrix, fill rgbColor, alpha float64, clip *clipMask, mode blendMode) {
 	if img == nil || alpha <= 0 || img.w == 0 || img.h == 0 {
 		return
 	}
@@ -714,7 +821,7 @@ func (r *renderer) drawImage(img *decodedImage, ctm matrix, fill rgbColor, alpha
 				if clip != nil {
 					a *= float64(clip.a[y*clip.w+x]) / 255
 				}
-				r.canvas.blend(x, y, fill, a)
+				r.canvas.blend(x, y, fill, a, mode)
 				continue
 			}
 			var rr, gg, bb, aa uint8
@@ -730,7 +837,7 @@ func (r *renderer) drawImage(img *decodedImage, ctm matrix, fill rgbColor, alpha
 			if clip != nil {
 				a *= float64(clip.a[y*clip.w+x]) / 255
 			}
-			r.canvas.blend(x, y, rgbColor{rr, gg, bb}, a)
+			r.canvas.blend(x, y, rgbColor{rr, gg, bb}, a, mode)
 		}
 	}
 }

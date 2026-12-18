@@ -24,9 +24,9 @@
 - 输入格式广度：另支持 TSV、RTF、MHTML、EML、EPUB（按 spine 阅读序）、ODF（ODT/ODS/ODP）、OFD 与旧版二进制 Office（.doc/.xls/.ppt）的文本/表格抽取。
 - PDF 数字版文本路径已可用：加密（R2–R6）、容错解析、字体与预定义 CMap/Base-14 度量、两段式词界、Tagged PDF 结构树（标题/列表/表格/跨页续表/Alt 替代文本）、书签层级锚定与校正、线框表格（含合并单元格）与多栏阅读顺序。
 - 扫描件 OCR（PP-OCRv6 small 三件套）与表格结构识别（SLANet-plus）随 `ocr` 子包提供：整页单图 PDF 与图片直接出文本（PDF 图文混排/多图页自动整页栅格化，缺省 200 DPI，`owl.WithRenderDPI`/CLI `-render-dpi` 可配），表格区域裁剪图出逻辑网格（行列跨度）与逐格文本。
-- PDF 页面光栅化（OCR 级）：内嵌图像/内联图像（Flate/CCITT/JBIG2/JPEG 2000）、路径填充/描边/裁剪与基本透明混合、Form XObject 递归、注释 `/AP` 外观流、嵌入字体轮廓（TrueType/OpenType、CFF、Type 1、Type 3；非嵌入 base14 用 Go 字体替代）；`/CropBox` 与 `/Rotate` 按显示方向渲染。
+- PDF 页面光栅化（OCR 级）：内嵌图像/内联图像（Flate/CCITT/JBIG2/JPEG 2000）、路径填充/描边/裁剪、16 种混合模式与软蒙版 `/SMask`、Form XObject 递归、渐变着色（轴向/径向/函数式）与平铺/渐变图案、注释 `/AP` 外观流与常用无 `/AP` 注释默认外观、嵌入字体轮廓（TrueType/OpenType、CFF、Type 1、Type 3、Type0 嵌入式/预定义 CMap、seac；非嵌入 base14 用 Go 字体替代）；`/CropBox` 与 `/Rotate` 按显示方向渲染。
 - 版面检测（PP-DocLayoutV2，Apache-2.0 官方 ONNX，204MB 不内嵌）随 `ocr` 子包可选提供：`owl.WithLayoutModelDir(dir)` + `owl.WithLayout(engine)` 注入后，扫描页按版面区域装配——标题区域升 `title`（doc_title L1 / paragraph_title L2）、页眉页脚页码进 `furniture` 层、区域阅读序双 key 排序；CLI 加 `-layout-model-dir` 启用。
-- 渲染长尾降级：渐变着色（`sh`/图案填充）、混合模式（按 Normal 处理）、无 `/AP` 外观流的简单注释默认外观、非恒等 Type0 CMap 与 ICC 色彩管理暂未实现（按 OCR 级保真边界降级并计入警告）。
+- 渲染长尾降级：网格渐变（ShadingType 4–7）、非嵌入 CJK 字形、超大 JPX 像素上限、ICC 色彩管理精确转换与透明组隔离/挖空语义按 OCR 级保真边界降级。
 
 对拍基线见 [docs/benchmarks.md](docs/benchmarks.md)，设计与里程碑见 [docs/design.md](docs/design.md)，外部模型与资源清单见 [docs/models.md](docs/models.md)。
 

@@ -246,6 +246,26 @@ func predefTableByName(name string) *predefTable {
 	return t
 }
 
+// PredefDecodeCID 用预定义编码 CMap 名把字节串按 codespace 最长匹配
+// 切码并映射为 CID 序列（用于渲染层字形定位；名字未内置或非编码表
+// 返回 ok=false）。未被 cidrange 覆盖的码按恒等回退为 CID。
+func PredefDecodeCID(encoding string, data []byte) (cids []uint32, ok bool) {
+	t := predefTableByName(encoding)
+	if t == nil || t.kind != 0 {
+		return nil, false
+	}
+	codes := t.decodeCodes(data)
+	cids = make([]uint32, 0, len(codes))
+	for _, code := range codes {
+		if cid, hit := t.codeToCID(code); hit {
+			cids = append(cids, cid)
+		} else {
+			cids = append(cids, code)
+		}
+	}
+	return cids, true
+}
+
 func byteWidth(sp [2]uint32) int {
 	w := 1
 	for v := sp[1]; v >= 0x100; v >>= 8 {

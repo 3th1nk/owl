@@ -263,7 +263,7 @@ func dashPolyline(pts []point, pattern []float64, phase float64) [][]point {
 }
 
 // strokePath 用描边颜色绘制路径。
-func (c *canvas) strokePath(p path, width, miterLimit float64, capMode, joinMode int, dash []float64, phase float64, col rgbColor, alpha float64, clip *clipMask) {
+func (c *canvas) strokePath(p path, width, miterLimit float64, capMode, joinMode int, dash []float64, phase float64, col rgbColor, alpha float64, clip *clipMask, mode blendMode) {
 	if len(p) == 0 || alpha <= 0 {
 		return
 	}
@@ -272,5 +272,5 @@ func (c *canvas) strokePath(p path, width, miterLimit float64, capMode, joinMode
 		return
 	}
 	cov := rasterize(outline, fillNonZero, c.w, c.h)
-	c.drawCoverage(cov, col, alpha, clip)
+	c.drawCoverage(cov, col, alpha, clip, mode)
 }

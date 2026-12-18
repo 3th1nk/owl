@@ -602,6 +602,29 @@ func (b *cffBuilder) rCurve(dx1, dy1, dx2, dy2, dx3, dy3 float64) {
 	b.x, b.y = x3, y3
 }
 
+func standardEncName(code int) string {
+	if code >= 0 && code < 256 {
+		return standardEncodingNames[code]
+	}
+	return ""
+}
+
+// drawSeacComponent 绘制 Type 2 seac 的基字/重音组件（位移在字形空间）。
+func (b *cffBuilder) drawSeacComponent(name string, dx, dy float64) {
+	if name == "" || b.c == nil || b.out == nil {
+		return
+	}
+	gid := b.c.glyphByName(name)
+	if gid <= 0 {
+		return
+	}
+	gtm := b.gtm
+	if dx != 0 || dy != 0 {
+		gtm = mul(translate(dx, dy), b.gtm)
+	}
+	b.c.cffOutline(gid, gtm, b.out)
+}
+
 func (b *cffBuilder) finish() {
 	if b.subOpen && len(*b.out) > 0 {
 		(*b.out)[len(*b.out)-1].closed = true
@@ -772,6 +795,16 @@ func (b *cffBuilder) run(code []byte, local [][]byte, depth int) {
 			i++
 			b.op12(v2)
 		case 14: // endchar
+			if len(b.stack) >= 4 {
+				// Type 2 遗留 seac：adx ady bchar achar（前可有宽度）
+				achar := int(b.pop())
+				bchar := int(b.pop())
+				ady := b.pop()
+				adx := b.pop()
+				b.stack = b.stack[:0]
+				b.drawSeacComponent(standardEncName(bchar), 0, 0)
+				b.drawSeacComponent(standardEncName(achar), adx, ady)
+			}
 			b.stack = b.stack[:0]
 			b.ended = true
 			return

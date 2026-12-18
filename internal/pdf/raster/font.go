@@ -187,6 +187,9 @@ type renderFont struct {
 
 	// Type0 的 CID→GID 映射（nil 表示 Identity）
 	cidToGID []uint16
+	// Type0 非恒等编码：嵌入 CMap 流或预定义 CMap 名（code→CID）
+	encCMap    *font.EncodingCMap
+	predefCMap string
 	// 简单嵌入 TrueType/OpenType 的替代标记：嵌入轮廓存在与否
 	hasOutline bool
 }
@@ -386,19 +389,28 @@ func (r *renderer) buildType0(rf *renderFont, fd *syntax.Dict) {
 	encObj := r.resolve(fd.Get("Encoding"))
 	switch t := encObj.(type) {
 	case syntax.Name:
-		switch string(t) {
+		name := string(t)
+		switch name {
 		case "OneByteIdentityH":
 			rf.codeBytes = 1
-		case "UniUtf8", "UniUtf8-H", "UniUtf8-V":
+		case "Identity-H", "Identity-V":
 			rf.codeBytes = 2
-			r.warn("Type0 UTF-8 CMap 未支持（按 2 字节码尝试）")
 		default:
-			rf.codeBytes = 2
+			if _, ok := font.PredefDecodeCID(name, nil); ok {
+				rf.predefCMap = name
+				rf.codeBytes = 0
+			} else {
+				rf.codeBytes = 2
+				r.warn("Type0 预定义 CMap 未内置（" + name + "），按 2 字节恒等近似")
+			}
 		}
 	case *syntax.Stream:
 		data := r.pdf.ReadStreamData(t)
 		if font.EncodingCMapIdentity(string(data)) == 1 {
 			rf.codeBytes = 1
+		} else if cm := font.ParseEncodingCMap(string(data)); cm != nil {
+			rf.encCMap = cm
+			rf.codeBytes = 0
 		} else {
 			rf.codeBytes = 2
 			name := nameOf(r.resolve(t.Dict.Get("CMapName")))
@@ -609,6 +621,32 @@ func substituteFont(name, subtype string) *sfntFont {
 	return goFont(k)
 }
 
+// base14RenderFont 构造 base14 字体（WinAnsi + Go 字体替代）供注释
+// FreeText 默认外观等无字体资源场景使用。
+func base14RenderFont(name string) *renderFont {
+	rf := &renderFont{name: name, subtype: "Type1", codeBytes: 1, advScale: 0.001}
+	enc := "WinAnsiEncoding"
+	rf.widths = font.Base14Widths(name, enc, nil)
+	if rf.widths == nil {
+		rf.widths = font.ParseSimpleWidths(0, nil, 500)
+	}
+	ff := font.FromDict("Type1", enc, nil, rf.widths, nil, nil)
+	var table [256]rune
+	for c := 0; c < 256; c++ {
+		s, _ := ff.DecodeEx([]byte{byte(c)})
+		for _, ru := range s {
+			table[c] = ru
+			break
+		}
+	}
+	rf.decodeRune = &table
+	if sub := substituteFont(name, "Type1"); sub != nil {
+		rf.subsIdx = sub
+		rf.subsMode = 1
+	}
+	return rf
+}
+
 func lowerASCII(s string) string {
 	b := []byte(s)
 	for i, c := range b {
@@ -647,6 +685,21 @@ func (r *renderer) showText(data []byte) {
 		return
 	}
 	if f.type0 {
+		if f.encCMap != nil {
+			cids, _, _ := f.encCMap.Decode(data)
+			for _, cid := range cids {
+				r.showCode(f, int(cid), false)
+			}
+			return
+		}
+		if f.predefCMap != "" {
+			if cids, ok := font.PredefDecodeCID(f.predefCMap, data); ok {
+				for _, cid := range cids {
+					r.showCode(f, int(cid), false)
+				}
+				return
+			}
+		}
 		if f.codeBytes == 1 {
 			for _, c := range data {
 				r.showCode(f, int(c), false)
@@ -902,10 +955,19 @@ func (r *renderer) paintTextPath(gp path, trm matrix, f *renderFont) {
 	doStroke := mode == 1 || mode == 2 || mode == 5 || mode == 6
 	doClip := mode == 4 || mode == 5 || mode == 6 || mode == 7
 	if doClip {
-		r.gs.clip = intersectClip(r.gs.clip, gp, fillNonZero, r.cw, r.ch)
+		if !r.textClipActive {
+			r.textClipBase = r.gs.clip
+			r.textClipActive = true
+			r.textClip = nil
+		}
+		r.textClip = append(r.textClip, gp...)
 	}
 	if doFill {
-		r.canvas.fillPath(gp, fillNonZero, r.gs.fill, r.gs.fillAlpha, r.gs.clip)
+		if r.gs.fillPattern != nil {
+			r.fillPathWithPattern(gp, fillNonZero, r.gs.fillPattern, r.gs.fillAlpha, r.gs.clip, r.gs.blend)
+		} else {
+			r.canvas.fillPath(gp, fillNonZero, r.gs.fill, r.gs.fillAlpha, r.gs.clip, r.gs.blend)
+		}
 	}
 	if doStroke {
 		scale := r.gs.ctm.scaleFactor()
@@ -913,7 +975,7 @@ func (r *renderer) paintTextPath(gp path, trm matrix, f *renderFont) {
 		if width <= 0 {
 			width = 1
 		}
-		r.canvas.strokePath(gp, width, r.gs.miterLimit, r.gs.lineCap, r.gs.lineJoin, nil, 0, r.gs.stroke, r.gs.strokeAlpha, r.gs.clip)
+		r.canvas.strokePath(gp, width, r.gs.miterLimit, r.gs.lineCap, r.gs.lineJoin, nil, 0, r.gs.stroke, r.gs.strokeAlpha, r.gs.clip, r.gs.blend)
 	}
 }
 

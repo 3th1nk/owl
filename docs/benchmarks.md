@@ -1549,18 +1549,25 @@ Apache-2.0），以及 OCR 路径接入（`AnalyzePage` 判定单张整页图保
 | 语料 PDF 文件 | 1127 |
 | 可打开并取得页面 | 1106（打开失败 18 + 无页 3 = 与旧基线 21 失败同口径） |
 | RenderPage 调用成功（0 panic/error） | **1106 / 1106（100%）** |
-| 非空白首页 | 977 |
-| 空白首页 | 129 |
-| 冒烟总用时（Mac arm64） | ~52s |
+| 非空白首页 | 999 |
+| 空白首页 | 107 |
+| 冒烟总用时（Mac arm64） | ~55s |
 
-- **空白首页构成**（`OWL_BLANK_OUT` 明细）：101 页无可报告降级项（多为
-  空白/注释测试/隐藏文本样本）；13 页仅 `sh` 渐变着色（未实现，跳过）；
-  4 页图像解码失败（2 分量/5 分量 JPX、异常内联图像等）；2 页 CID
-  Type 1 轮廓未支持；2 页 CID CFF 解析失败；其余为少量 CMap/Type1C/
-  字体缺失边界。对 129 页用 Ghostscript（36 DPI）抽查：70 页有 >20
-  个非白像素（主要是无 `/AP` 的注释默认外观、渐变着色、非嵌入 CJK
-  字体/预定义 CMap、以及被 32M 像素上限拦截的超大 JPX），其余为真空白
-  或仅栅格边缘噪声。
+- **补全批（同日）**：渐变着色 ShadingType 1/2/3 + FunctionType 0–4
+  （含 PostScript 计算器）、平铺图案 PatternType 1 与渐变图案
+  PatternType 2、16 种混合模式、ExtGState `/SMask`（Alpha/Luminosity
+  软蒙版折入裁剪蒙版）、无 `/AP` 注释默认外观（Markup 四类 +
+  Square/Circle/Line/Ink/Polygon/PolyLine/FreeText/Widget）、文本裁剪
+  模式字形并集修复、Type0 嵌入式与预定义 CMap、Type1/Type2 seac；
+  空白首页 129→107，`sh` 告警 5115→25、混合模式与平铺图案告警清零、
+  图像解码失败 130→9。
+- **空白首页构成**（`OWL_BLANK_OUT` 明细）：94 页无可报告降级项（多为
+  空白/注释图标/非嵌入 CJK 字体样本/隐藏文本样本）；4 页图像解码失败
+  （含 5 分量 JPX、异常 JPEG 等）；2 页仅网格渐变（ShadingType 4–7）
+  等。对 107 页用 Ghostscript（36 DPI）抽查：52 页有 >20 个非白像素
+  （网格渐变 4–7 2 页、被 32M 像素上限拦截的超大 JPX、异常 JPEG、
+  非嵌入 CJK 字体/无嵌入字库、CID CFF 解析边界、个别 Type3/注释图标），
+  其余为真空白或仅栅格边缘噪声。
 - **与 Ghostscript 目检对照**（72 DPI，像素级/肉眼）：
   `160F-2019.pdf`（表单+注释外观流，含字段值与复选框状态）、
   `bug859204.pdf`（Type 1 嵌入字体）、`ArabicCIDTrueType.pdf`（CID
@@ -1572,9 +1579,10 @@ Apache-2.0），以及 OCR 路径接入（`AnalyzePage` 判定单张整页图保
   为单张整页图像（Images=1、ImageArea≥0.9、无文本/路径/注释）→ OCR
   仍走原生像素快路径，不引入整页渲染差异，既有 1651 页端到端基线
   （2026-12-18 content_list 刷新）不受影响。
-- **降级边界（记录为警告，不失败）**：渐变着色 `sh`/Pattern 填充、
-  混合模式（非 Normal 按 Normal 混合）、无 `/AP` 注释默认外观、ICC
-  色彩管理、Type0 非恒等 CMap（预定义 CJK/UTF-8 CMap）、Type1C/Type1
-  `seac` 复合字形、5 分量 JPX、透明组（按普通合成）。
+- **降级边界（记录为警告，不失败）**：网格渐变 ShadingType 4–7、
+  非嵌入 CJK 字体（无内置 CJK 替代字形）、被 32M 像素上限拦截的超大
+  JPX、5 分量 JPX、异常 JPEG、CFF CID 解析边界、个别 Type3 测试、
+  ICC 色彩管理精确转换（近似 sRGB）、透明组 isolated/knockout 语义
+  （SMask 已折入裁剪蒙版，普通非隔离组合成）。
 - **测试**：`gofmt -l .` 空、`go vet ./...` 通过、`go test ./... -count=1`
   全绿（含新增 raster 单测与 OCR 混排/多图/旋转映射单测）。

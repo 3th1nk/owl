@@ -344,4 +344,123 @@ func TestRenderTextTrueTypeEmbedded(t *testing.T) {
 	}
 }
 
+func TestRenderShadingAxial(t *testing.T) {
+	content := `q 0 0 100 100 re W n /Sh1 sh Q`
+	objs := map[int][]byte{
+		1: []byte("<< /Type /Catalog /Pages 2 0 R >>"),
+		2: []byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+		3: []byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Shading << /Sh1 5 0 R >> >> /Contents 4 0 R >>"),
+		4: streamBody("", []byte(content)),
+		5: []byte("<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Domain [0 1] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>"),
+	}
+	pg, _ := renderTestPDF(t, objs, 72)
+	left := px(pg, 5, 50)
+	right := px(pg, 95, 50)
+	if left.R < 180 || left.B > 80 {
+		t.Fatalf("轴向渐变左端应偏红: %+v", left)
+	}
+	if right.B < 180 || right.R > 80 {
+		t.Fatalf("轴向渐变右端应偏蓝: %+v", right)
+	}
+}
+
+func TestRenderTilingPattern(t *testing.T) {
+	content := `/Pattern cs /P1 scn 0 0 20 20 re f`
+	pat := []byte("1 0 0 rg 0 0 5 10 re f")
+	objs := map[int][]byte{
+		1: []byte("<< /Type /Catalog /Pages 2 0 R >>"),
+		2: []byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+		3: []byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Resources << /Pattern << /P1 5 0 R >> >> /Contents 4 0 R >>"),
+		4: streamBody("", []byte(content)),
+		5: streamBody("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10", pat),
+	}
+	pg, _ := renderTestPDF(t, objs, 72)
+	// 单元内左半红、右半白（两个平铺单元；设备 y 翻转）
+	if c := px(pg, 2, 10); c.R < 200 || c.G > 60 {
+		t.Fatalf("平铺图案单元左半应红: %+v", c)
+	}
+	if c := px(pg, 8, 10); c.R < 240 || c.G < 240 || c.B < 240 {
+		t.Fatalf("平铺图案单元右半应白: %+v", c)
+	}
+	if c := px(pg, 12, 10); c.R < 200 || c.G > 60 {
+		t.Fatalf("第二个平铺单元左半应红: %+v", c)
+	}
+}
+
+func TestRenderBlendMultiply(t *testing.T) {
+	content := `0 1 1 rg 0 0 100 100 re f /GS1 gs 1 1 0 rg 0 0 100 100 re f`
+	objs := map[int][]byte{
+		1: []byte("<< /Type /Catalog /Pages 2 0 R >>"),
+		2: []byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+		3: []byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /ExtGState << /GS1 << /BM /Multiply >> >> >> /Contents 4 0 R >>"),
+		4: streamBody("", []byte(content)),
+	}
+	pg, _ := renderTestPDF(t, objs, 72)
+	c := px(pg, 50, 50)
+	if c.G < 200 || c.R > 60 || c.B > 60 {
+		t.Fatalf("青色 × 黄色 Multiply 应为绿色: %+v", c)
+	}
+}
+
+func TestRenderSoftMaskLuminosity(t *testing.T) {
+	content := `/GS1 gs 1 0 0 rg 0 0 100 100 re f`
+	maskForm := []byte("1 1 1 rg 0 0 50 100 re f")
+	objs := map[int][]byte{
+		1: []byte("<< /Type /Catalog /Pages 2 0 R >>"),
+		2: []byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+		3: []byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /ExtGState << /GS1 << /SMask << /S /Luminosity /BC [0 0 0] /G 5 0 R >> >> >> >> /Contents 4 0 R >>"),
+		4: streamBody("", []byte(content)),
+		5: streamBody("/Type /XObject /Subtype /Form /BBox [0 0 100 100]", maskForm),
+	}
+	pg, _ := renderTestPDF(t, objs, 72)
+	if c := px(pg, 20, 50); c.R < 200 || c.G > 60 || c.B > 60 {
+		t.Fatalf("软蒙版左半应保留红色: %+v", c)
+	}
+	if c := px(pg, 80, 50); c.R < 240 || c.G < 240 || c.B < 240 {
+		t.Fatalf("软蒙版右半应被遮罩为白: %+v", c)
+	}
+}
+
+func TestRenderAnnotationDefaultHighlight(t *testing.T) {
+	objs := map[int][]byte{
+		1: []byte("<< /Type /Catalog /Pages 2 0 R >>"),
+		2: []byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+		3: []byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents 4 0 R /Annots [5 0 R] >>"),
+		4: streamBody("", []byte("")),
+		5: []byte("<< /Type /Annot /Subtype /Highlight /Rect [10 10 90 40] /QuadPoints [10 40 90 40 10 20 90 20] /C [1 1 0] >>"),
+	}
+	pg, _ := renderTestPDF(t, objs, 72)
+	c := px(pg, 50, 70) // PDF (50,30)
+	if c.R < 200 || c.G < 200 || c.B > 80 {
+		t.Fatalf("高亮注释缺省外观应为黄色: %+v", c)
+	}
+}
+
+func TestRenderTextClipMode(t *testing.T) {
+	content := `q BT /F1 60 Tf 7 Tr 5 30 Td (AB) Tj ET 0 0 1 rg 0 0 100 100 re f Q`
+	objs := map[int][]byte{
+		1: []byte("<< /Type /Catalog /Pages 2 0 R >>"),
+		2: []byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+		3: []byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+		4: streamBody("", []byte(content)),
+		5: []byte("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+	}
+	pg, _ := renderTestPDF(t, objs, 72)
+	blue := 0
+	for y := 0; y < 100; y++ {
+		for x := 0; x < 100; x++ {
+			c := px(pg, x, y)
+			if c.B > 200 && c.R < 60 && c.G < 60 {
+				blue++
+			}
+		}
+	}
+	if blue < 30 {
+		t.Fatalf("文本裁剪模式应留下字形形状蓝色区域，实际 %d 像素", blue)
+	}
+	if c := px(pg, 0, 0); c.B > 200 && c.R < 60 {
+		t.Fatalf("文本裁剪外应为白: %+v", c)
+	}
+}
+
 var _ = image.Rect

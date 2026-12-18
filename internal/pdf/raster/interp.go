@@ -703,6 +703,7 @@ func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
 	case "q":
 		r.pushState()
 	case "Q":
+		r.flushTextClip()
 		r.popState()
 	case "cm":
 		if m := operandNums(ops); len(m) >= 6 {
@@ -759,8 +760,10 @@ func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
 			g := uint8(clamp01(v)*255 + 0.5)
 			if op == "g" {
 				r.gs.fill = rgbColor{g, g, g}
+				r.gs.fillPattern = nil
 			} else {
 				r.gs.stroke = rgbColor{g, g, g}
+				r.gs.strokePattern = nil
 			}
 		}
 	case "rg", "RG":
@@ -768,8 +771,10 @@ func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
 			c := rgbColor{uint8(clamp01(m[0]) * 255), uint8(clamp01(m[1]) * 255), uint8(clamp01(m[2]) * 255)}
 			if op == "rg" {
 				r.gs.fill = c
+				r.gs.fillPattern = nil
 			} else {
 				r.gs.stroke = c
+				r.gs.strokePattern = nil
 			}
 		}
 	case "k", "K":
@@ -777,8 +782,10 @@ func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
 			cr, cg, cb := cmykToRGB(uint8(clamp01(m[0])*255), uint8(clamp01(m[1])*255), uint8(clamp01(m[2])*255), uint8(clamp01(m[3])*255))
 			if op == "k" {
 				r.gs.fill = rgbColor{cr, cg, cb}
+				r.gs.fillPattern = nil
 			} else {
 				r.gs.stroke = rgbColor{cr, cg, cb}
+				r.gs.strokePattern = nil
 			}
 		}
 	case "cs", "CS":
@@ -791,20 +798,52 @@ func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
 			if op == "cs" {
 				r.gs.fillCS = cs
 				r.gs.fill = black
+				r.gs.fillPattern = nil
 			} else {
 				r.gs.strokeCS = cs
 				r.gs.stroke = black
+				r.gs.strokePattern = nil
 			}
 		}
 	case "sc", "scn", "SC", "SCN":
+		// 图案颜色：最后一个操作数为 /Pattern 资源名
+		if patName, ok := lastName(ops, -1); ok {
+			pat := r.parsePattern(res.lookup("Pattern", patName))
+			if pat != nil && pat.kind == 1 && pat.paintType == 2 {
+				// 非着色平铺图案：基色来自 sc/scn 的数值分量
+				nums := operandNums(ops)
+				cs := r.gs.fillCS
+				if op != "sc" && op != "scn" {
+					cs = r.gs.strokeCS
+				}
+				if cs.kind == csPattern && cs.sub != nil {
+					cs = *cs.sub
+				}
+				if len(nums) > 0 {
+					pat.baseColor = colorFromComponents(cs, nums)
+				} else {
+					pat.baseColor = black
+				}
+			}
+			if op == "sc" || op == "scn" {
+				r.gs.fillPattern = pat
+			} else {
+				r.gs.strokePattern = pat
+			}
+			if pat != nil {
+				return
+			}
+		}
 		nums := operandNums(ops)
 		if len(nums) == 0 {
-			return // Pattern 颜色名：不支持
+			return
 		}
 		if op == "sc" || op == "scn" {
 			r.gs.fill = colorFromComponents(r.gs.fillCS, nums)
+			r.gs.fillPattern = nil
 		} else {
 			r.gs.stroke = colorFromComponents(r.gs.strokeCS, nums)
+			r.gs.strokePattern = nil
 		}
 
 	// ---- 路径构造 ----
@@ -923,9 +962,11 @@ func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
 
 	// ---- 文本 ----
 	case "BT":
+		r.flushTextClip()
 		r.tm = identity
 		r.tlm = identity
 	case "ET":
+		r.flushTextClip()
 	case "Tc":
 		if v, ok := lastNum(ops, -1); ok {
 			r.gs.charSpace = v
@@ -1021,7 +1062,15 @@ func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
 			r.execDo(name, res)
 		}
 	case "sh":
-		r.warn("渐变着色(sh)跳过")
+		r.flushTextClip()
+		if name, ok := lastName(ops, -1); ok {
+			sh, err := r.parseShading(res.lookup("Shading", name))
+			if err != nil || sh == nil {
+				r.warn("渐变着色(sh)跳过")
+			} else {
+				r.paintShading(sh, shadingToDevice(sh, identity, r.gs.ctm), r.gs.clip, r.gs.fillAlpha, r.gs.blend)
+			}
+		}
 	case "d0", "d1":
 		// Type3 字形宽度声明：宽度由 /Widths 提供，忽略
 	case "BMC", "BDC", "EMC", "MP", "DP", "BX", "EX":
@@ -1042,6 +1091,20 @@ func (r *renderer) clearPath() {
 	r.clipPending = false
 }
 
+// flushTextClip 把 Tr 4–7 累积的字形轮廓合并进裁剪蒙版（并集：一次
+// 相交整个字形路径，避免逐字形相交把不同字母裁成空集）。
+func (r *renderer) flushTextClip() {
+	if !r.textClipActive {
+		return
+	}
+	if len(r.textClip) > 0 {
+		r.gs.clip = intersectClip(r.textClipBase, r.textClip, fillNonZero, r.cw, r.ch)
+	}
+	r.textClipActive = false
+	r.textClip = nil
+	r.textClipBase = nil
+}
+
 func (r *renderer) applyPendingClip() {
 	if !r.clipPending || len(r.path) == 0 {
 		r.clipPending = false
@@ -1058,10 +1121,15 @@ func (r *renderer) paintPath(fill, stroke bool, rule fillRule, strokeOnly bool) 
 		r.clearPath()
 		return
 	}
+	r.flushTextClip()
 	r.applyPendingClip()
 	if len(r.path) > 0 {
 		if fill {
-			r.canvas.fillPath(r.path, rule, r.gs.fill, r.gs.fillAlpha, r.gs.clip)
+			if r.gs.fillPattern != nil {
+				r.fillPathWithPattern(r.path, rule, r.gs.fillPattern, r.gs.fillAlpha, r.gs.clip, r.gs.blend)
+			} else {
+				r.canvas.fillPath(r.path, rule, r.gs.fill, r.gs.fillAlpha, r.gs.clip, r.gs.blend)
+			}
 		}
 		if stroke || strokeOnly {
 			scale := r.gs.ctm.scaleFactor()
@@ -1077,7 +1145,14 @@ func (r *renderer) paintPath(fill, stroke bool, rule fillRule, strokeOnly bool) 
 				}
 			}
 			phase := r.gs.dashPhase * scale
-			r.canvas.strokePath(r.path, width, r.gs.miterLimit, r.gs.lineCap, r.gs.lineJoin, dash, phase, r.gs.stroke, r.gs.strokeAlpha, r.gs.clip)
+			if r.gs.strokePattern != nil {
+				outline := strokeOutline(r.path, width, r.gs.miterLimit, r.gs.lineCap, r.gs.lineJoin, dash, phase)
+				if len(outline) > 0 {
+					r.fillPathWithPattern(outline, fillNonZero, r.gs.strokePattern, r.gs.strokeAlpha, r.gs.clip, r.gs.blend)
+				}
+			} else {
+				r.canvas.strokePath(r.path, width, r.gs.miterLimit, r.gs.lineCap, r.gs.lineJoin, dash, phase, r.gs.stroke, r.gs.strokeAlpha, r.gs.clip, r.gs.blend)
+			}
 		}
 	}
 	r.clearPath()
@@ -1089,6 +1164,7 @@ func (r *renderer) shiftText(v float64) {
 }
 
 func (r *renderer) execDo(name string, res *resources) {
+	r.flushTextClip()
 	obj := res.lookup("XObject", name)
 	stm, ok := r.resolve(obj).(*syntax.Stream)
 	if !ok {
@@ -1107,7 +1183,7 @@ func (r *renderer) execDo(name string, res *resources) {
 			r.warn("图像解码失败")
 			return
 		}
-		r.drawImage(img, r.gs.ctm, r.gs.fill, r.gs.fillAlpha, r.gs.clip)
+		r.drawImage(img, r.gs.ctm, r.gs.fill, r.gs.fillAlpha, r.gs.clip, r.gs.blend)
 	case sub == "Form":
 		r.runForm(stm, res)
 	default:
@@ -1117,6 +1193,7 @@ func (r *renderer) execDo(name string, res *resources) {
 
 // execInlineImage 解码并绘制内联图像（BI…ID…EI）。
 func (r *renderer) execInlineImage(dict *syntax.Dict, data []byte) {
+	r.flushTextClip()
 	if r.analyze {
 		r.recordImage()
 		return
@@ -1126,7 +1203,7 @@ func (r *renderer) execInlineImage(dict *syntax.Dict, data []byte) {
 		r.warn("内联图像解码失败")
 		return
 	}
-	r.drawImage(img, r.gs.ctm, r.gs.fill, r.gs.fillAlpha, r.gs.clip)
+	r.drawImage(img, r.gs.ctm, r.gs.fill, r.gs.fillAlpha, r.gs.clip, r.gs.blend)
 }
 
 // runForm 递归执行 Form XObject：应用 /Matrix、/BBox 裁剪与本地资源。

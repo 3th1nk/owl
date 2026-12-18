@@ -21,22 +21,218 @@ const (
 	fillEvenOdd
 )
 
-// canvas 为页面位图：不透明 RGBA（白底），alpha 恒为 255。
+// canvas 为页面位图：不透明 RGBA（白底）或透明背景（图案单元瓦片）。
 type canvas struct {
-	w, h int
-	pix  []uint8
+	w, h   int
+	pix    []uint8
+	opaque bool
 }
 
 func newCanvas(w, h int) *canvas {
-	c := &canvas{w: w, h: h, pix: make([]uint8, w*h*4)}
+	c := &canvas{w: w, h: h, pix: make([]uint8, w*h*4), opaque: true}
 	for i := 0; i < len(c.pix); i += 4 {
 		c.pix[i], c.pix[i+1], c.pix[i+2], c.pix[i+3] = 255, 255, 255, 255
 	}
 	return c
 }
 
-// blend 将一个像素按 alpha（0..1）混合到画布。
-func (c *canvas) blend(x, y int, col rgbColor, alpha float64) {
+func newTransparentCanvas(w, h int) *canvas {
+	return &canvas{w: w, h: h, pix: make([]uint8, w*h*4)}
+}
+
+// blendMode 为 PDF 混合模式（ISO 32000 11.3.5；全部 16 种）。
+type blendMode int
+
+const (
+	blendNormal blendMode = iota
+	blendMultiply
+	blendScreen
+	blendOverlay
+	blendDarken
+	blendLighten
+	blendColorDodge
+	blendColorBurn
+	blendHardLight
+	blendSoftLight
+	blendDifference
+	blendExclusion
+	blendHue
+	blendSaturation
+	blendColor
+	blendLuminosity
+)
+
+func blendModeOfName(name string) (blendMode, bool) {
+	switch name {
+	case "Normal", "Compatible":
+		return blendNormal, true
+	case "Multiply":
+		return blendMultiply, true
+	case "Screen":
+		return blendScreen, true
+	case "Overlay":
+		return blendOverlay, true
+	case "Darken":
+		return blendDarken, true
+	case "Lighten":
+		return blendLighten, true
+	case "ColorDodge":
+		return blendColorDodge, true
+	case "ColorBurn":
+		return blendColorBurn, true
+	case "HardLight":
+		return blendHardLight, true
+	case "SoftLight":
+		return blendSoftLight, true
+	case "Difference":
+		return blendDifference, true
+	case "Exclusion":
+		return blendExclusion, true
+	case "Hue":
+		return blendHue, true
+	case "Saturation":
+		return blendSaturation, true
+	case "Color":
+		return blendColor, true
+	case "Luminosity":
+		return blendLuminosity, true
+	}
+	return blendNormal, false
+}
+
+func blendSep(mode blendMode, cb, cs float64) float64 {
+	switch mode {
+	case blendMultiply:
+		return cb * cs
+	case blendScreen:
+		return cb + cs - cb*cs
+	case blendOverlay:
+		if cb <= 0.5 {
+			return 2 * cb * cs
+		}
+		return 1 - 2*(1-cb)*(1-cs)
+	case blendDarken:
+		return math.Min(cb, cs)
+	case blendLighten:
+		return math.Max(cb, cs)
+	case blendColorDodge:
+		if cb <= 0 {
+			return 0
+		}
+		if cs >= 1 {
+			return 1
+		}
+		return math.Min(1, cb/(1-cs))
+	case blendColorBurn:
+		if cb >= 1 {
+			return 1
+		}
+		if cs <= 0 {
+			return 0
+		}
+		return 1 - math.Min(1, (1-cb)/cs)
+	case blendHardLight:
+		if cs <= 0.5 {
+			return 2 * cb * cs
+		}
+		return 1 - 2*(1-cb)*(1-cs)
+	case blendSoftLight:
+		if cs <= 0.5 {
+			return cb - (1-2*cs)*cb*(1-cb)
+		}
+		var d float64
+		if cb <= 0.25 {
+			d = ((16*cb-12)*cb + 4) * cb
+		} else {
+			d = math.Sqrt(cb)
+		}
+		return cb + (2*cs-1)*(d-cb)
+	case blendDifference:
+		return math.Abs(cb - cs)
+	case blendExclusion:
+		return cb + cs - 2*cb*cs
+	}
+	return cs
+}
+
+func lumRGB(r, g, b float64) float64 { return 0.3*r + 0.59*g + 0.11*b }
+
+func clipColor(r, g, b float64) (float64, float64, float64) {
+	l := lumRGB(r, g, b)
+	n := math.Min(r, math.Min(g, b))
+	x := math.Max(r, math.Max(g, b))
+	if n < 0 && l-n > 1e-12 {
+		r = l + (r-l)*l/(l-n)
+		g = l + (g-l)*l/(l-n)
+		b = l + (b-l)*l/(l-n)
+	}
+	if x > 1 && x-l > 1e-12 {
+		r = l + (r-l)*(1-l)/(x-l)
+		g = l + (g-l)*(1-l)/(x-l)
+		b = l + (b-l)*(1-l)/(x-l)
+	}
+	return r, g, b
+}
+
+func setLum(r, g, b, l float64) (float64, float64, float64) {
+	d := l - lumRGB(r, g, b)
+	return clipColor(r+d, g+d, b+d)
+}
+
+func satRGB(r, g, b float64) float64 {
+	return math.Max(r, math.Max(g, b)) - math.Min(r, math.Min(g, b))
+}
+
+func setSat(r, g, b, s float64) (float64, float64, float64) {
+	// 归一化到 [0,1] 的三元组按饱和度缩放（PDF 11.3.5.2）
+	arr := [3]float64{r, g, b}
+	order := [3]int{0, 1, 2}
+	for i := 0; i < len(order); i++ {
+		for j := i + 1; j < len(order); j++ {
+			if arr[order[j]] < arr[order[i]] {
+				order[i], order[j] = order[j], order[i]
+			}
+		}
+	}
+	mn, md, mx := arr[order[0]], arr[order[1]], arr[order[2]]
+	out := [3]float64{}
+	if mx > mn {
+		out[order[1]] = (md - mn) * s / (mx - mn)
+		out[order[2]] = s
+	}
+	out[order[0]] = 0
+	return out[0], out[1], out[2]
+}
+
+func blendNonSep(mode blendMode, br, bg, bb, sr, sg, sb float64) (float64, float64, float64) {
+	switch mode {
+	case blendHue:
+		r, g, b := setSat(sr, sg, sb, satRGB(br, bg, bb))
+		return setLum(r, g, b, lumRGB(br, bg, bb))
+	case blendSaturation:
+		r, g, b := setSat(br, bg, bb, satRGB(sr, sg, sb))
+		return setLum(r, g, b, lumRGB(br, bg, bb))
+	case blendColor:
+		return setLum(sr, sg, sb, lumRGB(br, bg, bb))
+	case blendLuminosity:
+		return setLum(br, bg, bb, lumRGB(sr, sg, sb))
+	}
+	return sr, sg, sb
+}
+
+func blendRGB(mode blendMode, br, bg, bb, sr, sg, sb float64) (float64, float64, float64) {
+	switch mode {
+	case blendNormal, blendMultiply, blendScreen, blendOverlay, blendDarken, blendLighten,
+		blendColorDodge, blendColorBurn, blendHardLight, blendSoftLight, blendDifference, blendExclusion:
+		return blendSep(mode, br, sr), blendSep(mode, bg, sg), blendSep(mode, bb, sb)
+	case blendHue, blendSaturation, blendColor, blendLuminosity:
+		return blendNonSep(mode, br, bg, bb, sr, sg, sb)
+	}
+	return sr, sg, sb
+}
+
+// blend 将一个像素按 alpha（0..1）与混合模式混合到画布（支持透明画布直通 RGBA）。
+func (c *canvas) blend(x, y int, col rgbColor, alpha float64, mode blendMode) {
 	if alpha <= 0 || x < 0 || y < 0 || x >= c.w || y >= c.h {
 		return
 	}
@@ -44,25 +240,66 @@ func (c *canvas) blend(x, y int, col rgbColor, alpha float64) {
 		alpha = 1
 	}
 	i := (y*c.w + x) * 4
-	if alpha >= 1 {
-		c.pix[i], c.pix[i+1], c.pix[i+2] = col.r, col.g, col.b
+	if c.opaque && mode == blendNormal {
+		if alpha >= 1 {
+			c.pix[i], c.pix[i+1], c.pix[i+2] = col.r, col.g, col.b
+			return
+		}
+		a := uint32(alpha*65535 + 0.5)
+		inv := 65535 - a
+		c.pix[i] = uint8((uint32(col.r)*a + uint32(c.pix[i])*inv + 32767) / 65535)
+		c.pix[i+1] = uint8((uint32(col.g)*a + uint32(c.pix[i+1])*inv + 32767) / 65535)
+		c.pix[i+2] = uint8((uint32(col.b)*a + uint32(c.pix[i+2])*inv + 32767) / 65535)
 		return
 	}
-	a := uint32(alpha*65535 + 0.5)
-	inv := 65535 - a
-	c.pix[i] = uint8((uint32(col.r)*a + uint32(c.pix[i])*inv + 32767) / 65535)
-	c.pix[i+1] = uint8((uint32(col.g)*a + uint32(c.pix[i+1])*inv + 32767) / 65535)
-	c.pix[i+2] = uint8((uint32(col.b)*a + uint32(c.pix[i+2])*inv + 32767) / 65535)
+	da := 1.0
+	if !c.opaque {
+		da = float64(c.pix[i+3]) / 255
+	}
+	br, bg, bb := float64(c.pix[i])/255, float64(c.pix[i+1])/255, float64(c.pix[i+2])/255
+	sr, sg, sb := float64(col.r)/255, float64(col.g)/255, float64(col.b)/255
+	var r, g, b float64
+	if mode == blendNormal {
+		r, g, b = sr, sg, sb
+	} else {
+		r, g, b = blendRGB(mode, br, bg, bb, sr, sg, sb)
+	}
+	outA := alpha + da - alpha*da
+	if outA <= 1e-9 {
+		c.pix[i], c.pix[i+1], c.pix[i+2], c.pix[i+3] = 0, 0, 0, 0
+		return
+	}
+	// PDF 11.3.6 合成公式（背景不透明时退化为 Cb + αs(B-Cb)）
+	premulR := (1-da)*alpha*sr + da*alpha*r + (1-alpha)*da*br
+	premulG := (1-da)*alpha*sg + da*alpha*g + (1-alpha)*da*bg
+	premulB := (1-da)*alpha*sb + da*alpha*b + (1-alpha)*da*bb
+	clamp := func(v float64) uint8 {
+		if v < 0 {
+			return 0
+		}
+		if v > 1 {
+			return 255
+		}
+		return uint8(v*255 + 0.5)
+	}
+	c.pix[i] = clamp(premulR / outA)
+	c.pix[i+1] = clamp(premulG / outA)
+	c.pix[i+2] = clamp(premulB / outA)
+	if !c.opaque {
+		c.pix[i+3] = clamp(outA)
+	}
 }
 
 // clipMask 为设备空间裁剪蒙版：全页 uint8 覆盖率，255 为完全可见。
+// x0/y0/x1/y1 为可见区包围盒（半开区间），供渐变着色等按需遍历。
 type clipMask struct {
-	w, h int
-	a    []uint8
+	w, h           int
+	x0, y0, x1, y1 int
+	a              []uint8
 }
 
 func fullClip(w, h int) *clipMask {
-	m := &clipMask{w: w, h: h, a: make([]uint8, w*h)}
+	m := &clipMask{w: w, h: h, x0: 0, y0: 0, x1: w, y1: h, a: make([]uint8, w*h)}
 	for i := range m.a {
 		m.a[i] = 255
 	}
@@ -239,7 +476,7 @@ func clampInt(v, lo, hi int) int {
 }
 
 // drawCoverage 将覆盖率蒙版按颜色与 alpha 混合到画布（考虑裁剪蒙版）。
-func (c *canvas) drawCoverage(cov *coverage, col rgbColor, alpha float64, clip *clipMask) {
+func (c *canvas) drawCoverage(cov *coverage, col rgbColor, alpha float64, clip *clipMask, mode blendMode) {
 	if cov == nil || alpha <= 0 {
 		return
 	}
@@ -262,20 +499,20 @@ func (c *canvas) drawCoverage(cov *coverage, col rgbColor, alpha float64, clip *
 			if clip != nil {
 				a *= float64(clip.a[py*clip.w+px]) / 255
 			}
-			c.blend(px, py, col, a)
+			c.blend(px, py, col, a, mode)
 		}
 	}
 }
 
 // fillPath 按填充规则绘制路径。
-func (c *canvas) fillPath(p path, rule fillRule, col rgbColor, alpha float64, clip *clipMask) {
+func (c *canvas) fillPath(p path, rule fillRule, col rgbColor, alpha float64, clip *clipMask, mode blendMode) {
 	if len(p) == 0 || alpha <= 0 {
 		return
 	}
 	// 对非闭合子路径，填充时隐式闭合（PDF 填充语义）。
 	closedPath := closeForFill(p)
 	cov := rasterize(closedPath, rule, c.w, c.h)
-	c.drawCoverage(cov, col, alpha, clip)
+	c.drawCoverage(cov, col, alpha, clip, mode)
 }
 
 func closeForFill(p path) path {
@@ -295,18 +532,40 @@ func intersectClip(old *clipMask, p path, rule fillRule, w, h int) *clipMask {
 		old = fullClip(w, h)
 	}
 	out := &clipMask{w: w, h: h, a: make([]uint8, w*h)}
-	if cov == nil {
-		return out
-	}
-	for y := 0; y < cov.h; y++ {
-		row := cov.a[y*cov.w : (y+1)*cov.w]
-		base := (cov.y0+y)*w + cov.x0
-		for x := 0; x < cov.w; x++ {
-			if row[x] == 0 {
-				continue
+	minX, minY, maxX, maxY := w, h, -1, -1
+	if cov != nil {
+		for y := 0; y < cov.h; y++ {
+			row := cov.a[y*cov.w : (y+1)*cov.w]
+			base := (cov.y0+y)*w + cov.x0
+			for x := 0; x < cov.w; x++ {
+				if row[x] == 0 {
+					continue
+				}
+				v := uint8(uint32(old.a[base+x]) * uint32(row[x]) / 255)
+				if v == 0 {
+					continue
+				}
+				out.a[base+x] = v
+				px, py := cov.x0+x, cov.y0+y
+				if px < minX {
+					minX = px
+				}
+				if px > maxX {
+					maxX = px
+				}
+				if py < minY {
+					minY = py
+				}
+				if py > maxY {
+					maxY = py
+				}
 			}
-			out.a[base+x] = uint8(uint32(old.a[base+x]) * uint32(row[x]) / 255)
 		}
+	}
+	if maxX >= minX && maxY >= minY {
+		out.x0, out.y0, out.x1, out.y1 = minX, minY, maxX+1, maxY+1
+	} else {
+		out.x0, out.y0, out.x1, out.y1 = 0, 0, 0, 0
 	}
 	return out
 }

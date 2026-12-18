@@ -345,6 +345,7 @@ type t1Builder struct {
 	out            *path
 	gtm            matrix
 	x, y           float64
+	sbx            float64
 	startX, startY float64
 	stack          []float64
 	subOpen        bool
@@ -498,6 +499,7 @@ func (b *t1Builder) run(code []byte, depth int) {
 			wx := b.pop()
 			sbx := b.pop()
 			_ = wx
+			b.sbx = sbx
 			b.x = sbx
 			b.y = 0
 			b.startX, b.startY = b.x, b.y
@@ -541,7 +543,7 @@ func (b *t1Builder) run(code []byte, depth int) {
 			}
 			op := int(code[i])
 			i++
-			b.op12(op)
+			b.op12(op, depth)
 		case 28:
 			// Type2 短整数：Type1 不应出现，容错解析
 			if i+2 <= len(code) {
@@ -577,12 +579,47 @@ func (b *t1Builder) run(code []byte, depth int) {
 	}
 }
 
-func (b *t1Builder) op12(op int) {
+func (b *t1Builder) op12(op int, depth int) {
 	switch op {
 	case 0, 1, 2: // dotsection / vstem3 / hstem3
 		b.stack = b.stack[:0]
-	case 6: // seac：基字 + 重音字组合（暂不展开）
+	case 6: // seac：基字 + 重音字组合（StandardEncoding 组件名）
+		achar := int(b.pop())
+		bchar := int(b.pop())
+		ady := b.pop()
+		adx := b.pop()
+		asb := b.pop()
 		b.stack = b.stack[:0]
+		if depth > 8 || b.t == nil || b.out == nil {
+			return
+		}
+		sub := func(name string, gtm matrix, sbx float64) {
+			if name == "" {
+				return
+			}
+			code, ok := b.t.glyphs[name]
+			if !ok || len(code) == 0 {
+				return
+			}
+			cb := &t1Builder{t: b.t, out: b.out, gtm: gtm, sbx: sbx}
+			cb.run(code, depth+1)
+			cb.finish()
+		}
+		baseName := ""
+		if bchar >= 0 && bchar < 256 {
+			baseName = standardEncodingNames[bchar]
+		}
+		if baseName != "" {
+			sub(baseName, b.gtm, 0)
+		}
+		accName := ""
+		if achar >= 0 && achar < 256 {
+			accName = standardEncodingNames[achar]
+		}
+		if accName != "" {
+			dx := adx + b.sbx - asb
+			sub(accName, mul(translate(dx, ady), b.gtm), 0)
+		}
 	case 7: // sbw
 		b.stack = b.stack[:0]
 	case 12: // div

@@ -240,3 +240,18 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    约定 1bpp 样本）与 internal/pdf/raster/image.go（JPXDecode 图像
    解码），未修改上游代码。
    登记日期：2026-12-18
+20. 页面光栅化补全参照与 StandardEncoding 数据（语义/数据参照）
+   来源：pdf.js（src/core/pattern.js 渐变采样域映射、src/core/annotation.js
+   Markup/Geometry 注释默认外观与 /Accent、src/core/encodings.js
+   StandardEncoding 256 字形名表）；fontTools psCharStrings.py 的
+   Type 1/Type 2 seac 组件语义。
+   地址：https://github.com/mozilla/pdf.js
+         https://github.com/fonttools/fonttools
+   许可：pdf.js 为 Apache-2.0；fontTools 为 MIT
+   移植基点：pdf.js 79cabe3657648676ceaeb76d3677fd1abff73e77、
+             fonttools 0a57ed7bafc2cb51e7ae7c1d859edafbaf226f88
+             （2026-12-18 当日 head）
+   用法：internal/pdf/raster/{shading.go,annot_default.go} 按规范与
+   pdf.js 行为重写为 Go；internal/pdf/raster/stdnames.go 为
+   StandardEncoding 字形名 Go 数据表（seac 组件名）。
+   登记日期：2026-12-18
