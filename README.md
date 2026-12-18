@@ -230,6 +230,7 @@ PDF export/rendering approximations.
 ## Documentation
 
 - [Architecture](docs/architecture.md)
+- [Roadmap](ROADMAP.md)
 - [Supported formats and boundaries](docs/formats.md)
 - [External models and resources](docs/models.md)
 - [Benchmarks and validation](docs/benchmarks.md)
