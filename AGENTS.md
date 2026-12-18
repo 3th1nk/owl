@@ -41,8 +41,8 @@ These decisions are final and should not be reopened:
 
 ## Working conventions
 
-- Replies and commit messages use Chinese; identifiers and code comments use English.
-  Commit messages follow `type: description`, e.g. `feat: 实现对象层 xref 解析`.
+- Replies use Chinese; identifiers, code comments and commit messages use English.
+  Commit messages follow `type: description`, e.g. `feat: parse object-level xref`.
 - **Learn from the best (late-mover advantage)**: when results are poor, compare
   multiple strong competitors' implementations and fallback strategies first, then
   consult authoritative specs (e.g. ISO 32000) and data sources. When behavior cannot
