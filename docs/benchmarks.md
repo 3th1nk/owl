@@ -1478,3 +1478,54 @@ RapidAI ModelScope 仓库 `RapidAI/RapidOCR` 的 `onnx/PP-OCRv5/rec/` 下 13 个
   （37 失败全为损坏 zip；与 12-12 基线一致）；readability 127 页标题
   命中 **115/124 = 92.7%**（no_title 3、miss 9，与 12-12 基线一致；
   miss 清单未变）。
+
+## 2026-12-18 · 全量端到端验证刷新（Linux 实测，content_list 口径）
+
+2026-12-15/16 的官方口径基线（`pred-cl` / `pred-html`）之后，PDF/OCR
+路径的累积改动 = 报纸/笔记表格批（wire-less 几何兜底 + 数值列守卫 +
+方向归正；层③ 665 表 A/B +0.9pt）与 gomlx 升级（2D 深度卷积；数值
+容差 ≤1.2e-5）。按攒批约定在 Linux 机器（Xeon Silver 4110，8 核 16
+线程，AVX2/AVX-512，29GB，Kylin V10）用当前 HEAD `009127a` 交叉编译
+`linux/amd64` + `GOEXPERIMENT=simd` 的 `owl-cli` 重跑 1651 页
+content_list 预测（`-ocr -layout-model-dir`，无公式模型；4 worker，
+每页 900s 保护超时；1651/1651 有效 JSON、0 失败/0 空文件），再把预测
+（26MB JSON）传回 Mac 经 `tools/omnidocbench/cl_to_md.py` 转 md、
+omnidocbench-eval 空载评测。
+
+**速度（O2 口径 Linux 实测；也是待资源的 Linux 全量速度基准）**：
+1651 页 / **4h38m**（约 **5.9 页/分钟**；M4 本机约 2h，Silver 4110
+约 2.3 倍慢；4 worker 时 16 逻辑核满载，user/wall ≈ 10.5x）；文件
+规模 1.3GB zip → 1651 PDF（12GB）。跨平台校验：4 个样本页（含
+Boston Globe / Chicago Tribune 密排表页）Mac 当前 HEAD vs Linux 预测，
+**文本内容完全一致**，仅个别 bbox 浮点尾差（≤0.6px）——不影响
+text/表/读序指标。
+
+| 指标 | 12-16 cl 基线 | 12-18 Linux 刷新 | 变化 |
+|---|---|---|---|
+| text_block Edit_dist | 0.1146 | **0.1144** | −0.018pt |
+| display_formula Edit_dist | 0.7920 | 0.7920 | =（未启公式模型） |
+| reading_order Edit_dist | 0.2380 | **0.2283** | −0.97pt |
+| table TEDS | 0.7329 | **0.7341** | +0.12pt |
+| table TEDS (structure only) | 0.8260 | **0.8282** | +0.22pt |
+| table Edit_dist | 0.1743 | **0.1738** | −0.05pt |
+
+- **归因（逐表 diff vs 12-16 备份）**：665 表 8 升 / 8 降 / 649 平
+  （净 +0.12pt）。主要升：Chicago Tribune 019 [11] −0.114→0.938、
+  book_zh_GB14536.11998_extracted 145 [0] 0.250→0.910、BostonGlobe
+  025 [13] 0.159→0.672 / [6] 0.094→0.421；主要降：color_textbook 5B
+  011 [0] 0.955→0.175（已知几何兜底数值守卫拦不住的退化，与 12-17
+  单变量 colorful_textbook −1.42pt 同源）、BostonGlobe 025
+  [25]/[21]/[22]（跨表/配对交互，负 TEDS 来自评测器 Edit_dist 口径）、
+  jiaocai 2755 [0] 0.682→0.636。
+- **读序**：68 页升 / 7 页降（1638 页有值）；最大改善为 scihub /
+  eastmoney 表格页（−0.67/−0.60/−0.50）——报纸表批的表格/行读序对齐
+  收益。**text**：5 页升 / 14 页降，最大改善 newspaper_2a6b4fa..._8
+  0.661→0.016（评测器 quick_match_timeout 从 5 页降到 4 页，该页不再
+  超时；其余 4 页超时不变）；分散的 text 退化幅度小，总量仍略优，属
+  gomlx 数值路径/跨平台浮点与评测调度的噪声级。
+- 口径：本轮只刷新 content_list（cl→md 口径）；HTML 口径未重跑（仍为
+  12-16 旧二进制 0.1142/0.7329/0.1743/0.2378）——当前 HEAD 的 HTML
+  全量预测已于 2026-12-18 00:31 UTC 在 Linux 后台启动（待评测）；
+  md 导出经 da096ca 改 HTML-in-md 后与 cl 同水位。产物：
+  `~/owl-work/pred-linux-cl*`、`config-cl-linux.yaml`、
+  `result/pred-linux-cl-md_quick_match_*`。
