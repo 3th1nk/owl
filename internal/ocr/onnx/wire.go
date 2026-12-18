@@ -12,7 +12,7 @@ const (
 	wireFixed32 = 5
 )
 
-var errTruncated = errors.New("onnx: 输入截断或字段越界")
+var errTruncated = errors.New("onnx: truncated input or field out of range")
 
 // cursor 为只读字节游标，全部解码函数基于它推进。
 type cursor struct {
@@ -31,7 +31,7 @@ func (c *cursor) tag() (num int, wire int, err error) {
 	num = int(v >> 3)
 	wire = int(v & 7)
 	if num == 0 {
-		return 0, 0, errors.New("onnx: 非法字段号 0")
+		return 0, 0, errors.New("onnx: invalid field number 0")
 	}
 	return num, wire, nil
 }
@@ -43,7 +43,7 @@ func (c *cursor) varint() (uint64, error) {
 			return 0, errTruncated
 		}
 		if shift >= 64 {
-			return 0, errors.New("onnx: varint 超过 64 位")
+			return 0, errors.New("onnx: varint exceeds 64 bits")
 		}
 		ch := c.b[c.pos]
 		c.pos++
@@ -106,7 +106,7 @@ func (c *cursor) skip(wire int) error {
 		_, err := c.fixed32()
 		return err
 	default:
-		return errors.New("onnx: 不支持的 wire type（group 起止或保留值）")
+		return errors.New("onnx: unsupported wire type (group start/end or reserved)")
 	}
 }
 

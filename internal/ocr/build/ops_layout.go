@@ -326,25 +326,25 @@ func (b *builder) expandOp(n *onnx.Node) (*graph.Node, error) {
 	}
 	tgt, _, ok := b.foldInts(n.Inputs[1], 0)
 	if !ok {
-		return nil, fmt.Errorf("Expand 目标形状非常量链")
+		return nil, fmt.Errorf("Expand target shape is not a constant chain")
 	}
 	dims := make([]int, len(tgt))
 	for i, d := range tgt {
 		if d < 0 {
-			return nil, fmt.Errorf("Expand 目标形状含负维 %d", d)
+			return nil, fmt.Errorf("Expand target shape has negative dim %d", d)
 		}
 		dims[i] = int(d)
 	}
 	xd := append([]int(nil), x.Shape().Dimensions...)
 	if len(xd) > len(dims) {
-		return nil, fmt.Errorf("Expand 输入秩 %d > 目标秩 %d", len(xd), len(dims))
+		return nil, fmt.Errorf("Expand input rank %d > target rank %d", len(xd), len(dims))
 	}
 	for len(xd) < len(dims) {
 		xd = append([]int{1}, xd...)
 	}
 	for i := range dims {
 		if xd[i] != dims[i] && xd[i] != 1 {
-			return nil, fmt.Errorf("Expand 形状不兼容: 输入 %v 目标 %v", xd, dims)
+			return nil, fmt.Errorf("Expand shape incompatible: input %v target %v", xd, dims)
 		}
 	}
 	r := x
@@ -365,7 +365,7 @@ func (b *builder) tileOp(n *onnx.Node) (*graph.Node, error) {
 	}
 	rep, _, ok := b.foldInts(n.Inputs[1], 0)
 	if !ok || len(rep) != x.Rank() {
-		return nil, fmt.Errorf("Tile repeats 非常量链或秩不符")
+		return nil, fmt.Errorf("Tile repeats not a constant chain or rank mismatch")
 	}
 	for axis, r := range rep {
 		if r <= 1 {
@@ -391,10 +391,10 @@ func (b *builder) rangeOp(n *onnx.Node) (*graph.Node, error) {
 	l, _, ok2 := b.foldInts(n.Inputs[1], 0)
 	d, _, ok3 := b.foldInts(n.Inputs[2], 0)
 	if !ok1 || !ok2 || !ok3 {
-		return nil, fmt.Errorf("Range 输入非常量链")
+		return nil, fmt.Errorf("Range input is not a constant chain")
 	}
 	if len(s) != 1 || len(l) != 1 || len(d) != 1 || d[0] == 0 {
-		return nil, fmt.Errorf("Range 输入非标量或 delta=0")
+		return nil, fmt.Errorf("Range input not scalar or delta=0")
 	}
 	var vals []int64
 	for v := s[0]; (d[0] > 0 && v < l[0]) || (d[0] < 0 && v > l[0]); v += d[0] {
@@ -467,14 +467,14 @@ func (b *builder) cumSum(n *onnx.Node) (*graph.Node, error) {
 		return nil, err
 	}
 	if attrInt(n, "exclusive", 0) != 0 || attrInt(n, "reverse", 0) != 0 {
-		return nil, fmt.Errorf("CumSum exclusive/reverse 不支持")
+		return nil, fmt.Errorf("CumSum exclusive/reverse unsupported")
 	}
 	axis := int(attrInt(n, "axis", -1))
 	if axis < 0 {
 		axis += x.Rank()
 	}
 	if x.Rank() != 2 {
-		return nil, fmt.Errorf("CumSum 仅支持 rank2")
+		return nil, fmt.Errorf("CumSum only supports rank2")
 	}
 	if axis == 0 {
 		x = graph.TransposeAllDims(x, 1, 0)
@@ -501,7 +501,7 @@ func (b *builder) cumSum(n *onnx.Node) (*graph.Node, error) {
 // modOp：fmod=0（符号随除数）。整数域走 float32 往返（值域 < 2^24 精确）。
 func (b *builder) modOp(n *onnx.Node) (*graph.Node, error) {
 	if attrInt(n, "fmod", 0) != 0 {
-		return nil, fmt.Errorf("Mod fmod=1 不支持")
+		return nil, fmt.Errorf("Mod fmod=1 unsupported")
 	}
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -526,7 +526,7 @@ func (b *builder) argMaxOp(n *onnx.Node) (*graph.Node, error) {
 		return nil, err
 	}
 	if attrInt(n, "select_last_index", 0) != 0 {
-		return nil, fmt.Errorf("ArgMax select_last_index=1 不支持")
+		return nil, fmt.Errorf("ArgMax select_last_index=1 unsupported")
 	}
 	x = b.toLogical(n.Inputs[0], x)
 	axis := int(attrInt(n, "axis", -1))
@@ -600,7 +600,7 @@ func (b *builder) splitOp(n *onnx.Node) (*graph.Node, error) {
 	}
 	if sizes == nil {
 		if dim%k != 0 {
-			return nil, fmt.Errorf("Split 等分失败: dim %d %% %d", dim, k)
+			return nil, fmt.Errorf("Split even split failed: dim %d %% %d", dim, k)
 		}
 		for i := 0; i < k; i++ {
 			sizes = append(sizes, dim/k)
@@ -637,7 +637,7 @@ func (b *builder) topKOp(n *onnx.Node) (*graph.Node, error) {
 	k, ok := b.foldScalar(n.Inputs[1])
 	if !ok {
 		if k = attrInt(n, "k", -1); k < 0 {
-			return nil, fmt.Errorf("TopK k 非常量链")
+			return nil, fmt.Errorf("TopK k is not a constant chain")
 		}
 	}
 	x = b.toLogical(n.Inputs[0], x)
@@ -665,7 +665,7 @@ func (b *builder) topKOp(n *onnx.Node) (*graph.Node, error) {
 // 降级为扁平 Gather：flat = Σ idx[...,d]·stride_d。
 func (b *builder) gatherND(n *onnx.Node) (*graph.Node, error) {
 	if attrInt(n, "batch_dims", 0) != 0 {
-		return nil, fmt.Errorf("GatherND batch_dims>0 不支持")
+		return nil, fmt.Errorf("GatherND batch_dims>0 unsupported")
 	}
 	data, err := b.input(n, 0)
 	if err != nil {
@@ -701,7 +701,7 @@ func (b *builder) gatherElements(n *onnx.Node) (*graph.Node, error) {
 	data = b.toLogical(n.Inputs[0], data)
 	indices = b.toLogical(n.Inputs[1], indices)
 	if !sameDims(data.Shape().Dimensions, indices.Shape().Dimensions) {
-		return nil, fmt.Errorf("GatherElements data/indices 形状不一致: %v vs %v",
+		return nil, fmt.Errorf("GatherElements data/indices shape mismatch: %v vs %v",
 			data.Shape().Dimensions, indices.Shape().Dimensions)
 	}
 	axis := int(attrInt(n, "axis", 0))
@@ -779,14 +779,14 @@ func (b *builder) scatterElements(n *onnx.Node) (*graph.Node, error) {
 	updates = b.toLogical(n.Inputs[2], updates)
 	axis := int(attrInt(n, "axis", 0))
 	if attrInt(n, "reduction", 0) != 0 {
-		return nil, fmt.Errorf("ScatterElements reduction 不支持")
+		return nil, fmt.Errorf("ScatterElements reduction unsupported")
 	}
 	dims := data.Shape().Dimensions
 	if axis < 0 {
 		axis += len(dims)
 	}
 	if len(dims) != 2 || axis > 1 {
-		return nil, fmt.Errorf("ScatterElements 仅支持 rank2 axis≤1")
+		return nil, fmt.Errorf("ScatterElements only supports rank2 axis<=1")
 	}
 	if axis == 1 {
 		data = graph.TransposeAllDims(data, 1, 0)
@@ -817,7 +817,7 @@ func (b *builder) scatterElements(n *onnx.Node) (*graph.Node, error) {
 // 降级为扁平 Gather：四角插值 + 越界零权。
 func (b *builder) gridSample(n *onnx.Node) (*graph.Node, error) {
 	if attrStr(n, "mode") != "bilinear" || attrStr(n, "padding_mode") != "zeros" || attrInt(n, "align_corners", -1) != 0 {
-		return nil, fmt.Errorf("GridSample 仅支持 bilinear/zeros/align_corners=0")
+		return nil, fmt.Errorf("GridSample only supports bilinear/zeros/align_corners=0")
 	}
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -830,7 +830,7 @@ func (b *builder) gridSample(n *onnx.Node) (*graph.Node, error) {
 	x = b.toLogical(n.Inputs[0], x)
 	grid = b.toLogical(n.Inputs[1], grid)
 	if x.Rank() != 4 || grid.Rank() != 4 {
-		return nil, fmt.Errorf("GridSample 输入秩不符: %d/%d", x.Rank(), grid.Rank())
+		return nil, fmt.Errorf("GridSample input rank mismatch: %d/%d", x.Rank(), grid.Rank())
 	}
 	nb := x.Shape().Dimensions[0]
 	c := x.Shape().Dimensions[1]

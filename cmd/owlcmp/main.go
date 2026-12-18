@@ -262,7 +262,7 @@ func extractOwl(ctx context.Context, path, password string, timeout time.Duratio
 		// parseNumber EOF 两处）：单文件兜底转错误行，保证批次跑完。
 		defer func() {
 			if r := recover(); r != nil {
-				ch <- outcome{"", fmt.Errorf("内部 panic: %v", r)}
+				ch <- outcome{"", fmt.Errorf("internal panic: %v", r)}
 			}
 		}()
 		f, err := os.Open(path)
@@ -282,7 +282,7 @@ func extractOwl(ctx context.Context, path, password string, timeout time.Duratio
 	case o := <-ch:
 		return o.text, o.err
 	case <-ctx.Done():
-		return "", fmt.Errorf("解析超时（%v；后端不检查 ctx 时 goroutine 继续运行至结束）", timeout)
+		return "", fmt.Errorf("parse timeout (%v; goroutine keeps running if the backend ignores ctx)", timeout)
 	}
 }
 
@@ -312,7 +312,7 @@ func dumpOwlTexts(dir, exts, password string, timeoutSec, parallel int, noNotes 
 		return err
 	}
 	if len(names) == 0 {
-		return fmt.Errorf("语料目录中没有匹配 %s 的文件", exts)
+		return fmt.Errorf("no corpus files matching %s", exts)
 	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err
@@ -402,7 +402,7 @@ func extractReference(ctx context.Context, path, rel, pdftotext, refdir string) 
 		refPath := filepath.Join(refdir, strings.TrimSuffix(rel, filepath.Ext(rel))+".txt")
 		data, err := os.ReadFile(refPath)
 		if err != nil {
-			return "", fmt.Errorf("参照文本缺失: %w", err)
+			return "", fmt.Errorf("missing reference text: %w", err)
 		}
 		return string(data), nil
 	}

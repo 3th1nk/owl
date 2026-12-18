@@ -218,12 +218,12 @@ func (r *renderer) filterHasJPX(dict *syntax.Dict) bool {
 func decodeJPXImage(data []byte, maxPixels int) (img image.Image, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			img, err = nil, errors.New("image: JPX 解码 panic")
+			img, err = nil, errors.New("image: JPX decode panic")
 		}
 	}()
 	if md, e := jp2primary.DecodeMetadata(bytes.NewReader(data)); e == nil && md != nil {
 		if md.Width <= 0 || md.Height <= 0 {
-			return nil, errors.New("image: JPX 尺寸非法")
+			return nil, errors.New("image: invalid JPX dimensions")
 		}
 		if int64(md.Width)*int64(md.Height) > int64(maxPixels) {
 			// 超大 JPX：优先降分辨率解码（跳过若干小波层）到像素上限内，
@@ -243,13 +243,13 @@ func decodeJPXImage(data []byte, maxPixels int) (img image.Image, err error) {
 					}
 				}
 			}
-			return nil, errors.New("image: JPX 尺寸超上限")
+			return nil, errors.New("image: JPX dimensions exceed cap")
 		}
 	}
 	if im, e := jp2primary.Decode(bytes.NewReader(data)); e == nil {
 		b := im.Bounds()
 		if int64(b.Dx())*int64(b.Dy()) > int64(maxPixels) {
-			return nil, errors.New("image: JPX 尺寸超上限")
+			return nil, errors.New("image: JPX dimensions exceed cap")
 		}
 		return im, nil
 	} else {
@@ -257,7 +257,7 @@ func decodeJPXImage(data []byte, maxPixels int) (img image.Image, err error) {
 	}
 	if cfg, e := jp2fallback.DecodeConfig(bytes.NewReader(data)); e == nil {
 		if int64(cfg.Width)*int64(cfg.Height) > int64(maxPixels) {
-			return nil, errors.New("image: JPX 尺寸超上限")
+			return nil, errors.New("image: JPX dimensions exceed cap")
 		}
 	}
 	if im, e := jp2fallback.Decode(bytes.NewReader(data)); e == nil {
@@ -358,28 +358,28 @@ func (r *renderer) jpxDeviceNTint(dict *syntax.Dict) (shadeFunc, colorSpace, int
 func (r *renderer) decodeJPXDeviceN(data []byte, fn shadeFunc, alt colorSpace, expected int) (img *decodedImage, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			img, err = nil, errors.New("image: JPX 浮点解码 panic")
+			img, err = nil, errors.New("image: JPX float decode panic")
 		}
 	}()
 	if md, e := jp2primary.DecodeMetadata(bytes.NewReader(data)); e == nil && md != nil {
 		if md.Width <= 0 || md.Height <= 0 || int64(md.Width)*int64(md.Height) > int64(r.maxPixels) {
-			return nil, errors.New("image: JPX 尺寸超上限")
+			return nil, errors.New("image: JPX dimensions exceed cap")
 		}
 	}
 	fi, e := jp2primary.DecodeFloat(bytes.NewReader(data))
 	if e != nil || fi == nil {
 		if e == nil {
-			e = errors.New("image: JPX 浮点解码失败")
+			e = errors.New("image: JPX float decode failed")
 		}
 		return nil, e
 	}
 	planes := fi.Components
 	if len(planes) != expected || fi.Width <= 0 || fi.Height <= 0 {
-		return nil, errors.New("image: JPX 分量数与色彩空间不匹配")
+		return nil, errors.New("image: JPX component count does not match color space")
 	}
 	w, h := fi.Width, fi.Height
 	if int64(w)*int64(h) > int64(r.maxPixels) {
-		return nil, errors.New("image: 像素数超上限")
+		return nil, errors.New("image: pixel count exceeds cap")
 	}
 	bitDepth := fi.BitDepth
 	if bitDepth <= 0 || bitDepth > 31 {
@@ -412,22 +412,22 @@ func (r *renderer) decodeJPXDeviceN(data []byte, fn shadeFunc, alt colorSpace, e
 // encoded 为真时材料尚未过滤镜链（内联图像）。
 func (r *renderer) decodeImage(dict *syntax.Dict, data []byte, encoded bool) (*decodedImage, error) {
 	if dict == nil {
-		return nil, errors.New("image: 空字典")
+		return nil, errors.New("image: empty dictionary")
 	}
 	w := int(intOf(r.resolve(dict.Get("Width"))))
 	h := int(intOf(r.resolve(dict.Get("Height"))))
 	if w <= 0 || h <= 0 || w > 1<<20 || h > 1<<20 {
-		return nil, errors.New("image: 尺寸非法")
+		return nil, errors.New("image: invalid dimensions")
 	}
 	// JPX 超限由解码器降分辨率处理；其余位图仍按像素上限拦截。
 	if int64(w)*int64(h) > int64(r.maxPixels) && !r.filterHasJPX(dict) {
-		return nil, errors.New("image: 像素数超上限")
+		return nil, errors.New("image: pixel count exceeds cap")
 	}
 	if encoded {
 		data = syntax.DecodeFilterData(data, dict, r.resolve, r.limits)
 	}
 	if len(data) == 0 {
-		return nil, errors.New("image: 空数据")
+		return nil, errors.New("image: empty data")
 	}
 	if truthy(r.resolve(dict.Get("ImageMask"))) {
 		return r.decodeMaskData(dict, data, w, h, true)
@@ -464,7 +464,7 @@ func (r *renderer) decodeImage(dict *syntax.Dict, data []byte, encoded bool) (*d
 	} else {
 		cs := r.parseColorSpace(dict.Get("ColorSpace"))
 		if cs.kind == csIndexed && len(cs.palette) == 0 {
-			return nil, errors.New("image: Indexed 缺调色板")
+			return nil, errors.New("image: Indexed missing palette")
 		}
 		pix, err := decodeRawPixels(dict, r.resolve, w, h, bpc, cs, data)
 		if err != nil {
@@ -517,7 +517,7 @@ func (r *renderer) decodeMaskData(dict *syntax.Dict, data []byte, w, h int, pain
 	}
 	rowBytes := (w + 7) / 8
 	if len(data) < rowBytes*h {
-		return nil, errors.New("image: 模板数据不足")
+		return nil, errors.New("image: stencil data too short")
 	}
 	inverse := false
 	if arr, ok := r.resolve(dict.Get("Decode")).(syntax.Array); ok && len(arr) >= 2 {
@@ -549,11 +549,11 @@ func (r *renderer) decodeMaskStream(stm *syntax.Stream, w, h int) ([]uint8, erro
 		mw, mh = w, h
 	}
 	if int64(mw)*int64(mh) > int64(r.maxPixels) {
-		return nil, errors.New("image: 蒙版尺寸超上限")
+		return nil, errors.New("image: mask dimensions exceed cap")
 	}
 	data := r.pdf.ReadStreamData(stm)
 	if len(data) == 0 {
-		return nil, errors.New("image: 蒙版空数据")
+		return nil, errors.New("image: empty mask data")
 	}
 	isMask := truthy(r.resolve(stm.Dict.Get("ImageMask")))
 	var src []uint8
@@ -614,7 +614,7 @@ func (r *renderer) decodeAlphaStream(stm *syntax.Stream, w, h int) ([]uint8, err
 // decodeRawPixels 解码非 DCT 位图为直通 RGBA。
 func decodeRawPixels(dict *syntax.Dict, resolve func(syntax.Object) syntax.Object, w, h, bpc int, cs colorSpace, data []byte) ([]uint8, error) {
 	if bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 16 {
-		return nil, errors.New("image: 不支持的位深")
+		return nil, errors.New("image: unsupported bit depth")
 	}
 	comps := cs.comps
 	if comps <= 0 {
@@ -623,7 +623,7 @@ func decodeRawPixels(dict *syntax.Dict, resolve func(syntax.Object) syntax.Objec
 	rowBits := w * comps * bpc
 	rowBytes := (rowBits + 7) / 8
 	if len(data) < rowBytes*h {
-		return nil, errors.New("image: 位图数据不足")
+		return nil, errors.New("image: bitmap data too short")
 	}
 	var decodeArr []float64
 	if arr, ok := resolve(dict.Get("Decode")).(syntax.Array); ok {
@@ -684,7 +684,7 @@ func decodeRawPixels(dict *syntax.Dict, resolve func(syntax.Object) syntax.Objec
 		}
 	}
 	if comps > 8 {
-		return nil, errors.New("image: 组件数过多")
+		return nil, errors.New("image: too many components")
 	}
 	var samples [8]uint32
 	for y := 0; y < h; y++ {

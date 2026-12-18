@@ -33,33 +33,33 @@ type ttFont struct {
 
 func parseTT(data []byte) (*ttFont, error) {
 	if len(data) < 12 {
-		return nil, errors.New("ttf: 数据过短")
+		return nil, errors.New("ttf: data too short")
 	}
 	dirStart := 0
 	switch string(data[:4]) {
 	case "ttcf":
 		if len(data) < 16 {
-			return nil, errors.New("ttf: TTC 头过短")
+			return nil, errors.New("ttf: TTC header too short")
 		}
 		dirStart = int(binary.BigEndian.Uint32(data[12:16]))
 		if dirStart < 0 || dirStart+12 > len(data) {
-			return nil, errors.New("ttf: TTC 字体偏移非法")
+			return nil, errors.New("ttf: invalid TTC font offset")
 		}
 		if v := binary.BigEndian.Uint32(data[dirStart : dirStart+4]); v != 0x00010000 && v != 0x74727565 {
-			return nil, errors.New("ttf: TTC 字体非 TrueType")
+			return nil, errors.New("ttf: TTC font is not TrueType")
 		}
 	default:
 		ver := binary.BigEndian.Uint32(data[:4])
 		if ver != 0x00010000 && ver != 0x74727565 { // 'true'
-			return nil, errors.New("ttf: 非 TrueType SFNT")
+			return nil, errors.New("ttf: not a TrueType SFNT")
 		}
 	}
 	numTables := int(binary.BigEndian.Uint16(data[dirStart+4 : dirStart+6]))
 	if numTables <= 0 || numTables > 256 {
-		return nil, errors.New("ttf: 表数量异常")
+		return nil, errors.New("ttf: invalid table count")
 	}
 	if len(data) < dirStart+12+numTables*16 {
-		return nil, errors.New("ttf: 表目录截断")
+		return nil, errors.New("ttf: truncated table directory")
 	}
 	var headOff, maxpOff, locaOff, glyfOff, glyfLen, postOff, cmapOff uint32
 	for i := 0; i < numTables; i++ {
@@ -83,10 +83,10 @@ func parseTT(data []byte) (*ttFont, error) {
 		}
 	}
 	if headOff == 0 || maxpOff == 0 || locaOff == 0 || glyfOff == 0 {
-		return nil, errors.New("ttf: 缺必要表")
+		return nil, errors.New("ttf: missing required table")
 	}
 	if int(headOff)+54 > len(data) || int(maxpOff)+6 > len(data) {
-		return nil, errors.New("ttf: 表越界")
+		return nil, errors.New("ttf: table out of range")
 	}
 	upem := binary.BigEndian.Uint16(data[headOff+18 : headOff+20])
 	if upem == 0 {
@@ -95,7 +95,7 @@ func parseTT(data []byte) (*ttFont, error) {
 	indexToLoc := int16(binary.BigEndian.Uint16(data[headOff+50 : headOff+52]))
 	numGlyphs := int(binary.BigEndian.Uint16(data[maxpOff+4 : maxpOff+6]))
 	if numGlyphs <= 0 || numGlyphs > 70000 {
-		return nil, errors.New("ttf: 字形数异常")
+		return nil, errors.New("ttf: invalid glyph count")
 	}
 	loca := make([]uint32, numGlyphs+1)
 	need := numGlyphs + 1

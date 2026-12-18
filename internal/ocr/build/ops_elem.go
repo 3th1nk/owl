@@ -15,12 +15,12 @@ import (
 // 参数为 initializer 常量，折叠在 Go 侧完成；输入为 NHWC 物理。
 func (b *builder) batchNorm(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	if len(n.Inputs) != 5 {
-		return nil, fmt.Errorf("BatchNormalization 输入 %d != 5", len(n.Inputs))
+		return nil, fmt.Errorf("BatchNormalization inputs %d != 5", len(n.Inputs))
 	}
 	g := b.m.Graph
 	scale, bias, mean, varr := g.Initializer(n.Inputs[1]), g.Initializer(n.Inputs[2]), g.Initializer(n.Inputs[3]), g.Initializer(n.Inputs[4])
 	if scale == nil || bias == nil || mean == nil || varr == nil {
-		return nil, fmt.Errorf("BN 参数张量未定义")
+		return nil, fmt.Errorf("BN parameter tensor undefined")
 	}
 	eps := float64(attrFloat(n, "epsilon", 1e-5))
 	c := int(scale.Dims[0])
@@ -28,7 +28,7 @@ func (b *builder) batchNorm(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	biasN := make([]float32, c)
 	sf, bf, mf, vf := scale.Floats(), bias.Floats(), mean.Floats(), varr.Floats()
 	if len(sf) != c || len(bf) != c || len(mf) != c || len(vf) != c {
-		return nil, fmt.Errorf("BN 参数长度不符")
+		return nil, fmt.Errorf("BN parameter length mismatch")
 	}
 	for i := 0; i < c; i++ {
 		s := sf[i] / float32(math.Sqrt(float64(vf[i])+eps))
@@ -105,7 +105,7 @@ func (b *builder) cast(n *onnx.Node) (*graph.Node, error) {
 			}
 			return graph.Const(b.g, iv), nil
 		}
-		return nil, fmt.Errorf("cast 浮点常量到 dtype %d 不支持", to)
+		return nil, fmt.Errorf("cast float constant to dtype %d unsupported", to)
 	}
 	if cv, ok := b.constVals[n.Inputs[0]]; ok {
 		if to == int64(onnx.Float) {
@@ -123,7 +123,7 @@ func (b *builder) cast(n *onnx.Node) (*graph.Node, error) {
 			return graph.Const(b.g, f), nil
 		}
 		if to != int64(onnx.Int64) && to != int64(onnx.Int32) {
-			return nil, fmt.Errorf("cast 常量到 dtype %d 不支持", to)
+			return nil, fmt.Errorf("cast constant to dtype %d unsupported", to)
 		}
 		for _, o := range n.Outputs {
 			b.constVals[o] = append([]int64{}, cv...)
@@ -143,7 +143,7 @@ func (b *builder) cast(n *onnx.Node) (*graph.Node, error) {
 				v = vals[0]
 			}
 		default:
-			return nil, fmt.Errorf("cast initializer dtype %d 不支持", t.DataType)
+			return nil, fmt.Errorf("cast initializer dtype %d unsupported", t.DataType)
 		}
 		for _, o := range n.Outputs {
 			b.constVals[o] = []int64{v}
@@ -165,7 +165,7 @@ func (b *builder) cast(n *onnx.Node) (*graph.Node, error) {
 		// ONNX 语义：非零为 true
 		return graph.NotEqual(x, graph.ScalarZero(b.g, x.DType())), nil
 	}
-	return nil, fmt.Errorf("cast 非常量输入到 dtype %d 不支持", to)
+	return nil, fmt.Errorf("cast non-constant input to dtype %d unsupported", to)
 }
 
 // reduceMean：逻辑域算子。opset 13 起 axes 为输入；此前为属性。

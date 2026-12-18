@@ -64,13 +64,13 @@ type Result struct {
 // 返回带标题层级、列表、表格、图片、页眉页脚/脚注的解析结果。
 func Parse(wordDoc, table, data []byte) (*Result, error) {
 	if len(wordDoc) < 0x1AA {
-		return nil, errors.New("doc: WordDocument 流过短")
+		return nil, errors.New("doc: WordDocument stream too short")
 	}
 	if wIdent := binary.LittleEndian.Uint16(wordDoc); wIdent != 0xA5EC && wIdent != 0xA5DC {
-		return nil, fmt.Errorf("doc: 非法 FIB 标识 0x%04X", wIdent)
+		return nil, fmt.Errorf("doc: invalid FIB identifier 0x%04X", wIdent)
 	}
 	if flags := binary.LittleEndian.Uint16(wordDoc[0x0A:]); flags&0x0100 != 0 {
-		return nil, errors.New("doc: 加密文档暂不支持")
+		return nil, errors.New("doc: encrypted documents not supported yet")
 	}
 	ccpText := int(binary.LittleEndian.Uint32(wordDoc[0x4C:]))
 	ccpFtn := int(binary.LittleEndian.Uint32(wordDoc[0x50:]))
@@ -85,7 +85,7 @@ func Parse(wordDoc, table, data []byte) (*Result, error) {
 	fcClx := int(binary.LittleEndian.Uint32(wordDoc[0x1A2:]))
 	lcbClx := int(binary.LittleEndian.Uint32(wordDoc[0x1A6:]))
 	if lcbClx <= 0 || fcClx < 0 || fcClx+lcbClx > len(table) {
-		return nil, fmt.Errorf("doc: 片段表越界 (fc=%d lcb=%d table=%d)", fcClx, lcbClx, len(table))
+		return nil, fmt.Errorf("doc: piece table out of range (fc=%d lcb=%d table=%d)", fcClx, lcbClx, len(table))
 	}
 	raw, pieces, err := pieceTableText(wordDoc, table[fcClx:fcClx+lcbClx], totalCP)
 	if err != nil {
@@ -120,12 +120,12 @@ func Parse(wordDoc, table, data []byte) (*Result, error) {
 // WordDocument 流的 fcMin..fcMac（单字节字符），按 lid 选代码页解码。
 func ParseSimple(wordDoc []byte) (*Result, error) {
 	if len(wordDoc) < 0x20 {
-		return nil, errors.New("doc: WordDocument 流过短")
+		return nil, errors.New("doc: WordDocument stream too short")
 	}
 	fcMin := int(binary.LittleEndian.Uint32(wordDoc[0x18:]))
 	fcMac := int(binary.LittleEndian.Uint32(wordDoc[0x1C:]))
 	if fcMin < 0 || fcMac < fcMin || fcMac > len(wordDoc) {
-		return nil, fmt.Errorf("doc: Word 6 正文区间非法 (fcMin=%d fcMac=%d)", fcMin, fcMac)
+		return nil, fmt.Errorf("doc: invalid Word 6 text range (fcMin=%d fcMac=%d)", fcMin, fcMac)
 	}
 	lid := int(binary.LittleEndian.Uint16(wordDoc[6:]))
 	raw := decodeLegacyBytes(wordDoc[fcMin:fcMac], lid)
@@ -150,17 +150,17 @@ func pieceTableText(wordDoc, clx []byte, totalCP int) (string, []piece, error) {
 		switch clx[pos] {
 		case 0x01: // Prc：跳过
 			if pos+3 > len(clx) {
-				return "", nil, errors.New("doc: CLX 截断")
+				return "", nil, errors.New("doc: truncated CLX")
 			}
 			cb := int(binary.LittleEndian.Uint16(clx[pos+1:]))
 			pos += 3 + cb
 		case 0x02: // Pcdt
 			if pos+5 > len(clx) {
-				return "", nil, errors.New("doc: Pcdt 截断")
+				return "", nil, errors.New("doc: truncated Pcdt")
 			}
 			lcb := int(binary.LittleEndian.Uint32(clx[pos+1:]))
 			if lcb < 4 || pos+5+lcb > len(clx) {
-				return "", nil, errors.New("doc: PlcPcd 越界")
+				return "", nil, errors.New("doc: PlcPcd out of range")
 			}
 			plc := clx[pos+5 : pos+5+lcb]
 			n := (lcb - 4) / 12
@@ -192,14 +192,14 @@ func pieceTableText(wordDoc, clx []byte, totalCP int) (string, []piece, error) {
 				}
 				if compressed {
 					if fc < 0 || fc+count > len(wordDoc) {
-						return "", nil, errors.New("doc: 文本片段越界")
+						return "", nil, errors.New("doc: text piece out of range")
 					}
 					for _, c := range wordDoc[fc : fc+count] {
 						b.WriteRune(win1252Rune(c))
 					}
 				} else {
 					if fc < 0 || fc+count*2 > len(wordDoc) {
-						return "", nil, errors.New("doc: 文本片段越界")
+						return "", nil, errors.New("doc: text piece out of range")
 					}
 					u := make([]uint16, count)
 					for j := 0; j < count; j++ {
@@ -215,10 +215,10 @@ func pieceTableText(wordDoc, clx []byte, totalCP int) (string, []piece, error) {
 			}
 			return b.String(), pieces, nil
 		default:
-			return "", nil, fmt.Errorf("doc: 未知 CLX 项 0x%02X", clx[pos])
+			return "", nil, fmt.Errorf("doc: unknown CLX item 0x%02X", clx[pos])
 		}
 	}
-	return "", nil, errors.New("doc: CLX 无片段表")
+	return "", nil, errors.New("doc: CLX has no piece table")
 }
 
 // cpToFC 把主文档 CP 映射到 WordDocument 中的 FC。

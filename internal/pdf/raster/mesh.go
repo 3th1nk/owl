@@ -139,13 +139,13 @@ func (r *renderer) parseMeshShading(sh *shading, stm *syntax.Stream, st int) err
 	switch bpc {
 	case 1, 2, 4, 8, 12, 16, 24, 32:
 	default:
-		return errors.New("shading: BitsPerCoordinate 非法")
+		return errors.New("shading: invalid BitsPerCoordinate")
 	}
 	bpcComp := int(intOf(r.resolve(dict.Get("BitsPerComponent"))))
 	switch bpcComp {
 	case 1, 2, 4, 8, 12, 16:
 	default:
-		return errors.New("shading: BitsPerComponent 非法")
+		return errors.New("shading: invalid BitsPerComponent")
 	}
 	bpf := 0
 	if st != 5 {
@@ -153,12 +153,12 @@ func (r *renderer) parseMeshShading(sh *shading, stm *syntax.Stream, st int) err
 		switch bpf {
 		case 2, 4, 8:
 		default:
-			return errors.New("shading: BitsPerFlag 非法")
+			return errors.New("shading: invalid BitsPerFlag")
 		}
 	}
 	data := r.pdf.ReadStreamData(stm)
 	if len(data) == 0 {
-		return errors.New("shading: 网格数据为空")
+		return errors.New("shading: empty mesh data")
 	}
 	mp := &meshParser{
 		mr:        &meshBitReader{data: data},
@@ -175,7 +175,7 @@ func (r *renderer) parseMeshShading(sh *shading, stm *syntax.Stream, st int) err
 	case 5:
 		vpr := int(intOf(r.resolve(dict.Get("VerticesPerRow"))))
 		if vpr < 2 {
-			return errors.New("shading: VerticesPerRow 非法")
+			return errors.New("shading: invalid VerticesPerRow")
 		}
 		sh.mesh = mp.parseType5(vpr)
 	case 6, 7:
@@ -185,7 +185,7 @@ func (r *renderer) parseMeshShading(sh *shading, stm *syntax.Stream, st int) err
 		}
 		sh.mesh = buildPatchMesh(coords, colors, patches)
 	default:
-		return errors.New("shading: 网格类型非法")
+		return errors.New("shading: invalid mesh type")
 	}
 	return nil
 }
@@ -287,7 +287,7 @@ func (mp *meshParser) parsePatches(st, bpf int) ([]meshCoord, []rgbColor, []patc
 			break
 		}
 		if f > 3 {
-			return nil, nil, nil, errors.New("shading: 面片标志非法")
+			return nil, nil, nil, errors.New("shading: invalid patch flag")
 		}
 		pi := len(coords)
 		nCoords := 16
@@ -304,7 +304,7 @@ func (mp *meshParser) parsePatches(st, bpf int) ([]meshCoord, []rgbColor, []patc
 		for i := 0; i < nCoords; i++ {
 			x, y, ok := mp.readCoord()
 			if !ok {
-				return nil, nil, nil, errors.New("shading: 面片坐标截断")
+				return nil, nil, nil, errors.New("shading: truncated patch coordinates")
 			}
 			coords = append(coords, meshCoord{x, y})
 		}
@@ -316,7 +316,7 @@ func (mp *meshParser) parsePatches(st, bpf int) ([]meshCoord, []rgbColor, []patc
 		for i := 0; i < nCols; i++ {
 			c, ok := mp.readColor()
 			if !ok {
-				return nil, nil, nil, errors.New("shading: 面片颜色截断")
+				return nil, nil, nil, errors.New("shading: truncated patch colors")
 			}
 			colors = append(colors, c)
 		}

@@ -82,7 +82,7 @@ func New(opts ...Option) (*Engine, error) {
 		b, err = newComputeBackend(o.Backend)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("ocr: 推理后端: %w", err)
+		return nil, fmt.Errorf("ocr: inference backend: %w", err)
 	}
 	e.backend = b
 	e.dwGrouped = true
@@ -92,17 +92,17 @@ func New(opts ...Option) (*Engine, error) {
 	if dir := o.recDir(); dir != "" {
 		recData, err := readModel(dir, "rec.onnx")
 		if err != nil {
-			return nil, fmt.Errorf("ocr: rec 模型: %w", err)
+			return nil, fmt.Errorf("ocr: rec model: %w", err)
 		}
 		m, err := onnx.Parse(recData)
 		if err != nil {
-			return nil, fmt.Errorf("ocr: rec 模型: %w", err)
+			return nil, fmt.Errorf("ocr: rec model: %w", err)
 		}
 		e.recModel = m
 		if ch := m.Metadata["character"]; ch != "" {
 			dict, err := parseDict([]byte(ch))
 			if err != nil {
-				return nil, fmt.Errorf("ocr: rec 模型字符表: %w", err)
+				return nil, fmt.Errorf("ocr: rec model character table: %w", err)
 			}
 			e.chars = append([]string{"blank"}, dict...)
 			e.chars = append(e.chars, " ")
@@ -123,11 +123,11 @@ func New(opts ...Option) (*Engine, error) {
 	// cls 固定 80×160,预编译
 	clsData, err := readModel(o.ModelDir, "cls.onnx")
 	if err != nil {
-		return nil, fmt.Errorf("ocr: cls 模型: %w", err)
+		return nil, fmt.Errorf("ocr: cls model: %w", err)
 	}
 	cls, err := e.compileData(clsData, o.ClsBatchSize, []int{o.ClsBatchSize, 3, pipeline.CLS_H, pipeline.CLS_W})
 	if err != nil {
-		return nil, fmt.Errorf("ocr: cls 模型: %w", err)
+		return nil, fmt.Errorf("ocr: cls model: %w", err)
 	}
 	e.clsExec = cls
 	return e, nil
@@ -239,7 +239,7 @@ func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
 		shape := out.Shape().Dimensions
 		steps, classes := shape[1], shape[2]
 		if classes != len(e.chars) {
-			return nil, fmt.Errorf("ocr: rec 输出类数 %d 与字符表 %d 不匹配(模型与字典不配套)", classes, len(e.chars))
+			return nil, fmt.Errorf("ocr: rec output class count %d != character table %d (model and dictionary mismatch)", classes, len(e.chars))
 		}
 		for k, it := range batch {
 			text, score := pipeline.CTCDecode(f[k*steps*classes:(k+1)*steps*classes], steps, classes, e.chars)
@@ -293,11 +293,11 @@ func (e *Engine) detExec(size [2]int) (*build.Compiled, error) {
 	}
 	data, err := readModel(e.opts.ModelDir, "det.onnx")
 	if err != nil {
-		return nil, fmt.Errorf("ocr: det 模型: %w", err)
+		return nil, fmt.Errorf("ocr: det model: %w", err)
 	}
 	c, err := e.compileData(data, 1, []int{1, 3, size[1], size[0]})
 	if err != nil {
-		return nil, fmt.Errorf("ocr: det 模型: %w", err)
+		return nil, fmt.Errorf("ocr: det model: %w", err)
 	}
 	e.detCache[size] = c
 	return c, nil
@@ -315,18 +315,18 @@ func (e *Engine) recExec(width int) (*build.Compiled, error) {
 	} else {
 		data, err := readModel(e.opts.ModelDir, "rec.onnx")
 		if err != nil {
-			return nil, fmt.Errorf("ocr: rec 模型: %w", err)
+			return nil, fmt.Errorf("ocr: rec model: %w", err)
 		}
 		m, err = onnx.Parse(data)
 		if err != nil {
-			return nil, fmt.Errorf("ocr: rec 模型: %w", err)
+			return nil, fmt.Errorf("ocr: rec model: %w", err)
 		}
 	}
 	c, err := build.Compile(e.backend.(compute.Backend), m, build.Options{
 		BatchSize: e.opts.RecBatchSize, InputNCHW: []int{e.opts.RecBatchSize, 3, pipeline.REC_H, width}, DwGrouped: e.dwGrouped,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("ocr: rec 模型: %w", err)
+		return nil, fmt.Errorf("ocr: rec model: %w", err)
 	}
 	e.recCache[width] = c
 	return c, nil
@@ -355,7 +355,7 @@ func newComputeBackend(config string) (b compute.Backend, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			b = nil
-			err = fmt.Errorf("ocr: 推理后端 %q: %v", config, r)
+			err = fmt.Errorf("ocr: inference backend %q: %v", config, r)
 		}
 	}()
 	return compute.NewWithConfig(config)

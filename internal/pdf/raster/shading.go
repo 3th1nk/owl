@@ -70,7 +70,7 @@ func (r *renderer) matrixOf(v syntax.Object) matrix {
 // parseShading 解析 /Shading 字典（类型 1–7：函数/轴/径向/网格渐变）。
 func (r *renderer) parseShading(obj syntax.Object) (*shading, error) {
 	if obj == nil {
-		return nil, errors.New("shading: 缺失")
+		return nil, errors.New("shading: missing")
 	}
 	obj = r.resolve(obj)
 	var dict *syntax.Dict
@@ -81,11 +81,11 @@ func (r *renderer) parseShading(obj syntax.Object) (*shading, error) {
 	case *syntax.Dict:
 		dict = t
 	default:
-		return nil, errors.New("shading: 非字典")
+		return nil, errors.New("shading: not a dictionary")
 	}
 	st := int(intOf(r.resolve(dict.Get("ShadingType"))))
 	if st < 1 || st > 7 {
-		return nil, errors.New("shading: 类型未支持")
+		return nil, errors.New("shading: unsupported type")
 	}
 	sh := &shading{kind: st, cs: r.parseColorSpace(dict.Get("ColorSpace")), matrix: identity}
 	if bg := r.floatArray(dict.Get("Background")); len(bg) > 0 {
@@ -94,12 +94,12 @@ func (r *renderer) parseShading(obj syntax.Object) (*shading, error) {
 	}
 	if st >= 4 {
 		if stm == nil {
-			return nil, errors.New("shading: 网格渐变缺流")
+			return nil, errors.New("shading: mesh gradient missing stream")
 		}
 		if fobj := dict.Get("Function"); fobj != nil {
 			fn, err := r.parseFunction(fobj, 0)
 			if err != nil || fn == nil {
-				return nil, errors.New("shading: Function 非法")
+				return nil, errors.New("shading: invalid Function")
 			}
 			sh.fn = fn
 		}
@@ -123,10 +123,10 @@ func (r *renderer) parseShading(obj syntax.Object) (*shading, error) {
 		}
 		sh.coords = r.floatArray(dict.Get("Coords"))
 		if st == 2 && len(sh.coords) < 4 {
-			return nil, errors.New("shading: Coords 缺失")
+			return nil, errors.New("shading: missing Coords")
 		}
 		if st == 3 && len(sh.coords) < 6 {
-			return nil, errors.New("shading: Coords 缺失")
+			return nil, errors.New("shading: missing Coords")
 		}
 		if ext, ok := r.resolve(dict.Get("Extend")).(syntax.Array); ok {
 			for i := 0; i < 2 && i < len(ext); i++ {
@@ -136,7 +136,7 @@ func (r *renderer) parseShading(obj syntax.Object) (*shading, error) {
 	}
 	fn, err := r.parseFunction(dict.Get("Function"), 0)
 	if err != nil || fn == nil {
-		return nil, errors.New("shading: Function 缺失/非法")
+		return nil, errors.New("shading: missing or invalid Function")
 	}
 	sh.fn = fn
 	return sh, nil
@@ -644,7 +644,7 @@ func posMod(v, step float64) float64 {
 
 func (r *renderer) parseFunction(obj syntax.Object, depth int) (shadeFunc, error) {
 	if obj == nil || depth > 8 {
-		return nil, errors.New("function: 缺失或嵌套过深")
+		return nil, errors.New("function: missing or nested too deep")
 	}
 	obj = r.resolve(obj)
 	var dict *syntax.Dict
@@ -655,7 +655,7 @@ func (r *renderer) parseFunction(obj syntax.Object, depth int) (shadeFunc, error
 	case *syntax.Dict:
 		dict = t
 	default:
-		return nil, errors.New("function: 非字典")
+		return nil, errors.New("function: not a dictionary")
 	}
 	ft := int(intOf(r.resolve(dict.Get("FunctionType"))))
 	domain := r.floatArray(dict.Get("Domain"))
@@ -721,13 +721,13 @@ func (r *renderer) parseFunction(obj syntax.Object, depth int) (shadeFunc, error
 		}
 		funcsArr, ok := r.resolve(dict.Get("Functions")).(syntax.Array)
 		if !ok || len(funcsArr) == 0 {
-			return nil, errors.New("function: 拼接缺子函数")
+			return nil, errors.New("function: stitching missing sub-functions")
 		}
 		var subs []shadeFunc
 		for _, item := range funcsArr {
 			fn, err := r.parseFunction(item, depth+1)
 			if err != nil || fn == nil {
-				return nil, errors.New("function: 子函数非法")
+				return nil, errors.New("function: invalid sub-function")
 			}
 			subs = append(subs, fn)
 		}
@@ -740,7 +740,7 @@ func (r *renderer) parseFunction(obj syntax.Object, depth int) (shadeFunc, error
 		}, nil
 	case 4:
 		if stm == nil {
-			return nil, errors.New("function: Type4 缺流")
+			return nil, errors.New("function: Type4 missing stream")
 		}
 		data := string(r.pdf.ReadStreamData(stm))
 		prog, err := parsePSProgram(data)
@@ -749,7 +749,7 @@ func (r *renderer) parseFunction(obj syntax.Object, depth int) (shadeFunc, error
 		}
 		return &psFunc{prog: prog, clamp: clampRange}, nil
 	default:
-		return nil, errors.New("function: 类型未支持")
+		return nil, errors.New("function: unsupported type")
 	}
 }
 
@@ -1017,7 +1017,7 @@ func parsePSProgram(src string) ([]psTok, error) {
 
 func parsePSBlock(s string, pos *int, depth int) ([]psTok, error) {
 	if depth > 8 {
-		return nil, errors.New("ps: 嵌套过深")
+		return nil, errors.New("ps: nesting too deep")
 	}
 	var out []psTok
 	for *pos < len(s) {

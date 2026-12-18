@@ -278,7 +278,7 @@ type renderer struct {
 }
 
 // errTooManyOps 为单页内容流算子数上限（防病态流长时间占用）。
-var errTooManyOps = errors.New("raster: 内容流算子过多")
+var errTooManyOps = errors.New("raster: too many content stream operators")
 
 func (r *renderer) warn(key string) {
 	if r.warnings == nil {
@@ -294,11 +294,11 @@ func (r *renderer) warn(key string) {
 func RenderPage(pdf *syntax.Document, pageDict *syntax.Dict, opts Options) (pg *Page, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			pg, err = nil, fmt.Errorf("raster: 渲染页失败: %v", rec)
+			pg, err = nil, fmt.Errorf("raster: page render failed: %v", rec)
 		}
 	}()
 	if pdf == nil || pageDict == nil {
-		return nil, errors.New("raster: 空页面")
+		return nil, errors.New("raster: empty page")
 	}
 	ctx := opts.Context
 	if ctx == nil {
@@ -324,7 +324,7 @@ func RenderPage(pdf *syntax.Document, pageDict *syntax.Dict, opts Options) (pg *
 		wpt, hpt = hpt, wpt
 	}
 	if wpt <= 0 || hpt <= 0 {
-		return nil, errors.New("raster: 页面尺寸非法")
+		return nil, errors.New("raster: invalid page dimensions")
 	}
 	scale := dpi / 72
 	W := int(math.Round(wpt * scale))
@@ -407,7 +407,7 @@ func RenderPage(pdf *syntax.Document, pageDict *syntax.Dict, opts Options) (pg *
 	}
 	d2u, ok := u2d.invert()
 	if !ok {
-		return nil, errors.New("raster: 页变换奇异")
+		return nil, errors.New("raster: singular page transform")
 	}
 	var rgba *image.RGBA
 	if !r.analyze {

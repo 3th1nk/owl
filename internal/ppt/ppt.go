@@ -67,12 +67,12 @@ type record struct {
 // 排列的幻灯片。
 func Parse(stream, pictures []byte) ([]Slide, error) {
 	if len(stream) < 8 {
-		return nil, errors.New("ppt: 流过短")
+		return nil, errors.New("ppt: stream too short")
 	}
 	var slides []Slide
 	top, ok := parseTopLevel(stream)
 	if !ok {
-		return nil, errors.New("ppt: 无法解析顶层记录")
+		return nil, errors.New("ppt: cannot parse top-level record")
 	}
 	// 取最新的 UserEditAtom 并沿编辑链汇集持久化目录。
 	var lastEdit *record
@@ -290,7 +290,7 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 		}
 	}
 	if len(slides) == 0 {
-		return nil, fmt.Errorf("ppt: 未找到幻灯片")
+		return nil, fmt.Errorf("ppt: no slides found")
 	}
 	return slides, nil
 }

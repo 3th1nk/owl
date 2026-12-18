@@ -57,15 +57,15 @@ func (e *Engine) loadTable() error {
 	}
 	data, err := readModel(e.opts.ModelDir, tableModelFile)
 	if err != nil {
-		return fmt.Errorf("ocr: table 模型: %w", err)
+		return fmt.Errorf("ocr: table model: %w", err)
 	}
 	m, err := onnx.Parse(data)
 	if err != nil {
-		return fmt.Errorf("ocr: table 模型: %w", err)
+		return fmt.Errorf("ocr: table model: %w", err)
 	}
 	w, err := pipeline.NewTableWeights(m)
 	if err != nil {
-		return fmt.Errorf("ocr: table 模型: %w", err)
+		return fmt.Errorf("ocr: table model: %w", err)
 	}
 	// 词表：BOS + metadata character（逐行）+ EOS，共 Classes 项
 	chars := make([]string, 0, w.Classes+2)
@@ -82,7 +82,7 @@ func (e *Engine) loadTable() error {
 	}
 	chars = append(chars, "eos")
 	if len(chars) != w.Classes {
-		return fmt.Errorf("ocr: table 词表 %d 项 != 类数 %d", len(chars), w.Classes)
+		return fmt.Errorf("ocr: table vocab %d entries != class count %d", len(chars), w.Classes)
 	}
 	exec, err := build.CompileTableEncoder(e.backend, m, build.Options{
 		BatchSize: 1,
@@ -90,7 +90,7 @@ func (e *Engine) loadTable() error {
 		DwGrouped: e.dwGrouped,
 	}, tableEncoderOut, tableProjName)
 	if err != nil {
-		return fmt.Errorf("ocr: table 模型: %w", err)
+		return fmt.Errorf("ocr: table model: %w", err)
 	}
 	e.tableW, e.tableChars, e.tableExec = w, chars, exec
 	return nil
@@ -114,7 +114,7 @@ func (e *Engine) RecognizeTable(w, h int, rgb []uint8, lines []Line) (*TableResu
 	}
 	shape := out.Shape().Dimensions // [1, HW, 352]：前 256 投影特征，后 96 原始特征
 	if len(shape) != 3 || shape[2] != 256+96 {
-		return nil, fmt.Errorf("ocr: table encoder 输出形状 %v 不符", shape)
+		return nil, fmt.Errorf("ocr: table encoder output shape %v mismatch", shape)
 	}
 	hw := shape[1]
 	encProj := make([]float32, hw*256)

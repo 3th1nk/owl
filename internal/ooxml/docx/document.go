@@ -79,7 +79,7 @@ func Read(p *ooxml.Package) (*Document, *Styles, error) {
 	root, _ := ooxml.ParseTree(data)
 	body := root.Child("body")
 	if body == nil {
-		return nil, nil, fmt.Errorf("docx: 缺少 w:body")
+		return nil, nil, fmt.Errorf("docx: missing w:body")
 	}
 
 	styles := ReadStyles(p, main)

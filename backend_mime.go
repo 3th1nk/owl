@@ -33,7 +33,7 @@ func parseMIME(data []byte) (*mimeEntity, error) {
 	br := bufio.NewReader(bytes.NewReader(data))
 	hdr, err := textproto.NewReader(br).ReadMIMEHeader()
 	if err != nil {
-		return nil, fmt.Errorf("mime: 头部解析失败: %w", err)
+		return nil, fmt.Errorf("mime: parse header: %w", err)
 	}
 	body, _ := io.ReadAll(br)
 	return parseMIMEEntity(hdr, body, 0)
@@ -41,7 +41,7 @@ func parseMIME(data []byte) (*mimeEntity, error) {
 
 func parseMIMEEntity(hdr textproto.MIMEHeader, rawBody []byte, depth int) (*mimeEntity, error) {
 	if depth > 16 {
-		return nil, fmt.Errorf("mime: 嵌套过深")
+		return nil, fmt.Errorf("mime: nesting too deep")
 	}
 	e := &mimeEntity{Header: hdr}
 	ct := hdr.Get("Content-Type")

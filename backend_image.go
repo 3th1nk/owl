@@ -43,11 +43,11 @@ type imageFrame struct {
 // 标题与阅读序，并接入表格结构识别与公式识别——与 PDF 扫描页同款能力。
 func parseImage(ctx context.Context, doc *Document, data []byte, o parseOptions) error {
 	if o.ocr == nil {
-		return fmt.Errorf("owl: 图片格式需要 OCR 引擎（经 owl.WithOCR 注入）")
+		return fmt.Errorf("owl: image format requires an OCR engine (inject via owl.WithOCR)")
 	}
 	frames, format, err := decodeImageFrames(ctx, data)
 	if err != nil {
-		return fmt.Errorf("owl: 图片解码失败: %w", err)
+		return fmt.Errorf("owl: decode image: %w", err)
 	}
 	doc.Source.MIME = "image/" + format
 
@@ -58,14 +58,14 @@ func parseImage(ctx context.Context, doc *Document, data []byte, o parseOptions)
 		w, h := fr.img.Bounds().Dx(), fr.img.Bounds().Dy()
 		rgb, ok := imageToRGB(fr.img)
 		if !ok {
-			return fmt.Errorf("owl: 图片尺寸无效")
+			return fmt.Errorf("owl: invalid image dimensions")
 		}
 		w, h, rgb = orientRGB(w, h, rgb, fr.orient)
 		doc.Pages = append(doc.Pages, Page{Width: float64(w), Height: float64(h)})
 
 		ols, err := o.ocr.RecognizePage(w, h, rgb)
 		if err != nil {
-			return fmt.Errorf("owl: 图片 OCR: %w", err)
+			return fmt.Errorf("owl: image OCR: %w", err)
 		}
 		pageNum := pageIdx + 1
 
@@ -74,7 +74,7 @@ func parseImage(ctx context.Context, doc *Document, data []byte, o parseOptions)
 		if o.layout != nil {
 			regions, err = o.layout.RecognizeLayoutPage(w, h, rgb)
 			if err != nil {
-				return fmt.Errorf("owl: 图片版面: %w", err)
+				return fmt.Errorf("owl: image layout: %w", err)
 			}
 		}
 		lines, olsIdx := ocrLinesToAssemblyPix(ols, pageNum, w, h)

@@ -12,7 +12,7 @@ import (
 )
 
 // ErrWrongPassword 表示密码校验失败（区别于 ErrEncrypted）。
-var ErrWrongPassword = errors.New("pdf: 密码错误")
+var ErrWrongPassword = errors.New("pdf: incorrect password")
 
 // padBytes 为规范规定的 32 字节密码填充（ISO 32000 7.6.3.3）。
 var padBytes = []byte{

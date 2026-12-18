@@ -30,15 +30,15 @@ func (e *Engine) formulaInit() (*formulaEngine, error) {
 	}
 	data, err := readModel(e.opts.FormulaModelDir, "formula.onnx")
 	if err != nil {
-		return nil, fmt.Errorf("ocr: 公式模型: %w", err)
+		return nil, fmt.Errorf("ocr: formula model: %w", err)
 	}
 	m, err := onnx.Parse(data)
 	if err != nil {
-		return nil, fmt.Errorf("ocr: 公式模型解析: %w", err)
+		return nil, fmt.Errorf("ocr: parse formula model: %w", err)
 	}
 	comp, err := build.CompileFormulaEncoder(e.backend, m, build.Options{BatchSize: 1, DwGrouped: e.dwGrouped})
 	if err != nil {
-		return nil, fmt.Errorf("ocr: 公式 encoder 编译: %w", err)
+		return nil, fmt.Errorf("ocr: compile formula encoder: %w", err)
 	}
 	var loop *onnx.Node
 	for _, n := range m.Graph.Nodes {
@@ -48,7 +48,7 @@ func (e *Engine) formulaInit() (*formulaEngine, error) {
 	}
 	if loop == nil || loop.Attr("body") == nil || loop.Attr("body").G == nil {
 		comp.Finalize()
-		return nil, fmt.Errorf("ocr: 公式模型无 Loop 子图")
+		return nil, fmt.Errorf("ocr: formula model has no Loop subgraph")
 	}
 	w, err := pipeline.ExtractFormulaDecoderWeights(m, loop.Attr("body").G)
 	if err != nil {
@@ -86,7 +86,7 @@ func (e *Engine) RecognizeFormula(w, h int, rgb []uint8) (string, error) {
 	in := tensors.FromFlatDataAndDimensions(inp, 1, pipeline.FormulaInputSize, pipeline.FormulaInputSize, 1)
 	outs := fe.comp.MustRunFormula(in)
 	if len(outs) != 12 {
-		return "", fmt.Errorf("ocr: 公式 encoder 输出 %d != 12", len(outs))
+		return "", fmt.Errorf("ocr: formula encoder outputs %d != 12", len(outs))
 	}
 	encT := outs[0].Shape().Dimensions[2]
 	cross := make([]float32, 0, 12*encT*512)

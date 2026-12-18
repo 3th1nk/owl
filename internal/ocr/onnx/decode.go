@@ -67,7 +67,7 @@ func Parse(data []byte) (*Model, error) {
 		}
 	}
 	if m.Graph == nil {
-		return nil, fmt.Errorf("onnx: 模型无 graph")
+		return nil, fmt.Errorf("onnx: model has no graph")
 	}
 	m.Graph.collectConstants()
 	return m, nil
@@ -288,7 +288,7 @@ func decodeAttribute(c *cursor) (Attribute, error) {
 			}
 			sg, err := decodeGraph(sub)
 			if err != nil {
-				return a, fmt.Errorf("attr %q 子图: %w", a.Name, err)
+				return a, fmt.Errorf("attr %q subgraph: %w", a.Name, err)
 			}
 			sg.collectConstants()
 			a.G, a.Kind = sg, KindGraph

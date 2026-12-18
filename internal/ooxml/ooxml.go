@@ -41,10 +41,10 @@ type Package struct {
 func Open(data []byte, limits Limits) (*Package, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return nil, fmt.Errorf("ooxml: zip 打开失败: %w", err)
+		return nil, fmt.Errorf("ooxml: open zip: %w", err)
 	}
 	if len(zr.File) > limits.MaxEntries {
-		return nil, fmt.Errorf("ooxml: zip 条目数 %d 超过上限 %d", len(zr.File), limits.MaxEntries)
+		return nil, fmt.Errorf("ooxml: zip entry count %d exceeds cap %d", len(zr.File), limits.MaxEntries)
 	}
 	p := &Package{
 		files:  make(map[string]*zip.File, len(zr.File)),
@@ -91,11 +91,11 @@ func (p *Package) Names() []string { return p.names }
 func (p *Package) Part(name string) ([]byte, error) {
 	f, ok := p.files[NormalizeName(name)]
 	if !ok {
-		return nil, fmt.Errorf("ooxml: 部件不存在: %s", name)
+		return nil, fmt.Errorf("ooxml: part not found: %s", name)
 	}
 	rc, err := f.Open()
 	if err != nil {
-		return nil, fmt.Errorf("ooxml: 部件打开失败 %s: %w", name, err)
+		return nil, fmt.Errorf("ooxml: open part %s: %w", name, err)
 	}
 	defer rc.Close()
 
@@ -105,10 +105,10 @@ func (p *Package) Part(name string) ([]byte, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("ooxml: 部件读取失败 %s: %w", name, err)
+		return nil, fmt.Errorf("ooxml: read part %s: %w", name, err)
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("ooxml: 部件超过大小上限: %s", name)
+		return nil, fmt.Errorf("ooxml: part exceeds size cap: %s", name)
 	}
 	p.read += int64(len(data))
 	return data, nil

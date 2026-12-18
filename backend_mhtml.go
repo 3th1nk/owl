@@ -67,7 +67,7 @@ func parseMHTML(ctx context.Context, doc *Document, data []byte, opts parseOptio
 		setRootAttrIfAbsent(doc, "mhtml.mode", "text")
 		return nil
 	}
-	return fmt.Errorf("mhtml: 未找到 HTML 或文本正文部件")
+	return fmt.Errorf("mhtml: no HTML or plain-text body part found")
 }
 
 // selectMHTMLRoot 按 DocVortex MhtmlArchive._select_root 规则选根文档：

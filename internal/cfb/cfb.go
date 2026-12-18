@@ -67,15 +67,15 @@ func Kind(data []byte) string {
 // Open 解析复合文档容器并建立流索引。
 func Open(data []byte) (*File, error) {
 	if len(data) < 512 || !bytes.Equal(data[:8], signature) {
-		return nil, errors.New("cfb: 非法头签名")
+		return nil, errors.New("cfb: invalid header signature")
 	}
 	secShift := binary.LittleEndian.Uint16(data[0x1E:])
 	miniShift := binary.LittleEndian.Uint16(data[0x20:])
 	if secShift < 7 || secShift > 16 {
-		return nil, fmt.Errorf("cfb: 非法扇区大小指数 %d", secShift)
+		return nil, fmt.Errorf("cfb: invalid sector size exponent %d", secShift)
 	}
 	if miniShift < 3 || miniShift > secShift {
-		return nil, fmt.Errorf("cfb: 非法 Mini 扇区指数 %d", miniShift)
+		return nil, fmt.Errorf("cfb: invalid mini sector index %d", miniShift)
 	}
 	f := &File{
 		data:         data,
@@ -102,7 +102,7 @@ func Open(data []byte) (*File, error) {
 		if d.typ == 5 {
 			b, err := f.readRegular(d.start, d.size)
 			if err != nil {
-				return nil, fmt.Errorf("cfb: Mini 流读取失败: %w", err)
+				return nil, fmt.Errorf("cfb: read mini stream: %w", err)
 			}
 			f.rootStream = b
 			break
@@ -143,7 +143,7 @@ func (f *File) Stream(name string) ([]byte, error) {
 		}
 		return b, nil
 	}
-	return nil, fmt.Errorf("cfb: 流不存在: %s", name)
+	return nil, fmt.Errorf("cfb: stream not found: %s", name)
 }
 
 // Has 报告是否存在指定名称的流。
@@ -171,12 +171,12 @@ func (f *File) readFAT() error {
 	seen := map[uint32]bool{}
 	for next != endOfChain && next != freeSect && next != 0 {
 		if seen[next] || len(difat) > 1<<20 {
-			return errors.New("cfb: DIFAT 链成环")
+			return errors.New("cfb: DIFAT chain cycle")
 		}
 		seen[next] = true
 		off := f.sectorOffset(next)
 		if off < 0 || off+f.sectorSize > len(f.data) {
-			return errors.New("cfb: DIFAT 扇区越界")
+			return errors.New("cfb: DIFAT sector out of range")
 		}
 		sec := f.data[off : off+f.sectorSize]
 		n := f.sectorSize/4 - 1
@@ -193,7 +193,7 @@ func (f *File) readFAT() error {
 	for _, sid := range difat {
 		off := f.sectorOffset(sid)
 		if off < 0 || off+f.sectorSize > len(f.data) {
-			return errors.New("cfb: FAT 扇区越界")
+			return errors.New("cfb: FAT sector out of range")
 		}
 		sec := f.data[off : off+f.sectorSize]
 		for i := 0; i < per; i++ {
@@ -208,7 +208,7 @@ func (f *File) readDirs() error {
 	start := binary.LittleEndian.Uint32(f.data[0x30:])
 	raw, err := f.readRegular(start, 0)
 	if err != nil {
-		return fmt.Errorf("cfb: 目录流读取失败: %w", err)
+		return fmt.Errorf("cfb: read directory stream: %w", err)
 	}
 	for i := 0; i+128 <= len(raw); i += 128 {
 		e := raw[i : i+128]
@@ -249,7 +249,7 @@ func (f *File) readMiniFAT() error {
 	}
 	raw, err := f.readRegular(start, 0)
 	if err != nil {
-		return fmt.Errorf("cfb: MiniFAT 读取失败: %w", err)
+		return fmt.Errorf("cfb: read MiniFAT: %w", err)
 	}
 	for i := 0; i+4 <= len(raw); i += 4 {
 		f.miniFAT = append(f.miniFAT, binary.LittleEndian.Uint32(raw[i:]))
@@ -280,10 +280,10 @@ func (f *File) readChain(start uint32, size uint64, mini bool) ([]byte, error) {
 	}
 	for cur != endOfChain && cur != freeSect {
 		if int(cur) >= len(table) {
-			return nil, errors.New("cfb: 扇区链指向表外")
+			return nil, errors.New("cfb: sector chain points outside the table")
 		}
 		if seen[cur] {
-			return nil, errors.New("cfb: 扇区链成环")
+			return nil, errors.New("cfb: sector chain cycle")
 		}
 		seen[cur] = true
 		var off int
@@ -297,7 +297,7 @@ func (f *File) readChain(start uint32, size uint64, mini bool) ([]byte, error) {
 				out = append(out, base[off:minInt(off+ss, len(base))]...)
 				break
 			}
-			return nil, errors.New("cfb: 扇区越界")
+			return nil, errors.New("cfb: sector out of range")
 		}
 		out = append(out, base[off:off+ss]...)
 		if size > 0 && len(out) >= limit {

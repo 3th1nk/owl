@@ -152,7 +152,7 @@ func predefInit() {
 		predefTab = map[string]*predefTable{}
 		be := binary.LittleEndian
 		if len(raw) < 4 {
-			predefErr = fmt.Errorf("cmaps.bin 截断")
+			predefErr = fmt.Errorf("cmaps.bin truncated")
 			return
 		}
 		n := int(be.Uint32(raw))
@@ -161,7 +161,7 @@ func predefInit() {
 			nameLen := int(raw[pos])
 			pos++
 			if pos+nameLen+8 > len(raw) {
-				predefErr = fmt.Errorf("cmaps.bin 目录截断")
+				predefErr = fmt.Errorf("cmaps.bin directory truncated")
 				return
 			}
 			name := string(raw[pos : pos+nameLen])

@@ -20,15 +20,15 @@ import (
 func CompileFormulaEncoder(backend compute.Backend, m *onnx.Model, opts Options) (*FormulaCompiled, error) {
 	loop := findLoop(m.Graph)
 	if loop == nil {
-		return nil, fmt.Errorf("ocr: 公式模型无 Loop 子图")
+		return nil, fmt.Errorf("ocr: formula model has no Loop subgraph")
 	}
 	body := loop.Attr("body")
 	if body == nil || body.G == nil {
-		return nil, fmt.Errorf("ocr: Loop 无 body 子图")
+		return nil, fmt.Errorf("ocr: Loop has no body subgraph")
 	}
 	captured := capturedOutputs(m.Graph, body.G)
 	if len(captured) == 0 {
-		return nil, fmt.Errorf("ocr: Loop 子图无外层捕获")
+		return nil, fmt.Errorf("ocr: Loop subgraph has no outer capture")
 	}
 	// 以捕获名集合为输出闭包编译（浅拷贝 Graph 换 Outputs，节点集共享只读）
 	var outInfos []onnx.ValueInfo

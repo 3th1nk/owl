@@ -34,11 +34,11 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 	}
 	ofdData, err := z.Read("OFD.xml")
 	if err != nil {
-		return fmt.Errorf("ofd: 缺 OFD.xml: %w", err)
+		return fmt.Errorf("ofd: missing OFD.xml: %w", err)
 	}
 	ofdTree, err := ooxml.ParseTree(decodeXMLCharset(ofdData))
 	if err != nil && ofdTree == nil {
-		return fmt.Errorf("ofd: OFD.xml 解析失败: %w", err)
+		return fmt.Errorf("ofd: parse OFD.xml: %w", err)
 	}
 	var docRoots []string
 	for _, n := range ofdTree.Descendants("DocRoot") {
@@ -47,7 +47,7 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 		}
 	}
 	if len(docRoots) == 0 {
-		return fmt.Errorf("ofd: OFD.xml 无 DocRoot")
+		return fmt.Errorf("ofd: OFD.xml has no DocRoot")
 	}
 	pageNo := 0
 	mediaIdx := map[string]int{}
@@ -57,11 +57,11 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 		}
 		docData, err := z.Read(docRoot)
 		if err != nil {
-			return fmt.Errorf("ofd: 读取 Document.xml 失败: %w", err)
+			return fmt.Errorf("ofd: read Document.xml: %w", err)
 		}
 		docTree, err := ooxml.ParseTree(decodeXMLCharset(docData))
 		if err != nil && docTree == nil {
-			return fmt.Errorf("ofd: Document.xml 解析失败: %w", err)
+			return fmt.Errorf("ofd: parse Document.xml: %w", err)
 		}
 		baseDir := path.Dir(docRoot)
 		if baseDir == "." {

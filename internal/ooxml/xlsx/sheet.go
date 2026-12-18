@@ -117,7 +117,7 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 				}
 			case "c":
 				if cellCount >= maxCells {
-					return fmt.Errorf("xlsx: 工作表 %s 超过单元格上限 %d", entry.Name, maxCells)
+					return fmt.Errorf("xlsx: sheet %s exceeds cell cap %d", entry.Name, maxCells)
 				}
 				if ref := attrVal(t, "r"); ref != "" {
 					if col, rowNum, ok := parseRef(ref); ok {
@@ -184,7 +184,7 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("xlsx: worksheet 解析失败: %w", err)
+		return nil, fmt.Errorf("xlsx: parse worksheet: %w", err)
 	}
 	if len(tablePartIDs) > 0 {
 		rels := p.RelsOf(entry.Path)

@@ -42,7 +42,7 @@ func ParseTree(data []byte) (*TreeNode, error) {
 				break
 			}
 			// 容忍截断：返回已解析的部分，但保留错误供调用方感知。
-			return root, fmt.Errorf("ooxml: xml 解析中断: %w", err)
+			return root, fmt.Errorf("ooxml: xml parse aborted: %w", err)
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:

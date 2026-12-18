@@ -41,7 +41,7 @@ func ParseLatex(s string) (*MathNode, error) {
 	p := &latexParser{src: []rune(s)}
 	row := p.parseRow(true)
 	if p.pos < len(p.src) {
-		return nil, fmt.Errorf("latex: 位置 %d 残留 %q", p.pos, string(p.src[p.pos:min(p.pos+8, len(p.src))]))
+		return nil, fmt.Errorf("latex: position %d has leftover %q", p.pos, string(p.src[p.pos:min(p.pos+8, len(p.src))]))
 	}
 	if row == nil {
 		row = &MathNode{Kind: "row"}

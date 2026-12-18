@@ -38,7 +38,7 @@ func parseType1(data []byte) (*type1Font, error) {
 	_ = clearPart
 	plain := type1Decrypt(encPart, 55665)
 	if len(plain) < 4 {
-		return nil, errors.New("type1: eexec 数据过短")
+		return nil, errors.New("type1: eexec data too short")
 	}
 	body := plain[4:]
 	lenIV := 4
@@ -154,7 +154,7 @@ func parseType1(data []byte) (*type1Font, error) {
 		}
 	}
 	if len(f.glyphs) == 0 {
-		return nil, errors.New("type1: 无 CharStrings")
+		return nil, errors.New("type1: no CharStrings")
 	}
 	for name := range f.glyphs {
 		if r := font.GlyphNameRune(name); r > 0 {
@@ -194,13 +194,13 @@ func type1Split(data []byte) (clearPart, encPart []byte, err error) {
 			}
 		}
 		if len(encPart) == 0 {
-			return nil, nil, errors.New("type1: PFB 无加密段")
+			return nil, nil, errors.New("type1: PFB has no encrypted segment")
 		}
 		return clearPart, encPart, nil
 	}
 	idx := bytes.Index(data, []byte("eexec"))
 	if idx < 0 {
-		return nil, nil, errors.New("type1: 未找到 eexec")
+		return nil, nil, errors.New("type1: eexec not found")
 	}
 	clearPart = data[:idx]
 	rest := data[idx+len("eexec"):]

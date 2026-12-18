@@ -33,16 +33,16 @@ type formulaTokenizerFile struct {
 func LoadFormulaTokenizer(dir string) (*FormulaTokenizer, error) {
 	raw, err := os.ReadFile(dir + "/tokenizer.json")
 	if err != nil {
-		return nil, fmt.Errorf("ocr: 读取词表: %w", err)
+		return nil, fmt.Errorf("ocr: read vocab: %w", err)
 	}
 	var f formulaTokenizerFile
 	if err := json.Unmarshal(raw, &f); err != nil {
-		return nil, fmt.Errorf("ocr: 解析 tokenizer.json: %w", err)
+		return nil, fmt.Errorf("ocr: parse tokenizer.json: %w", err)
 	}
 	t := &FormulaTokenizer{id2tok: make([]string, len(f.Vocab)), special: map[int]bool{}}
 	for tok, id := range f.Vocab {
 		if id < 0 || id >= len(t.id2tok) {
-			return nil, fmt.Errorf("ocr: 词表 id %d 越界（词表 %d 项）", id, len(t.id2tok))
+			return nil, fmt.Errorf("ocr: vocab id %d out of range (vocab %d entries)", id, len(t.id2tok))
 		}
 		t.id2tok[id] = tok
 	}
@@ -53,7 +53,7 @@ func LoadFormulaTokenizer(dir string) (*FormulaTokenizer, error) {
 	}
 	for i, tok := range t.id2tok {
 		if tok == "" {
-			return nil, fmt.Errorf("ocr: 词表 id %d 缺失", i)
+			return nil, fmt.Errorf("ocr: vocab id %d missing", i)
 		}
 	}
 	return t, nil

@@ -25,15 +25,15 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	}
 	root := pdf.Root()
 	if root == nil {
-		return fmt.Errorf("pdf: 缺少文档目录")
+		return fmt.Errorf("pdf: missing document catalog")
 	}
 	pagesDict, ok := pdf.Resolve(root.Get("Pages")).(*syntax.Dict)
 	if !ok {
-		return fmt.Errorf("pdf: 缺少页树")
+		return fmt.Errorf("pdf: missing page tree")
 	}
 	pages := collectPages(pdf, pagesDict, 0)
 	if len(pages) == 0 {
-		return fmt.Errorf("pdf: 无页面")
+		return fmt.Errorf("pdf: no pages")
 	}
 	// 页码选择（WithPages）：只解析选中的页（含跳过其 OCR 推理），
 	// IR 页码保持原文档页码不重排（RAG 溯源口径）。书签与结构树
@@ -57,7 +57,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			}
 		}
 		if len(filtered) == 0 {
-			return fmt.Errorf("pdf: 页码选择 %q 未命中任何页（共 %d 页）", opts.pages, len(origPages))
+			return fmt.Errorf("pdf: page selection %q matched no pages (document has %d)", opts.pages, len(origPages))
 		}
 		pages = filtered
 	}
@@ -163,14 +163,14 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			if iw, ih, rgb, ok := selectOCRPageImage(pdf, pageDict, opts, &w, &h, &pageSizes[pi]); ok {
 				ols, err := opts.ocr.RecognizePage(iw, ih, rgb)
 				if err != nil {
-					return fmt.Errorf("pdf: 第 %d 页 OCR: %w", pageNums[pi], err)
+					return fmt.Errorf("pdf: OCR page %d: %w", pageNums[pi], err)
 				}
 				// 版面模型（WithLayout 注入）：区域路由与阅读序
 				var regions []LayoutRegion
 				if opts.layout != nil {
 					regions, err = opts.layout.RecognizeLayoutPage(iw, ih, rgb)
 					if err != nil {
-						return fmt.Errorf("pdf: 第 %d 页版面: %w", pageNums[pi], err)
+						return fmt.Errorf("pdf: layout page %d: %w", pageNums[pi], err)
 					}
 				}
 				pageIW[pi], pageIH[pi] = iw, ih
@@ -555,7 +555,7 @@ func parsePageSpec(spec string) (map[int]bool, error) {
 			from, err1 := strconv.Atoi(strings.TrimSpace(a))
 			to, err2 := strconv.Atoi(strings.TrimSpace(b))
 			if err1 != nil || err2 != nil || from < 1 || to < from {
-				return nil, fmt.Errorf("pdf: 页码段非法 %q（页码从 1 起）", part)
+				return nil, fmt.Errorf("pdf: invalid page range %q (pages start at 1)", part)
 			}
 			for p := from; p <= to; p++ {
 				sel[p] = true
@@ -564,12 +564,12 @@ func parsePageSpec(spec string) (map[int]bool, error) {
 		}
 		p, err := strconv.Atoi(part)
 		if err != nil || p < 1 {
-			return nil, fmt.Errorf("pdf: 页码非法 %q（页码从 1 起）", part)
+			return nil, fmt.Errorf("pdf: invalid page %q (pages start at 1)", part)
 		}
 		sel[p] = true
 	}
 	if len(sel) == 0 {
-		return nil, fmt.Errorf("pdf: 页码选择为空 %q", spec)
+		return nil, fmt.Errorf("pdf: empty page selection %q", spec)
 	}
 	return sel, nil
 }

@@ -117,7 +117,7 @@ type sheetBuilder struct {
 // Parse 解析 Workbook 流（BIFF8 或 BIFF5）。
 func Parse(workbook []byte) ([]Sheet, error) {
 	if len(workbook) < 8 {
-		return nil, errors.New("xls: 流过短")
+		return nil, errors.New("xls: stream too short")
 	}
 	// 全局子流。
 	off := 0
@@ -159,7 +159,7 @@ func Parse(workbook []byte) ([]Sheet, error) {
 		}
 		switch typ {
 		case recFilePass:
-			return nil, errors.New("xls: 加密工作簿暂不支持")
+			return nil, errors.New("xls: encrypted workbooks not supported yet")
 		case recCodePage:
 			if len(data) >= 2 {
 				if cp := int(binary.LittleEndian.Uint16(data)); cp > 0 {
@@ -225,7 +225,7 @@ func Parse(workbook []byte) ([]Sheet, error) {
 		}
 	}
 	if !reachedEOF || len(sheets) == 0 {
-		return nil, fmt.Errorf("xls: 全局子流不完整")
+		return nil, fmt.Errorf("xls: incomplete globals substream")
 	}
 	sst := parseSST(sstSegs)
 	var groupData []byte
@@ -294,7 +294,7 @@ func Parse(workbook []byte) ([]Sheet, error) {
 		out[ps.outIdx].Charts = append(out[ps.outIdx].Charts, ct)
 	}
 	if len(out) == 0 {
-		return nil, errors.New("xls: 未解析出工作表")
+		return nil, errors.New("xls: no sheets parsed")
 	}
 	return out, nil
 }
@@ -342,11 +342,11 @@ func parseBoundSheet(data []byte, biff8 bool, codepage int) (boundSheet, bool) {
 
 func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFmts []int, formats map[int]string, date1904, biff8 bool, codepage int, bstore map[int]Image, sheetIndex int, externSheets []int) error {
 	if start+4 > len(workbook) {
-		return errors.New("xls: 工作表偏移越界")
+		return errors.New("xls: sheet offset out of range")
 	}
 	typ := binary.LittleEndian.Uint16(workbook[start:])
 	if typ != recBOF {
-		return errors.New("xls: 工作表不以 BOF 开始")
+		return errors.New("xls: sheet does not start with BOF")
 	}
 	var pending *[3]int // 公式字符串结果的 (row,col,xf)
 	var drawingChunks [][]byte

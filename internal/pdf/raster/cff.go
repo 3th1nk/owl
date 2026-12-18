@@ -353,28 +353,28 @@ func parseCFFFDSelect(data []byte, off, nGlyphs int) []int {
 // parseCFF 解析裸 CFF 字体数据。
 func parseCFF(data []byte) (*cffFont, error) {
 	if len(data) < 4 || data[0] != 1 {
-		return nil, errors.New("cff: 头非法")
+		return nil, errors.New("cff: invalid header")
 	}
 	hdrSize := int(data[2])
 	if hdrSize < 4 || hdrSize > len(data) {
-		return nil, errors.New("cff: hdrSize 非法")
+		return nil, errors.New("cff: invalid hdrSize")
 	}
 	pos := hdrSize
 	_, pos, ok := cffReadIndex(data, pos) // Name INDEX
 	if !ok {
-		return nil, errors.New("cff: Name INDEX 非法")
+		return nil, errors.New("cff: invalid Name INDEX")
 	}
 	tops, pos, ok := cffReadIndex(data, pos)
 	if !ok || len(tops) == 0 {
-		return nil, errors.New("cff: Top DICT 缺失")
+		return nil, errors.New("cff: missing Top DICT")
 	}
 	strs, pos, ok := cffReadIndex(data, pos)
 	if !ok {
-		return nil, errors.New("cff: String INDEX 非法")
+		return nil, errors.New("cff: invalid String INDEX")
 	}
 	gsubrs, _, ok := cffReadIndex(data, pos)
 	if !ok {
-		return nil, errors.New("cff: Global Subr INDEX 非法")
+		return nil, errors.New("cff: invalid global subr INDEX")
 	}
 	top := cffParseDict(tops[0])
 	cf := &cffFont{data: data, gsubrs: gsubrs}
@@ -386,11 +386,11 @@ func parseCFF(data []byte) (*cffFont, error) {
 		csOff = int(v[0])
 	}
 	if csOff <= 0 || csOff >= len(data) {
-		return nil, errors.New("cff: CharStrings 偏移非法")
+		return nil, errors.New("cff: invalid CharStrings offset")
 	}
 	charStrings, _, ok := cffReadIndex(data, csOff)
 	if !ok || len(charStrings) == 0 {
-		return nil, errors.New("cff: CharStrings INDEX 非法")
+		return nil, errors.New("cff: invalid CharStrings INDEX")
 	}
 	cf.charStrings = charStrings
 	nGlyphs := len(charStrings)
@@ -400,7 +400,7 @@ func parseCFF(data []byte) (*cffFont, error) {
 	}
 	gidToSID, ok := parseCFFCharset(data, charsetOff, nGlyphs)
 	if !ok {
-		return nil, errors.New("cff: charset 非法")
+		return nil, errors.New("cff: invalid charset")
 	}
 	// 私有字典与本地子程序
 	parsePrivate := func(size, off int) [][]byte {

@@ -51,7 +51,7 @@ func Compile(backend compute.Backend, m *onnx.Model, opts Options) (*Compiled, e
 		return nil, err
 	}
 	if len(m.Graph.Outputs) != 1 {
-		return nil, fmt.Errorf("ocr: 目前仅支持单输出模型, 输出 %d 个", len(m.Graph.Outputs))
+		return nil, fmt.Errorf("ocr: only single-output models supported, got %d outputs", len(m.Graph.Outputs))
 	}
 	b := &builder{m: m, opts: opts}
 	exec := model.MustNewExec(backend, model.NewStore(), func(scope *model.Scope, x *graph.Node) *graph.Node {
@@ -72,7 +72,7 @@ func CompileLayout(backend compute.Backend, m *onnx.Model, opts Options) (*Layou
 		return nil, err
 	}
 	if len(m.Graph.Inputs) != 3 || len(m.Graph.Outputs) < 1 {
-		return nil, fmt.Errorf("ocr: 版面模型期望 3 输入, 实际 %d/%d", len(m.Graph.Inputs), len(m.Graph.Outputs))
+		return nil, fmt.Errorf("ocr: layout model expects 3 inputs, got %d/%d", len(m.Graph.Inputs), len(m.Graph.Outputs))
 	}
 	b := &builder{m: m, opts: opts}
 	exec := model.MustNewExec(backend, model.NewStore(), func(scope *model.Scope, x0, x1, x2 *graph.Node) []*graph.Node {
@@ -132,7 +132,7 @@ func checkOpsNodes(nodes []*onnx.Node) error {
 	}
 	for _, n := range nodes {
 		if !supported[n.OpType] {
-			return fmt.Errorf("ocr: 模型含不支持的算子 %s（节点 %s）", n.OpType, n.Name)
+			return fmt.Errorf("ocr: model contains unsupported operator %s (node %s)", n.OpType, n.Name)
 		}
 	}
 	return nil
@@ -224,7 +224,7 @@ func (b *builder) run(inputs []*graph.Node) ([]*graph.Node, error) {
 		}
 	}
 	if len(inputs) != len(b.m.Graph.Inputs) {
-		return nil, fmt.Errorf("ocr: 输入个数 %d != 声明 %d", len(inputs), len(b.m.Graph.Inputs))
+		return nil, fmt.Errorf("ocr: input count %d != declared %d", len(inputs), len(b.m.Graph.Inputs))
 	}
 	for i, in := range b.m.Graph.Inputs {
 		x := inputs[i]
@@ -243,7 +243,7 @@ func (b *builder) run(inputs []*graph.Node) ([]*graph.Node, error) {
 		}
 		out, err := b.node(n)
 		if err != nil {
-			return nil, fmt.Errorf("节点 %s(%s): %w", n.Name, n.OpType, err)
+			return nil, fmt.Errorf("node %s(%s): %w", n.Name, n.OpType, err)
 		}
 		b.vals[n.Outputs[0]] = out
 		b.layouts[n.Outputs[0]] = b.inferLayout(n)
@@ -260,7 +260,7 @@ func (b *builder) run(inputs []*graph.Node) ([]*graph.Node, error) {
 		}
 		out, ok := b.vals[name]
 		if !ok {
-			return nil, fmt.Errorf("ocr: 输出 %s 未产出", name)
+			return nil, fmt.Errorf("ocr: output %s not produced", name)
 		}
 		// 出口统一逻辑布局（物理 = 逻辑 NCHW）
 		out = b.toLogical(name, out)
@@ -326,16 +326,16 @@ func (b *builder) inputDims(rank int) []int {
 func (b *builder) node(n *onnx.Node) (out *graph.Node, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("建图 panic: %v（节点 %s %s 输入 %v）", r, n.Name, n.OpType, n.Inputs)
+			err = fmt.Errorf("build panic: %v (node %s %s inputs %v)", r, n.Name, n.OpType, n.Inputs)
 		}
 	}()
 	in := func(i int) (*graph.Node, error) {
 		if i >= len(n.Inputs) {
-			return nil, fmt.Errorf("缺输入 %d", i)
+			return nil, fmt.Errorf("missing input %d", i)
 		}
 		v, ok := b.vals[n.Inputs[i]]
 		if !ok {
-			return nil, fmt.Errorf("输入 %s 未定义", n.Inputs[i])
+			return nil, fmt.Errorf("input %s undefined", n.Inputs[i])
 		}
 		return v, nil
 	}
@@ -659,7 +659,7 @@ func (b *builder) node(n *onnx.Node) (out *graph.Node, err error) {
 		}
 		return b.broadcast(n.OpType, n.Inputs[0], x, n.Inputs[1], y)
 	default:
-		return nil, fmt.Errorf("不支持的算子 %s", n.OpType)
+		return nil, fmt.Errorf("unsupported operator %s", n.OpType)
 	}
 }
 
@@ -688,7 +688,7 @@ func (b *builder) constNode(t *onnx.Tensor) (*graph.Node, error) {
 	case onnx.Bool:
 		return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(t.Bools(), dims...)), nil
 	default:
-		return nil, fmt.Errorf("常量 %s dtype=%d 不支持", t.Name, t.DataType)
+		return nil, fmt.Errorf("constant %s dtype=%d unsupported", t.Name, t.DataType)
 	}
 }
 

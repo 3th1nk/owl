@@ -7,7 +7,7 @@ import (
 )
 
 // ErrEncrypted 表示加密文件未提供密码。
-var ErrEncrypted = errors.New("pdf: 加密文件需要密码")
+var ErrEncrypted = errors.New("pdf: encrypted file requires a password")
 
 // Document 为打开的 PDF 文档。
 type Document struct {

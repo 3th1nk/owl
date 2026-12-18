@@ -20,11 +20,11 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format, st
 	}
 	contentData, err := z.Read("content.xml")
 	if err != nil {
-		return fmt.Errorf("odf: 读取 content.xml 失败: %w", err)
+		return fmt.Errorf("odf: read content.xml: %w", err)
 	}
 	contentTree, err := ooxml.ParseTree(decodeXMLCharset(contentData))
 	if err != nil && contentTree == nil {
-		return fmt.Errorf("odf: content.xml 解析失败: %w", err)
+		return fmt.Errorf("odf: parse content.xml: %w", err)
 	}
 	// 先解析 draw:object 指向的公式子文档并内联为 math 节点，使段落/单元格
 	// 文本抽取统一看到 MathML。
@@ -57,19 +57,19 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format, st
 	}
 	body := findODFElement(contentTree, "body")
 	if body == nil {
-		return fmt.Errorf("odf: content.xml 无 office:body")
+		return fmt.Errorf("odf: content.xml has no office:body")
 	}
 	switch format {
 	case FormatODT:
 		text := findODFChild(body, "text")
 		if text == nil {
-			return fmt.Errorf("odt: 无 office:text 正文")
+			return fmt.Errorf("odt: no office:text body")
 		}
 		op.odtBlocks(text, doc.Root)
 	case FormatODS:
 		sheet := findODFChild(body, "spreadsheet")
 		if sheet == nil {
-			return fmt.Errorf("ods: 无 office:spreadsheet 正文")
+			return fmt.Errorf("ods: no office:spreadsheet body")
 		}
 		if err := op.odsSheets(sheet); err != nil {
 			return err
@@ -77,13 +77,13 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format, st
 	case FormatODP:
 		pres := findODFChild(body, "presentation")
 		if pres == nil {
-			return fmt.Errorf("odp: 无 office:presentation 正文")
+			return fmt.Errorf("odp: no office:presentation body")
 		}
 		if err := op.odpSlides(pres); err != nil {
 			return err
 		}
 	default:
-		return fmt.Errorf("odf: 未知格式 %s", format)
+		return fmt.Errorf("odf: unknown format %s", format)
 	}
 	if format == FormatODT {
 		collectODFMasterAux(doc, stylesTree)

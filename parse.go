@@ -98,7 +98,7 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 // 解释器内检查），设计十二章"全部接口接受 context"。
 func ctxErr(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("解析中断: %w", err)
+		return fmt.Errorf("parse aborted: %w", err)
 	}
 	return nil
 }

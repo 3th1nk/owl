@@ -20,7 +20,7 @@ func UnmarshalJSON(data []byte) (*Document, error) {
 		return nil, err
 	}
 	if doc.Schema != SchemaVersion {
-		return nil, fmt.Errorf("owl: schema 版本不匹配，期望 %d，得到 %d", SchemaVersion, doc.Schema)
+		return nil, fmt.Errorf("owl: schema version mismatch, want %d, got %d", SchemaVersion, doc.Schema)
 	}
 	return &doc, nil
 }

@@ -53,15 +53,15 @@ func (e *Engine) layout() (*build.LayoutCompiled, error) {
 	}
 	data, err := readModel(e.opts.LayoutModelDir, "layout.onnx")
 	if err != nil {
-		return nil, fmt.Errorf("ocr: 版面模型: %w", err)
+		return nil, fmt.Errorf("ocr: layout model: %w", err)
 	}
 	m, err := onnx.Parse(data)
 	if err != nil {
-		return nil, fmt.Errorf("ocr: 版面模型解析: %w", err)
+		return nil, fmt.Errorf("ocr: parse layout model: %w", err)
 	}
 	exec, err := build.CompileLayout(e.backend, m, build.Options{BatchSize: 1, DwGrouped: e.dwGrouped})
 	if err != nil {
-		return nil, fmt.Errorf("ocr: 版面模型编译: %w", err)
+		return nil, fmt.Errorf("ocr: compile layout model: %w", err)
 	}
 	e.layoutExec = exec
 	return exec, nil

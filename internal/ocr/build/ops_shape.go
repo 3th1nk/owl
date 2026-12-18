@@ -13,11 +13,11 @@ import (
 // input 取节点第 i 个输入的图值。
 func (b *builder) input(n *onnx.Node, i int) (*graph.Node, error) {
 	if i >= len(n.Inputs) {
-		return nil, fmt.Errorf("缺输入 %d", i)
+		return nil, fmt.Errorf("missing input %d", i)
 	}
 	v, ok := b.vals[n.Inputs[i]]
 	if !ok {
-		return nil, fmt.Errorf("输入 %s 未定义", n.Inputs[i])
+		return nil, fmt.Errorf("input %s undefined", n.Inputs[i])
 	}
 	return v, nil
 }
@@ -46,11 +46,11 @@ func (b *builder) reshapeTarget(n *onnx.Node, x *graph.Node) ([]int, error) {
 				target[i] = int64(v)
 			}
 		} else {
-			return nil, fmt.Errorf("reshape 目标来自非常量节点 %s, 暂不支持", n.Inputs[1])
+			return nil, fmt.Errorf("reshape target from non-constant node %s, not supported yet", n.Inputs[1])
 		}
 	}
 	if target == nil {
-		return nil, fmt.Errorf("reshape 无目标形状")
+		return nil, fmt.Errorf("reshape has no target shape")
 	}
 	logical := b.logicalDimsOf(n.Inputs[0], x)
 	out := make([]int, len(target))
@@ -62,7 +62,7 @@ func (b *builder) reshapeTarget(n *onnx.Node, x *graph.Node) ([]int, error) {
 			out[i] = 1
 		case v == 0:
 			if i >= len(logical) {
-				return nil, fmt.Errorf("reshape 0 维越界")
+				return nil, fmt.Errorf("reshape dim 0 out of range")
 			}
 			out[i] = logical[i]
 		default:
@@ -240,7 +240,7 @@ func (b *builder) slice(n *onnx.Node) (*graph.Node, error) {
 	var starts, ends, axes []int64
 	b.sliceParams(n, &starts, &ends, &axes)
 	if len(starts) != len(ends) || len(starts) != len(axes) {
-		return nil, fmt.Errorf("slice starts/ends/axes 长度不符")
+		return nil, fmt.Errorf("slice starts/ends/axes length mismatch")
 	}
 	rank := x.Rank()
 	logical := b.logicalDimsOf(n.Inputs[0], x)
@@ -334,7 +334,7 @@ func (b *builder) concat(n *onnx.Node) (*graph.Node, error) {
 	for i, name := range n.Inputs {
 		v, ok := b.vals[name]
 		if !ok {
-			return nil, fmt.Errorf("输入 %s 未定义", name)
+			return nil, fmt.Errorf("input %s undefined", name)
 		}
 		ops[i] = b.toLogical(name, v)
 	}
@@ -616,7 +616,7 @@ func (b *builder) matMul(x, y *graph.Node) (*graph.Node, error) {
 	if len(lb) == len(rb) {
 		return graph.DotGeneral(x, lc, lb, y, rc, rb), nil
 	}
-	return nil, fmt.Errorf("matmul 形态不支持: %v · %v", x.Shape(), y.Shape())
+	return nil, fmt.Errorf("matmul form unsupported: %v · %v", x.Shape(), y.Shape())
 }
 
 // resize：逻辑域算子（H/W 独立索引映射，nearest 无插值系数）。
@@ -629,7 +629,7 @@ func (b *builder) resize(n *onnx.Node) (*graph.Node, error) {
 	x = b.toLogical(n.Inputs[0], x)
 	mode := attrStr(n, "mode")
 	if mode != "" && mode != "nearest" {
-		return nil, fmt.Errorf("resize mode %s 暂不支持", mode)
+		return nil, fmt.Errorf("resize mode %s not supported yet", mode)
 	}
 	dims := x.Shape().Dimensions // 逻辑 NCHW
 	var outH, outW int
@@ -646,19 +646,19 @@ func (b *builder) resize(n *onnx.Node) (*graph.Node, error) {
 	}
 	if outH == 0 || outW == 0 {
 		if sc == nil {
-			return nil, fmt.Errorf("resize scales 缺失")
+			return nil, fmt.Errorf("resize scales missing")
 		}
 		if sc.DataType == onnx.Float {
 			f := sc.Floats()
 			if len(f) != 4 {
-				return nil, fmt.Errorf("resize scales %v 形态不支持", f)
+				return nil, fmt.Errorf("unsupported resize scales %v", f)
 			}
 			outH = int(float64(dims[2]) * float64(f[2]))
 			outW = int(float64(dims[3]) * float64(f[3]))
 		} else {
 			sizes := sc.Int64s()
 			if len(sizes) != 4 {
-				return nil, fmt.Errorf("resize sizes %v 形态不支持", sizes)
+				return nil, fmt.Errorf("unsupported resize sizes %v", sizes)
 			}
 			outH, outW = int(sizes[2]), int(sizes[3])
 		}
@@ -744,12 +744,12 @@ func (b *builder) constantOfShape(n *onnx.Node) (*graph.Node, error) {
 		}
 	}
 	if !ok {
-		return nil, fmt.Errorf("ConstantOfShape 形状 %s 非常量", n.Inputs[0])
+		return nil, fmt.Errorf("ConstantOfShape shape %s is not a constant", n.Inputs[0])
 	}
 	shape := make([]int, len(dims))
 	for i, d := range dims {
 		if d < 0 {
-			return nil, fmt.Errorf("ConstantOfShape 负维度 %d", d)
+			return nil, fmt.Errorf("ConstantOfShape negative dimension %d", d)
 		}
 		shape[i] = int(d)
 	}
@@ -801,7 +801,7 @@ func (b *builder) constantOfShape(n *onnx.Node) (*graph.Node, error) {
 		}
 		return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(data, shape...)), nil
 	default:
-		return nil, fmt.Errorf("ConstantOfShape value dtype %d 不支持", a.T.DataType)
+		return nil, fmt.Errorf("ConstantOfShape value dtype %d unsupported", a.T.DataType)
 	}
 }
 
@@ -814,7 +814,7 @@ func (b *builder) padOp(n *onnx.Node) (*graph.Node, error) {
 		mode = a.S
 	}
 	if mode != "constant" {
-		return nil, fmt.Errorf("Pad mode %s 不支持", mode)
+		return nil, fmt.Errorf("Pad mode %s unsupported", mode)
 	}
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -837,11 +837,11 @@ func (b *builder) padOp(n *onnx.Node) (*graph.Node, error) {
 		pads = attrInts(n, "pads")
 	}
 	if pads == nil {
-		return nil, fmt.Errorf("Pad 缺 pads")
+		return nil, fmt.Errorf("Pad missing pads")
 	}
 	rank := x.Rank()
 	if len(pads) > 2*rank {
-		return nil, fmt.Errorf("Pad pads 长度 %d > 2×rank(%d)", len(pads), rank)
+		return nil, fmt.Errorf("Pad pads length %d > 2×rank(%d)", len(pads), rank)
 	}
 	// torch 导出的动态 pad 链可能产出短 pads（ort 宽容补零）；尾部全为 0
 	for len(pads) < 2*rank {
@@ -882,7 +882,7 @@ func (b *builder) padOp(n *onnx.Node) (*graph.Node, error) {
 	for ax := 0; ax < rank; ax++ {
 		begin, end := pads[ax], pads[rank+ax]
 		if begin < 0 || end < 0 {
-			return nil, fmt.Errorf("Pad 负 pads 不支持（轴 %d: %d,%d）", ax, begin, end)
+			return nil, fmt.Errorf("Pad negative pads unsupported (axis %d: %d,%d)", ax, begin, end)
 		}
 		if begin == 0 && end == 0 {
 			continue

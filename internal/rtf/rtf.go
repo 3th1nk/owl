@@ -77,7 +77,7 @@ func Parse(data []byte) ([]Block, map[string]string, error) {
 	b := bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	trimmed := bytes.TrimLeft(b, " \t\r\n")
 	if !bytes.HasPrefix(trimmed, []byte("{\\rtf")) {
-		return nil, nil, fmt.Errorf("rtf: 缺少 {\\rtf 头")
+		return nil, nil, fmt.Errorf("rtf: missing {\\rtf header")
 	}
 	p := &parser{
 		data:         trimmed,

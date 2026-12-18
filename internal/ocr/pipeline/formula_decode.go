@@ -79,7 +79,7 @@ func ExtractFormulaDecoderWeights(m *onnx.Model, body *onnx.Graph) (*FormulaDeco
 		// torch 导出的 MatMul 权重已是 [in,out] 行主（实测 q_proj (512,512)，
 		// ln_out@W 直匹配参照），原样取用
 		if t == nil || len(t.Dims) != 2 {
-			return nil, fmt.Errorf("ocr: decoder 权重缺失或非 2D")
+			return nil, fmt.Errorf("ocr: decoder weight missing or not 2D")
 		}
 		return t.Floats(), nil
 	}
@@ -117,7 +117,7 @@ func ExtractFormulaDecoderWeights(m *onnx.Model, body *onnx.Graph) (*FormulaDeco
 				}
 			}
 		}
-		return nil, nil, fmt.Errorf("ocr: LayerNormalization %s 缺失", key)
+		return nil, nil, fmt.Errorf("ocr: LayerNormalization %s missing", key)
 	}
 	// 嵌入与常量（从子图连线取图级 initializer）
 	for _, n := range body.Nodes {
@@ -147,7 +147,7 @@ func ExtractFormulaDecoderWeights(m *onnx.Model, body *onnx.Graph) (*FormulaDeco
 		}
 	}
 	if w.embTokens == nil || w.embPos == nil || w.lmHead == nil {
-		return nil, fmt.Errorf("ocr: decoder 嵌入/lm_head 权重缺失（emb=%v pos=%v head=%v）",
+		return nil, fmt.Errorf("ocr: decoder embedding/lm_head weight missing (emb=%v pos=%v head=%v)",
 			w.embTokens != nil, w.embPos != nil, w.lmHead != nil)
 	}
 	var err error
@@ -173,7 +173,7 @@ func ExtractFormulaDecoderWeights(m *onnx.Model, body *onnx.Graph) (*FormulaDeco
 		for _, v := range [][]float32{lw.selfQW, lw.selfKW, lw.selfVW, lw.selfOW,
 			lw.encQW, lw.encOW, lw.fc1W, lw.fc2W} {
 			if v == nil {
-				return nil, fmt.Errorf("ocr: layers.%d 权重缺失", li)
+				return nil, fmt.Errorf("ocr: layers.%d weight missing", li)
 			}
 		}
 		w.layers = append(w.layers, lw)
@@ -234,7 +234,7 @@ type FormulaDecoder struct {
 // token 数。
 func NewFormulaDecoder(w *FormulaDecoderWeights, encT int, cross []float32) (*FormulaDecoder, error) {
 	if len(cross) != formulaLayers*2*formulaHeads*encT*formulaHeadDim {
-		return nil, fmt.Errorf("ocr: cross K/V 数据量 %d != 6层×2×16×%d×32", len(cross), encT)
+		return nil, fmt.Errorf("ocr: cross K/V data size %d != 6 layers × 2 × 16 × %d × 32", len(cross), encT)
 	}
 	d := &FormulaDecoder{
 		w:      w,

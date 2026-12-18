@@ -73,14 +73,14 @@ func NewTableWeights(m *onnx.Model) (*TableWeights, error) {
 	for _, spec := range tableWeightSpec {
 		t := m.Graph.Initializer(spec.name)
 		if t == nil {
-			return nil, fmt.Errorf("ocr: 表格模型缺权重 %s", spec.name)
+			return nil, fmt.Errorf("ocr: table model missing weight %s", spec.name)
 		}
 		vals := t.Floats()
 		rows := int(t.Dims[0])
 		if spec.transpose {
 			cols := int(t.Dims[1])
 			if len(vals) != rows*cols {
-				return nil, fmt.Errorf("ocr: 权重 %s 形状不符 %v", spec.name, t.Dims)
+				return nil, fmt.Errorf("ocr: weight %s shape mismatch %v", spec.name, t.Dims)
 			}
 			tv := make([]float32, len(vals))
 			for r := 0; r < rows; r++ {

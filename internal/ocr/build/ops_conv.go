@@ -15,15 +15,15 @@ import (
 // 不经 constNode——4D initializer 不一定是核（如 SE 块的 broadcast bias）。
 func (b *builder) conv(n *onnx.Node) (*graph.Node, error) {
 	if len(n.Inputs) < 2 {
-		return nil, fmt.Errorf("Conv 输入不足")
+		return nil, fmt.Errorf("Conv has too few inputs")
 	}
 	x, ok := b.vals[n.Inputs[0]]
 	if !ok {
-		return nil, fmt.Errorf("输入 %s 未定义", n.Inputs[0])
+		return nil, fmt.Errorf("input %s undefined", n.Inputs[0])
 	}
 	kt := b.m.Graph.Initializer(n.Inputs[1])
 	if kt == nil {
-		return nil, fmt.Errorf("核 %s 非 initializer, 暂不支持", n.Inputs[1])
+		return nil, fmt.Errorf("kernel %s is not an initializer, not supported yet", n.Inputs[1])
 	}
 	x = b.toNHWC(n.Inputs[0], x)
 	kNode := graph.ConstTensor(b.g, kernelNHWC(kt))
@@ -58,7 +58,7 @@ func (b *builder) conv(n *onnx.Node) (*graph.Node, error) {
 	if len(n.Inputs) >= 3 && n.Inputs[2] != "" {
 		bias, ok := b.vals[n.Inputs[2]]
 		if !ok {
-			return nil, fmt.Errorf("bias %s 未定义", n.Inputs[2])
+			return nil, fmt.Errorf("bias %s undefined", n.Inputs[2])
 		}
 		out = graph.Add(out, b.broadcastScalarAxis(bias, out))
 	}
@@ -108,7 +108,7 @@ func physTensorNHWC(t *onnx.Tensor) *tensors.Tensor {
 func (b *builder) pool(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	ks := attrInts(n, "kernel_shape")
 	if len(ks) != 2 {
-		return nil, fmt.Errorf("池化 %s kernel_shape 缺失", n.OpType)
+		return nil, fmt.Errorf("pooling %s missing kernel_shape", n.OpType)
 	}
 	kh, kw := int(ks[0]), int(ks[1])
 
@@ -137,7 +137,7 @@ func (b *builder) pool(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 		return pb.Done(), nil
 	}
 	if n.OpType != "AveragePool" {
-		return nil, fmt.Errorf("不支持的池化 %s", n.OpType)
+		return nil, fmt.Errorf("unsupported pooling %s", n.OpType)
 	}
 	// 均值池化 = 深度卷积（核全 1/(kh·kw)，group = C）
 	cin := x.Shape().Dimensions[x.Rank()-1]
@@ -165,22 +165,22 @@ func (b *builder) pool(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 func (b *builder) convTranspose(n *onnx.Node) (*graph.Node, error) {
 	x, ok := b.vals[n.Inputs[0]]
 	if !ok {
-		return nil, fmt.Errorf("输入 %s 未定义", n.Inputs[0])
+		return nil, fmt.Errorf("input %s undefined", n.Inputs[0])
 	}
 	x = b.toNHWC(n.Inputs[0], x)
 	kt := b.m.Graph.Initializer(n.Inputs[1])
 	if kt == nil || kt.DataType != onnx.Float || len(kt.Dims) != 4 {
-		return nil, fmt.Errorf("ConvTranspose 核 %s 异常", n.Inputs[1])
+		return nil, fmt.Errorf("ConvTranspose invalid kernel %s", n.Inputs[1])
 	}
 	kh, kw := int(kt.Dims[2]), int(kt.Dims[3])
 	if s := attrInts(n, "strides"); len(s) == 2 && (s[0] != int64(kh) || s[1] != int64(kw)) {
-		return nil, fmt.Errorf("ConvTranspose 仅支持 stride==kernel, got %v", s)
+		return nil, fmt.Errorf("ConvTranspose only supports stride==kernel, got %v", s)
 	}
 	if p := attrInts(n, "pads"); len(p) == 4 && (p[0] != 0 || p[1] != 0 || p[2] != 0 || p[3] != 0) {
-		return nil, fmt.Errorf("ConvTranspose 仅支持 pads=0")
+		return nil, fmt.Errorf("ConvTranspose only supports pads=0")
 	}
 	if d := attrInts(n, "dilations"); len(d) == 2 && (d[0] != 1 || d[1] != 1) {
-		return nil, fmt.Errorf("ConvTranspose 仅支持 dilations=1")
+		return nil, fmt.Errorf("ConvTranspose only supports dilations=1")
 	}
 	// 转置卷积核的维度顺序与 Conv 相反：(C_in, C_out/g, kh, kw)
 	cin, cout := int(kt.Dims[0]), int(kt.Dims[1])
@@ -233,7 +233,7 @@ func (b *builder) broadcast(op string, nx string, x *graph.Node, ny string, y *g
 	case "Min":
 		return graph.Min(x, y), nil
 	}
-	return nil, fmt.Errorf("未知逐元素算子 %s", op)
+	return nil, fmt.Errorf("unknown elementwise operator %s", op)
 }
 
 // alignShapes 把两个节点广播到相同物理形状（NHWC）。ONNX 广播语义在逻辑
@@ -351,10 +351,10 @@ func (b *builder) dwConv(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	}
 	kt := b.m.Graph.Initializer(n.Inputs[1])
 	if kt == nil || kt.DataType != onnx.Float || len(kt.Dims) != 4 {
-		return nil, fmt.Errorf("dwConv 核 %s 异常", n.Inputs[1])
+		return nil, fmt.Errorf("dwConv invalid kernel %s", n.Inputs[1])
 	}
 	if int(kt.Dims[0]) != c || int(kt.Dims[1]) != 1 {
-		return nil, fmt.Errorf("dwConv 核形状 %v 非 depthwise", kt.Dims)
+		return nil, fmt.Errorf("dwConv kernel shape %v is not depthwise", kt.Dims)
 	}
 	kh, kw := int(kt.Dims[2]), int(kt.Dims[3])
 	var phB, pwB, phA, pwA int
@@ -364,7 +364,7 @@ func (b *builder) dwConv(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	outH := (h+phB+phA-kh)/stride + 1
 	outW := (w+pwB+pwA-kw)/stride + 1
 	if outH <= 0 || outW <= 0 {
-		return nil, fmt.Errorf("dwConv 输出尺寸非法: %dx%d", outH, outW)
+		return nil, fmt.Errorf("dwConv invalid output size: %dx%d", outH, outW)
 	}
 	f := kt.Floats()
 	zero := graph.Const(b.g, float32(0))
@@ -409,17 +409,17 @@ func (b *builder) dwConv(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 		}
 	}
 	if acc == nil {
-		return nil, fmt.Errorf("dwConv 无有效相位")
+		return nil, fmt.Errorf("dwConv has no valid phase")
 	}
 	// bias（可选第三输入）
 	if len(n.Inputs) >= 3 && n.Inputs[2] != "" {
 		bias, ok := b.vals[n.Inputs[2]]
 		if !ok {
-			return nil, fmt.Errorf("bias %s 未定义", n.Inputs[2])
+			return nil, fmt.Errorf("bias %s undefined", n.Inputs[2])
 		}
 		acc = graph.Add(acc, b.broadcastScalarAxis(bias, acc))
 	}
 	return acc, nil
 }
 
-var errUnsupportedDW = fmt.Errorf("dwConv 仅支持 stride/dilation 1")
+var errUnsupportedDW = fmt.Errorf("dwConv only supports stride/dilation 1")

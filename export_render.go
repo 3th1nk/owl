@@ -46,15 +46,15 @@ func RenderPage(ctx context.Context, data []byte, page int, opts ...Option) (*Re
 	}
 	root := pdf.Root()
 	if root == nil {
-		return nil, fmt.Errorf("render: 缺少文档目录")
+		return nil, fmt.Errorf("render: missing document catalog")
 	}
 	pagesDict, ok := pdf.Resolve(root.Get("Pages")).(*syntax.Dict)
 	if !ok {
-		return nil, fmt.Errorf("render: 缺少页树")
+		return nil, fmt.Errorf("render: missing page tree")
 	}
 	pages := collectPages(pdf, pagesDict, 0)
 	if page < 1 || page > len(pages) {
-		return nil, fmt.Errorf("render: 页码 %d 越界（文档共 %d 页）", page, len(pages))
+		return nil, fmt.Errorf("render: page %d out of range (document has %d pages)", page, len(pages))
 	}
 	pg, err := raster.RenderPage(pdf, pages[page-1], raster.Options{
 		DPI:     o.renderDPI,
@@ -64,7 +64,7 @@ func RenderPage(ctx context.Context, data []byte, page int, opts ...Option) (*Re
 		return nil, err
 	}
 	if pg == nil || pg.Image == nil {
-		return nil, fmt.Errorf("render: 页面无位图输出")
+		return nil, fmt.Errorf("render: page produced no bitmap")
 	}
 	return &RenderPageResult{
 		Image:  pg.Image,

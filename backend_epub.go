@@ -25,7 +25,7 @@ func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOption
 	containerPath := "META-INF/container.xml"
 	container, err := z.Read(containerPath)
 	if err != nil {
-		return fmt.Errorf("epub: 缺 %s: %w", containerPath, err)
+		return fmt.Errorf("epub: missing %s: %w", containerPath, err)
 	}
 	opfPath, err := epubRootfile(decodeXMLCharset(container))
 	if err != nil {
@@ -33,7 +33,7 @@ func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOption
 	}
 	opfData, err := z.Read(opfPath)
 	if err != nil {
-		return fmt.Errorf("epub: 读取 OPF 失败: %w", err)
+		return fmt.Errorf("epub: read OPF: %w", err)
 	}
 	pkg, err := parseOPF(decodeXMLCharset(opfData))
 	if err != nil {
@@ -224,7 +224,7 @@ func epubRootfile(data []byte) (string, error) {
 			break
 		}
 		if err != nil {
-			return "", fmt.Errorf("epub: container.xml 解析失败: %w", err)
+			return "", fmt.Errorf("epub: parse container.xml: %w", err)
 		}
 		if se, ok := tok.(xml.StartElement); ok && se.Name.Local == "rootfile" {
 			if p := xmlAttr(se, "full-path"); p != "" {
@@ -232,7 +232,7 @@ func epubRootfile(data []byte) (string, error) {
 			}
 		}
 	}
-	return "", fmt.Errorf("epub: container.xml 无 rootfile")
+	return "", fmt.Errorf("epub: container.xml has no rootfile")
 }
 
 type opfItem struct {
@@ -266,7 +266,7 @@ func parseOPF(data []byte) (*opfPackage, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("epub: OPF 解析失败: %w", err)
+			return nil, fmt.Errorf("epub: parse OPF: %w", err)
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:

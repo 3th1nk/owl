@@ -199,11 +199,11 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 	if o.pdfFontPath != "" {
 		data, err := os.ReadFile(o.pdfFontPath)
 		if err != nil {
-			return fmt.Errorf("pdf: 读取嵌入字体: %w", err)
+			return fmt.Errorf("pdf: read embedded font: %w", err)
 		}
 		f, err := sfnt.Parse(data)
 		if err != nil {
-			return fmt.Errorf("pdf: 解析嵌入字体: %w", err)
+			return fmt.Errorf("pdf: parse embedded font: %w", err)
 		}
 		cjk = &pdfCJK{font: f, raw: data, units: float64(f.UnitsPerEm()), used: map[rune]int{}}
 	}
@@ -271,7 +271,7 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 
 	// 非拉丁检查（fail fast；覆盖正文文本、表格单元格与降级显示的替代文本）。
 	if pdfDocNeedsFont(doc, rc.canLatin, imgName) && cjk == nil {
-		return fmt.Errorf("pdf: 文档含非拉丁文本，需 WithPDFFont 提供 CJK 嵌入字体")
+		return fmt.Errorf("pdf: document contains non-Latin text; provide a CJK font via WithPDFFont")
 	}
 
 	// 页面。

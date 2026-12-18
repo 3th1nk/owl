@@ -21,7 +21,7 @@ func readModel(dir, name string) ([]byte, error) {
 	}
 	data, err := weightsFS.ReadFile("weights/" + name)
 	if err != nil {
-		return nil, fmt.Errorf("ocr: 内嵌权重 %s: %w", name, err)
+		return nil, fmt.Errorf("ocr: embedded weight %s: %w", name, err)
 	}
 	return data, nil
 }

@@ -22,7 +22,7 @@ func CompileTableEncoder(backend compute.Backend, m *onnx.Model, opts Options, o
 	}
 	projW := m.Graph.Initializer(projName)
 	if projW == nil || len(projW.Dims) != 2 {
-		return nil, fmt.Errorf("ocr: 投影权重 %s 缺失或非 2D", projName)
+		return nil, fmt.Errorf("ocr: projection weight %s missing or not 2D", projName)
 	}
 	opts.DebugOutput = outName
 	b := &builder{m: m, opts: opts, include: nodeSet(nodes)}

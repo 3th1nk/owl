@@ -66,7 +66,7 @@ func Read(p *ooxml.Package) (*Workbook, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("xlsx: workbook 解析失败: %w", err)
+		return nil, fmt.Errorf("xlsx: parse workbook: %w", err)
 	}
 	return wb, nil
 }
