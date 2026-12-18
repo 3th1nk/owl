@@ -1,4 +1,4 @@
-// Package poclib 为候选推理后端(go-xla、compute-cuda 等)的 PoC 共用跑批:
+// Package poclib 为候选推理后端(compute-cuda 等)的 PoC 共用跑批:
 // 对 OCR 三模型做"构图 → 执行 → 对 gobackend 参照数值 → 延迟"四项探测。
 // det/rec/cls 各自再探 DwGrouped 两种深度卷积路径——2D 通用分组卷积
 // (compute v0.1.45 起为引擎缺省)与 1D 展开对照路径在该后端的兼容性/耗时。
@@ -8,9 +8,8 @@
 // v0.1.42 修复后不再需要(旧版本跑参照仍建议设)。判定线:数值最大绝对差
 // ≤ 1e-3(与 M1 验收同源)。
 //
-// 探测入口为本包内 build tag 门控的测试(owl_xla / owl_cuda),不进缺省
-// 构建;go-xla 依赖由 tools/backend-poc/run.sh 临时引入并恢复,compute-cuda
-// 为主模块直接依赖(ocr/backend_cuda.go 注册)。用法见
+// 探测入口为本包内 build tag 门控的测试(owl_cuda),不进缺省构建;
+// compute-cuda 为主模块直接依赖(ocr/backend_cuda.go 注册)。用法见
 // tools/backend-poc/README.md。
 package poclib
 
