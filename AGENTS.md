@@ -1,0 +1,113 @@
+# AGENTS.md
+
+owl is a pure-Go universal document parsing and export library. User-facing
+documentation lives in `README.md` / `README.zh-CN.md` and `docs/`. Local working
+notes are kept in `AGENTS.local.md` (git-ignored, not part of the repository).
+
+## Project scope and settled decisions
+
+These decisions are final and should not be reopened:
+
+- Name `owl`; module path `github.com/3th1nk/owl`; license Apache-2.0; mascot is an
+  owl wearing round glasses.
+- No aggregate package: public content lives in the root package, implementations
+  under `internal/`, with `ocr` as the only public subpackage.
+- Dependency policy: external packages are allowed, but avoid unnecessary
+  dependencies; licenses must be in the allowlist (MIT / BSD / Apache-2.0 / Unlicense).
+  Documentation does not list third-party modules or versions (`go.mod` is the source
+  of truth); the README license section is one line pointing to `LICENSE`, `NOTICE`
+  and `ATTRIBUTION.md`.
+- "Pure Go" means L3 (source-level pure Go, `CGO_ENABLED=0`, no embedded binary
+  modules); model weights are data files. Production targets Linux; macOS is for
+  development only; no platform-specific assembly; performance claims are based on
+  Linux measurements.
+- Scope is parsing + export, not an Office layout engine: export rendering does not
+  reproduce original pagination, only accurate content and clean layout; DOC floating
+  shape BBox uses the SPA Rca + section margin approximation.
+- IR contracts are pre-designed against OOXML/ODF/XLSX/RTF standards (including fields
+  without a backend yet); the contract may change directly while unreleased; OLE
+  formulas (MTEF) are deferred until needed.
+- OCR baseline is the official PaddleOCR PP-OCRv6 pipeline (embedded small
+  det/rec/cls + SLANet-plus; tiny/medium tiers, multilingual, layout and formula
+  models are external directory options). General parameters are explicitly
+  configurable (`With*` / CLI), defaulting to the official defaults.
+- Keep the public API minimal: do not expose `internal` types; internal conversion
+  helpers stay unexported (e.g. `LatexToOMML` / `latexToMathML`); error messages and
+  CLI output are English; code comments are concise English; Chinese docs remain
+  Chinese for now.
+- Never execute embedded scripts or macros; parsing writes nothing to disk (media
+  storage is injected by the caller); support `context` cancellation and resource
+  limits.
+
+## Working conventions
+
+- Replies and commit messages use Chinese; identifiers and code comments use English.
+  Commit messages follow `type: description`, e.g. `feat: 实现对象层 xref 解析`.
+- **Learn from the best (late-mover advantage)**: when results are poor, compare
+  multiple strong competitors' implementations and fallback strategies first, then
+  consult authoritative specs (e.g. ISO 32000) and data sources. When behavior cannot
+  be decided statically, expose an explicit control (e.g. RTL dst order) with the
+  mainstream default. If a competitor's behavior is a confirmed bug, implement it
+  correctly rather than copying it.
+- Write the minimum code that solves the problem; do not add unrequested features,
+  abstractions or configurability; do not handle impossible cases.
+- Edit existing files with exact replacements (`old_string` / `new_string`) only; if a
+  match fails, re-read the source and retry; never rewrite content with scripts or
+  whole-file overwrites. Change only what is necessary — do not opportunistically tweak
+  nearby code, comments or formatting; mention unrelated dead code instead of deleting
+  it.
+- State assumptions before implementing; when multiple interpretations exist, list
+  them rather than silently choosing one.
+- Conclusions must be backed by measurements: prefer primary sources (source code,
+  dependency lists, license texts, official docs) and clearly separate "verified" from
+  "unverified". When benchmarking against competitors, cover the full set rather than a
+  minimal subset (unless irrelevant to owl's scope).
+- **Layered verification, batch full runs**: ① unit/synthetic layer (`go test` +
+  synthetic fixtures) must pass for every change; ② targeted sample layer (small
+  per-problem samples; assertions must check content, not just counts); ③
+  single-variable quantitative layer (e.g. table TEDS gate); ④ full layer only when
+  refreshing published baselines — batch ≥2 changes that passed ①–③ and measure with
+  one binary (never mix binaries in A/B comparisons).
+- Committed documentation (README, `docs/`, NOTICE, etc.) must not contain internal IPs,
+  ports, accounts, access methods, remote directories or environment-specific details;
+  record objective specs only, referring to machines by CPU model or codename.
+- Pushing `main` to GitHub is performed manually by the owner: agents commit/merge
+  locally and do not push or remind about pushing.
+- Public docs are English-first (`docs/`); README is English with `README.zh-CN.md` as
+  the Chinese mirror.
+
+## Build and test
+
+- Before committing, `gofmt -l .` must be empty (CI runs Format check before Test),
+  then run `go build ./... && go vet ./... && go test ./...`.
+- Go 1.27, single module (`ocr/` has no separate `go.mod`). The OCR SIMD path requires
+  `GOEXPERIMENT=simd`; without it the code falls back to non-SIMD kernels (works, but
+  noticeably slower).
+- After changing OOXML readers, run `python3 -I tools/ooxml-baseline.py <corpus-root>`
+  on the full corpus (rebuild `owl-bench` manually with
+  `go build -o owl-bench ./cmd/owl`); it is the only guard against XLSX-class fatal GC
+  errors.
+- Use `-count=1` for tests reading external files or after updating external data
+  (`go test` caching does not track external files).
+- Common commands: `go run ./cmd/owl [-format ...] <file>`; comparison
+  `go run ./cmd/owlcmp` (corpus script `tools/fetch-pdf-corpus.sh`; model and corpus
+  manifests in `docs/models.md`).
+
+## Key pitfall notes
+
+- Lexers must skip whitespace first (content-stream "zero-advance" family); decode xref
+  stream filters before expanding entries; ObjStm pair-table index is a position
+  ordinal, not an object number; CFF charset nRanges counting + identity table
+  exclusion; xref recovery first-occurrence/last-occurrence direction pitfall.
+- Page-level recover that swallows panics must keep observability; isolate
+  native-library reference tools per file in subprocesses; when a comparison score is
+  low, corroborate with a third-party reference before diagnosing.
+- Never store `strings.Builder` by value in a copied struct (fatal GC error; only
+  running the real CLI on corpora catches it).
+- Rasterization scaling factors multiply coordinate differences, not a single
+  expression mixing page height (`(h-y)*s` vs `h-y*s`; the latter is off by one page
+  height and yields an all-white image).
+- Run documented verification commands on both success and failure cases; validate
+  baseline conclusions together with the script that produced them.
+- A/B experiments must share byte-identical inputs (different preprocessing leads to
+  false diagnoses).
