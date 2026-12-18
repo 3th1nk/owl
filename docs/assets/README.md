@@ -4,6 +4,24 @@ The owl mark: an owl wearing round glasses, a graduation cap and a bow tie, stan
 a line of text. Original vector artwork (not derived from the Go Gopher). Colors:
 primary `#00ADD8`, wing `#0089AC`, facial disc `#FFF7E8`, outline `#0E2A3A`.
 
+## Why an owl
+
+The name and mascot come from the owl's association with knowledge: the bird of
+Athena in Greek myth, and Hegel's "owl of Minerva" that takes flight at dusk, when
+reflection begins. The bird's traits also mirror the library's design:
+
+- **Binocular vision in the dark** — reading dense, opaque binary formats (PDF,
+  Office, RTF, ODF, EPUB) without an office layout engine.
+- **A 270° head turn** — one unified IR for every input format, viewed from every
+  output angle.
+- **Silent flight** — pure parsing without side effects: embedded scripts and macros
+  are never executed and nothing is written to disk.
+- **A night owl** — offline, deterministic, context-aware batch processing.
+
+The mark stays simple: an owl in round glasses (reading the details), a graduation
+cap and bow tie (the scholar), standing on a line of text. The rest of the metaphor
+lives in the story, not the artwork.
+
 ## Files
 
 | File | Use |
