@@ -54,3 +54,11 @@ var cffStandardStrings = [...]string{
 	"Yacutesmall", "Thornsmall", "Ydieresissmall", "001.000", "001.001", "001.002", "001.003", "Black",
 	"Bold", "Book", "Light", "Medium", "Regular", "Roman", "Semibold",
 }
+
+// CFFStandardString 返回 CFF 标准字符串表（SID 0–390）中的名字；越界返回空串。
+func CFFStandardString(sid int) string {
+	if sid >= 0 && sid < len(cffStandardStrings) {
+		return cffStandardStrings[sid]
+	}
+	return ""
+}

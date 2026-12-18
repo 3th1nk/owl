@@ -19,7 +19,8 @@ func main() {
 	out := flag.String("o", "", "输出文件（缺省为标准输出）")
 	password := flag.String("password", "", "加密文档的密码")
 	rtlDst := flag.String("rtl-dst", "visual", "RTL 连字 dst 序：visual（跟随 poppler 反转）| logical（规范逻辑序直出，修复 lam-alef 颠倒）")
-	useOCR := flag.Bool("ocr", false, "启用扫描页 OCR（无文本层的整页图像页）")
+	useOCR := flag.Bool("ocr", false, "启用扫描页 OCR（无文本层的扫描页；单张整页图用原始像素，图文混排/多图页整页渲染）")
+	renderDPI := flag.Int("render-dpi", 0, "PDF 扫描页栅格化 OCR 分辨率（DPI，缺省 200；仅图文混排/多图页需整页渲染时生效）")
 	ocrModelDir := flag.String("ocr-model-dir", "", "OCR 模型目录（含 det.onnx/rec.onnx/cls.onnx/dict.txt；缺省用内嵌 small 权重）")
 	ocrRecModelDir := flag.String("ocr-rec-model-dir", "", "识别模型目录（含 rec.onnx；多语种识别用，优先于 -ocr-model-dir 的 rec.onnx；模型自带字符表，无需另备 dict.txt；检测与方向分类沿用内嵌权重）")
 	ocrBackend := flag.String("ocr-backend", "", "OCR 推理后端（compute 注册名，如 mps、cuda；缺省 go=gobackend CPU）")
@@ -92,6 +93,9 @@ func main() {
 	}
 	if *pages != "" {
 		opts = append(opts, owl.WithPages(*pages))
+	}
+	if *renderDPI > 0 {
+		opts = append(opts, owl.WithRenderDPI(*renderDPI))
 	}
 	if *pdfFont != "" {
 		opts = append(opts, owl.WithPDFFont(*pdfFont))

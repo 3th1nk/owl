@@ -156,9 +156,11 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		}
 		annotTexts[pi], ag = pageAnnotations(pdf, pageDict, fonts, opts)
 		glyphs = append(glyphs, ag...)
-		// OCR：无文本层的整页图像扫描页（WithOCR 注入时启用）。
+		// OCR：无文本层的扫描页（WithOCR 注入时启用）。单张整页图像走
+		// 原生像素快路径（既有行为）；多图/图文混排/Form 包裹图像/JBIG2/
+		// JPX/旋转裁切页先整页栅格化再 OCR。
 		if len(glyphs) == 0 && opts.ocr != nil {
-			if iw, ih, rgb, ok := pageFullImage(pdf, pageDict); ok {
+			if iw, ih, rgb, ok := selectOCRPageImage(pdf, pageDict, opts, &w, &h, &pageSizes[pi]); ok {
 				ols, err := opts.ocr.RecognizePage(iw, ih, rgb)
 				if err != nil {
 					return fmt.Errorf("pdf: 第 %d 页 OCR: %w", pageNums[pi], err)

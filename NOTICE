@@ -199,3 +199,44 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    用法：testdata/ofd/ofdrw-helloworld.ofd 作输入侧广度批 OFD 解析回归样本，
    SHA-256 见 testdata/README.md。
    登记日期：2026-12-17
+17. 页面光栅化器（语义/算法参照）
+   来源：hayro（渲染器分层与 OCR 级保真边界）、pdf.js
+   （src/core/font_renderer.js 的 Type2 charstring 解释器算子语义与
+   字形坐标系约定）、fontTools（Lib/fontTools/misc/psCharStrings.py
+   的 Type 1/Type 2 算子参数展开公式）
+   地址：https://github.com/LaurenzV/hayro
+         https://github.com/mozilla/pdf.js
+         https://github.com/fonttools/fonttools
+   许可：hayro 与 pdf.js 为 Apache-2.0；fontTools 为 MIT
+   移植基点：hayro 82b252bc7431a7ba9e196620ae2a278d33e8905d、
+             pdf.js 79cabe3657648676ceaeb76d3677fd1abff73e77、
+             fonttools 0a57ed7bafc2cb51e7ae7c1d859edafbaf226f88
+             （2026-12-18 当日 head）
+   用法：internal/pdf/raster/ 的页面光栅化按 ISO 32000 第 8/9 章重写为
+   Go；CFF/Type 1 charstring 运算符与坐标语义对照 pdf.js/fontTools
+   实现核对，未复制代码；扫描线覆盖栅格化、裁剪、描边展开与字体轮廓
+   加载为本库实现。
+   登记日期：2026-12-18
+18. Macintosh 标准字形名表（数据移植）
+   来源：golang.org/x/image/font/sfnt（data.go 的 258 个标准 post 表
+   内置字形名）
+   地址：https://pkg.go.dev/golang.org/x/image/font/sfnt
+   许可：BSD-3-Clause（版权声明随 x/image 分发保留）
+   移植基点：golang.org/x/image v0.38.0
+   用法：internal/pdf/raster/macnames.go 为其 Go 数据表，供嵌入
+   TrueType 子集字体缺 cmap/Unicode 名时按 post 表字形名反查 GID。
+   登记日期：2026-12-18
+19. JBIG2 / JPEG 2000 图像解码（第三方依赖）
+   来源：github.com/dkrisman/gobig2（PDF 嵌入式 JBIG2 解码）
+         github.com/mrjoshuak/go-jpeg2000（JPEG 2000 主解码器）
+         github.com/d-fuji/jpeg2000（多分量/大尺寸回退解码器）
+   地址：https://github.com/dkrisman/gobig2
+         https://github.com/mrjoshuak/go-jpeg2000
+         https://github.com/d-fuji/jpeg2000
+   许可：三者均为 Apache License 2.0
+   版本：见 go.mod（gobig2 51e39052、mrjoshuak 2948150e、
+   d-fuji 0971f669，2026-12-18 取当日 head 的伪版本）
+   用法：internal/pdf/syntax/jbig2.go（JBIG2Decode 滤镜输出 PDF
+   约定 1bpp 样本）与 internal/pdf/raster/image.go（JPXDecode 图像
+   解码），未修改上游代码。
+   登记日期：2026-12-18

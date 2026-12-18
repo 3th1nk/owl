@@ -1,0 +1,842 @@
+package raster
+
+import (
+	"bytes"
+	"errors"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"math"
+
+	jp2fallback "github.com/d-fuji/jpeg2000"
+	jp2primary "github.com/mrjoshuak/go-jpeg2000"
+
+	"github.com/3th1nk/owl/internal/pdf/syntax"
+)
+
+type csKind int
+
+const (
+	csGray csKind = iota
+	csRGB
+	csCMYK
+	csIndexed
+)
+
+// colorSpace 为图像/颜色算子解析后的色彩空间。
+type colorSpace struct {
+	kind    csKind
+	base    csKind // Indexed 的基色空间
+	comps   int    // 每像素组件数（Indexed 为 1）
+	hival   int
+	palette []byte
+	palStep int
+}
+
+// decodedImage 为解码后的图像像素（直通 RGBA）或模板蒙版。
+type decodedImage struct {
+	w, h    int
+	pix     []uint8 // 直通 RGBA，长度 w*h*4（stencil 为 nil）
+	mask    []uint8 // stencil：255 表示按当前填充色绘制（已含 ImageMask 语义）
+	stencil bool
+}
+
+// resolve 解引用。
+func (r *renderer) resolve(v syntax.Object) syntax.Object { return r.pdf.Resolve(v) }
+
+func numOf(v syntax.Object) (float64, bool) {
+	switch t := v.(type) {
+	case syntax.Int:
+		return float64(t), true
+	case syntax.Real:
+		return float64(t), true
+	}
+	return 0, false
+}
+
+func nameOf(v syntax.Object) string {
+	if n, ok := v.(syntax.Name); ok {
+		return string(n)
+	}
+	return ""
+}
+
+// parseColorSpace 解析色彩空间：名字经资源字典 /ColorSpace 解析；数组
+// 支持 ICCBased/CalGray/CalRGB/Lab/Indexed/Separation/DeviceN/Pattern。
+func (r *renderer) parseColorSpace(obj syntax.Object) colorSpace {
+	return r.parseColorSpaceDepth(obj, 0)
+}
+
+func (r *renderer) parseColorSpaceDepth(obj syntax.Object, depth int) colorSpace {
+	if depth > 8 {
+		return colorSpace{kind: csGray, comps: 1}
+	}
+	obj = r.resolve(obj)
+	switch t := obj.(type) {
+	case syntax.Name:
+		switch string(t) {
+		case "DeviceGray", "G", "CalGray":
+			return colorSpace{kind: csGray, comps: 1}
+		case "DeviceRGB", "RGB", "CalRGB", "Lab":
+			return colorSpace{kind: csRGB, comps: 3}
+		case "DeviceCMYK", "CMYK":
+			return colorSpace{kind: csCMYK, comps: 4}
+		case "Pattern":
+			return colorSpace{kind: csGray, comps: 1}
+		default:
+			if r.res != nil {
+				if raw := r.res.lookup("ColorSpace", string(t)); raw != nil {
+					return r.parseColorSpaceDepth(raw, depth+1)
+				}
+			}
+			return colorSpace{kind: csGray, comps: 1}
+		}
+	case syntax.Array:
+		if len(t) == 0 {
+			return colorSpace{kind: csGray, comps: 1}
+		}
+		switch nameOf(r.resolve(t[0])) {
+		case "ICCBased":
+			if len(t) >= 2 {
+				if stm, ok := r.resolve(t[1]).(*syntax.Stream); ok {
+					n := int(intOf(r.resolve(stm.Dict.Get("N"))))
+					switch n {
+					case 1:
+						return colorSpace{kind: csGray, comps: 1}
+					case 3:
+						return colorSpace{kind: csRGB, comps: 3}
+					case 4:
+						return colorSpace{kind: csCMYK, comps: 4}
+					}
+				}
+			}
+			return colorSpace{kind: csRGB, comps: 3}
+		case "CalGray", "G":
+			return colorSpace{kind: csGray, comps: 1}
+		case "CalRGB", "RGB", "Lab":
+			return colorSpace{kind: csRGB, comps: 3}
+		case "Indexed", "I":
+			cs := colorSpace{kind: csIndexed, comps: 1}
+			if len(t) < 4 {
+				return cs
+			}
+			base := r.parseColorSpaceDepth(t[1], depth+1)
+			cs.base = base.kind
+			cs.hival = int(intOf(r.resolve(t[2])))
+			if cs.hival < 0 || cs.hival > 255 {
+				cs.hival = 255
+			}
+			switch base.kind {
+			case csGray:
+				cs.palStep = 1
+			case csCMYK:
+				cs.palStep = 4
+			default:
+				cs.palStep = 3
+			}
+			if stm, ok := r.resolve(t[3]).(*syntax.Stream); ok {
+				cs.palette = r.pdf.ReadStreamData(stm)
+			} else if s, ok := r.resolve(t[3]).(syntax.String); ok {
+				cs.palette = []byte(s)
+			}
+			return cs
+		case "Separation":
+			return colorSpace{kind: csGray, comps: 1}
+		case "DeviceN":
+			if len(t) >= 2 {
+				if arr, ok := r.resolve(t[1]).(syntax.Array); ok && len(arr) > 0 {
+					if len(arr) == 1 {
+						return colorSpace{kind: csGray, comps: 1}
+					}
+					return colorSpace{kind: csRGB, comps: len(arr)}
+				}
+			}
+			return colorSpace{kind: csGray, comps: 1}
+		case "Pattern":
+			return colorSpace{kind: csGray, comps: 1}
+		case "DeviceGray", "DeviceRGB", "DeviceCMYK":
+			return colorSpace{kind: csGray, comps: 1}
+		}
+	}
+	return colorSpace{kind: csGray, comps: 1}
+}
+
+func intOf(v syntax.Object) int64 {
+	switch t := v.(type) {
+	case syntax.Int:
+		return int64(t)
+	case syntax.Real:
+		return int64(t)
+	}
+	return 0
+}
+
+// filterHasDCT 判断字典滤镜链是否含 DCTDecode。
+func (r *renderer) filterHasDCT(dict *syntax.Dict) bool {
+	switch f := r.resolve(dict.Get("Filter")).(type) {
+	case syntax.Name:
+		return string(f) == "DCTDecode" || string(f) == "DCT"
+	case syntax.Array:
+		for _, x := range f {
+			if n := nameOf(r.resolve(x)); n == "DCTDecode" || n == "DCT" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// filterHasJPX 判断滤镜链是否含 JPXDecode（JPEG 2000 数据透传到本层）。
+func (r *renderer) filterHasJPX(dict *syntax.Dict) bool {
+	switch f := r.resolve(dict.Get("Filter")).(type) {
+	case syntax.Name:
+		return string(f) == "JPXDecode" || string(f) == "JPX"
+	case syntax.Array:
+		for _, x := range f {
+			if n := nameOf(r.resolve(x)); n == "JPXDecode" || n == "JPX" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// decodeJPXImage 解码 JPEG 2000 数据：主用 mrjoshuak/go-jpeg2000
+// （覆盖色彩空间/子采样/JP2 与裸码流），其不支持的多分量组合退回
+// d-fuji/jpeg2000。解码前按 maxPixels 拦截病态尺寸。
+func decodeJPXImage(data []byte, maxPixels int) (img image.Image, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			img, err = nil, errors.New("image: JPX 解码 panic")
+		}
+	}()
+	if md, e := jp2primary.DecodeMetadata(bytes.NewReader(data)); e == nil && md != nil {
+		if md.Width <= 0 || md.Height <= 0 || int64(md.Width)*int64(md.Height) > int64(maxPixels) {
+			return nil, errors.New("image: JPX 尺寸超上限")
+		}
+	}
+	if im, e := jp2primary.Decode(bytes.NewReader(data)); e == nil {
+		b := im.Bounds()
+		if int64(b.Dx())*int64(b.Dy()) > int64(maxPixels) {
+			return nil, errors.New("image: JPX 尺寸超上限")
+		}
+		return im, nil
+	} else {
+		err = e
+	}
+	if cfg, e := jp2fallback.DecodeConfig(bytes.NewReader(data)); e == nil {
+		if int64(cfg.Width)*int64(cfg.Height) > int64(maxPixels) {
+			return nil, errors.New("image: JPX 尺寸超上限")
+		}
+	}
+	if im, e := jp2fallback.Decode(bytes.NewReader(data)); e == nil {
+		return im, nil
+	}
+	return nil, err
+}
+
+// decodeImage 解码图像字典 + 已解滤镜数据（或原始编码数据）为像素。
+// encoded 为真时材料尚未过滤镜链（内联图像）。
+func (r *renderer) decodeImage(dict *syntax.Dict, data []byte, encoded bool) (*decodedImage, error) {
+	if dict == nil {
+		return nil, errors.New("image: 空字典")
+	}
+	w := int(intOf(r.resolve(dict.Get("Width"))))
+	h := int(intOf(r.resolve(dict.Get("Height"))))
+	if w <= 0 || h <= 0 || w > 1<<20 || h > 1<<20 {
+		return nil, errors.New("image: 尺寸非法")
+	}
+	if int64(w)*int64(h) > int64(r.maxPixels) {
+		return nil, errors.New("image: 像素数超上限")
+	}
+	if encoded {
+		data = syntax.DecodeFilterData(data, dict, r.resolve, r.limits)
+	}
+	if len(data) == 0 {
+		return nil, errors.New("image: 空数据")
+	}
+	if truthy(r.resolve(dict.Get("ImageMask"))) {
+		return r.decodeMaskData(dict, data, w, h, true)
+	}
+	bpc := int(intOf(r.resolve(dict.Get("BitsPerComponent"))))
+	if bpc == 0 {
+		bpc = 8
+	}
+	var out *decodedImage
+	if r.filterHasDCT(dict) {
+		img, err := jpeg.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		pix, iw, ih := toStraightRGBA(img)
+		out = &decodedImage{w: iw, h: ih, pix: pix}
+	} else if r.filterHasJPX(dict) {
+		img, err := decodeJPXImage(data, r.maxPixels)
+		if err != nil {
+			return nil, err
+		}
+		pix, iw, ih := toStraightRGBA(img)
+		out = &decodedImage{w: iw, h: ih, pix: pix}
+	} else {
+		cs := r.parseColorSpace(dict.Get("ColorSpace"))
+		if cs.kind == csIndexed && len(cs.palette) == 0 {
+			return nil, errors.New("image: Indexed 缺调色板")
+		}
+		pix, err := decodeRawPixels(dict, r.resolve, w, h, bpc, cs, data)
+		if err != nil {
+			return nil, err
+		}
+		out = &decodedImage{w: w, h: h, pix: pix}
+	}
+	// /SMask 软蒙版（灰度 alpha）与 /Mask（模板蒙版或色键）覆盖到像素 alpha。
+	if sm, ok := r.resolve(dict.Get("SMask")).(*syntax.Stream); ok {
+		if alpha, err := r.decodeAlphaStream(sm, out.w, out.h); err == nil && alpha != nil {
+			for i := 0; i < out.w*out.h; i++ {
+				out.pix[i*4+3] = uint8(uint32(out.pix[i*4+3]) * uint32(alpha[i]) / 255)
+			}
+		}
+	} else if mk := r.resolve(dict.Get("Mask")); mk != nil {
+		switch m := mk.(type) {
+		case *syntax.Stream:
+			if alpha, err := r.decodeMaskStream(m, out.w, out.h); err == nil && alpha != nil {
+				for i := 0; i < out.w*out.h; i++ {
+					out.pix[i*4+3] = uint8(uint32(out.pix[i*4+3]) * uint32(alpha[i]) / 255)
+				}
+			}
+		case syntax.Array:
+			applyColorKeyMask(out, m, r.resolve, bpc, dict)
+		}
+	}
+	return out, nil
+}
+
+// decodeMaskData 解码 1bpp 模板图像（ImageMask 或 Mask 流）：返回 mask
+// 中 255 表示需要绘制/不透明。默认 Decode [0 1]：样本 0 绘制、1 透明。
+func (r *renderer) decodeMaskData(dict *syntax.Dict, data []byte, w, h int, paintSemantics bool) (*decodedImage, error) {
+	isMask := truthy(r.resolve(dict.Get("ImageMask")))
+	if !isMask {
+		// 非 ImageMask 的 Mask 流按灰度图（bpc 可 >1）处理
+		bpc := int(intOf(r.resolve(dict.Get("BitsPerComponent"))))
+		if bpc == 0 {
+			bpc = 8
+		}
+		cs := r.parseColorSpace(dict.Get("ColorSpace"))
+		pix, err := decodeRawPixels(dict, r.resolve, w, h, bpc, cs, data)
+		if err != nil {
+			return nil, err
+		}
+		alpha := make([]uint8, w*h)
+		for i := range alpha {
+			alpha[i] = pix[i*4]
+		}
+		return &decodedImage{w: w, h: h, pix: pix, mask: alpha}, nil
+	}
+	rowBytes := (w + 7) / 8
+	if len(data) < rowBytes*h {
+		return nil, errors.New("image: 模板数据不足")
+	}
+	inverse := false
+	if arr, ok := r.resolve(dict.Get("Decode")).(syntax.Array); ok && len(arr) >= 2 {
+		if v, _ := numOf(r.resolve(arr[0])); v > 0 {
+			inverse = true
+		}
+	}
+	mask := make([]uint8, w*h)
+	for y := 0; y < h; y++ {
+		row := data[y*rowBytes:]
+		for x := 0; x < w; x++ {
+			bit := (row[x/8] >> (7 - uint(x%8))) & 1
+			paint := (bit == 0) != inverse
+			if paint == paintSemantics {
+				mask[y*w+x] = 255
+			}
+		}
+	}
+	return &decodedImage{w: w, h: h, mask: mask, stencil: true}, nil
+}
+
+// decodeMaskStream 解码 /Mask 流为 alpha（255 不透明）：模板蒙版按
+// ImageMask 语义（样本 0 不透明），灰度蒙版取亮度。
+func (r *renderer) decodeMaskStream(stm *syntax.Stream, w, h int) ([]uint8, error) {
+	// 蒙版尺寸可小于图像：按图像尺寸采样展开。
+	mw := int(intOf(r.resolve(stm.Dict.Get("Width"))))
+	mh := int(intOf(r.resolve(stm.Dict.Get("Height"))))
+	if mw <= 0 || mh <= 0 {
+		mw, mh = w, h
+	}
+	if int64(mw)*int64(mh) > int64(r.maxPixels) {
+		return nil, errors.New("image: 蒙版尺寸超上限")
+	}
+	data := r.pdf.ReadStreamData(stm)
+	if len(data) == 0 {
+		return nil, errors.New("image: 蒙版空数据")
+	}
+	isMask := truthy(r.resolve(stm.Dict.Get("ImageMask")))
+	var src []uint8
+	if isMask {
+		dm, err := r.decodeMaskData(stm.Dict, data, mw, mh, true)
+		if err != nil {
+			return nil, err
+		}
+		src = dm.mask
+	} else {
+		bpc := int(intOf(r.resolve(stm.Dict.Get("BitsPerComponent"))))
+		if bpc == 0 {
+			bpc = 8
+		}
+		cs := r.parseColorSpace(stm.Dict.Get("ColorSpace"))
+		if r.filterHasDCT(stm.Dict) {
+			img, err := jpeg.Decode(bytes.NewReader(data))
+			if err != nil {
+				return nil, err
+			}
+			pix, iw, ih := toStraightRGBA(img)
+			mw, mh = iw, ih
+			src = make([]uint8, iw*ih)
+			for i := range src {
+				src[i] = pix[i*4]
+			}
+		} else {
+			pix, err := decodeRawPixels(stm.Dict, r.resolve, mw, mh, bpc, cs, data)
+			if err != nil {
+				return nil, err
+			}
+			src = make([]uint8, mw*mh)
+			for i := range src {
+				src[i] = pix[i*4]
+			}
+		}
+	}
+	if mw == w && mh == h {
+		return src, nil
+	}
+	// 最近邻缩放到图像尺寸
+	out := make([]uint8, w*h)
+	for y := 0; y < h; y++ {
+		sy := y * mh / h
+		for x := 0; x < w; x++ {
+			sx := x * mw / w
+			out[y*w+x] = src[sy*mw+sx]
+		}
+	}
+	return out, nil
+}
+
+// decodeAlphaStream 解码 /SMask 流（灰度）到目标尺寸。
+func (r *renderer) decodeAlphaStream(stm *syntax.Stream, w, h int) ([]uint8, error) {
+	return r.decodeMaskStream(stm, w, h)
+}
+
+// decodeRawPixels 解码非 DCT 位图为直通 RGBA。
+func decodeRawPixels(dict *syntax.Dict, resolve func(syntax.Object) syntax.Object, w, h, bpc int, cs colorSpace, data []byte) ([]uint8, error) {
+	if bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 16 {
+		return nil, errors.New("image: 不支持的位深")
+	}
+	comps := cs.comps
+	if comps <= 0 {
+		comps = 1
+	}
+	rowBits := w * comps * bpc
+	rowBytes := (rowBits + 7) / 8
+	if len(data) < rowBytes*h {
+		return nil, errors.New("image: 位图数据不足")
+	}
+	var decodeArr []float64
+	if arr, ok := resolve(dict.Get("Decode")).(syntax.Array); ok {
+		for _, item := range arr {
+			if v, ok := numOf(resolve(item)); ok {
+				decodeArr = append(decodeArr, v)
+			} else {
+				decodeArr = append(decodeArr, 0)
+			}
+		}
+	}
+	maxSample := float64(int64(1)<<uint(bpc)) - 1
+	norm := func(sample uint32, comp int) float64 {
+		dmin, dmax := 0.0, maxSample
+		if len(decodeArr) >= 2*(comp+1) {
+			dmin, dmax = decodeArr[2*comp], decodeArr[2*comp+1]
+		}
+		if dmax == dmin {
+			if sample == 0 {
+				return 0
+			}
+			return 1
+		}
+		v := (float64(sample) - dmin) / (dmax - dmin)
+		if v < 0 {
+			v = 0
+		}
+		if v > 1 {
+			v = 1
+		}
+		return v
+	}
+	pix := make([]uint8, w*h*4)
+	rowData := func(y int) []byte {
+		start := y * rowBytes
+		return data[start : start+rowBytes]
+	}
+	readComponents := func(row []byte, x int, out []uint32) {
+		total := len(out)
+		bitStart := x * total * bpc
+		for c := 0; c < total; c++ {
+			bp := bitStart + c*bpc
+			switch bpc {
+			case 8:
+				out[c] = uint32(row[bp/8])
+			case 16:
+				i := bp / 8
+				out[c] = uint32(row[i])<<8 | uint32(row[i+1])
+			default:
+				v := uint32(0)
+				for k := 0; k < bpc; k++ {
+					pos := bp + k
+					bit := (row[pos/8] >> (7 - uint(pos%8))) & 1
+					v = v<<1 | uint32(bit)
+				}
+				out[c] = v
+			}
+		}
+	}
+	if comps > 8 {
+		return nil, errors.New("image: 组件数过多")
+	}
+	var samples [8]uint32
+	for y := 0; y < h; y++ {
+		row := rowData(y)
+		for x := 0; x < w; x++ {
+			readComponents(row, x, samples[:comps])
+			o := (y*w + x) * 4
+			switch cs.kind {
+			case csIndexed:
+				// Indexed：样本经 Decode（缺省 [0, 2^bpc-1]）直接给索引，
+				// 越界钳到 hival（对齐 pdf.js decodeBuffer 的 isIndexed 口径）。
+				dmin, dmax := 0.0, maxSample
+				if len(decodeArr) >= 2 {
+					dmin, dmax = decodeArr[0], decodeArr[1]
+				}
+				val := dmin + float64(samples[0])*(dmax-dmin)/maxSample
+				idx := int(val + 0.5)
+				if idx < 0 {
+					idx = 0
+				}
+				if idx > cs.hival {
+					idx = cs.hival
+				}
+				off := idx * cs.palStep
+				if off+cs.palStep > len(cs.palette) {
+					off = len(cs.palette) - cs.palStep
+					if off < 0 {
+						off = 0
+					}
+				}
+				switch cs.base {
+				case csGray:
+					g := cs.palette[off]
+					pix[o], pix[o+1], pix[o+2] = g, g, g
+				case csCMYK:
+					c, m, yy, k := cs.palette[off], cs.palette[off+1], cs.palette[off+2], cs.palette[off+3]
+					pix[o], pix[o+1], pix[o+2] = cmykToRGB(c, m, yy, k)
+				default:
+					pix[o], pix[o+1], pix[o+2] = cs.palette[off], cs.palette[off+1], cs.palette[off+2]
+				}
+			case csGray:
+				g := uint8(norm(samples[0], 0)*255 + 0.5)
+				pix[o], pix[o+1], pix[o+2] = g, g, g
+			case csCMYK:
+				c := uint8(norm(samples[0], 0)*255 + 0.5)
+				m := uint8(norm(samples[1], 1)*255 + 0.5)
+				yy := uint8(norm(samples[2], 2)*255 + 0.5)
+				k := uint8(norm(samples[3], 3)*255 + 0.5)
+				pix[o], pix[o+1], pix[o+2] = cmykToRGB(c, m, yy, k)
+			default: // csRGB
+				pix[o] = uint8(norm(samples[0], 0)*255 + 0.5)
+				pix[o+1] = uint8(norm(samples[1], 1)*255 + 0.5)
+				pix[o+2] = uint8(norm(samples[2], 2)*255 + 0.5)
+			}
+			pix[o+3] = 255
+		}
+	}
+	return pix, nil
+}
+
+func cmykToRGB(c, m, y, k uint8) (uint8, uint8, uint8) {
+	r := (255 - uint16(c)) * (255 - uint16(k)) / 255
+	g := (255 - uint16(m)) * (255 - uint16(k)) / 255
+	b := (255 - uint16(y)) * (255 - uint16(k)) / 255
+	return uint8(r), uint8(g), uint8(b)
+}
+
+// applyColorKeyMask 色键蒙版：任一组件样本落在 [min,max] 区间内则透明。
+func applyColorKeyMask(img *decodedImage, mask syntax.Array, resolve func(syntax.Object) syntax.Object, bpc int, dict *syntax.Dict) {
+	if len(mask) == 0 || len(mask)%2 != 0 {
+		return
+	}
+	// 重新按原始样本判定：这里用像素归一化值近似（常见色键为全 0/全 1 或 0..2^bpc-1）。
+	ranges := make([]float64, len(mask))
+	for i, v := range mask {
+		if f, ok := numOf(resolve(v)); ok {
+			ranges[i] = f
+		}
+	}
+	// 灰度/颜色键按 8 位归一化到 0..255 比较（画面解码已折算为 0..255）。
+	keyComps := len(mask) / 2
+	if keyComps == 0 {
+		return
+	}
+	for i := 0; i < img.w*img.h; i++ {
+		// 仅支持灰度图像上的简单色键；其他情况不裁剪（保守）。
+		if keyComps != 1 {
+			return
+		}
+		v := float64(img.pix[i*4])
+		if v >= ranges[0] && v <= ranges[1] {
+			img.pix[i*4+3] = 0
+		}
+	}
+}
+
+// toStraightRGBA 将标准库解码图像转为直通 RGBA（w*h*4）。
+func toStraightRGBA(img image.Image) ([]uint8, int, int) {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	out := make([]uint8, w*h*4)
+	switch src := img.(type) {
+	case *image.Gray:
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				g := src.Pix[src.PixOffset(b.Min.X+x, b.Min.Y+y)]
+				o := (y*w + x) * 4
+				out[o], out[o+1], out[o+2], out[o+3] = g, g, g, 255
+			}
+		}
+	case *image.YCbCr:
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				yy := src.Y[src.YOffset(b.Min.X+x, b.Min.Y+y)]
+				ci := src.COffset(b.Min.X+x, b.Min.Y+y)
+				cb, cr := src.Cb[ci], src.Cr[ci]
+				r, g, bl := color.YCbCrToRGB(yy, cb, cr)
+				o := (y*w + x) * 4
+				out[o], out[o+1], out[o+2], out[o+3] = r, g, bl, 255
+			}
+		}
+	case *image.CMYK:
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				off := src.PixOffset(b.Min.X+x, b.Min.Y+y)
+				r, g, bl := cmykToRGB(src.Pix[off], src.Pix[off+1], src.Pix[off+2], src.Pix[off+3])
+				o := (y*w + x) * 4
+				out[o], out[o+1], out[o+2], out[o+3] = r, g, bl, 255
+			}
+		}
+	case *image.RGBA:
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				off := src.PixOffset(b.Min.X+x, b.Min.Y+y)
+				o := (y*w + x) * 4
+				out[o], out[o+1], out[o+2], out[o+3] = src.Pix[off], src.Pix[off+1], src.Pix[off+2], 255
+			}
+		}
+	case *image.NRGBA:
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				off := src.PixOffset(b.Min.X+x, b.Min.Y+y)
+				o := (y*w + x) * 4
+				out[o], out[o+1], out[o+2], out[o+3] = src.Pix[off], src.Pix[off+1], src.Pix[off+2], src.Pix[off+3]
+			}
+		}
+	default:
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				c := color.NRGBAModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
+				o := (y*w + x) * 4
+				out[o], out[o+1], out[o+2], out[o+3] = c.R, c.G, c.B, c.A
+			}
+		}
+	}
+	return out, w, h
+}
+
+// drawImage 把解码图像绘制到当前 CTM 定义的单位方上。
+func (r *renderer) drawImage(img *decodedImage, ctm matrix, fill rgbColor, alpha float64, clip *clipMask) {
+	if img == nil || alpha <= 0 || img.w == 0 || img.h == 0 {
+		return
+	}
+	unitToDev := mul(matrix{1, 0, 0, 1, 0, 0}, ctm)
+	// 单位方四角在设备空间的包围盒
+	corners := [4]point{}
+	cs := [4][2]float64{{0, 0}, {1, 0}, {1, 1}, {0, 1}}
+	minX, minY := math.Inf(1), math.Inf(1)
+	maxX, maxY := math.Inf(-1), math.Inf(-1)
+	for i, c := range cs {
+		x, y := unitToDev.apply(c[0], c[1])
+		corners[i] = point{x, y}
+		minX, maxX = math.Min(minX, x), math.Max(maxX, x)
+		minY, maxY = math.Min(minY, y), math.Max(maxY, y)
+	}
+	devToUnit, ok := unitToDev.invert()
+	if !ok {
+		return
+	}
+	x0 := clampInt(int(math.Floor(minX)), 0, r.cw)
+	y0 := clampInt(int(math.Floor(minY)), 0, r.ch)
+	x1 := clampInt(int(math.Ceil(maxX)), 0, r.cw)
+	y1 := clampInt(int(math.Ceil(maxY)), 0, r.ch)
+	if x1 <= x0 || y1 <= y0 {
+		return
+	}
+	iw, ih := img.w, img.h
+	// 1:1 轴对齐快速路径（整数平移/缩放）时用最近邻；其余双线性。
+	axisAligned := math.Abs(unitToDev[1]) < 1e-9 && math.Abs(unitToDev[2]) < 1e-9
+	for y := y0; y < y1; y++ {
+		py := float64(y) + 0.5
+		for x := x0; x < x1; x++ {
+			px := float64(x) + 0.5
+			u, v := devToUnit.apply(px, py)
+			if u < 0 || u >= 1 || v < 0 || v >= 1 {
+				if u < -1e-6 || u > 1+1e-6 || v < -1e-6 || v > 1+1e-6 {
+					continue
+				}
+				u = math.Min(math.Max(u, 0), 1-1e-9)
+				v = math.Min(math.Max(v, 0), 1-1e-9)
+			}
+			// 图像像素 (0,0) 在单位方左上（v=1）
+			sx := u * float64(iw)
+			sy := (1 - v) * float64(ih)
+			if img.stencil {
+				m := sampleMask(img.mask, iw, ih, sx, sy, !axisAligned)
+				if m == 0 {
+					continue
+				}
+				a := float64(m) / 255 * alpha
+				if clip != nil {
+					a *= float64(clip.a[y*clip.w+x]) / 255
+				}
+				r.canvas.blend(x, y, fill, a)
+				continue
+			}
+			var rr, gg, bb, aa uint8
+			if !axisAligned {
+				rr, gg, bb, aa = sampleBilinear(img.pix, iw, ih, sx, sy)
+			} else {
+				rr, gg, bb, aa = sampleNearest(img.pix, iw, ih, sx, sy)
+			}
+			if aa == 0 {
+				continue
+			}
+			a := float64(aa) / 255 * alpha
+			if clip != nil {
+				a *= float64(clip.a[y*clip.w+x]) / 255
+			}
+			r.canvas.blend(x, y, rgbColor{rr, gg, bb}, a)
+		}
+	}
+}
+
+func sampleMask(mask []uint8, w, h int, sx, sy float64, bilinear bool) uint8 {
+	if bilinear {
+		return sampleChannelBilinear(mask, w, h, sx, sy)
+	}
+	x := int(sx)
+	y := int(sy)
+	if x < 0 {
+		x = 0
+	}
+	if x >= w {
+		x = w - 1
+	}
+	if y < 0 {
+		y = 0
+	}
+	if y >= h {
+		y = h - 1
+	}
+	return mask[y*w+x]
+}
+
+func sampleChannelBilinear(data []uint8, w, h int, sx, sy float64) uint8 {
+	// 像素中心采样：sx 为连续坐标（0..w）
+	fx := sx - 0.5
+	fy := sy - 0.5
+	x0 := int(math.Floor(fx))
+	y0 := int(math.Floor(fy))
+	tx := fx - float64(x0)
+	ty := fy - float64(y0)
+	x1 := clampInt(x0+1, 0, w-1)
+	y1 := clampInt(y0+1, 0, h-1)
+	x0 = clampInt(x0, 0, w-1)
+	y0 = clampInt(y0, 0, h-1)
+	if tx < 0 {
+		tx = 0
+	}
+	if ty < 0 {
+		ty = 0
+	}
+	if tx > 1 {
+		tx = 1
+	}
+	if ty > 1 {
+		ty = 1
+	}
+	p00 := float64(data[y0*w+x0])
+	p10 := float64(data[y0*w+x1])
+	p01 := float64(data[y1*w+x0])
+	p11 := float64(data[y1*w+x1])
+	v := (p00*(1-tx)+p10*tx)*(1-ty) + (p01*(1-tx)+p11*tx)*ty
+	if v < 0 {
+		v = 0
+	}
+	if v > 255 {
+		v = 255
+	}
+	return uint8(v + 0.5)
+}
+
+func sampleNearest(pix []uint8, w, h int, sx, sy float64) (uint8, uint8, uint8, uint8) {
+	x := clampInt(int(sx), 0, w-1)
+	y := clampInt(int(sy), 0, h-1)
+	o := (y*w + x) * 4
+	return pix[o], pix[o+1], pix[o+2], pix[o+3]
+}
+
+func sampleBilinear(pix []uint8, w, h int, sx, sy float64) (uint8, uint8, uint8, uint8) {
+	fx := sx - 0.5
+	fy := sy - 0.5
+	x0 := int(math.Floor(fx))
+	y0 := int(math.Floor(fy))
+	tx := fx - float64(x0)
+	ty := fy - float64(y0)
+	if tx < 0 {
+		tx = 0
+	}
+	if ty < 0 {
+		ty = 0
+	}
+	if tx > 1 {
+		tx = 1
+	}
+	if ty > 1 {
+		ty = 1
+	}
+	x1 := clampInt(x0+1, 0, w-1)
+	y1 := clampInt(y0+1, 0, h-1)
+	x0 = clampInt(x0, 0, w-1)
+	y0 = clampInt(y0, 0, h-1)
+	o00 := (y0*w + x0) * 4
+	o10 := (y0*w + x1) * 4
+	o01 := (y1*w + x0) * 4
+	o11 := (y1*w + x1) * 4
+	lerp2 := func(a, b, c, d int) uint8 {
+		va := (float64(pix[a])*(1-tx)+float64(pix[b])*tx)*(1-ty) + (float64(pix[c])*(1-tx)+float64(pix[d])*tx)*ty
+		if va < 0 {
+			va = 0
+		}
+		if va > 255 {
+			va = 255
+		}
+		return uint8(va + 0.5)
+	}
+	return lerp2(o00, o10, o01, o11), lerp2(o00+1, o10+1, o01+1, o11+1), lerp2(o00+2, o10+2, o01+2, o11+2), lerp2(o00+3, o10+3, o01+3, o11+3)
+}

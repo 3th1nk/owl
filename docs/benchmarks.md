@@ -1529,3 +1529,52 @@ text/表/读序指标。
   md 导出经 da096ca 改 HTML-in-md 后与 cl 同水位。产物：
   `~/owl-work/pred-linux-cl*`、`config-cl-linux.yaml`、
   `result/pred-linux-cl-md_quick_match_*`。
+
+## 2026-12-18 · P3 页面渲染器起步批（pdf.js 语料首页渲染成功率）
+
+P3 起步批交付 `internal/pdf/raster` OCR 级光栅化（路径填充/描边/裁剪/
+基本透明、图像与内联图像、Form XObject、注释 `/AP` 外观流、嵌入
+TrueType/OpenType/CFF/Type 1/Type 3 轮廓与 base14 替代字形）、
+JBIG2/JPX 图像解码接入（gobig2、go-jpeg2000、d-fuji/jpeg2000，
+Apache-2.0），以及 OCR 路径接入（`AnalyzePage` 判定单张整页图保留
+原生像素快路径；多图/图文混排/旋转裁切页整页渲染后 OCR，缺省 200 DPI，
+`owl.WithRenderDPI` / CLI `-render-dpi` 可配）。
+
+**语料冒烟**（`OWL_CORPUS_SMOKE=1 go test ./internal/pdf/raster/
+-run TestRenderCorpusSmoke -v -count=1`，`/tmp/pdf-corpus` 为 pdf.js
+`test/pdfs` 快照；每份 PDF 只渲染首页、72 DPI）：
+
+| 项 | 数值 |
+|---|---|
+| 语料 PDF 文件 | 1127 |
+| 可打开并取得页面 | 1106（打开失败 18 + 无页 3 = 与旧基线 21 失败同口径） |
+| RenderPage 调用成功（0 panic/error） | **1106 / 1106（100%）** |
+| 非空白首页 | 977 |
+| 空白首页 | 129 |
+| 冒烟总用时（Mac arm64） | ~52s |
+
+- **空白首页构成**（`OWL_BLANK_OUT` 明细）：101 页无可报告降级项（多为
+  空白/注释测试/隐藏文本样本）；13 页仅 `sh` 渐变着色（未实现，跳过）；
+  4 页图像解码失败（2 分量/5 分量 JPX、异常内联图像等）；2 页 CID
+  Type 1 轮廓未支持；2 页 CID CFF 解析失败；其余为少量 CMap/Type1C/
+  字体缺失边界。对 129 页用 Ghostscript（36 DPI）抽查：70 页有 >20
+  个非白像素（主要是无 `/AP` 的注释默认外观、渐变着色、非嵌入 CJK
+  字体/预定义 CMap、以及被 32M 像素上限拦截的超大 JPX），其余为真空白
+  或仅栅格边缘噪声。
+- **与 Ghostscript 目检对照**（72 DPI，像素级/肉眼）：
+  `160F-2019.pdf`（表单+注释外观流，含字段值与复选框状态）、
+  `bug859204.pdf`（Type 1 嵌入字体）、`ArabicCIDTrueType.pdf`（CID
+  TrueType 缺 cmap 兜底）、`bug1146106.pdf`（JPX 图片页）、
+  `bitmap-composite-and-xnor.pdf`（JBIG2）等渲染内容与参考一致；
+  `bug1919513.pdf` 等 cmap 缺失/唯有 MacRoman/Symbol cmap 的简单
+  TrueType 子集字体经原始码兜底后修复。
+- **OmniDocBench 快路径核对**：1651 页逐页 `AnalyzePage` 统计**全部**
+  为单张整页图像（Images=1、ImageArea≥0.9、无文本/路径/注释）→ OCR
+  仍走原生像素快路径，不引入整页渲染差异，既有 1651 页端到端基线
+  （2026-12-18 content_list 刷新）不受影响。
+- **降级边界（记录为警告，不失败）**：渐变着色 `sh`/Pattern 填充、
+  混合模式（非 Normal 按 Normal 混合）、无 `/AP` 注释默认外观、ICC
+  色彩管理、Type0 非恒等 CMap（预定义 CJK/UTF-8 CMap）、Type1C/Type1
+  `seac` 复合字形、5 分量 JPX、透明组（按普通合成）。
+- **测试**：`gofmt -l .` 空、`go vet ./...` 通过、`go test ./... -count=1`
+  全绿（含新增 raster 单测与 OCR 混排/多图/旋转映射单测）。

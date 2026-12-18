@@ -422,14 +422,14 @@ PDF 引擎的输出是**页面事实**，对单页包含：页面尺寸、字符
 | 子模块 | 职责 | 参照实现 |
 |---|---|---|
 | 对象层 | xref 表、增量更新、对象流、间接对象、损坏修复、加密（RC4、AES-128/256） | hayro-syntax；pdfminer（psparser、pdfparser、pdftypes、pdfdocument）；pdf.js（parser、xref、crypto） |
-| 过滤器 | Flate、LZW、ASCIIHex、ASCII85、RunLength、CCITT（2026-12-15 交付，pdf.js 码表谱系）、DCT；JBIG2/JPX 随渲染器批次 | hayro-ccitt、hayro-jbig2、hayro-jpeg2000；x/image |
+| 过滤器 | Flate、LZW、ASCIIHex、ASCII85、RunLength、CCITT（2026-12-15 交付，pdf.js 码表谱系）、DCT；JBIG2/JPX 随渲染器批次交付（2026-12-18，纯 Go 第三方库 gobig2 / go-jpeg2000 接入） | hayro-ccitt、hayro-jbig2、hayro-jpeg2000；x/image |
 | 字体层 | 简单字体编码、复合字体与 CMap、ToUnicode、Type1/CFF/TrueType 嵌入字体、度量 | hayro-font、hayro-cmap；pdfminer（pdffont、cmapdb、encodingdb 及两张数据表）；go-text/typesetting |
 | 内容流解释器 | 词法、算子表、图形状态栈、Form XObject 递归、Type3 字形程序、异常恢复 | hayro-interpret；pdfminer（pdfinterp、converter）；pdf.js（evaluator、operator_list） |
 | 几何 | 字符矩形、行与词聚合、书写方向、旋转页 | hayro；pdfminer（layout，LAParams 参数体系） |
 | 矢量路径 | 路径算子转线段与矩形集合，供表格与分隔线检测 | hayro；pdfplumber |
 | 结构装配 | 标题判定、阅读顺序、页眉页脚、列表、线框表格与对齐表格、跨页续表 | PdfCraft（text/order、reading）；camelot；docling；unitedrhino/docling |
 | Tagged PDF | 读取结构树，存在时提供真实标题层级、列表、表格语义（2026-12-13 全部交付） | PdfCraft（a11y）；PDFBox；pdf.js（struct_tree） |
-| 光栅化 | 路径填充与描边、字形渲染、图像绘制、裁剪、基本透明混合 | hayro；x/image/vector |
+| 光栅化 | 路径填充与描边、字形渲染、图像绘制、裁剪、基本透明混合（2026-12-18 交付 `internal/pdf/raster`；长尾渐变/图案/混合模式等降级） | hayro；x/image/vector |
 
 对象层以 hayro-syntax 为参照自研移植，不依赖 pdfcpu：pdfcpu 处于 v0.x，API 无稳定承诺，且解析需要对其内部结构的深度控制。pdfcpu 保留为对照实现与测试参照。
 
@@ -446,6 +446,8 @@ PDF 引擎的输出是**页面事实**，对单页包含：页面尺寸、字符
 目标是**OCR 服务级保真**：文字清晰可辨即可，不追求像素一致。透明组、图案填充、ICC 色彩管理等长尾做降级处理并记录警告。默认输出 150 至 200 DPI，可配置。
 
 渲染器以 hayro 为移植参照。hayro 自述有 1600 余个 PDF 的视觉回归测试集，明确不支持的只有 knockout 组、CMYK 混合、3D 内容等几乎仅 Acrobat 才支持的特性，与这里的保真边界一致。PdfCraft 在 pdf.js 语料 983 个文件上 0 崩溃、963 个可正常打开并渲染，可作本库容错验收的参照线。
+
+**落地（2026-12-18 起步批）**：`internal/pdf/raster` 实现 OCR 级页面光栅化——缺省 200 DPI（`owl.WithRenderDPI` / CLI `-render-dpi` 可配）、`/CropBox` 与 `/Rotate` 按显示方向、路径填充/描边/裁剪与基本透明（ExtGState ca/CA、SMask）、图像 XObject 与内联图像（Flate/CCITT/JBIG2/JPEG 2000、Indexed、ImageMask、软蒙版）、Form XObject 递归、注释 `/AP` 外观流、字体轮廓（嵌入 TrueType/OpenType、裸 CFF Type2、Type 1、Type 3；非嵌入 base14 用 Go 字体替代）。OCR 接入：`Analyze` 判定单张整页图像时保留原生像素快路径（OmniDocBench 1651 页全部命中，基线不变）；多图/图文混排/Form 包裹/旋转裁切页整页渲染后 OCR。pdf.js 语料 1106 个可打开文件的首页渲染 1106/1106 成功（0 失败）。
 
 ### 7.4 路线对比
 
@@ -477,7 +479,7 @@ S0-b 的可行性与选型已经过入场探测（引擎实测、权重来源闭
 | 检测后处理（DB） | thresh 0.3、box_thresh 0.6、unclip_ratio 1.5、max_candidates 3000、不膨胀；findContours → minAreaRect → 框内均值过滤 → 多边形外扩 → 再取最小外接矩形；按左上角 y、x 排序，同行阈值 10 px | 阈值以 `OCR.yaml` 为准（它覆盖模型自带 inference.yml 的 0.2/0.45/1.4）；`max_candidates` 取模型级配置 |
 | 裁剪与方向 | 最小外接矩形裁剪 + 透视变换；宽高比 ≥ 1.5 时转 90° 后送方向分类（80×160，argmax 决定旋转） | — |
 | 识别 | 输入 `[3,48,320]`，批大小 6，批内按宽高比升序排序、补零到最宽（上限 3200）；`(px/255 − 0.5)/0.5`；CTC 贪心解码去重复去 blank 加字典，置信度取均值，score_thresh 0.0 | — |
-| PDF 接入 | S0-b 只做"整页单图"（JPEG/Flate；CCITT 已自 P3 拆出提前交付，2026-12-15） | JBIG2/JPX 与图文混排留给渲染器批次（P3）（O6） |
+| PDF 接入 | 整页单图保留原生像素快路径（JPEG/Flate；CCITT 已自 P3 拆出提前交付，2026-12-15）；2026-12-18 起图文混排/多图/Form 包裹/JBIG2/JPX/旋转裁切页经 `internal/pdf/raster` 整页渲染后 OCR | JBIG2/JPX 与图文混排随渲染器批次（P3）交付（O6 范围已扩展） |
 | 验收 | 数值：det/rec/cls 整模型输出对 onnxruntime 最大绝对差 ≤ 1e-3、CTC 解码完全一致。管线（O7，2026-12-13 起为方案 B 容差口径）：IoU ≥ 0.5 配对，配对率 ≥ 0.95，配对框 IoU 均值 ≥ 0.84，行文本 ≤1 编辑距离占比 ≥ 0.95、平均 NED ≥ 0.96 | 管线验收细则为 O7，参照由同权重 onnxruntime 跑出；阈值取 gomlx 输出污染（根因见 8.2 darwin 条目）与并行归约非确定的波动下界（`e2e_test.go` 现行断言），上游修复并提供确定性执行后收紧至配对 ≥ 0.99 / IoU 均值 ≥ 0.9967 / ≤1 编辑距离 ≥ 0.99 / NED ≥ 0.995。原判据（IoU 均值 ≥ 0.99、完全一致率 ≥ 99.9%、未配对 < 0.1%）在污染修复前不可稳定测量，2026-12-13 仓库所有者确认改容差口径 |
 | 表格结构 | SLANet-plus（`table.onnx`，约 7.6MB，O4 四件套之 table；ModelScope RapidAI/RapidTable v2.0.0，SHA 与其清单一致）：给定表格区域裁剪图输出 cell 结构（逻辑网格 + 行列跨度）与四角框，文本由调用方按 cell 匹配。encoder（CNN）截断编译走 gomlx，解码头是 ONNX Loop 自回归 GRU（注意力 + GRU 门 [r,z,n] + token/bbox 双头，EOS=49 终止，缓冲 501 步），静态图不可表达，按 Loop 载荷权重在 Go 侧手写解码；前后处理对齐 RapidTable（等比缩放 488 上限 + ImageNet 归一 + 补零方形；token→逻辑网格的跨度占用推进、行→cell 的 IoU+L1 匹配）。 | 数值对拍：整模型端到端对 onnxruntime bbox 最大差 2.4e-06、softmax 概率最大差 1.2e-06、token 逐步一致。结构验收：GT 定位裁剪的 OmniDocBench 表页（7×5 参数表）行列与全部 35 格文本与 GT 一致。引擎 API `Engine.RecognizeTable(区域图, 文本行)`；数字版 PDF 的接入见欠账（字形栅格化路线被实验证伪，见 AGENTS.md 表格识别批条目），扫描件的表格区域定位（layout 检测）属二期 |
 
@@ -606,10 +608,10 @@ Office 格式的实现细节参照 craft-libs 对应库，源码规模：DOCX �
 | P0 骨架 | IR、解析入口、探测、导出、CI、评测夹具 | IR 评审通过，OmniDocBench 工具链跑通 | 0.5 至 1 |
 | P1 轻格式 | DOCX、XLSX、PPTX、HTML、Markdown、TXT、CSV | 与 docling 对应后端在对照集上一致 | 2 至 3 |
 | P2 PDF 文本路径 | 对象层、字体、内容流、规则装配、表格 | 数字版对齐 poppler / docling-parse | 5 至 7 |
-| P3 渲染器 | OCR 级光栅化与编解码 | pdf.js 语料渲染成功率达标 | 5 至 8 |
+| P3 渲染器 | OCR 级光栅化与编解码（2026-12-18 起步批已交付核心：`internal/pdf/raster` + JBIG2/JPX + OCR 接入） | pdf.js 语料渲染成功率达标（可打开 1106 文件首页 1106/1106 成功） | 5 至 8 |
 | P4 OCR（S0-b） | PP-OCRv6 small 纯 Go 推理与管线闭环，细化里程碑见下 | 按 8.1 验收（数值与性能对齐 onnxruntime + O7 官方管线对拍） | 1.5 至 2.5 |
 
-S0 与 P0 至 P2 已完成，进展明细见仓库 `AGENTS.md`「交接状态」。P4（S0-b）细化里程碑（2026-12-12 重订，S-b 探测已完成）：
+S0 与 P0 至 P2 已完成，P3 起步批核心已交付（余项见 `AGENTS.md` 欠账），进展明细见仓库 `AGENTS.md`「交接状态」。P4（S0-b）细化里程碑（2026-12-12 重订，S-b 探测已完成）：
 
 | 里程碑 | 内容 | 出口判据 | 估算 |
 |---|---|---|---|

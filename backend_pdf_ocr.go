@@ -14,8 +14,65 @@ import (
 	"strings"
 
 	"github.com/3th1nk/owl/internal/pdf/assemble"
+	"github.com/3th1nk/owl/internal/pdf/raster"
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
+
+// selectOCRPageImage 为扫描页 OCR 选择输入像素：Analyze 判定为单张整页
+// 图像时沿用 pageFullImage 原生像素快路径（既有行为）；否则整页栅格化
+// （处理多图/图文混排/Form 包裹/JBIG2/JPX/旋转裁切），并更新页面显示
+// 尺寸（w/h 与 IR Page），使 OCR 像素坐标按显示坐标系线性映射回页内。
+// 分析与渲染均失败时回退原 pageFullImage。
+func selectOCRPageImage(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions, w, h *float64, pgSize *Page) (iw, ih int, rgb []uint8, ok bool) {
+	stats, aerr := raster.AnalyzePage(pdf, pageDict)
+	if aerr == nil {
+		if stats == nil || stats.Images == 0 {
+			// 页面未实际绘制图像（含资源挂图但内容流未 Do 的历史夹具口径）：
+			// 保持既有 pageFullImage 行为。
+			if fw, fh, fpix, fok := pageFullImage(pdf, pageDict); fok {
+				return fw, fh, fpix, true
+			}
+			return 0, 0, nil, false
+		}
+		if stats.SimpleFullImage() {
+			if fw, fh, fpix, fok := pageFullImage(pdf, pageDict); fok {
+				return fw, fh, fpix, true
+			}
+		}
+		pg, rerr := raster.RenderPage(pdf, pageDict, raster.Options{DPI: opts.renderDPI, Context: pdf.Context()})
+		if rerr == nil && pg != nil && pg.Image != nil {
+			*w, *h = pg.PageW, pg.PageH
+			*pgSize = Page{Width: pg.PageW, Height: pg.PageH}
+			return pg.Width, pg.Height, rgbaToRGB3(pg.Image), true
+		}
+	}
+	if fw, fh, fpix, fok := pageFullImage(pdf, pageDict); fok {
+		return fw, fh, fpix, true
+	}
+	return 0, 0, nil, false
+}
+
+// rgbaToRGB3 将不透明 RGBA 位图转为 OCR 约定布局（行优先 H×W×3 RGB）。
+func rgbaToRGB3(img *image.RGBA) []uint8 {
+	if img == nil {
+		return nil
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	out := make([]uint8, w*h*3)
+	src := img.Pix
+	stride := img.Stride
+	for y := 0; y < h; y++ {
+		row := src[y*stride:]
+		dst := out[y*w*3:]
+		for x := 0; x < w; x++ {
+			so := x * 4
+			do := x * 3
+			dst[do], dst[do+1], dst[do+2] = row[so], row[so+1], row[so+2]
+		}
+	}
+	return out
+}
 
 // pageFullImage 提取页内像素数最大的图像 XObject 并解码为 RGB（行优先
 // H×W×3）。O6 范围：DCTDecode（JPEG，标准库解码，含其 CMYK/Gray 输出

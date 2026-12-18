@@ -9,12 +9,23 @@ import (
 	"strings"
 )
 
-// decodeFilters 按 /Filter 链解码流数据。支持 FlateDecode、LZWDecode、
-// ASCIIHexDecode、ASCII85Decode、RunLengthDecode 与 CCITTFaxDecode；
-// DCT 与未知滤镜原样返回（文本路径可继续容忍）。/Crypt 不做数据变换：
-// 解密已在 fillStreamData 完成（见 cryptFilterParms），这里只跳过。
-// limits.MaxStream 为解压输出上限（压缩炸弹防御，超限截断）。
+// DecodeFilterData 对内存中的编码数据按字典的 /Filter 链与预测器解码
+// （供内联图像等非间接流使用；resolve 可为 nil，默认原样解引用）。
+func DecodeFilterData(raw []byte, dict *Dict, resolve func(Object) Object, limits Limits) []byte {
+	if resolve == nil {
+		resolve = func(v Object) Object { return v }
+	}
+	return decodeFiltersStream(raw, dict, resolve, limits, nil)
+}
+
+// decodeFilters 按 /Filter 链解码流数据（无外部流读取回调）。
 func decodeFilters(raw []byte, dict *Dict, resolve func(Object) Object, limits Limits) []byte {
+	return decodeFiltersStream(raw, dict, resolve, limits, nil)
+}
+
+// decodeFiltersStream 同 decodeFilters，readStream 用于读取
+// /JBIG2Globals 等外部参照流的解码数据（nil 时此类滤镜跳过）。
+func decodeFiltersStream(raw []byte, dict *Dict, resolve func(Object) Object, limits Limits, readStream func(Object) []byte) []byte {
 	maxOut := limits.MaxStream
 	if maxOut <= 0 {
 		maxOut = 1 << 30
@@ -36,6 +47,14 @@ func decodeFilters(raw []byte, dict *Dict, resolve func(Object) Object, limits L
 			out = lzwDecode(out, true, maxOut)
 		case "CCITTFaxDecode", "CCF":
 			out = ccittFaxDecode(out, ccittParmsOf(dict, resolve, i), maxOut)
+		case "JBIG2Decode", "JB2":
+			var globals []byte
+			if readStream != nil {
+				if gv := jbig2Globals(dict, resolve, i); gv != nil {
+					globals = readStream(gv)
+				}
+			}
+			out = jbig2Decode(out, globals, maxOut)
 		case "DCTDecode", "DCT":
 			// JPEG 数据：文本路径不解码像素，原样保留供渲染层使用。
 			return out

@@ -23,6 +23,7 @@ type options struct {
 	pdfMedia   bool              // 提取 PDF 内嵌图片（须配 store；缺省关）
 	mediaDir   string            // 媒体根目录：库托管按文档隔离的子目录
 	pages      string            // PDF 页码选择表达式（"1,3-5"；空 = 全部页）
+	renderDPI  float64           // PDF 扫描页栅格化 OCR 的渲染 DPI（0 = 缺省 200）
 
 	mediaSource func(ref string) ([]byte, error) // 写出方向按 Media.Ref 取媒体字节；nil = 从磁盘路径读
 	pdfFontPath string                           // PDF 导出 CJK 嵌入字体（TrueType 路径）
@@ -137,6 +138,17 @@ func WithMediaSource(fn func(ref string) ([]byte, error)) Option {
 // 径），书签与结构树页定位不受影响。非法表达式返回错误。
 func WithPages(spec string) Option {
 	return func(o *options) { o.pages = spec }
+}
+
+// WithRenderDPI 设置 PDF 扫描页栅格化（图文混排/多图页渲染）的 OCR
+// 分辨率，单位 DPI；缺省 200（design.md 7.3：OCR 级 150–200 DPI）。
+// 仅对需要整页渲染的页面生效——规整的整页单图仍直接使用原始像素。
+func WithRenderDPI(dpi int) Option {
+	return func(o *options) {
+		if dpi > 0 {
+			o.renderDPI = float64(dpi)
+		}
+	}
 }
 
 // WithMediaDir 设置媒体根目录（友好模式）：库在其下按文档托管子
