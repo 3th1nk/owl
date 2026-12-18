@@ -29,7 +29,7 @@ jobs:
         run: go test ./internal/pdf/font -run FuzzCMap -fuzz FuzzCMap -fuzztime 300s
       - name: Upload crashers
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-crashers
           path: |
