@@ -248,3 +248,95 @@ func TestRenderOne(t *testing.T) {
 		t.Logf("已写出 %s", out)
 	}
 }
+
+// TestRenderCorpusFullPage 语料全页渲染（OWL_CORPUS_FULLPAGE=1 启用）：
+// 1127 文件的全部页面逐页渲染，统计成功率、空白与告警分布——公共
+// 渲染 API（owl.RenderPNG）的全页验证底数。
+func TestRenderCorpusFullPage(t *testing.T) {
+	if os.Getenv("OWL_CORPUS_FULLPAGE") == "" {
+		t.Skip("设置 OWL_CORPUS_FULLPAGE=1 启用语料全页渲染")
+	}
+	dir := os.Getenv("OWL_PDF_CORPUS")
+	if dir == "" {
+		dir = "/tmp/pdf-corpus"
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("读取语料目录: %v", err)
+	}
+	var files []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".pdf") {
+			continue
+		}
+		files = append(files, filepath.Join(dir, e.Name()))
+	}
+	sort.Strings(files)
+	var filesOk, pages, failed, blank int
+	var failNames, blankNames []string
+	warnCount := map[string]int{}
+	start := time.Now()
+	for _, path := range files {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		pdf, err := syntax.OpenWithContext(t.Context(), data, syntax.DefaultLimits(), "")
+		if err != nil {
+			continue
+		}
+		root := pdf.Root()
+		if root == nil {
+			continue
+		}
+		pagesDict, okp := pdf.Resolve(root.Get("Pages")).(*syntax.Dict)
+		if !okp {
+			continue
+		}
+		pgs := collectTestPages(pdf, pagesDict)
+		if len(pgs) == 0 {
+			continue
+		}
+		filesOk++
+		fileFailed := false
+		for _, pd := range pgs {
+			pg, err := RenderPage(pdf, pd, Options{DPI: 72, Context: t.Context()})
+			if err != nil {
+				failed++
+				fileFailed = true
+				if len(failNames) < 30 {
+					failNames = append(failNames, filepath.Base(path)+": "+err.Error())
+				}
+				continue
+			}
+			pages++
+			nonWhite := 0
+			for i := 0; i+3 < len(pg.Image.Pix); i += 4 {
+				if pg.Image.Pix[i] != 255 || pg.Image.Pix[i+1] != 255 || pg.Image.Pix[i+2] != 255 {
+					nonWhite++
+				}
+			}
+			if nonWhite == 0 {
+				blank++
+				if len(blankNames) < 100 {
+					blankNames = append(blankNames, filepath.Base(path))
+				}
+			}
+			for k, v := range pg.Warnings {
+				warnCount[k] += v
+			}
+		}
+		if fileFailed {
+			t.Logf("页渲染失败: %s", filepath.Base(path))
+		}
+	}
+	t.Logf("全页渲染: 文件 %d/%d 页 %d 失败 %d 空白 %d 用时 %s",
+		filesOk, len(files), pages, failed, blank, time.Since(start))
+	t.Logf("告警分布: %v", warnCount)
+	if len(failNames) > 0 {
+		t.Logf("失败样例: %v", failNames)
+	}
+	if len(blankNames) > 0 {
+		t.Logf("空白样例(至多100): %v", blankNames)
+	}
+}

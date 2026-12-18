@@ -1788,6 +1788,44 @@ TestStreamLengthRecovery（/Length 偏小恢复）。`gofmt -l .` 空、
 `go vet ./...` 通过、`go test ./... -count=1` 全绿。OmniDocBench
 1651 页 AnalyzePage 快路径不受影响（Analyze 不触画布）。
 
-**余项**（登记入 AGENTS.md 欠账）：ICC 色彩管理精确转换、无 altCS
-多分量 JPX 与 SMaskInData=1 的 3 分量组合色块差（第三方 JPX 库语义）、
+**余项**（登记入 AGENTS.md 欠账）：ICC 色彩管理精确转换与无 altCS
+多分量 JPX / SMaskInData=1 的 3 分量组合色块差（第三方 JPX 库语义）
+**按需再做**（2026-12-18 所有者明确：OCR 主路径影响小、纯保真收益）、
 全页逐页语料渲染与 hayro 视觉回归对拍、公共渲染 API（所有者决策项）。
+
+## 2026-12-18 · P3 公共渲染 API 批（全页验证 + owl.RenderPNG）
+
+**全页逐页渲染验证**（`OWL_CORPUS_FULLPAGE=1` 门控测试，pdf.js 语料
+1127 文件全部页面 72 DPI）：可打开 1106 文件共 **1985 页渲染成功
+0 失败**（用时 1m23s）；空白页 108（首页口径 61 + 非首页新增，均为
+fuzzed/autoprint/actions 类真空白或注释样本）；告警分布与首页口径
+同类别无新增。P3 出口判据支撑从"首页"升级为**全页**。
+
+**公共渲染 API `owl.RenderPage`**（`export_render.go`，所有者定夺
+公开、走根包包装层路线不暴露对象层类型；初版 `RenderPNG` 绑定
+PNG 编码，经 API 评审改为返回图像对象、编码由业务层选择）：
+
+```go
+type RenderPageResult struct {
+    Image  *image.RGBA // 不透明白底位图（左上原点）
+    PageW  float64     // 页面显示宽高（pt，经 /CropBox 与 /Rotate）
+    PageH  float64
+    Rotate int
+}
+
+func RenderPage(ctx context.Context, data []byte, page int,
+    opts ...Option) (*RenderPageResult, error)
+```
+
+- 入参为完整 PDF 字节（与 `Parse` 同构），页码 1 起始、越界报错；
+  选项复用 `WithRenderDPI`（缺省 200）与 `WithPassword`；返回位图
+  与 pt 物理尺寸元数据，编码格式由业务层选择（渲染与编码分离）。
+- **独立重新解析**：不挂在 `owl.Document` 上——Parse 产出的 IR 不
+  持有对象层（syntax.Document 持有原始文件字节），若由 Document
+  承载渲染会延长全部 Parse 用户的内存生命周期；渲染是低频独立
+  操作，重新解析的成本（大 PDF 数秒）可接受。
+- 定位声明：OCR 级保真（内容完整可读），色彩管理为近似
+  （ICCBased 按分量数映射设备空间），README 降级边界同步更新。
+- 回归测试 `export_render_test.go` 五组（基本渲染/页码越界/空输入/
+  空密码加密样本/DPI 选项），`gofmt -l .` 空、`go vet ./...` 通过、
+  `go test ./... -count=1` 全绿。
