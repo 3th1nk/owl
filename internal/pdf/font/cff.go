@@ -1,16 +1,19 @@
 package font
 
-// CFF（Type1C）内建编码的最小解析：只读 Top DICT 的 charset/Encoding/
-// CharStrings 偏移、String INDEX 与编码表本身，不碰字形轮廓——文本提取
-// 只需要 码位 → GID → SID → glyph 名 → Rune 这条链。容错原则：任何一步
-// 结构异常即返回 nil，回退到调用方原有的编码路径。字节布局按 CFF 规范
-// （Adobe TN 5176 第 7/8/9 节）实现，并与 pdf.js cff_parser.js 逐字节
-// 核对（2026-12-11）；Expert Encoding 与预定义 Expert/ExpertSubset
-// charset 未实现。
+// Minimal CFF (Type1C) built-in encoding parser: reads only Top DICT
+// charset/Encoding/CharStrings offsets, the String INDEX, and the encoding
+// table itself, without touching glyph outlines -- text extraction only needs
+// the chain code -> GID -> SID -> glyph name -> Rune. Tolerant by design: any
+// structural anomaly returns nil and falls back to the caller's original
+// encoding path. Byte layout follows the CFF spec (Adobe TN 5176 sections
+// 7/8/9) and was checked byte-for-byte against pdf.js cff_parser.js
+// (2026-12-11); Expert Encoding and predefined Expert/ExpertSubset charsets
+// are not implemented.
 
-// cffBuiltinEncoding 解析 CFF 字体数据的内建编码，返回码位 → Rune
-// （未映射码位为 0）。编码为预定义 Standard（偏移 0，与内置表一致）、
-// Expert（偏移 1）或解析失败时返回 nil。
+// cffBuiltinEncoding parses the built-in encoding from CFF font data and
+// returns code -> Rune (unmapped codes are 0). Returns nil when the encoding
+// is predefined Standard (offset 0, consistent with the built-in table) or
+// Expert (offset 1), or on parse failure.
 func cffBuiltinEncoding(data []byte) *[256]rune {
 	if len(data) < 6 || data[0] != 1 {
 		return nil
@@ -19,7 +22,7 @@ func cffBuiltinEncoding(data []byte) *[256]rune {
 	if pos < 4 || pos > len(data) {
 		return nil
 	}
-	// 依次为 Name、Top DICT、String、Global Subr INDEX。
+	// In order: Name, Top DICT, String, Global Subr INDEX.
 	var ok bool
 	var names, tops, strs [][]byte
 	names, pos, ok = readCFFIndex(data, pos)
@@ -63,13 +66,13 @@ func cffBuiltinEncoding(data []byte) *[256]rune {
 	return composeCFFEncoding(data, encOff, charset, strs)
 }
 
-// cffDictEntry 为 DICT 条目：算子（12 x 记 1200+x）与取末位操作数的值。
+// cffDictEntry is a DICT entry: operator (12 x is encoded as 1200+x) and the value of the last operand.
 type cffDictEntry struct {
 	op  int
 	val int
 }
 
-// parseCFFDict 提取 DICT 中的条目。实数与定点操作数对偏移无意义，记 0。
+// parseCFFDict extracts entries from a DICT. Real and fixed operands are meaningless for offsets and recorded as 0.
 func parseCFFDict(b []byte) []cffDictEntry {
 	var out []cffDictEntry
 	var ops []int
@@ -141,7 +144,7 @@ func parseCFFDict(b []byte) []cffDictEntry {
 	return out
 }
 
-// readCFFIndex 读一个 INDEX 结构，返回条目与新位置。
+// readCFFIndex reads one INDEX structure and returns its entries and the new position.
 func readCFFIndex(data []byte, pos int) ([][]byte, int, bool) {
 	if pos < 0 || pos+2 > len(data) {
 		return nil, 0, false
@@ -171,7 +174,7 @@ func readCFFIndex(data []byte, pos int) ([][]byte, int, bool) {
 	if offs[0] < 1 || offs[count] < offs[0] {
 		return nil, 0, false
 	}
-	base := pos - 1 // 偏移相对数据首字节的前一字节
+	base := pos - 1 // offsets are relative to the byte before the first data byte
 	if base+offs[count] > len(data) {
 		return nil, 0, false
 	}
@@ -182,9 +185,10 @@ func readCFFIndex(data []byte, pos int) ([][]byte, int, bool) {
 	return entries, base + offs[count], true
 }
 
-// parseCFFCharset 读 charset（GID→SID）。预定义 0=ISOAdobe 恒等映射；
-// 1/2=Expert/ExpertSubset 未实现返回 false。nGlyphs 来自 CharStrings
-// 条目数（charset 自身不带长度，需它限定 format 0 的读取量）。
+// parseCFFCharset reads a charset (GID -> SID). Predefined 0 = ISOAdobe
+// identity mapping; 1/2 = Expert/ExpertSubset are unimplemented and return
+// false. nGlyphs comes from the CharStrings entry count (a charset carries no
+// length of its own and needs it to bound format 0 reads).
 func parseCFFCharset(data []byte, off, nGlyphs int) ([]int, bool) {
 	if off < 0 {
 		off = 0
@@ -242,9 +246,10 @@ func parseCFFCharset(data []byte, off, nGlyphs int) ([]int, bool) {
 	return sids, true
 }
 
-// composeCFFEncoding 组装内建编码：自定义 Encoding 的表项是按 GID 顺序
-// 排列的码位（非 SID），须经 charset 反查 SID 才能取到字形名；supplemental
-// 项直接给 SID。预定义编码（偏移 0/1）返回 nil。
+// composeCFFEncoding assembles the built-in encoding: custom Encoding table
+// entries are codes in GID order (not SIDs) and must map back to SIDs via
+// charset to obtain glyph names; supplemental entries give SIDs directly.
+// Predefined encodings (offset 0/1) return nil.
 func composeCFFEncoding(data []byte, off int, charset []int, strs [][]byte) *[256]rune {
 	if off <= 0 || off == 1 || off >= len(data) {
 		return nil
@@ -327,7 +332,7 @@ func composeCFFEncoding(data []byte, off int, charset []int, strs [][]byte) *[25
 	return out
 }
 
-// cffSIDRune 把 SID 解析为 glyph 名再转 Rune；未知名返回 0。
+// cffSIDRune resolves a SID to a glyph name then to a Rune; unknown names return 0.
 func cffSIDRune(sid int, strs [][]byte) rune {
 	var name string
 	if sid >= 391 {

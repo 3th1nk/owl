@@ -10,9 +10,9 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// parseODF 解析 OpenDocument（ODT/ODS/ODP）输入：读取 content.xml（可选
-// styles.xml 补充样式），按格式投影为 IR（含图片媒体、富文本样式、
-// 脚注与隐藏表过滤）。
+// parseODF parses OpenDocument (ODT/ODS/ODP) input: reads content.xml (optionally
+// styles.xml for extra styles) and projects it to IR by format (including image
+// media, rich-text styles, footnotes, and hidden table filtering).
 func parseODF(ctx context.Context, doc *Document, data []byte, format Format, store ResourceStore) error {
 	z, err := openZipPackage(data, 20000, 256<<20, 512<<20)
 	if err != nil {
@@ -26,11 +26,11 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format, st
 	if err != nil && contentTree == nil {
 		return fmt.Errorf("odf: parse content.xml: %w", err)
 	}
-	// 先解析 draw:object 指向的公式子文档并内联为 math 节点，使段落/单元格
-	// 文本抽取统一看到 MathML。
+	// First parse formula subdocuments referenced by draw:object and inline them
+	// as math nodes so paragraph/cell text extraction uniformly sees MathML.
 	inlineODFEmbeddedMath(z, contentTree)
-	listStyles := map[string]bool{}     // 列表样式名 → 是否有序
-	styleParents := map[string]string{} // 段落样式名 → 父样式名
+	listStyles := map[string]bool{}     // list style name -> ordered
+	styleParents := map[string]string{} // paragraph style name -> parent style name
 	styles := newODFStyles()
 	collectODFListStyles(contentTree, listStyles)
 	collectODFStyleParents(contentTree, styleParents)
@@ -92,7 +92,7 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format, st
 	return nil
 }
 
-// findODFElement 深度优先查找首个指定 Local 名的元素。
+// findODFElement finds the first element with the given Local name depth-first.
 func findODFElement(n *ooxml.TreeNode, name string) *ooxml.TreeNode {
 	if n == nil {
 		return nil
@@ -108,7 +108,7 @@ func findODFElement(n *ooxml.TreeNode, name string) *ooxml.TreeNode {
 	return nil
 }
 
-// findODFChild 返回直接子元素中首个指定名者。
+// findODFChild returns the first direct child element with the given name.
 func findODFChild(n *ooxml.TreeNode, name string) *ooxml.TreeNode {
 	if n == nil {
 		return nil
@@ -121,8 +121,8 @@ func findODFChild(n *ooxml.TreeNode, name string) *ooxml.TreeNode {
 	return nil
 }
 
-// collectODFListStyles 收集 text:list-style 定义的有序性（level 1 的
-// list-level-style-number 为有序，bullet/image 为无序）。
+// collectODFListStyles collects the orderedness of text:list-style definitions
+// (level 1 list-level-style-number is ordered; bullet/image is unordered).
 func collectODFListStyles(root *ooxml.TreeNode, out map[string]bool) {
 	if root == nil {
 		return
@@ -150,7 +150,7 @@ func collectODFListStyles(root *ooxml.TreeNode, out map[string]bool) {
 	}
 }
 
-// collectODFStyleParents 收集段落样式继承关系（style:style family=paragraph）。
+// collectODFStyleParents collects paragraph style inheritance (style:style family=paragraph).
 func collectODFStyleParents(root *ooxml.TreeNode, out map[string]string) {
 	if root == nil {
 		return
@@ -167,7 +167,7 @@ func collectODFStyleParents(root *ooxml.TreeNode, out map[string]string) {
 	}
 }
 
-// resolveODFStyleLevels 沿 parent-style-name 链把段落样式解析为标题层级。
+// resolveODFStyleLevels resolves paragraph styles to heading levels along the parent-style-name chain.
 func resolveODFStyleLevels(parents map[string]string) map[string]int {
 	out := map[string]int{}
 	for name := range parents {
@@ -185,8 +185,8 @@ func resolveODFStyleLevels(parents map[string]string) map[string]int {
 	return out
 }
 
-// odfStyleHeadingLevel 从 ODF 样式名推断标题层级（Heading_20_N /
-// "Heading N" / Title）。
+// odfStyleHeadingLevel infers the heading level from an ODF style name
+// (Heading_20_N / "Heading N" / Title).
 func odfStyleHeadingLevel(style string) int {
 	if style == "" {
 		return 0
@@ -209,9 +209,10 @@ func odfStyleHeadingLevel(style string) int {
 	return 0
 }
 
-// odfInlineText 提取段落/单元格内行内元素文本（text:s 重复空格、tab、
-// line-break；note/annotation/frame 跳过）。按 TreeNode.Content 的混合
-// 内容顺序拼接，保证 text:s/text:tab 落在正确位置。
+// odfInlineText extracts text from inline elements inside paragraphs/cells
+// (text:s repeats spaces, tab, line-break; note/annotation/frame skipped).
+// Concatenates in TreeNode.Content mixed-content order so text:s/text:tab land in
+// the right position.
 func odfInlineText(n *ooxml.TreeNode) string {
 	var b strings.Builder
 	var walk func(*ooxml.TreeNode)
@@ -243,7 +244,7 @@ func odfInlineText(n *ooxml.TreeNode) string {
 					b.WriteByte('$')
 				}
 			case "soft-page-break", "note", "annotation", "frame", "image", "drawing", "bookmark", "bookmark-start", "bookmark-end", "reference-mark", "reference-mark-start", "reference-mark-end":
-				// 跳过脚注/批注/图形与标记元素
+				// skip footnotes/comments/drawings and marker elements
 			default:
 				walk(c)
 			}
@@ -253,7 +254,7 @@ func odfInlineText(n *ooxml.TreeNode) string {
 	return b.String()
 }
 
-// odtBlocks 把块级元素投影到 parent（含段落样式、行内图片与隐藏表过滤）。
+// odtBlocks projects block-level elements under parent (including paragraph styles, inline images, and hidden-table filtering).
 func (op *odfParse) odtBlocks(n *ooxml.TreeNode, parent NodeID) {
 	for _, c := range n.Children {
 		switch c.Name {
@@ -307,7 +308,7 @@ func (op *odfParse) odtBlocks(n *ooxml.TreeNode, parent NodeID) {
 				node.Type = LabelTable
 				node.Table = td
 				op.doc.AddChild(parent, id)
-				// 表格单元格内锚定的图片不挂在 Cell 上，附在表格节点后保留。
+				// Images anchored in table cells are not attached to Cell; they are preserved after the table node.
 				for _, href := range op.collectODFImages(c) {
 					op.addPicture(parent, href)
 				}
@@ -325,7 +326,7 @@ func (op *odfParse) odtBlocks(n *ooxml.TreeNode, parent NodeID) {
 	}
 }
 
-// odfStyleLevel 解析样式名或其继承链对应的标题层级。
+// odfStyleLevel resolves a style name or its inheritance chain to a heading level.
 func odfStyleLevel(style string, levels map[string]int) int {
 	if style == "" {
 		return 0
@@ -356,7 +357,7 @@ func (op *odfParse) odtAddTextNode(parent NodeID, text string, level int, style 
 	return id
 }
 
-// odtList 投影 ODF 列表：列表容器 + 列表项（可嵌套子列表）。
+// odtList projects an ODF list: list container + list items (nested sublists allowed).
 func (op *odfParse) odtList(n *ooxml.TreeNode, parent NodeID) {
 	ordered := false
 	if st := n.Attr("style-name"); st != "" {
@@ -364,7 +365,7 @@ func (op *odfParse) odtList(n *ooxml.TreeNode, parent NodeID) {
 			ordered = v
 		}
 	} else {
-		ordered = true // 缺省编号列表
+		ordered = true // default is a numbered list
 	}
 	id := op.doc.NewNode()
 	g := op.doc.Node(id)
@@ -392,7 +393,7 @@ func (op *odfParse) odtList(n *ooxml.TreeNode, parent NodeID) {
 				links = append(links, odfLinks(child)...)
 			}
 		}
-		// 列表项即使无直接段落（仅嵌套子列表）也保留容器关系。
+		// Keep the container relationship even when a list item has no direct paragraph (only nested sublists).
 		itemID := op.doc.NewNode()
 		it := op.doc.Node(itemID)
 		it.Layer = LayerBody
@@ -411,15 +412,16 @@ func (op *odfParse) odtList(n *ooxml.TreeNode, parent NodeID) {
 	}
 }
 
-// odfCellInfo 为构建表格行时的单元格数据与类型线索。
+// odfCellInfo is cell data plus type clues when building table rows.
 type odfCellInfo struct {
 	cell    Cell
-	isValue bool // 数值/日期等非文本值（ODS 表头启发式用）
+	isValue bool // non-text values like numbers/dates (used for the ODS header heuristic)
 }
 
-// odfTable 解析 ODF 表格：行/单元格/重复与跨度，覆盖格子作零值占位
-// （网格对齐）；表头来自 table-header-rows 或单元格标题样式；单元格
-// 字体样式来自首个段落的文本样式。
+// odfTable parses an ODF table: rows/cells/repeats and spans; covered cells
+// become zero-value placeholders (grid alignment); headers come from
+// table-header-rows or cell heading styles; cell font styles come from the first
+// paragraph's text style.
 func (op *odfParse) odfTable(tbl *ooxml.TreeNode, ods bool) *TableData {
 	var rows [][]odfCellInfo
 	addRow := func(rowNode *ooxml.TreeNode, headerRow bool) {
@@ -445,7 +447,7 @@ func (op *odfParse) odfTable(tbl *ooxml.TreeNode, ods bool) *TableData {
 				rep = v
 			}
 			if cellNode.Name == "covered-table-cell" {
-				// 覆盖格：显式零值占位（网格对齐）；重复覆盖格同样补齐。
+				// Covered cell: explicit zero-value placeholder (grid alignment); repeated covered cells are filled too.
 				flushEmpty()
 				for k := 0; k < rep && len(row) < 4096; k++ {
 					row = append(row, odfCellInfo{})
@@ -495,7 +497,7 @@ func (op *odfParse) odfTable(tbl *ooxml.TreeNode, ods bool) *TableData {
 				before := len(rows)
 				addRow(c, header)
 				if len(rows) > before && rep > 1 {
-					// 重复行：保留内容行（封顶防病态膨胀）。
+					// Repeated rows: keep content rows (capped to prevent pathological expansion).
 					if rep > 1024 {
 						rep = 1024
 					}
@@ -528,7 +530,7 @@ func (op *odfParse) odfTable(tbl *ooxml.TreeNode, ods bool) *TableData {
 		}
 	}
 	if ods {
-		// 表头启发式（对齐 XLSX）：首行无值类型单元格且非空时标记表头。
+		// Header heuristic (matching XLSX): mark the first row as header when it has no value-type cells and is non-empty.
 		first := rows[0]
 		hasText, hasValue := false, false
 		for _, ci := range first {
@@ -572,8 +574,8 @@ func odtCellHeadingStyle(cellNode *ooxml.TreeNode) bool {
 	return false
 }
 
-// odfCellText 提取单元格文本（多段落以换行连接）；无 text:p 时按
-// value-type 回退到 office:value / *-value 属性。
+// odfCellText extracts cell text (multiple paragraphs joined with newline); when
+// there is no text:p, falls back to office:value / *-value attributes by value-type.
 func odfCellText(cellNode *ooxml.TreeNode) string {
 	var paras []string
 	for _, c := range cellNode.Children {
@@ -600,8 +602,9 @@ func odfCellText(cellNode *ooxml.TreeNode) string {
 	return ""
 }
 
-// odsSheets 投影 ODS 工作表：每个 table:table 一个 sheet 容器 + 表格节点；
-// 隐藏表（table:display="false" 或表格样式 display=false）不产出。
+// odsSheets projects ODS worksheets: one sheet container + table node per
+// table:table; hidden tables (table:display="false" or table style display=false)
+// are not emitted.
 func (op *odfParse) odsSheets(sheet *ooxml.TreeNode) error {
 	for _, tbl := range sheet.Children {
 		if err := ctxErr(op.ctx); err != nil {
@@ -642,8 +645,9 @@ func (op *odfParse) odsSheets(sheet *ooxml.TreeNode) error {
 	return nil
 }
 
-// odpSlides 投影 ODP 幻灯片：每页一个 slide 容器，标题占位符产 title，
-// outline 占位符按列表项投影，备注进 notes 层。
+// odpSlides projects ODP slides: one slide container per page; title placeholders
+// produce title, outline placeholders are projected as list items, and notes go
+// to the notes layer.
 func (op *odfParse) odpSlides(pres *ooxml.TreeNode) error {
 	idx := 0
 	for _, page := range pres.Children {
@@ -651,7 +655,7 @@ func (op *odfParse) odpSlides(pres *ooxml.TreeNode) error {
 			continue
 		}
 		if !op.pageVisible(page) {
-			continue // 隐藏页不产出（对齐 DocVortex）
+			continue // hidden pages are not emitted (matching DocVortex)
 		}
 		if err := ctxErr(op.ctx); err != nil {
 			return err
@@ -676,12 +680,12 @@ func (op *odfParse) odpSlides(pres *ooxml.TreeNode) error {
 	return nil
 }
 
-// addPageImages 收集幻灯片页内的图片（跳过备注与缩略图），附加到 slide 容器。
+// addPageImages collects images on a slide page (skipping notes and thumbnails) and attaches them to the slide container.
 func (op *odfParse) addPageImages(page *ooxml.TreeNode, group NodeID) {
 	var walk func(*ooxml.TreeNode)
 	walk = func(n *ooxml.TreeNode) {
 		if n.Name == "notes" || n.Name == "page-thumbnail" {
-			return // 备注与缩略图不产出图片
+			return // notes and thumbnails do not emit images
 		}
 		for _, c := range n.Children {
 			if c.Name == "image" {
@@ -698,8 +702,8 @@ func (op *odfParse) addPageImages(page *ooxml.TreeNode, group NodeID) {
 	}
 }
 
-// odpNode 递归处理幻灯片页内元素。class 为继承的占位符语义
-// （title/outline/notes 等）。
+// odpNode recursively processes elements inside a slide page. class is the
+// inherited placeholder semantics (title/outline/notes etc.).
 func (op *odfParse) odpNode(n *ooxml.TreeNode, parent NodeID, class string) {
 	if n == nil {
 		return
@@ -722,7 +726,7 @@ func (op *odfParse) odpNode(n *ooxml.TreeNode, parent NodeID, class string) {
 			op.odpFrame(n, parent, cls)
 			return
 		}
-		// 其他形状容器：递归子节点
+		// other shape containers: recurse into children
 		for _, c := range n.Children {
 			op.odpNode(c, parent, cls)
 		}
@@ -733,27 +737,27 @@ func (op *odfParse) odpNode(n *ooxml.TreeNode, parent NodeID, class string) {
 		}
 		return
 	case "text-box":
-		// 无 frame 包裹的文本框：直接按段落投影
+		// text box not wrapped in a frame: project paragraphs directly
 		op.odpTextContainer(n, parent, class)
 		return
 	case "p":
-		// 直接出现的段落（少见）
+		// directly appearing paragraph (rare)
 		op.odpTextContainer(n, parent, class)
 		return
 	}
 }
 
-// odpPara 为幻灯片内一个段落：文本、节点级样式与链接目标。
+// odpPara is one paragraph on a slide: text, node-level style, and link targets.
 type odpPara struct {
 	text  string
 	style *Style
 	links []string
 }
 
-// odpFrame 处理 draw:frame：按占位符 class 投影标题/列表/正文/备注，
-// 内部还可能包含表格与列表。
+// odpFrame processes draw:frame: projects title/list/body/notes by placeholder
+// class; may contain tables and lists internally.
 func (op *odfParse) odpFrame(frame *ooxml.TreeNode, parent NodeID, class string) {
-	// 先收集 frame 内（含 text-box）段落/列表/表格；图表对象投影为数据表。
+	// First collect paragraphs/lists/tables inside the frame (including text-box); chart objects are projected as data tables.
 	if td := op.odfChartTable(frame); td != nil {
 		op.odfAddChartTable(parent, td)
 	}
@@ -814,7 +818,7 @@ func (op *odfParse) odpFrame(frame *ooxml.TreeNode, parent NodeID, class string)
 	}
 }
 
-// odpPara 把单个 text:p/h 转为段落项。
+// odpPara converts a single text:p/h to a paragraph item.
 func (op *odfParse) odpPara(n *ooxml.TreeNode) odpPara {
 	return odpPara{
 		text:  strings.TrimSpace(odfInlineText(n)),
@@ -823,8 +827,8 @@ func (op *odfParse) odpPara(n *ooxml.TreeNode) odpPara {
 	}
 }
 
-// odpTextContainer 处理 text-box 或直接 text:p：段落输出（notes 层
-// 或普通正文）。
+// odpTextContainer handles text-box or direct text:p: paragraph output (notes
+// layer or normal body).
 func (op *odfParse) odpTextContainer(n *ooxml.TreeNode, parent NodeID, class string) {
 	if n.Name == "p" || n.Name == "h" {
 		item := op.odpPara(n)
@@ -879,8 +883,8 @@ func (op *odfParse) odpTextContainer(n *ooxml.TreeNode, parent NodeID, class str
 	}
 }
 
-// odpParagraphs 收集子树内全部 text:p/h（不含表格/列表内部），
-// 同时解析段落样式与链接。
+// odpParagraphs collects all text:p/h in the subtree (excluding inside
+// tables/lists), resolving paragraph styles and links along the way.
 func (op *odfParse) odpParagraphs(n *ooxml.TreeNode) []odpPara {
 	var out []odpPara
 	var walk func(*ooxml.TreeNode)
@@ -892,7 +896,7 @@ func (op *odfParse) odpParagraphs(n *ooxml.TreeNode) []odpPara {
 					out = append(out, item)
 				}
 			case "table", "list":
-				// 由调用方单独处理
+				// handled separately by the caller
 			default:
 				walk(c)
 			}
@@ -902,9 +906,9 @@ func (op *odfParse) odpParagraphs(n *ooxml.TreeNode) []odpPara {
 	return out
 }
 
-// odpOutline 处理 outline 占位符：每个段落/列表项投影为无序列表项。
+// odpOutline handles outline placeholders: each paragraph/list item is projected as an unordered list item.
 func (op *odfParse) odpOutline(n *ooxml.TreeNode, parent NodeID) {
-	// 先看显式 text:list，没有则把段落当列表项。
+	// Prefer an explicit text:list; otherwise treat paragraphs as list items.
 	for _, c := range n.Children {
 		if c.Name == "list" {
 			op.odtList(c, parent)

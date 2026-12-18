@@ -1,8 +1,9 @@
 package xls
 
-// XLS 嵌入对象（对照 DocVortex xls/parser.py 与 legacy/officeart.py）：
-// MSODRAWINGGROUP 的 BStore 图片、MSODRAWING 形状锚点、OBJ 记录绑定
-// 文本框/复选框/图片，TXO 提供文本框可见文本。
+// XLS embedded objects (cross-checked against DocVortex xls/parser.py and
+// legacy/officeart.py): BStore images in MSODRAWINGGROUP, shape anchors in
+// MSODRAWING, and OBJ records binding text boxes/checkboxes/pictures; TXO
+// provides the visible text of text boxes.
 
 import (
 	"encoding/binary"
@@ -24,7 +25,8 @@ const (
 	objTypeCheckbox = 0x000B
 )
 
-// Image 为工作表嵌入图片（锚点左上角单元格 + 解码后的载荷）。
+// Image is a picture embedded in a worksheet (top-left anchor cell + decoded
+// payload).
 type Image struct {
 	Row  int
 	Col  int
@@ -33,7 +35,8 @@ type Image struct {
 	MIME string
 }
 
-// decodeExcelBStore 按 1 基 BSE 序号解码 MSODRAWINGGROUP 中的图片资源。
+// decodeExcelBStore decodes picture resources in MSODRAWINGGROUP keyed by
+// 1-based BSE index.
 func decodeExcelBStore(groupData []byte) map[int]Image {
 	out := map[int]Image{}
 	if len(groupData) == 0 {
@@ -52,7 +55,7 @@ func decodeExcelBStore(groupData []byte) map[int]Image {
 	return out
 }
 
-// excelShape 为 MSODRAWING 中可与 OBJ 按序绑定的形状。
+// excelShape is a shape in MSODRAWING that can be bound to an OBJ in order.
 type excelShape struct {
 	hidden    bool
 	hasAnchor bool
@@ -64,7 +67,8 @@ type excelShape struct {
 	hasPib    bool
 }
 
-// extractExcelShapes 按 drawing 顺序提取 SpContainer 形状（含锚点与 pib）。
+// extractExcelShapes extracts SpContainer shapes (including anchor and pib) in
+// drawing order.
 func extractExcelShapes(data []byte) []excelShape {
 	var out []excelShape
 	if len(data) == 0 {
@@ -99,7 +103,7 @@ func extractExcelShapes(data []byte) []excelShape {
 	return out
 }
 
-// xlsObject 为一个 OBJ 记录及其后续 TXO 文本。
+// xlsObject is an OBJ record and its trailing TXO text.
 type xlsObject struct {
 	objType int
 	id      int
@@ -107,7 +111,7 @@ type xlsObject struct {
 	text    string
 }
 
-// parseXLSObject 解析 OBJ subrecords 中的对象类型、id 与复选状态。
+// parseXLSObject parses object type, id and check state from OBJ subrecords.
 func parseXLSObject(payload []byte) (xlsObject, bool) {
 	obj := xlsObject{objType: -1}
 	pos := 0
@@ -145,7 +149,8 @@ func parseXLSObject(payload []byte) (xlsObject, bool) {
 	return obj, true
 }
 
-// cleanXLSText 规范换行并移除不可见控制字符（保留 \t 与 \n）。
+// cleanXLSText normalizes newlines and removes invisible control characters
+// (keeping \t and \n).
 func cleanXLSText(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
@@ -160,8 +165,9 @@ func cleanXLSText(s string) string {
 	return b.String()
 }
 
-// readXLSTxoText 读取 TXO 记录文本：字符数在 base 偏移 10，文本位于后续
-// CONTINUE 段（每段首字节 bit0 表示 UTF-16 宽字符）。
+// readXLSTxoText reads TXO record text: the character count is at offset 10 of
+// base, and the text lives in subsequent CONTINUE segments (bit0 of each
+// segment's first byte indicates UTF-16 wide characters).
 func readXLSTxoText(base []byte, cont [][]byte) (string, bool) {
 	if len(base) < 14 {
 		return "", false
@@ -204,7 +210,8 @@ func readXLSTxoText(base []byte, cont [][]byte) (string, bool) {
 	return cleanXLSText(string(utf16.Decode(units))), true
 }
 
-// appendCellText 把绘图对象文本追加到锚点单元格（多段以换行连接）。
+// appendCellText appends drawing-object text to the anchor cell (multiple
+// segments joined by newlines).
 func (sb *sheetBuilder) appendCellText(row, col int, text string) {
 	if text == "" || row < 0 || col < 0 || row > 65535 || col > 255 {
 		return
@@ -223,7 +230,8 @@ func (sb *sheetBuilder) appendCellText(row, col int, text string) {
 	m[col] = c
 }
 
-// bindXLSObjects 按 drawing/OBJ 顺序绑定文本框、复选框、图片与内嵌图表。
+// bindXLSObjects binds text boxes, checkboxes, pictures and embedded charts in
+// drawing/OBJ order.
 func bindXLSObjects(sb *sheetBuilder, objects []xlsObject, drawing []byte, bstore map[int]Image, chartStreams [][]biffRecord, sheetIndex int, externSheets []int) {
 	if len(objects) == 0 {
 		return
@@ -280,8 +288,9 @@ func bindXLSObjects(sb *sheetBuilder, objects []xlsObject, drawing []byte, bstor
 	}
 }
 
-// bindXLSNotes 按 NOTE.idObj 找到对应 OBJ（批注对象 0x19）的 TXO 文本，
-// 绑定到单元格批注（一个批注一条 NOTE，文本在同 OBJ 之后的 TXO）。
+// bindXLSNotes finds the TXO text of the OBJ matching NOTE.idObj (comment
+// object 0x19) and binds it to the cell comment (one NOTE per comment; the
+// text is in the TXO following that OBJ).
 func bindXLSNotes(sb *sheetBuilder, notes []xlsNote, objects []xlsObject) {
 	if len(notes) == 0 {
 		return

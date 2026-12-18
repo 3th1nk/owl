@@ -1,8 +1,8 @@
 package raster
 
-// macGlyphNames 为标准 Macintosh 字形名表（Apple TrueType 规范 post
-// 表 format 2 的 258 个内置名，序号即 glyphNameIndex）。数据取自
-// golang.org/x/image/font/sfnt（BSD-3-Clause，见 NOTICE）。
+// macGlyphNames is the standard Macintosh glyph name table (the 258 built-in
+// names of Apple TrueType post table format 2; the index is glyphNameIndex).
+// Data from golang.org/x/image/font/sfnt (BSD-3-Clause, see NOTICE).
 var macGlyphNames = [...]string{
 	".notdef", ".null", "nonmarkingreturn", "space", "exclam", "quotedbl", "numbersign", "dollar",
 	"percent", "ampersand", "quotesingle", "parenleft", "parenright", "asterisk", "plus", "comma",

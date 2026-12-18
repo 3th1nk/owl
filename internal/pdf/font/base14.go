@@ -2,17 +2,19 @@ package font
 
 import "strings"
 
-// base14 宽度兜底：非嵌入 base14 字体缺 /Widths 时的宽度来源
-// （ISO 32000 附录 A 的 14 种标准字体）。poppler Gfx8BitFont 同序：
-// /Widths 存在时优先使用；缺失才落这里。宽度表数据见
-// base14_widths.go（Adobe AFM 度量），查询以 rune 为键——码位经
-// 字体自身编码转 rune 再查表，WinAnsi 高位段（引号、破折号等）由
-// 编码表自然覆盖。Symbol/ZapfDingbats 无编码表，不参与。
+// base14 width fallback: width source for non-embedded base14 fonts lacking
+// /Widths (the 14 standard fonts in ISO 32000 Annex A). Same order as poppler
+// Gfx8BitFont: use /Widths when present, fall back here only when missing.
+// Width table data lives in base14_widths.go (Adobe AFM metrics) and is keyed
+// by rune -- code points are converted to runes via the font's own encoding
+// before lookup, so WinAnsi high positions (quotes, dashes, etc.) are covered
+// naturally by the encoding table. Symbol/ZapfDingbats have no encoding table
+// here and do not participate.
 //
-// base14Aliases 覆盖常见非官方名（剥子集前缀并去掉空格后匹配），
-// 形态参照 poppler base14FontMap：度量兼容家族（Arial→Helvetica、
-// TimesNewRoman→Times、CourierNew→Courier）的连字符/逗号两种连接
-// 与 MT/PS 后缀变体。
+// base14Aliases covers common unofficial names (matched after stripping the
+// subset prefix and removing spaces), modeled on poppler base14FontMap:
+// hyphen and comma variants plus MT/PS suffixes for metric-compatible families
+// (Arial -> Helvetica, TimesNewRoman -> Times, CourierNew -> Courier).
 var base14Aliases = map[string]string{
 	"Symbol":                       "Symbol",
 	"Symbol,Bold":                  "Symbol",
@@ -85,9 +87,10 @@ var base14Aliases = map[string]string{
 	"TimesNewRomanPSMT,Italic":     "Times-Italic",
 }
 
-// base14Widths 返回 base14 名匹配的展开宽度表（码位 → 宽度，256 项，
-// 未覆盖码位 500 估值兜底）；不匹配时返回 nil。name 为 /BaseFont
-// 原始值（含可能的子集前缀）；encoding 与 differences 同 FromDict。
+// Base14Widths returns the expanded width table for a matching base14 name
+// (code -> width, 256 entries; uncovered codes fall back to an estimated 500);
+// returns nil on no match. name is the raw /BaseFont value (including any
+// subset prefix); encoding and differences are as in FromDict.
 func Base14Widths(name, encoding string, differences map[byte]rune) *Widths {
 	table := base14TableOf(name)
 	if table == nil {
@@ -95,8 +98,8 @@ func Base14Widths(name, encoding string, differences map[byte]rune) *Widths {
 	}
 	arr := make([]float64, 256)
 	if table.uniform == 0 && table.runes == nil {
-		// Symbol/ZapfDingbats：码位直查（Symbol.afm 的 C 列码位即
-		// Symbol 编码的码位，不走拉丁字体的 rune 编码桥）。
+		// Symbol/ZapfDingbats: direct code lookup (the C column codes in
+		// Symbol.afm are Symbol-encoding codes, not the Latin rune bridge).
 		widths := (*[256]uint16)(table.custom)
 		for c := 0; c < 256; c++ {
 			arr[c] = 500
@@ -107,13 +110,13 @@ func Base14Widths(name, encoding string, differences map[byte]rune) *Widths {
 		return ParseSimpleWidths(0, arr, 0)
 	}
 	for c := 0; c < 256; c++ {
-		arr[c] = 500 // 未覆盖码位：缺省估值（ParseSimpleWidths 同兜底）
+		arr[c] = 500 // uncovered code: default estimate (same fallback as ParseSimpleWidths)
 		if table.uniform != 0 {
 			arr[c] = float64(table.uniform)
 			continue
 		}
-		// /Differences 覆盖的码位按替换字形的 rune 查（poppler 以
-		// 编码后的 glyph 名查表，rune 相同则宽度相同）。
+		// Codes overridden by /Differences look up the replacement glyph's
+		// rune (poppler looks up by encoded glyph name; same rune implies same width).
 		r := rune(0)
 		if differences != nil {
 			if v, ok := differences[byte(c)]; ok {
@@ -130,8 +133,9 @@ func Base14Widths(name, encoding string, differences map[byte]rune) *Widths {
 	return ParseSimpleWidths(0, arr, 0)
 }
 
-// base14TableOf 规范化字体名并查别名表：剥子集前缀（AAAAAA+）、
-// 去空格（"Times New Roman" → "TimesNewRoman"）。
+// base14TableOf normalizes the font name and looks it up in the alias map:
+// strips the subset prefix (AAAAAA+) and removes spaces
+// ("Times New Roman" -> "TimesNewRoman").
 func base14TableOf(name string) *base14Table {
 	if i := strings.IndexByte(name, '+'); i > 0 && i <= 7 {
 		name = name[i+1:]
@@ -149,12 +153,13 @@ func base14TableOf(name string) *base14Table {
 	return nil
 }
 
-// Base14BuiltinEncoding 返回非嵌入 base14 特殊字体的内建编码表
-// （Symbol/ZapfDingbats；拉丁 base14 的缺省编码是 Standard，由
-// simpleRune 处理，不在此列）。仅用于无 /Encoding 声明的字体
-// （poppler 对非嵌入 Type1 缺编码时取 builtinFonts 的
-// defaultBaseEnc，Symbol/ZapfDingbats 由此得到符号编码而非
-// Standard 直通乱码）。不匹配时返回 nil。
+// Base14BuiltinEncoding returns the built-in encoding table of non-embedded
+// base14 special fonts (Symbol/ZapfDingbats; Latin base14 fonts default to
+// Standard, handled by simpleRune, and are not included). Used only for fonts
+// without an /Encoding declaration (poppler takes builtinFonts'
+// defaultBaseEnc for non-embedded Type1 fonts lacking encoding, giving
+// Symbol/ZapfDingbats their symbol encoding rather than Standard passthrough
+// garbage). Returns nil on no match.
 func Base14BuiltinEncoding(name, encoding string) *[256]rune {
 	if encoding != "" {
 		return nil
@@ -172,7 +177,7 @@ func Base14BuiltinEncoding(name, encoding string) *[256]rune {
 	return nil
 }
 
-// base14Lookup 排序 rune 数组二分查宽度；未命中返回 0。
+// base14Lookup binary-searches the sorted rune array for a width; returns 0 on miss.
 func base14Lookup(t *base14Table, r rune) uint16 {
 	if t.runes == nil {
 		return 0

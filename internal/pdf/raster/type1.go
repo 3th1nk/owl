@@ -7,18 +7,18 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/font"
 )
 
-// type1Font 为嵌入 Type 1 字体程序（/FontFile，PFB/PFA）解析结果：
-// eexec 解密后的 CharStrings（按字形名索引）与 Subrs，供 Type 1
-// charstring 解释器绘出轮廓。语义参照 fontTools psCharStrings 与
-// Type 1 规范（Adobe TN 5015）。
+// type1Font is the parse result of an embedded Type 1 font program (/FontFile, PFB/PFA):
+// eexec-decrypted CharStrings (indexed by glyph name) and Subrs, used by the
+// Type 1 charstring interpreter to draw outlines. Semantics reference fontTools
+// psCharStrings and the Type 1 specification (Adobe TN 5015).
 type type1Font struct {
 	glyphs   map[string][]byte
 	subrs    [][]byte
 	runeN    map[rune]string
-	encoding []string // Type1 内置 Encoding（`dup N /name put`），CID Type1 用
+	encoding []string // built-in Type1 Encoding (`dup N /name put`), used by CID Type1
 }
 
-// type1Decrypt 执行 Type 1 加密逆运算（cipher → plain）。
+// type1Decrypt reverses Type 1 encryption (cipher -> plain).
 func type1Decrypt(cipher []byte, key uint16) []byte {
 	out := make([]byte, len(cipher))
 	r := key
@@ -29,7 +29,7 @@ func type1Decrypt(cipher []byte, key uint16) []byte {
 	return out
 }
 
-// parseType1 解析 Type 1 字体程序。
+// parseType1 parses a Type 1 font program.
 func parseType1(data []byte) (*type1Font, error) {
 	clearPart, encPart, err := type1Split(data)
 	if err != nil {
@@ -51,7 +51,7 @@ func parseType1(data []byte) (*type1Font, error) {
 		}
 	}
 	f := &type1Font{glyphs: map[string][]byte{}, runeN: map[rune]string{}, encoding: parseType1Encoding(clearPart)}
-	// Subrs：在 /Subrs 之后找 dup 条目，直到 /CharStrings 或非 dup 词元。
+	// Subrs: find dup entries after /Subrs until /CharStrings or a non-dup token.
 	if idx := bytes.Index(body, []byte("/Subrs")); idx >= 0 {
 		pos := idx + len("/Subrs")
 		for pos < len(body) {
@@ -84,7 +84,7 @@ func parseType1(data []byte) (*type1Font, error) {
 					f.subrs = append(f.subrs, nil)
 				}
 				f.subrs[subIdx] = dec
-				// 跳过 NP
+				// skip NP
 				skipType1Space(body, &pos)
 				if bytes.HasPrefix(body[pos:], []byte("NP")) {
 					pos += 2
@@ -94,11 +94,11 @@ func parseType1(data []byte) (*type1Font, error) {
 			if bytes.HasPrefix(body[pos:], []byte("/CharStrings")) {
 				break
 			}
-			// 跳过非预期词元
+			// skip unexpected tokens
 			pos++
 		}
 	}
-	// CharStrings：/CharStrings 后的 /name <len> RD <bytes> ND 序列
+	// CharStrings: /name <len> RD <bytes> ND sequence after /CharStrings
 	if idx := bytes.Index(body, []byte("/CharStrings")); idx >= 0 {
 		pos := idx + len("/CharStrings")
 		for pos < len(body) {
@@ -107,7 +107,7 @@ func parseType1(data []byte) (*type1Font, error) {
 				break
 			}
 			if body[pos] != '/' {
-				// 跳过 dict/dup/begin/数字等词元；遇到 end 结束字典
+				// skip dict/dup/begin/number tokens; end terminates the dictionary
 				start := pos
 				for pos < len(body) && !isType1Delim(body[pos]) {
 					pos++
@@ -166,10 +166,10 @@ func parseType1(data []byte) (*type1Font, error) {
 	return f, nil
 }
 
-// type1Split 把 PFB 或 PFA/裸 PS 字体程序拆为明文段与 eexec 加密段。
+// type1Split splits a PFB or PFA/raw PS font program into clear-text and eexec-encrypted parts.
 func type1Split(data []byte) (clearPart, encPart []byte, err error) {
 	if len(data) >= 2 && data[0] == 0x80 && data[1] == 0x01 {
-		// PFB 段格式
+		// PFB segment format
 		pos := 0
 		for pos+6 <= len(data) {
 			if data[pos] != 0x80 {
@@ -204,13 +204,12 @@ func type1Split(data []byte) (clearPart, encPart []byte, err error) {
 	}
 	clearPart = data[:idx]
 	rest := data[idx+len("eexec"):]
-	// 跳过 eexec 后的空白
 	i := 0
 	for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t' || rest[i] == '\r' || rest[i] == '\n') {
 		i++
 	}
 	rest = rest[i:]
-	// 判断是否为 ASCII hex（首个非空白字节是 hex 数字且随后大量 hex）
+	// Detect ASCII hex (first non-space byte is a hex digit and many hex digits follow)
 	if len(rest) >= 2 {
 		if _, ok := hexVal(rest[0]); ok {
 			if _, ok2 := hexVal(rest[1]); ok2 {
@@ -237,7 +236,7 @@ func type1Split(data []byte) (clearPart, encPart []byte, err error) {
 			}
 		}
 	}
-	// 二进制 eexec：截到 cleartomark 之前（若存在）
+	// Binary eexec: truncate before cleartomark (if present)
 	end := bytes.Index(rest, []byte("cleartomark"))
 	if end < 0 {
 		end = len(rest)
@@ -284,7 +283,7 @@ func readType1Int(b []byte, pos *int) (int, bool) {
 	return v, true
 }
 
-// readType1RD 解析 "RD"/"-|"/"|-" 及其后的二进制数据。
+// readType1RD parses "RD"/"-|"/"|-" and the binary data that follows.
 func readType1RD(b []byte, pos *int, n int) ([]byte, bool) {
 	skipType1Space(b, pos)
 	if *pos+2 > len(b) {
@@ -295,7 +294,7 @@ func readType1RD(b []byte, pos *int, n int) ([]byte, bool) {
 		return nil, false
 	}
 	*pos += 2
-	// 关键字后跟一个空白字节（规范：RD 后一个空格；数据从下一字节开始）
+	// One whitespace byte after the keyword (spec: one space after RD; data starts at the next byte)
 	if *pos < len(b) && (b[*pos] == ' ' || b[*pos] == '\t' || b[*pos] == '\r' || b[*pos] == '\n') {
 		*pos++
 	}
@@ -310,8 +309,8 @@ func readType1RD(b []byte, pos *int, n int) ([]byte, bool) {
 	return data, true
 }
 
-// parseType1Encoding 从 Type1 明文段解析内置 Encoding 数组
-// （`dup <code> /<name> put`）；无显式数组时返回 nil。
+// parseType1Encoding parses the built-in Encoding array from the Type1 clear text
+// (`dup <code> /<name> put`); returns nil if there is no explicit array.
 func parseType1Encoding(clear []byte) []string {
 	idx := bytes.Index(clear, []byte("/Encoding"))
 	if idx < 0 {
@@ -325,7 +324,7 @@ func parseType1Encoding(clear []byte) []string {
 			break
 		}
 		pos += i + 3
-		// 确保是词元边界（前面是空白或行首）
+		// Ensure a token boundary (preceded by whitespace or start of line)
 		skipType1Space(rest, &pos)
 		code, ok := readType1Int(rest, &pos)
 		if !ok {
@@ -351,7 +350,7 @@ func parseType1Encoding(clear []byte) []string {
 	return enc
 }
 
-// glyphForCID 按 CID 取 Type1 内置编码槽位对应的字形名。
+// glyphForCID returns the glyph name for the CID's built-in Type1 encoding slot.
 func (t *type1Font) glyphForCID(cid int) string {
 	if t.encoding != nil && cid >= 0 && cid < len(t.encoding) {
 		return t.encoding[cid]
@@ -359,7 +358,7 @@ func (t *type1Font) glyphForCID(cid int) string {
 	return ""
 }
 
-// type1GlyphForCode 按 PDF 编码（Differences 名或 Unicode）选字形名。
+// type1GlyphForCode chooses a glyph name from the PDF encoding (Differences name or Unicode).
 func (t *type1Font) glyphForCode(diffName string, r rune) string {
 	if diffName != "" {
 		if _, ok := t.glyphs[diffName]; ok {
@@ -370,7 +369,7 @@ func (t *type1Font) glyphForCode(diffName string, r rune) string {
 		if name, ok := t.runeN[r]; ok {
 			return name
 		}
-		// 直接以字符本身作为字形名（多数简单字体 A/B/a 等）
+		// Use the character itself as the glyph name (most simple fonts: A/B/a, etc.)
 		s := string(r)
 		if _, ok := t.glyphs[s]; ok {
 			return s
@@ -379,7 +378,7 @@ func (t *type1Font) glyphForCode(diffName string, r rune) string {
 	return ""
 }
 
-// t1Outline 解释 Type 1 charstring 并追加轮廓到 out。
+// outline interprets a Type 1 charstring and appends outlines to out.
 func (t *type1Font) outline(name string, gtm matrix, out *path) {
 	code, ok := t.glyphs[name]
 	if !ok || len(code) == 0 {
@@ -564,7 +563,7 @@ func (b *t1Builder) run(code []byte, depth int) {
 			args := b.stack
 			b.stack = nil
 			for len(args) >= 4 {
-				// 同 Type2 曲线展开（Type1 固定 4 参数/组）
+				// Same curve expansion as Type2 (Type1 uses fixed 4 args/group)
 				dya, dxb, dyb, dxc := args[0], args[1], args[2], args[3]
 				args = args[4:]
 				b.rCurve(0, dya, dxb, dyb, dxc, 0)
@@ -595,7 +594,7 @@ func (b *t1Builder) run(code []byte, depth int) {
 			i++
 			b.op12(op, depth)
 		case 28:
-			// Type2 短整数：Type1 不应出现，容错解析
+			// Type2 short integer: should not occur in Type1; parsed tolerantly
 			if i+2 <= len(code) {
 				b.push(float64(int16(uint16(code[i])<<8 | uint16(code[i+1]))))
 				i += 2
@@ -633,7 +632,7 @@ func (b *t1Builder) op12(op int, depth int) {
 	switch op {
 	case 0, 1, 2: // dotsection / vstem3 / hstem3
 		b.stack = b.stack[:0]
-	case 6: // seac：基字 + 重音字组合（StandardEncoding 组件名）
+	case 6: // seac: base + accent composition (StandardEncoding component names)
 		achar := int(b.pop())
 		bchar := int(b.pop())
 		ady := b.pop()
@@ -683,10 +682,10 @@ func (b *t1Builder) op12(op int, depth int) {
 		subrIdx := int(b.pop())
 		nArgs := int(b.pop())
 		if subrIdx == 0 && nArgs == 3 {
-			// Type1 flex：两个 rrcurveto
+			// Type1 flex: two rrcurveto
 			finaly := b.pop()
 			finalx := b.pop()
-			_ = b.pop() // flex 高度
+			_ = b.pop() // flex height
 			p3y, p3x := b.pop(), b.pop()
 			bcp4y, bcp4x := b.pop(), b.pop()
 			bcp3y, bcp3x := b.pop(), b.pop()
@@ -701,14 +700,14 @@ func (b *t1Builder) op12(op int, depth int) {
 		} else if subrIdx == 1 && nArgs == 0 {
 			b.flexing = true
 		}
-	case 17: // pop：flex 结果留在栈上供 setcurrentpoint 消费
+	case 17: // pop: flex results remain on the stack for setcurrentpoint to consume
 	case 33: // setcurrentpoint
 		y := b.pop()
 		x := b.pop()
 		b.x, b.y = x, y
 		b.stack = b.stack[:0]
 	default:
-		// 未知转义算子：清栈（容错）
+		// Unknown escape operator: clear the stack (tolerant)
 		b.stack = b.stack[:0]
 	}
 }

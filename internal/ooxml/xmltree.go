@@ -7,28 +7,33 @@ import (
 	"strings"
 )
 
-// TreeNode 为轻量 XML 树节点，属性与元素名按 Local 名存取。
-// OOXML 各命名空间的 Local 名在各自子树内唯一，按上下文遍历即可区分；
-// 相比流式状态机更不易出错，文档部件（通常 < 10MB）可接受。
+// TreeNode is a lightweight XML tree node; attributes and element names are
+// keyed by Local name. Local names are unique within each OOXML namespace's
+// subtree, so context-driven traversal can distinguish them; this is less
+// error-prone than a streaming state machine and acceptable for document parts
+// (usually < 10MB).
 type TreeNode struct {
 	Name     string
 	Attrs    map[string]string
 	Children []*TreeNode
-	Text     strings.Builder // 直接文本内容（CharData 累积）
-	// Content 按文档序保留文本段与子元素的交错顺序（混合内容，如 ODF
-	// 段落的 text:s/text:tab/span）；Children/Text 仍保留便于既有遍历。
+	Text     strings.Builder // direct text content (accumulated CharData)
+	// Content preserves the document-order interleaving of text segments and
+	// child elements (mixed content, e.g. ODF paragraph text:s/text:tab/span);
+	// Children/Text are kept for existing traversal.
 	Content []TreeNodeContent
 	Parent  *TreeNode
 }
 
-// TreeNodeContent 为混合内容的一项：Node 非空为子元素，否则为文本段。
+// TreeNodeContent is one mixed-content item: a non-nil Node is a child element,
+// otherwise a text segment.
 type TreeNodeContent struct {
 	Text string
 	Node *TreeNode
 }
 
-// ParseTree 把 XML 字节解析为树，返回文档根元素。空输入返回空节点；
-// 解析中断时返回已解析的部分并携带错误。
+// ParseTree parses XML bytes into a tree and returns the document root element.
+// Empty input returns an empty node; on parse abort it returns the parsed
+// partial tree along with the error.
 func ParseTree(data []byte) (*TreeNode, error) {
 	dec := xml.NewDecoder(strings.NewReader(string(data)))
 	dec.Strict = false
@@ -41,7 +46,7 @@ func ParseTree(data []byte) (*TreeNode, error) {
 			if err == io.EOF {
 				break
 			}
-			// 容忍截断：返回已解析的部分，但保留错误供调用方感知。
+			// Tolerate truncation: return the parsed partial tree but keep the error visible to callers.
 			return root, fmt.Errorf("ooxml: xml parse aborted: %w", err)
 		}
 		switch t := tok.(type) {
@@ -53,8 +58,9 @@ func ParseTree(data []byte) (*TreeNode, error) {
 			}
 			for _, a := range t.Attr {
 				if _, dup := node.Attrs[a.Name.Local]; dup && a.Name.Space != "" {
-					// 同 Local 名冲突（如 sldId 的裸 id 与 r:id）：
-					// 带命名空间前缀者胜出，关系引用属性更常被需要。
+					// Same Local-name conflict (e.g. bare id and r:id on sldId):
+					// the namespace-prefixed attribute wins, as relationship
+					// attributes are needed more often.
 					node.Attrs[a.Name.Local] = a.Value
 					continue
 				}
@@ -66,7 +72,7 @@ func ParseTree(data []byte) (*TreeNode, error) {
 			cur.Content = append(cur.Content, TreeNodeContent{Node: node})
 			cur = node
 			if root == sentinel {
-				root = node // 记录文档根元素
+				root = node
 			}
 		case xml.EndElement:
 			if cur.Parent != nil {
@@ -79,11 +85,11 @@ func ParseTree(data []byte) (*TreeNode, error) {
 			}
 		}
 	}
-	root.Parent = nil // 断开哨兵，根元素即树顶
+	root.Parent = nil // detach sentinel; root is the tree top
 	return root, nil
 }
 
-// Child 返回第一个指定名的子元素，缺失返回 nil。
+// Child returns the first child element with the given name, or nil.
 func (n *TreeNode) Child(name string) *TreeNode {
 	for _, c := range n.Children {
 		if c.Name == name {
@@ -93,7 +99,7 @@ func (n *TreeNode) Child(name string) *TreeNode {
 	return nil
 }
 
-// ChildrenOf 返回全部指定名的子元素。
+// ChildrenOf returns all child elements with the given name.
 func (n *TreeNode) ChildrenOf(name string) []*TreeNode {
 	var out []*TreeNode
 	for _, c := range n.Children {
@@ -104,10 +110,11 @@ func (n *TreeNode) ChildrenOf(name string) []*TreeNode {
 	return out
 }
 
-// Attr 返回属性值，缺失返回空串。
+// Attr returns the attribute value, or "" if absent.
 func (n *TreeNode) Attr(name string) string { return n.Attrs[name] }
 
-// Descendants 先序收集子树内全部指定名元素（不含 n 自身）。
+// Descendants collects all elements with the given name in pre-order
+// (excluding n itself).
 func (n *TreeNode) Descendants(name string) []*TreeNode {
 	var out []*TreeNode
 	var walk func(*TreeNode)
@@ -123,7 +130,7 @@ func (n *TreeNode) Descendants(name string) []*TreeNode {
 	return out
 }
 
-// DeepText 拼接子树内全部文本。
+// DeepText concatenates all text in the subtree.
 func (n *TreeNode) DeepText() string {
 	var b strings.Builder
 	var walk func(*TreeNode)

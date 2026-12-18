@@ -2,16 +2,16 @@ package raster
 
 import "math"
 
-// point 为设备像素坐标（原点左上，y 向下）。
+// point is a device pixel coordinate (origin top-left, y down).
 type point struct{ x, y float64 }
 
-// subpath 为一条子路径；pts 已展平为折线（设备像素坐标）。
+// subpath is one subpath; pts is flattened to a polyline in device pixel coordinates.
 type subpath struct {
 	pts    []point
 	closed bool
 }
 
-// path 为设备空间的路径（多边形/折线集合）。
+// path is a device-space path (collection of polygons/polylines).
 type path []subpath
 
 func (p *path) moveTo(x, y float64) {
@@ -35,7 +35,8 @@ func (p *path) close() {
 	(*p)[last].closed = true
 }
 
-// curveTo 追加三次贝塞尔曲线，按平坦度自适应细分后展平为折线。
+// curveTo appends a cubic Bezier curve, flattened to a polyline by adaptive
+// subdivision based on flatness.
 func (p *path) curveTo(x1, y1, x2, y2, x3, y3 float64) {
 	if len(*p) == 0 {
 		p.moveTo(x1, y1)
@@ -50,7 +51,7 @@ func (p *path) curveTo(x1, y1, x2, y2, x3, y3 float64) {
 	(*p)[last].pts = pts
 }
 
-// quadTo 追加二次贝塞尔曲线（用于 TrueType 字形轮廓）。
+// quadTo appends a quadratic Bezier curve (used for TrueType glyph outlines).
 func (p *path) quadTo(x1, y1, x2, y2 float64) {
 	if len(*p) == 0 {
 		p.moveTo(x1, y1)
@@ -61,14 +62,14 @@ func (p *path) quadTo(x1, y1, x2, y2 float64) {
 		pts = append(pts, point{x1, y1})
 	}
 	x0, y0 := pts[len(pts)-1].x, pts[len(pts)-1].y
-	// 二次转三次：控制点 C1=P0+2/3(Q-P0)、C2=P2+2/3(Q-P2)。
+	// Quadratic to cubic: control points C1=P0+2/3(Q-P0), C2=P2+2/3(Q-P2).
 	c1x, c1y := x0+2.0*(x1-x0)/3.0, y0+2.0*(y1-y0)/3.0
 	c2x, c2y := x2+2.0*(x1-x2)/3.0, y2+2.0*(y1-y2)/3.0
 	pts = flattenCubic(pts, x0, y0, c1x, c1y, c2x, c2y, x2, y2, 0)
 	(*p)[last].pts = pts
 }
 
-// rect 追加轴对齐矩形子路径（设备坐标）。
+// rect appends an axis-aligned rectangle subpath (device coordinates).
 func (p *path) rect(x0, y0, x1, y1 float64) {
 	if x1 < x0 {
 		x0, x1 = x1, x0
@@ -80,16 +81,16 @@ func (p *path) rect(x0, y0, x1, y1 float64) {
 }
 
 const (
-	flatTolerance = 0.25 // 曲线展平最大偏差（设备像素）
+	flatTolerance = 0.25 // max curve flattening deviation (device pixels)
 	flatMaxDepth  = 12
 )
 
-// flattenCubic 把三次贝塞尔曲线按平坦度递归细分并追加到 pts。
+// flattenCubic recursively subdivides a cubic Bezier by flatness and appends it to pts.
 func flattenCubic(pts []point, x0, y0, x1, y1, x2, y2, x3, y3 float64, depth int) []point {
 	if depth >= flatMaxDepth || cubicFlat(x0, y0, x1, y1, x2, y2, x3, y3) {
 		return append(pts, point{x3, y3})
 	}
-	// de Casteljau 中点分割
+	// de Casteljau midpoint split
 	x01, y01 := (x0+x1)/2, (y0+y1)/2
 	x12, y12 := (x1+x2)/2, (y1+y2)/2
 	x23, y23 := (x2+x3)/2, (y2+y3)/2
@@ -100,12 +101,12 @@ func flattenCubic(pts []point, x0, y0, x1, y1, x2, y2, x3, y3 float64, depth int
 	return pts
 }
 
-// cubicFlat 判断三次贝塞尔相对弦的最大偏差是否在容差内。
+// cubicFlat reports whether the max deviation of a cubic Bezier from its chord is within tolerance.
 func cubicFlat(x0, y0, x1, y1, x2, y2, x3, y3 float64) bool {
 	dx, dy := x3-x0, y3-y0
 	l := math.Hypot(dx, dy)
 	if l < 1e-9 {
-		// 退化簇：看控制点与起点距离
+		// Degenerate segment: check control-point distances from the start
 		d1 := math.Hypot(x1-x0, y1-y0)
 		d2 := math.Hypot(x2-x0, y2-y0)
 		return d1 <= flatTolerance && d2 <= flatTolerance
@@ -115,7 +116,7 @@ func cubicFlat(x0, y0, x1, y1, x2, y2, x3, y3 float64) bool {
 	return d1 <= flatTolerance && d2 <= flatTolerance
 }
 
-// bounds 返回路径的设备空间包围盒（像素坐标，未取整）。
+// bounds returns the device-space bounding box of the path (pixel coordinates, unrounded).
 func (p path) bounds() (minX, minY, maxX, maxY float64, ok bool) {
 	minX, minY = math.Inf(1), math.Inf(1)
 	maxX, maxY = math.Inf(-1), math.Inf(-1)

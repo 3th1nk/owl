@@ -6,11 +6,11 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
-// formGroup 为 Form XObject 的透明组字典（/Group << /S /Transparency >>）。
+// formGroup is a Form XObject transparency group dict (/Group << /S /Transparency >>).
 type formGroup struct {
 	isolated bool
 	knockout bool
-	gray     bool // 组色彩空间为单分量（DeviceGray / ICCBased N=1 等）
+	gray     bool // group color space is single-component (DeviceGray / ICCBased N=1, etc.)
 }
 
 func formMatrix(r *renderer, stm *syntax.Stream) matrix {
@@ -45,9 +45,11 @@ func (r *renderer) transparencyGroup(stm *syntax.Stream) *formGroup {
 	return g
 }
 
-// groupNeedsLayer 判断透明组是否必须独立图层合成：隔离组/敲除组/
-// 灰度组或组对象自身带非平凡 alpha/混合模式时走离屏瓦片；
-// 非隔离、非敲除、Normal 混合且不透明的组直接绘制与规范等价。
+// groupNeedsLayer reports whether a transparency group requires offscreen
+// layer compositing: isolated, knockout, or gray groups, or groups with
+// non-trivial alpha/blend mode use an offscreen tile; non-isolated,
+// non-knockout, Normal-blend, opaque groups can be drawn directly (equivalent
+// to the spec).
 func (r *renderer) groupNeedsLayer(g *formGroup) bool {
 	if g.isolated || g.knockout || g.gray {
 		return true
@@ -58,8 +60,9 @@ func (r *renderer) groupNeedsLayer(g *formGroup) bool {
 	return false
 }
 
-// runFormLayer 把透明组 Form 渲染到离屏透明/带背景瓦片，再按组级
-// alpha/混合模式/裁剪合成回父画布。
+// runFormLayer renders the transparency-group Form to an offscreen transparent
+// or backdrop tile, then composites it back into the parent canvas using the
+// group-level alpha/blend mode/clip.
 func (r *renderer) runFormLayer(stm *syntax.Stream, parent *resources, g *formGroup) {
 	clip := r.gs.clip
 	x0, y0, x1, y1 := 0, 0, r.cw, r.ch
@@ -127,8 +130,10 @@ func (r *renderer) runFormLayer(stm *syntax.Stream, parent *resources, g *formGr
 	tw, th := x1-x0, y1-y0
 	off := translate(-float64(x0), -float64(y0))
 	subCanvas := newTransparentCanvas(tw, th)
-	// 非隔离且外层为 Normal 混合（且非灰度组）：把父画布当前内容复制
-	// 为组的初始背景，组内对象按规范与真实背景合成；结束替换父区域。
+	// Non-isolated group with outer Normal blend (and not gray): copy the
+	// current parent canvas as the group's initial backdrop so group objects
+	// composite against the real backdrop per spec; replace the parent region
+	// at the end.
 	copyBackdrop := !g.isolated && !g.gray && r.gs.blend == blendNormal
 	if copyBackdrop {
 		for y := 0; y < th; y++ {
@@ -166,7 +171,7 @@ func (r *renderer) runFormLayer(stm *syntax.Stream, parent *resources, g *formGr
 	sub.gs = r.gs.clone()
 	sub.gs.ctm = mul(r.gs.ctm, off)
 	sub.gs.clip = fullClip(tw, th)
-	// 透明组继承图形状态，但重置混合模式与 alpha 常数。
+	// Transparency groups inherit graphics state but reset blend mode and alpha constants.
 	sub.gs.fillAlpha = 1
 	sub.gs.strokeAlpha = 1
 	sub.gs.blend = blendNormal
@@ -231,8 +236,9 @@ func (r *renderer) runFormLayer(stm *syntax.Stream, parent *resources, g *formGr
 	}
 }
 
-// compositeReplacePixel 在非隔离组结束时用组结果替换父画布像素：
-// 按权重 cov 在预乘 alpha 空间插值（父背景 B 与组结果 R 均为直通 RGBA）。
+// compositeReplacePixel replaces a parent canvas pixel with the group result
+// at the end of a non-isolated group: blends with weight w in premultiplied
+// alpha space (parent backdrop B and group result R are both straight RGBA).
 func (r *renderer) compositeReplacePixel(px, py int, src []uint8, w float64) {
 	di := (py*r.cw + px) * 4
 	d := r.canvas.pix[di : di+4]

@@ -9,44 +9,47 @@ import (
 	"github.com/3th1nk/owl/internal/ocr/onnx"
 )
 
-// 表格结构识别（SLANet-plus）。模型分两段：encoder（CNN，build 包截断编译）
-// 与解码头（ONNX Loop 自回归 GRU，本文件按 Loop 载荷权重手写解码）。
-// 前后处理语义对齐 RapidTable 的 TablePreprocess / TableLabelDecode /
-// TableMatch（参照取行为不取代码）。
+// Table structure recognition (SLANet-plus). The model has two parts: encoder
+// (CNN, truncated compilation in the build package) and decoding head (ONNX Loop
+// autoregressive GRU; this file hand-writes decoding from Loop payload weights).
+// Pre/post-processing semantics aligned with RapidTable's TablePreprocess /
+// TableLabelDecode / TableMatch (behavior taken from reference, not code).
 
-// TableSideLen 为输入上限边长（官方缺省 488；窄长表格在更高输入下
-// 结构识别显著改善，见 M5-b 与 TEDS 量化批的尺寸扫描实验）。
+// TableSideLen is the input side limit (official default 488; narrow tall tables
+// improve significantly at higher input sizes, see the size sweep experiments
+// in M5-b and the TEDS quantitative batch).
 const TableSideLen = 488
 
-// tableMaxSteps 为解码步数上限：Loop 迭代上限 1024，但 token/bbox 缓冲
-// 501 长（写满后丢弃），输出至多 501 步。
+// tableMaxSteps is the decoding step limit: Loop iteration limit is 1024, but
+// token/bbox buffers are 501 long (discarded once full), so output is at most 501 steps.
 const tableMaxSteps = 501
 
-// TableWeights 为解码头权重（engine 从模型 Loop 载荷提取；GRU 两矩阵按
-// 子图的 MatMul(x, W.T) 语义在此预转置为行主 [in,out]）。
+// TableWeights holds decoding head weights (engine extracts them from the model
+// Loop payload; the two GRU matrices are pre-transposed to row-major [in,out]
+// here following the subgraph's MatMul(x, W.T) semantics).
 type TableWeights struct {
-	// 注意力：score = tanh(encProj + h·HiddenProjW+b)·AttnW；ctx = score^T·encFeat
+	// attention: score = tanh(encProj + h*HiddenProjW+b)*AttnW; ctx = score^T*encFeat
 	HiddenProjW, HiddenProjB []float32 // [256,256] [256]
 	AttnW                    []float32 // [256,1]
-	// GRU（Paddle 门序 [r, z, n]）：
-	//   r=σ(xg[:256]+hg[:256])，z=σ(xg[256:512]+hg[256:512])，
-	//   n=tanh(xg[512:768]+r⊙hg[512:768])，h'=z⊙h+(1-z)⊙n
-	GRUInT, GRUInB []float32 // GRUInT [146,768]（已转置）
+	// GRU (Paddle gate order [r, z, n]):
+	//   r=sigmoid(xg[:256]+hg[:256]), z=sigmoid(xg[256:512]+hg[256:512]),
+	//   n=tanh(xg[512:768]+r*hg[512:768]), h'=z*h+(1-z)*n
+	GRUInT, GRUInB []float32 // GRUInT [146,768] (transposed)
 	GRUHhT, GRUHhB []float32 // GRUHhT [256,768]
-	// 双输出头：token = (h·TokenMidW+b)·TokenOutW+b；bbox = σ((h·BBoxMidW+b)·BBoxOutW+b)
+	// dual output heads: token = (h*TokenMidW+b)*TokenOutW+b; bbox = sigmoid((h*BBoxMidW+b)*BBoxOutW+b)
 	TokenMidW, TokenMidB []float32 // [256,256] [256]
 	TokenOutW, TokenOutB []float32 // [256,50]  [50]
 	BBoxMidW, BBoxMidB   []float32 // [256,256] [256]
 	BBoxOutW, BBoxOutB   []float32 // [256,8]   [8]
 
-	Classes int // token 类数（50 = BOS + 词表 + EOS）
-	EOS     int // EOS token id（49）
+	Classes int // token class count (50 = BOS + vocab + EOS)
+	EOS     int // EOS token id (49)
 }
 
-// tableWeightSpec 为 Loop 载荷权重的取数清单（onnx initializer 名）。
+// tableWeightSpec is the Loop payload weight extraction list (onnx initializer names).
 var tableWeightSpec = []struct {
 	name      string
-	transpose bool // ONNX 存 [out,in]，用前转置
+	transpose bool // ONNX stores [out,in]; transpose before use
 	dst       func(w *TableWeights) *[]float32
 }{
 	{"linear_1.w_0", false, func(w *TableWeights) *[]float32 { return &w.HiddenProjW }},
@@ -66,8 +69,8 @@ var tableWeightSpec = []struct {
 	{"linear_6.b_0", false, func(w *TableWeights) *[]float32 { return &w.BBoxOutB }},
 }
 
-// NewTableWeights 从模型提取解码头权重。词表在模型 metadata 的 character
-// 键（48 行），加 BOS/EOS 共 50 类。
+// NewTableWeights extracts decoding head weights from the model. The vocab is
+// the character key in model metadata (48 rows), plus BOS/EOS = 50 classes.
 func NewTableWeights(m *onnx.Model) (*TableWeights, error) {
 	w := &TableWeights{}
 	for _, spec := range tableWeightSpec {
@@ -93,18 +96,19 @@ func NewTableWeights(m *onnx.Model) (*TableWeights, error) {
 		*spec.dst(w) = vals
 	}
 	w.Classes = int(m.Graph.Initializer("linear_4.w_0").Dims[1])
-	w.EOS = w.Classes - 1 // [BOS, 词表…, EOS]
+	w.EOS = w.Classes - 1 // [BOS, vocab..., EOS]
 	return w, nil
 }
 
-// TablePreprocess 前处理：等比缩放到上限边内（双线性）、ImageNet 归一化、
-// 右/下补零到方形，返回 NHWC 数据（建图器输入布局）与有效宽高。
-// 语义对齐 RapidTable TablePreprocess（resize_image + normalize + pad_img）。
+// TablePreprocess preprocesses: resize proportionally within the side limit
+// (bilinear), ImageNet normalize, pad right/bottom with zeros to square; returns
+// NHWC data (graph builder input layout) and effective width/height.
+// Semantics aligned with RapidTable TablePreprocess (resize_image + normalize + pad_img).
 func TablePreprocess(im *imops.Image) (data []float32, rw, rh int) {
 	return TablePreprocessSide(im, TableSideLen)
 }
 
-// TablePreprocessSide 同 TablePreprocess,输入上限边长显式指定。
+// TablePreprocessSide is like TablePreprocess with an explicit input side limit.
 func TablePreprocessSide(im *imops.Image, side int) (data []float32, rw, rh int) {
 	ratio := float64(side) / math.Max(float64(im.W), float64(im.H))
 	rw, rh = int(float64(im.W)*ratio), int(float64(im.H)*ratio)
@@ -128,17 +132,19 @@ func TablePreprocessSide(im *imops.Image, side int) (data []float32, rw, rh int)
 	return data, rw, rh
 }
 
-// TableSeq 为一次解码的完整输出。
+// TableSeq is the complete output of one decode.
 type TableSeq struct {
-	Tokens []int        // 每步 argmax token id
-	Logits [][]float32  // 每步 50 类原始 logits（调用方按需 softmax）
-	Boxes  [][8]float32 // 每步 cell bbox（sigmoid 后 [0,1] 归一，x1y1x2y2x3y3x4y4）
+	Tokens []int        // argmax token id per step
+	Logits [][]float32  // raw 50-class logits per step (caller softmaxes as needed)
+	Boxes  [][8]float32 // per-step cell bbox (sigmoid-normalized to [0,1], x1y1x2y2x3y3x4y4)
 }
 
-// TableDecode 自回归解码。encProj 为 [HW,256] 的投影特征、encFeat 为
-// [HW,96] 的原始特征（encoder 前向输出的两段），hw 为序列长度。
-// 语义对齐 Loop 子图：注意力 → GRU 门（[r,z,n]）→ 双头；EOS（含首步）
-// 终止；初始 token = BOS(0)、隐状态零。
+// TableDecode performs autoregressive decoding. encProj is [HW,256] projected
+// features, encFeat is [HW,96] raw features (the two segments of encoder forward
+// output), hw is the sequence length.
+// Semantics aligned with Loop subgraph: attention -> GRU gates ([r,z,n]) -> dual
+// heads; terminates on EOS (including the first step); initial token = BOS(0),
+// hidden state zero.
 func TableDecode(w *TableWeights, encProj, encFeat []float32, hw int) *TableSeq {
 	cls := w.Classes
 	nIn := len(w.GRUInT) / 768 // 146
@@ -156,7 +162,7 @@ func TableDecode(w *TableWeights, encProj, encFeat []float32, hw int) *TableSeq 
 	seq := &TableSeq{}
 	prev := 0 // BOS
 	for step := 0; step < tableMaxSteps; step++ {
-		// 注意力
+		// attention
 		for c := range hp {
 			hp[c] = w.HiddenProjB[c]
 		}
@@ -181,7 +187,7 @@ func TableDecode(w *TableWeights, encProj, encFeat []float32, hw int) *TableSeq 
 				}
 			}
 		}
-		// GRU 输入 = [ctx(96), onehot(prev)(50)]
+		// GRU input = [ctx(96), onehot(prev)(50)]
 		copy(input[:96], ctx)
 		for i := 0; i < cls; i++ {
 			if i == prev {
@@ -204,7 +210,7 @@ func TableDecode(w *TableWeights, encProj, encFeat []float32, hw int) *TableSeq 
 			z := sigmoidf(xg[256+c] + hg[256+c])
 			h[c] = z*h[c] + (1-z)*n
 		}
-		// token 头
+		// token head
 		for c := range mid {
 			mid[c] = w.TokenMidB[c]
 		}
@@ -212,7 +218,7 @@ func TableDecode(w *TableWeights, encProj, encFeat []float32, hw int) *TableSeq 
 		logits := make([]float32, cls)
 		copy(logits, w.TokenOutB)
 		matVecAcc(logits, mid, w.TokenOutW, cls)
-		// bbox 头
+		// bbox head
 		for c := range mid {
 			mid[c] = w.BBoxMidB[c]
 		}
@@ -241,16 +247,16 @@ func TableDecode(w *TableWeights, encProj, encFeat []float32, hw int) *TableSeq 
 	return seq
 }
 
-// TableCell 为解码出的一个单元格：逻辑网格位置与几何框。
+// TableCell is one decoded cell: logical grid position and geometry box.
 type TableCell struct {
 	Row, Col         int
 	RowSpan, ColSpan int
-	Box              [8]float64 // 裁剪图原尺寸系（x1y1…x4y4），axis-aligned 看待
-	Valid            bool       // bbox 有效（<td 步产出）
+	Box              [8]float64 // in original crop image coordinates (x1y1...x4y4), treated as axis-aligned
+	Valid            bool       // bbox valid (produced on <td step)
 }
 
-// TableStruct 为结构解码结果：token 序列（BOS/EOS 已剥）、逻辑网格与
-// 每个单元格的 bbox。
+// TableStruct is the structure decoding result: token sequence (BOS/EOS stripped),
+// logical grid and each cell's bbox.
 type TableStruct struct {
 	Tokens []string
 	Cells  []TableCell
@@ -258,12 +264,14 @@ type TableStruct struct {
 	Cols   int
 }
 
-// TableStructure 结构后处理：token 序列 → 逻辑网格（rowspan/colspan 占用
-// 推进，对齐 RapidTable decode_one_logic_points）；td token 步取该步 bbox
-// 并从模型输入 488 系换算回裁剪图原尺寸（x = norm×488/ratio，ratio 为前
-// 处理缩放率，等价 norm×max(原高, 原宽)）。
-// structure_probs 为 softmax 后的逐类概率（本文不再使用置信度投影，主表
-// 需要可从 seq.Logits 取）。
+// TableStructure structure postprocessing: token sequence -> logical grid
+// (rowspan/colspan occupancy advance, aligned with RapidTable
+// decode_one_logic_points); at a td token step take that step's bbox and convert
+// from model input 488 coordinates back to original crop image size
+// (x = norm*488/ratio, ratio is preprocessing scale, equivalent to
+// norm*max(origH, origW)).
+// structure_probs is per-class post-softmax probabilities (confidence projection
+// is no longer used here; the main table can be derived from seq.Logits if needed).
 func TableStructure(seq *TableSeq, chars []string, origW, origH int) *TableStruct {
 	st := &TableStruct{}
 	occupied := map[[2]int]bool{}
@@ -287,7 +295,7 @@ func TableStructure(seq *TableSeq, chars []string, origW, origH int) *TableStruc
 			continue
 		}
 		span, rowspan := 1, 1
-		// 属性 token（colspan="n"/rowspan="n"）跟随 <td 之后
+		// attribute tokens (colspan="n"/rowspan="n") follow <td
 		for j := idx + 1; j < len(seq.Tokens); j++ {
 			t := chars[seq.Tokens[j]]
 			v := parseSpanAttr(t)
@@ -329,7 +337,7 @@ func TableStructure(seq *TableSeq, chars []string, origW, origH int) *TableStruc
 	return st
 }
 
-// parseSpanAttr 解析 ' colspan="n"' / ' rowspan="n"' token 的数值。
+// parseSpanAttr parses the numeric value of a ' colspan="n"' / ' rowspan="n"' token.
 func parseSpanAttr(t string) int {
 	if len(t) < 10 || t[0] != ' ' {
 		return 0
@@ -357,14 +365,14 @@ func parseSpanAttr(t string) int {
 	return v
 }
 
-// MatchLines 把文本行（多边形 + 文本）按 IoU 与 L1 距离匹配到 cell
-// （对齐 RapidTable TableMatch.filter_ocr_result + match_result）。
-// 返回 cell 下标 → 行下标列表。
+// MatchLines matches text lines (polygon + text) to cells by IoU and L1 distance
+// (aligned with RapidTable TableMatch.filter_ocr_result + match_result).
+// Returns cell index -> list of line indices.
 func MatchLines(cells []TableCell, polys [][4][2]float64, texts []string) map[int][]int {
 	if len(cells) == 0 || len(polys) == 0 {
 		return nil
 	}
-	// 表头之上（页眉）过滤：cell 顶边的最小 y 为界
+	// filter above the table header (page header): bounded by the minimum y of cell top edges
 	y1 := math.Inf(1)
 	for _, c := range cells {
 		if !c.Valid {
@@ -405,8 +413,9 @@ func MatchLines(cells []TableCell, polys [][4][2]float64, texts []string) map[in
 	return matched
 }
 
-// CellText 按 matched 把行文本合并进各 cell（多行 \n 连接保真，格内
-// 换行由导出层渲染：md 管道表转 <br/>，纯文本折空格）。
+// CellText merges line texts into each cell according to matched (multi-line
+// joined with \n for fidelity; in-cell line breaks are rendered by the export
+// layer: md pipeline tables convert to <br/>, plain text collapses to space).
 func CellText(matched map[int][]int, texts []string) map[int]string {
 	out := map[int]string{}
 	for j, idxs := range matched {
@@ -436,7 +445,7 @@ func aabb(poly [4][2]float64) (x0, x1, y0, y1 float64) {
 	return x0, x1, y0, y1
 }
 
-// cellAABB 取四角框的轴对齐包围盒。
+// cellAABB returns the axis-aligned bounding box of the four-corner box.
 func cellAABB(b [8]float64) [4]float64 {
 	x0, x1, y0, y1 := b[0], b[0], b[1], b[1]
 	for k := 2; k < 8; k += 2 {
@@ -465,7 +474,7 @@ func iouBox(a, b [4]float64) float64 {
 	return inter / union
 }
 
-// ---- 数值助手（float32，避免每次转 float64） ----
+// Numeric helpers (float32, avoiding float64 conversions each time).
 
 func tanhf(x float32) float32 { return float32(math.Tanh(float64(x))) }
 
@@ -473,7 +482,7 @@ func sigmoidf(x float32) float32 {
 	return float32(1 / (1 + math.Exp(-float64(x))))
 }
 
-// softmaxF32 原地归一化（数值稳定）。
+// softmaxF32 normalizes in place (numerically stable).
 func softmaxF32(v []float32) {
 	max := v[0]
 	for _, x := range v[1:] {
@@ -495,8 +504,9 @@ func softmaxF32(v []float32) {
 	}
 }
 
-// matVecAcc 累加 out += vec·mat（mat 行主 [len(vec), n]，逐行点积进 out 各列）。
-// 语义 out[n] += Σ_k vec[k]·mat[k*n+n]。
+// matVecAcc accumulates out += vec*mat (mat row-major [len(vec), n], dot product
+// row by row into output columns).
+// Semantics out[n] += sum_k vec[k]*mat[k*n+n].
 func matVecAcc(out, vec []float32, mat []float32, n int) {
 	if vec == nil {
 		return

@@ -1,7 +1,8 @@
-// Package font 提供 PDF 字体解码与度量层：内置编码表、Base-14 AFM 宽度、
-// 预定义 CMap、ToUnicode，以及简单字体/复合字体（Type0 + CMap）的字节到
-// Unicode 与字宽映射。语义按 ISO 32000 第 9 章实现，容错参照 hayro-font
-// （Apache-2.0，见 NOTICE）。
+// Package font implements PDF font decoding and metrics: built-in encoding
+// tables, Base-14 AFM widths, predefined CMaps, ToUnicode, and byte-to-Unicode
+// and glyph-width mapping for simple and composite (Type0 + CMap) fonts.
+// Semantics follow ISO 32000 chapter 9; fault tolerance follows hayro-font
+// (Apache-2.0, see NOTICE).
 package font
 
 import (
@@ -9,45 +10,46 @@ import (
 	"unicode/utf8"
 )
 
-// Kind 为字体类别。
+// Kind is the font kind.
 type Kind int
 
 const (
-	// KindSimple 为简单字体（单字节编码）。
+	// KindSimple is a simple font (single-byte encoding).
 	KindSimple Kind = iota
-	// KindType0 为复合字体（/Subtype /Type0，2 字节 CID）。
+	// KindType0 is a composite font (/Subtype /Type0, 2-byte CIDs).
 	KindType0
 )
 
-// Font 为解析后的字体信息。
+// Font holds parsed font information.
 type Font struct {
 	Kind        Kind
-	Name        string        // /BaseFont 基础字体名（未剥子集前缀），供装配层粗体信号；可为空
-	Encoding    string        // 简单字体的 /Encoding：""（内置）、"StandardEncoding"、"WinAnsiEncoding"
-	Differences map[byte]rune // /Differences 差异编码的字节 → Rune 映射，可为 nil
-	Builtin     *[256]rune    // 嵌入 CFF 字体的内建编码：码位 → Rune，未映射为 0；nil 为无内建表
-	ToUnicode   *CMap         // CID 或字节码 → Unicode，可为 nil
-	Widths      *Widths       // 宽度度量，可为 nil（调用方估值兜底）
-	cidWidth    int           // Type0 码宽（字节）；0 视为 2，1=OneByteIdentityH，-1=UTF-8 变长码（Uni-Utf8 类 CMap）
+	Name        string        // /BaseFont base font name (subset prefix kept), used by assembly for bold detection; may be empty
+	Encoding    string        // Simple font /Encoding: "" (built-in), "StandardEncoding", "WinAnsiEncoding"
+	Differences map[byte]rune // /Differences byte -> rune map, may be nil
+	Builtin     *[256]rune    // Built-in encoding of an embedded CFF font: code -> rune, unmapped is 0; nil if absent
+	ToUnicode   *CMap         // CID or byte code -> Unicode, may be nil
+	Widths      *Widths       // Width metrics, may be nil (caller falls back to estimates)
+	cidWidth    int           // Type0 code width in bytes; 0 means 2, 1 = OneByteIdentityH, -1 = UTF-8 variable-length codes (Uni-Utf8 CMaps)
 
-	predefCode *predefTable // 预定义 /Encoding CMap：code → CID
-	predefUni  *predefTable // Ordering 表：CID → Unicode（无 ToUnicode 时的 9.10.2 二级）
+	predefCode *predefTable // Predefined /Encoding CMap: code -> CID
+	predefUni  *predefTable // Ordering table: CID -> Unicode (level-2 fallback per 9.10.2 without ToUnicode)
 
-	encCMap *EncodingCMap // 嵌入 Encoding CMap：混合码宽切分 + code→CID（PerfSans 类）
+	encCMap *EncodingCMap // Embedded Encoding CMap: mixed-width splitting + code -> CID (PerfSans-like)
 
-	advanceScale float64 // 宽度→文本空间系数；0 = 缺省 1/1000（Type3 为 FontMatrix[0]）
-	DstLogical   bool    // RTL 连字 dst 按逻辑序直出（业务侧显式指定；缺省视觉序反转）
+	advanceScale float64 // Width -> text space scale; 0 = default 1/1000 (FontMatrix[0] for Type3)
+	DstLogical   bool    // RTL ligature dst emitted in logical order (explicitly set by caller; default reverses visual order)
 }
 
-// SetAdvanceScale 设置宽度换算系数（Type 3 的 Widths 为 glyph 空间
-// 单位，须乘 FontMatrix[0]；普通字体千分位语义不用调）。
+// SetAdvanceScale sets the width scale factor (Type 3 Widths are in glyph
+// space units and must be multiplied by FontMatrix[0]; normal fonts use the
+// per-mille convention and need not call this).
 func (f *Font) SetAdvanceScale(s float64) {
 	if f != nil && s > 0 {
 		f.advanceScale = s
 	}
 }
 
-// AdvanceScale 返回宽度→文本空间系数（0 视为千分位缺省）。
+// AdvanceScale returns the width -> text space scale (0 means the per-mille default).
 func (f *Font) AdvanceScale() float64 {
 	if f == nil || f.advanceScale == 0 {
 		return 1.0 / 1000
@@ -55,16 +57,17 @@ func (f *Font) AdvanceScale() float64 {
 	return f.advanceScale
 }
 
-// SetEncodingCMap 挂嵌入 Encoding CMap 的通用解码结构（codespace
-// 最长匹配切分 + code→CID 映射）；仅 backend 解析成功时调用。
+// SetEncodingCMap attaches the generic decoding structure for an embedded
+// Encoding CMap (longest-match codespace splitting + code -> CID mapping);
+// called only after backend parsing succeeds.
 func (f *Font) SetEncodingCMap(cm *EncodingCMap) {
 	if f != nil && cm != nil {
 		f.encCMap = cm
 	}
 }
 
-// GlyphWidth 返回码位（简单字体）或 CID（Type0）的宽度，单位
-// 1/1000 字号。无度量时返回估值。
+// GlyphWidth returns the width of a code (simple font) or CID (Type0) in
+// 1/1000 text space units. Returns an estimate when no metrics are available.
 func (f *Font) GlyphWidth(code int) float64 {
 	return f.Widths.GlyphWidth(code)
 }
@@ -76,16 +79,18 @@ func min2(a, b int) int {
 	return b
 }
 
-// Decode 把编码字节串转为 Unicode 文本。
+// Decode converts encoded bytes to Unicode text.
 func (f *Font) Decode(data []byte) string {
 	t, _ := f.DecodeEx(data)
 	return t
 }
 
-// DecodeEx 解码并报告文本序：logical 为 true 表示整段由单个码位的
-// ToUnicode dst 贡献多字符（如连字字形的 dst，ISO 32000 9.10.3 规定
-// 为逻辑序）——行装配的 RTL 反转不得再反转段内字符；false 为视觉
-// 序字节串（逐码直出），RTL 行需段内反转。
+// DecodeEx decodes and reports text order: logical true means a single code
+// contributed multiple characters through its ToUnicode dst (e.g. a ligature
+// glyph dst, logical order per ISO 32000 9.10.3), so line assembly RTL
+// reversal must not reverse characters within the run; false means a
+// visual-order byte string (emitted code by code), where RTL lines need
+// in-run reversal.
 func (f *Font) DecodeEx(data []byte) (string, bool) {
 	if f == nil {
 		return string(data), false
@@ -96,15 +101,16 @@ func (f *Font) DecodeEx(data []byte) (string, bool) {
 	return f.decodeSimple(data)
 }
 
-// decodeSimple 按单字节编码映射（/Differences 优先），再走 ToUnicode 覆盖。
-// 未声明 BaseEncoding 时以嵌入 CFF 字体的内建编码为基准（ISO 32000 9.6.6）。
+// decodeSimple maps single-byte codes (/Differences first), then overrides
+// with ToUnicode. Without a declared BaseEncoding, the embedded CFF font's
+// built-in encoding is the base table (ISO 32000 9.6.6).
 func (f *Font) decodeSimple(data []byte) (string, bool) {
 	var b strings.Builder
 	for _, c := range data {
 		if r, ok := f.Differences[c]; ok {
-			// /Differences 显式 /.notdef（GlyphNameRune 得 0）不产出
-			//——poppler 对 .notdef 无字形同样跳过（french_diacritics
-			// 的宽间距 Type3 曾输出 NUL 串）。
+			// Explicit /.notdef in /Differences (GlyphNameRune returns 0) produces
+			// nothing; poppler likewise skips .notdef with no glyph (the
+			// wide-spaced Type3 in french_diacritics once emitted NULs).
 			if r != 0 {
 				b.WriteRune(r)
 			}
@@ -116,9 +122,10 @@ func (f *Font) decodeSimple(data []byte) (string, bool) {
 				continue
 			}
 		}
-		// 控制码无字形映射（.notdef/缺字形）：对齐 poppler 不产出。
-		// 有 ToUnicode 时不跳——OverrideSingle 按字节位置对齐回退串，
-		// 跳过会错位。
+		// Control codes have no glyph mapping (.notdef/missing glyph): match
+		// poppler and emit nothing. Do not skip when ToUnicode is present --
+		// OverrideSingle aligns the fallback string by byte position, so
+		// skipping would shift it.
 		if f.ToUnicode == nil && (c < 0x20 || c == 0x7F) {
 			continue
 		}
@@ -130,16 +137,17 @@ func (f *Font) decodeSimple(data []byte) (string, bool) {
 	return b.String(), false
 }
 
-// AttachPredef 按 /Encoding 名与 DescendantFont 的 CIDSystemInfo
-// Ordering 接线预定义 CMap 表（Type0 专用；名字未内置时不做任何事）。
+// AttachPredef wires predefined CMap tables by /Encoding name and the
+// DescendantFont CIDSystemInfo Ordering (Type0 only; no-op if not built in).
 func AttachPredef(f *Font, encoding, ordering string) {
 	if f == nil || f.Kind != KindType0 {
 		return
 	}
-	// UniXX-UCS2/UTF16/UTF32 系：码本身就是 Unicode，恒等直取即正确
-	//（poppler 同行为），code→CID 与 CID→Unicode 两级都不接——CID=码
-	// 点的字体查 Ordering 全表会把 Latin 区 CID 解成 Japan1 表值
-	//（issue6286 的 UniJIS-UCS2-H 未嵌入字体，"Example"→乱码）。
+	// UniXX-UCS2/UTF16/UTF32 family: codes are already Unicode, so identity
+	// is correct (poppler behaves the same); attach neither code -> CID nor
+	// CID -> Unicode -- for fonts where CID equals the code point, querying
+	// the full Ordering table decodes Latin CIDs with Japan1 values (issue6286
+	// UniJIS-UCS2-H non-embedded font, "Example" -> garbage).
 	if !strings.HasPrefix(encoding, "Uni") {
 		if t := predefCodeTable(encoding); t != nil {
 			f.predefCode = t
@@ -150,12 +158,14 @@ func AttachPredef(f *Font, encoding, ordering string) {
 	}
 }
 
-// decodePredefCID 预定义 CMap 路径：code →(编码表)→ CID →
-// ToUnicode 优先 → Ordering 表。两级都查不到时的回退分两种：
-// 编码表命中但无 Unicode（真实 CID 缺映射）输出 U+FFFD；编码表也
-// 未命中（UniXX-UCS2-H 等码即 Unicode 的字体，或 Ordering=Identity）
-// 按恒等回退——此前 identity 直通正是这些样本的正确解码，不能被
-// predef 路径毒化（全量回归实测）。
+// decodePredefCID is the predefined CMap path: code ->(encoding table)-> CID
+// -> ToUnicode first -> Ordering table. When neither lookup hits there are
+// two fallbacks: if the encoding table hit but produced no Unicode (real CID
+// lacks a mapping), emit U+FFFD; if the encoding table also missed (fonts
+// whose codes are Unicode such as UniXX-UCS2-H, or Ordering=Identity), fall
+// back to identity -- the earlier identity passthrough was the correct
+// decoding for these samples and must not be poisoned by the predef path
+// (verified by full regression).
 func (f *Font) decodePredefCID(data []byte) (string, bool) {
 	var codes []uint32
 	var mapped []bool
@@ -166,7 +176,7 @@ func (f *Font) decodePredefCID(data []byte) (string, bool) {
 			mapped[i] = true
 		}
 	} else {
-		// 仅 Ordering 表（Identity-H + Adobe-XX）：CID 即 2 字节码。
+		// Ordering table only (Identity-H + Adobe-XX): CID is the 2-byte code.
 		for i := 0; i+1 < len(data); i += 2 {
 			codes = append(codes, uint32(data[i])<<8|uint32(data[i+1]))
 		}
@@ -174,19 +184,21 @@ func (f *Font) decodePredefCID(data []byte) (string, bool) {
 	return f.mapCIDsToText(codes, codes, mapped), false
 }
 
-// mapCIDsToText CID → Unicode 公共映射：ToUnicode 优先 → Ordering
-// 表 → 回退。回退分两种：有 Unicode 映射源（ToUnicode/Ordering）
-// 而未命中时，编码表命中的真实缺字形输出 FFFD、未命中码按值直通
-// （≥0x20）；两个映射源都没有（Identity Ordering 等）时 CID 恒等
-// 直通——poppler 对无 ToUnicode 的 CID TrueType 实测恒等直通
-// （ThuluthFeatures 的 GID=Unicode 构造字体，PerfSansCMap 同）。
+// mapCIDsToText is the shared CID -> Unicode mapping: ToUnicode first, then
+// the Ordering table, then fallback. Two fallbacks: when a Unicode source
+// (ToUnicode/Ordering) exists but misses, an encoding-table hit that is a
+// real missing glyph emits FFFD and an unmatched code passes through its
+// value (>= 0x20); with no Unicode source at all (Identity Ordering etc.)
+// the CID passes through identically -- poppler emits identity for CID
+// TrueType without ToUnicode (ThuluthFeatures' GID=Unicode synthetic font,
+// and PerfSansCMap likewise).
 func (f *Font) mapCIDsToText(cids, codes []uint32, mapped []bool) string {
 	var b strings.Builder
 	for k, code := range codes {
 		cidMapped := mapped != nil && mapped[k]
 		cid := cids[k]
 		if cidMapped && f.predefCode != nil {
-			// predefCode 路径的 codes 即原始码，cid 需经表变换。
+			// On the predefCode path codes are raw codes; cid needs the table transform.
 			if v, ok := f.predefCode.codeToCID(code); ok {
 				cid = v
 			}
@@ -196,8 +208,8 @@ func (f *Font) mapCIDsToText(cids, codes []uint32, mapped []bool) string {
 				b.WriteString(s)
 				continue
 			}
-			// 非规范写法容错：ToUnicode 按原始码做键的文件（code→CID
-			// 变换会错位），回退按码查。
+			// Tolerate non-canonical files whose ToUnicode keys are raw codes
+			// (the code -> CID transform would misalign); retry by code.
 			if s, ok := f.ToUnicode.lookup(uint16(code & 0xFFFF)); ok {
 				b.WriteString(s)
 				continue
@@ -210,7 +222,7 @@ func (f *Font) mapCIDsToText(cids, codes []uint32, mapped []bool) string {
 			}
 		}
 		if f.ToUnicode != nil || f.predefUni != nil {
-			// 有映射源而未命中。
+			// Mapping source exists but missed.
 			if cidMapped {
 				b.WriteRune('\uFFFD')
 			} else if code >= 0x20 {
@@ -220,7 +232,7 @@ func (f *Font) mapCIDsToText(cids, codes []uint32, mapped []bool) string {
 			}
 			continue
 		}
-		// 无任何 Unicode 映射源：CID 恒等直通。
+		// No Unicode mapping source: CID passes through identically.
 		if cidMapped {
 			if cid >= 0x20 {
 				b.WriteRune(rune(cid))
@@ -236,10 +248,11 @@ func (f *Font) mapCIDsToText(cids, codes []uint32, mapped []bool) string {
 	return b.String()
 }
 
-// CIDToRune 把单个 CID 按 ToUnicode 优先 → Ordering 表 → 回退语义映射
-// 为 Unicode，供渲染侧为非嵌入 Type0 字体选择替代字形（与 Decode 的
-// 文本路径同源）。无任何映射源时 CID 恒等直通（poppler 对无 ToUnicode
-// 的 CID 字体实测恒等直通）；有映射源而未命中时返回 0（缺字形）。
+// CIDToRune maps a single CID to Unicode using the same ToUnicode first,
+// Ordering table, fallback semantics as Decode, so the renderer can pick
+// substitute glyphs for non-embedded Type0 fonts. With no Unicode source
+// the CID passes through identically (poppler emits identity for CID fonts
+// without ToUnicode); with a source that misses, returns 0 (missing glyph).
 func (f *Font) CIDToRune(cid uint32) rune {
 	if cid <= 0xFFFF && f.ToUnicode != nil {
 		if s, ok := f.ToUnicode.lookup(uint16(cid)); ok && s != "" {
@@ -259,18 +272,20 @@ func (f *Font) CIDToRune(cid uint32) rune {
 	return 0
 }
 
-// decodeCID 按双字节 CID 映射：预定义 CMap 路径优先，无 ToUnicode
-// 时以 CID 值恒等作为码点（对齐 poppler 的回退行为，保留字符顺序信息）。
+// decodeCID maps 2-byte CIDs: predefined CMap path first; without ToUnicode
+// the CID value is used as the code point (matches poppler's fallback and
+// preserves glyph order information).
 func (f *Font) decodeCID(data []byte) (string, bool) {
 	if f.encCMap != nil {
 		cids, codes, mapped := f.encCMap.Decode(data)
 		return f.mapCIDsToText(cids, codes, mapped), false
 	}
 	if f.cidWidth < 0 {
-		// UTF-8 变长码（Uni-Utf8 类嵌入 CMap）：码流即 UTF-8 字节序
-		// 列，CID=解码后的码位（poppler 同路径）；非法字节 FFFD。置于
-		// predefUni 之前——该形态 Ordering 常带 CNS 等传统值，2 字节
-		// 预定义表对变长码全是错位解码。
+		// UTF-8 variable-length codes (Uni-Utf8-like embedded CMap): the byte
+		// stream is UTF-8, CID = decoded code point (same path as poppler);
+		// invalid bytes yield FFFD. Handled before predefUni because this
+		// form often carries legacy Ordering values like CNS, and 2-byte
+		// predefined tables misdecode variable-length codes entirely.
 		var b strings.Builder
 		for i := 0; i < len(data); {
 			r, n := utf8.DecodeRune(data[i:])
@@ -288,7 +303,7 @@ func (f *Font) decodeCID(data []byte) (string, bool) {
 		return f.decodePredefCID(data)
 	}
 	if f.cidWidth == 1 {
-		// 嵌入 OneByteIdentityH CMap：1 字节码 → CID（恒等）。
+		// Embedded OneByteIdentityH CMap: 1-byte code -> CID (identity).
 		var b strings.Builder
 		for _, c := range data {
 			if f.ToUnicode != nil {
@@ -308,15 +323,15 @@ func (f *Font) decodeCID(data []byte) (string, bool) {
 	}
 	var b strings.Builder
 	for i := 0; i+1 < len(data); i += 2 {
-		// 恒等直通含低码点：poppler 对无 ToUnicode 的 CID 字体控制字
-		// 节也原样输出（ThuluthFeatures 的 \x03，此前 owl 输出 FFFD
-		// 与参照错位 420 字符）。
+		// Identity passthrough includes low code points: poppler emits control
+		// bytes verbatim for CID fonts without ToUnicode (ThuluthFeatures'
+		// \x03; owl previously emitted FFFD and was off by 420 characters).
 		b.WriteRune(rune(data[i])<<8 | rune(data[i+1]))
 	}
 	return b.String(), false
 }
 
-// simpleRune 按编码表返回单字节的 Rune。
+// simpleRune returns the rune for a single byte according to the encoding.
 func simpleRune(encoding string, c byte) rune {
 	switch encoding {
 	case "WinAnsiEncoding":
@@ -333,21 +348,23 @@ func simpleRune(encoding string, c byte) rune {
 			return r
 		}
 		return standardRune(c)
-	default: // StandardEncoding 或未声明
+	default: // StandardEncoding or undeclared
 		return standardRune(c)
 	}
 }
 
-// FontFromDict 从字体字典构造 Font（/Subtype、/Encoding、
-// /ToUnicode 的最小集）。dict 为语法层字典，取值经 resolve 解引用。
+// FontFromDict builds a Font from a font dictionary (minimal set of
+// /Subtype, /Encoding, /ToUnicode). dict is a syntax-layer dictionary whose
+// values are dereferenced via resolve.
 type DictGetter interface {
 	Get(name string) any
 }
 
-// FromDict 依据字体字典字段构造。cmapData 为 ToUnicode CMap 的文本
-// 内容（由调用方读取流后传入）；differences 为 /Encoding 字典的
-// /Differences 差异映射（由调用方解析，可为 nil）；embedded 为嵌入
-// 字体程序流数据（/FontFile3，仅 Type1C 参与，可为 nil）。
+// FromDict constructs a Font from font dictionary fields. cmapData is the
+// ToUnicode CMap text (read from its stream by the caller); differences is
+// the /Encoding dictionary's /Differences map (parsed by the caller, may be
+// nil); embedded is the embedded font program stream (/FontFile3, only
+// Type1C is used, may be nil).
 func FromDict(subtype, encoding string, differences map[byte]rune, widths *Widths, cmapData []byte, embedded []byte) *Font {
 	f := &Font{Encoding: encoding, Differences: differences, Widths: widths}
 	if subtype == "Type0" {
@@ -358,19 +375,21 @@ func FromDict(subtype, encoding string, differences map[byte]rune, widths *Width
 		if !cm.Empty() {
 			f.ToUnicode = cm
 		}
-		// 空 CMap（/Filter 缺失但数据是压缩流等损坏）置 nil：
-		// 参与覆盖会用 FFFD 毒化本会正确的恒等回退（issue19802）。
+		// Leave an empty CMap nil (corrupt data such as a compressed stream
+		// with missing /Filter): participating in overrides would poison the
+		// otherwise correct identity fallback with FFFD (issue19802).
 	}
 	if f.Kind == KindType0 && strings.HasSuffix(encoding, "OneByteIdentityH") {
 		f.cidWidth = 1
 	}
 	if f.Kind == KindType0 && encoding == "UniUtf8" {
-		f.cidWidth = -1 // 码流即 UTF-8 字节序列（issue18117 的 Uni-Utf8-H）
+		f.cidWidth = -1 // The byte stream is UTF-8 bytes (Uni-Utf8-H in issue18117)
 	}
-	// 简单字体未声明 /Encoding（或 BaseEncoding 缺省）时，嵌入字体
-	// 程序的内建编码作为基准表（ISO 32000 9.6.6）：FontFile3/Type1C
-	// 走 CFF 内建编码，FontFile（裸 PS/PFB）走 Type 1 明文段
-	// /Encoding（issue6231_1 的 TeX 子集）。
+	// For a simple font without declared /Encoding (or a default BaseEncoding),
+	// the embedded font program's built-in encoding is the base table (ISO
+	// 32000 9.6.6): FontFile3/Type1C uses the CFF built-in encoding, while
+	// FontFile (raw PS/PFB) uses the Type 1 plaintext /Encoding section
+	// (TeX subset in issue6231_1).
 	if f.Kind == KindSimple && encoding == "" && len(embedded) > 0 {
 		if len(embedded) > 1 && embedded[0] == '%' && embedded[1] == '!' {
 			f.Builtin = type1BuiltinEncoding(embedded)

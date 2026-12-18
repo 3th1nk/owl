@@ -9,8 +9,9 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml/pptx"
 )
 
-// parsePPTX 把演示文稿投影为 IR：每页一个容器节点，占位符标题、
-// 正文、列表、表格与图片挂其下；演讲者备注归入备注层。
+// parsePPTX projects a presentation into IR: one container node per slide, with
+// placeholder title, body, lists, tables and pictures under it; speaker notes go
+// to the notes layer.
 func parsePPTX(ctx context.Context, doc *Document, data []byte, opts parseOptions) error {
 	pkg, err := ooxml.Open(data, ooxml.DefaultLimits())
 	if err != nil {
@@ -21,7 +22,7 @@ func parsePPTX(ctx context.Context, doc *Document, data []byte, opts parseOption
 		return err
 	}
 
-	seenNotes := map[string]bool{} // 共享 notesSlide 只挂首见页
+	seenNotes := map[string]bool{} // shared notesSlide attaches only to the first page seen
 	for i, path := range paths {
 		if err := ctxErr(ctx); err != nil {
 			return err
@@ -49,7 +50,8 @@ func parsePPTX(ctx context.Context, doc *Document, data []byte, opts parseOption
 				proj.textShape(sh, &titleDone)
 			}
 		}
-		// 备注：同一 notesSlide 部件被多页引用时只挂首见页。
+		// Notes: when the same notesSlide part is referenced by multiple slides,
+		// attach it only to the first page seen.
 		if slide.Notes != "" && !seenNotes[normalizeNotePath(pkg, path)] {
 			seenNotes[normalizeNotePath(pkg, path)] = true
 			notesID := doc.NewNode()
@@ -64,8 +66,8 @@ func parsePPTX(ctx context.Context, doc *Document, data []byte, opts parseOption
 	return nil
 }
 
-// normalizeNotePath 返回 slide 部件对应的 notesSlide 归一化路径。
-// 读取失败时回退 slide 路径，保证去重键稳定。
+// normalizeNotePath returns the normalized notesSlide path for a slide part.
+// Falls back to the slide path on read failure to keep the dedup key stable.
 func normalizeNotePath(pkg *ooxml.Package, slidePath string) string {
 	rel, ok := pkg.RelsOf(slidePath).First("notesSlide")
 	if !ok || rel.External {
@@ -74,22 +76,22 @@ func normalizeNotePath(pkg *ooxml.Package, slidePath string) string {
 	return ooxml.NormalizeName(rel.Target)
 }
 
-// pptxProjector 持有单页投影的上下文。
+// pptxProjector holds per-slide projection context.
 type pptxProjector struct {
 	doc    *Document
 	parent NodeID
 	ctx    context.Context
 	store  ResourceStore
 	pkg    *ooxml.Package
-	media  map[string]int // 包内路径 → Media 下标（同图多处引用共享条目）
+	media  map[string]int // package path -> Media index (same image referenced multiple times shares one entry)
 }
 
-// textShape 投影文本框：标题占位符或普通正文，含项目符号段落。
+// textShape projects a text box: title placeholder or regular body, including bullet paragraphs.
 func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 	if len(sh.Paras) == 0 {
 		return
 	}
-	// 首个标题占位符 → 标题节点。
+	// First title placeholder -> title node.
 	if sh.IsTitle() && !*titleDone {
 		var lines []string
 		for _, para := range sh.Paras {
@@ -110,8 +112,8 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 		return
 	}
 
-	// 段落逐条投影：bullet 段落为列表项（连续归同一容器），
-	// 其余合并为一个正文节点。
+	// Project paragraphs one by one: bullet paragraphs become list items
+	// (consecutive ones share one container), the rest merge into one body node.
 	var list NodeID
 	var plain []string
 	for _, para := range sh.Paras {
@@ -137,7 +139,7 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 	}
 }
 
-// newList 在当前页下建列表容器。
+// newList creates a list container under the current slide.
 func (pj *pptxProjector) newList() NodeID {
 	id := pj.doc.NewNode()
 	g := pj.doc.Node(id)
@@ -148,7 +150,7 @@ func (pj *pptxProjector) newList() NodeID {
 	return id
 }
 
-// listItem 投影列表项，层级记入属性。
+// listItem projects a list item, recording level in attributes.
 func (pj *pptxProjector) listItem(list NodeID, para pptx.Para) {
 	id := pj.doc.NewNode()
 	n := pj.doc.Node(id)
@@ -161,7 +163,8 @@ func (pj *pptxProjector) listItem(list NodeID, para pptx.Para) {
 	pj.doc.AddChild(list, id)
 }
 
-// table 投影表格：gridSpan 直接映射，hMerge/vMerge 格置空占位，返回新建节点 ID。
+// table projects a table: gridSpan maps directly, hMerge/vMerge cells become
+// empty placeholders, returns the new node ID.
 func (pj *pptxProjector) table(t *pptx.Table) NodeID {
 	td := &TableData{}
 	for _, row := range t.Rows {
@@ -181,10 +184,10 @@ func (pj *pptxProjector) table(t *pptx.Table) NodeID {
 			td.Cols = len(row)
 		}
 	}
-	// hMerge：被左格合并 → 并入左格跨度、本格置空。
-	// vMerge：被上格合并 → 并入上格跨度、本格置空。
+	// hMerge: merged into left cell -> add span to left cell, clear this cell.
+	// vMerge: merged into upper cell -> add span to upper cell, clear this cell.
 	for ri, row := range t.Rows {
-		ci := 0 // 展开后的列位置
+		ci := 0 // expanded column position
 		for _, c := range row.Cells {
 			tdIdx := ci
 			if tdIdx < len(td.Cells[ri]) {
@@ -210,8 +213,9 @@ func (pj *pptxProjector) table(t *pptx.Table) NodeID {
 	return id
 }
 
-// chart 投影图表：标题作为正文节点（带 pptx.part=chart.title），数据序列
-// 投影为表格节点（带 pptx.part=chart）并标记首行为表头。
+// chart projects a chart: title as a body node (with pptx.part=chart.title),
+// data series as a table node (with pptx.part=chart), marking the first row as
+// header.
 func (pj *pptxProjector) chart(ch *pptx.Chart) {
 	if ch.Title != "" {
 		id := pj.doc.NewNode()
@@ -230,7 +234,7 @@ func (pj *pptxProjector) chart(ch *pptx.Chart) {
 	}
 }
 
-// picture 登记媒体并建图片节点。
+// picture registers media and creates a picture node.
 func (pj *pptxProjector) picture(ref string) {
 	if idx, ok := pj.media[ref]; ok {
 		id := pj.doc.NewNode()

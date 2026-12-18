@@ -18,21 +18,24 @@ import (
 	"github.com/3th1nk/owl/internal/ocr/pipeline"
 )
 
-// TestExecReuseRepro gomlx 同 backend 多 exec 场景的输出污染最小复现。
-// 现象(2026-12-12,M4):共享 backend 上交替执行 det(896x256)与
-// det(224x4000),其中一方的首次执行输出错误(差 0.95 级),复用执行后
-// 转为正常(4e-6);独立 backend 则 3 轮全对。solo 模式(OWL_S0B_EXEC_MODE=
-// solo)为单 exec 对照(全对);sepbackend 为独立 backend 对照(全对);
-// twodet 为 det 双尺寸共享 backend(先编译者首次执行错)。
+// TestExecReuseRepro minimal reproduction of output pollution when multiple
+// execs share one gomlx backend.
+// Symptom (2026-12-12, M4): alternating det(896x256) and det(224x4000) on a
+// shared backend, one side's first execution outputs wrong values (~0.95 off),
+// while reused executions become normal (4e-6); independent backends are
+// correct across all 3 rounds. solo mode (OWL_S0B_EXEC_MODE=solo) is the
+// single-exec control (all correct); sepbackend is an independent-backend
+// control (all correct); twodet runs two det sizes on a shared backend (the
+// earlier-compiled one errs on first execution).
 func TestExecReuseRepro(t *testing.T) {
 	models := os.Getenv("OWL_S0B_MODELS")
 	imgs := os.Getenv("OWL_S0B_IMGS")
 	if models == "" || imgs == "" {
-		t.Skip("需要环境变量")
+		t.Skip("requires environment variables")
 	}
 	data, err := os.ReadFile(filepath.Join(models, "det.onnx"))
 	if err != nil {
-		t.Skip("无模型")
+		t.Skip("no model")
 	}
 	m, err := onnx.Parse(data)
 	if err != nil {
@@ -51,7 +54,7 @@ func TestExecReuseRepro(t *testing.T) {
 			t.Fatal(err)
 		}
 		if in.W != w || in.H != h {
-			t.Fatalf("%s 尺寸 %dx%d != %dx%d", name, in.W, in.H, w, h)
+			t.Fatalf("%s size %dx%d != %dx%d", name, in.W, in.H, w, h)
 		}
 		c := compileDetT2(backend, m, w, h)
 		defer c.Finalize()
@@ -64,11 +67,11 @@ func TestExecReuseRepro(t *testing.T) {
 		return append([]float32(nil), f...), rgb
 	}
 
-	// 独立参照:两图各自单次执行的输出
+	// independent reference: single-execution output of each image
 	refTest, _ := loadProb("test.png", 896, 256)
 	refLong, _ := loadProb("detnorm_long.png", 224, 4000)
 
-	// 共享 exec:交替执行 3 轮
+	// shared exec: alternate for 3 rounds
 	cTest := compileDetT2(backend, m, 896, 256)
 	cLong := compileDetT2(backend, m, 224, 4000)
 	defer cTest.Finalize()
@@ -96,7 +99,7 @@ func TestExecReuseRepro(t *testing.T) {
 	}
 
 	if os.Getenv("OWL_S0B_EXEC_MODE") == "twodet" {
-		// det 多尺寸共享同一 backend:896x256 与 896x1312 交替执行
+		// det multiple sizes sharing one backend: alternate between 896x256 and 896x1312
 		cA := compileDetT2(backend, m, 896, 256)
 		cB := compileDetT2(backend, m, 896, 1312)
 		defer cA.Finalize()
@@ -116,12 +119,12 @@ func TestExecReuseRepro(t *testing.T) {
 		for round := 1; round <= 3; round++ {
 			gA := run(cA, inA)
 			gB := run(cB, inB)
-			t.Logf("twoDet 轮 %d: A 差 %.3g, B 差 %.3g", round, maxDiff(gA, refA), maxDiff(gB, refB2))
+			t.Logf("twoDet round %d: A diff %.3g, B diff %.3g", round, maxDiff(gA, refA), maxDiff(gB, refB2))
 		}
 		return
 	}
 	if os.Getenv("OWL_S0B_EXEC_MODE") == "sepbackend" {
-		// 独立 backend 实验:long 的 exec 用独立 backend 编译执行
+		// separate backend experiment: long's exec is compiled and run on an independent backend
 		b2, err2 := gobackend.New("")
 		if err2 != nil {
 			t.Fatal(err2)
@@ -133,17 +136,17 @@ func TestExecReuseRepro(t *testing.T) {
 		for round := 1; round <= 3; round++ {
 			gotT := run(cTest, inTest)
 			got := run(cSolo, inLong)
-			t.Logf("sep 轮 %d: test 差 %.3g, long 差 %.3g", round, maxDiff(gotT, refTest), maxDiff(got, refLong))
+			t.Logf("sep round %d: test diff %.3g, long diff %.3g", round, maxDiff(gotT, refTest), maxDiff(got, refLong))
 		}
 		return
 	}
 	if os.Getenv("OWL_S0B_EXEC_MODE") == "solo" {
-		// 单 exec:仅编译 long,连续执行 3 次(区分首次执行固有 vs 多 exec 干扰)
+		// single exec: compile only long and run 3 times in a row (distinguish first-execution inherent error vs multi-exec interference)
 		cSolo := compileDetT2(backend, m, 224, 4000)
 		defer cSolo.Finalize()
 		for round := 1; round <= 3; round++ {
 			got := run(cSolo, inLong)
-			t.Logf("solo 轮 %d: long 差 %.3g", round, maxDiff(got, refLong))
+			t.Logf("solo round %d: long diff %.3g", round, maxDiff(got, refLong))
 		}
 		return
 	}
@@ -152,7 +155,7 @@ func TestExecReuseRepro(t *testing.T) {
 		gotLong := run(cLong, inLong)
 		dT := maxDiff(gotTest, refTest)
 		dL := maxDiff(gotLong, refLong)
-		t.Logf("轮 %d: test 差 %.3g, long 差 %.3g", round, dT, dL)
+		t.Logf("round %d: test diff %.3g, long diff %.3g", round, dT, dL)
 	}
 	_ = rgbTest
 	_ = rgbLong

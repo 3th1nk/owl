@@ -10,9 +10,9 @@ import (
 	"github.com/gomlx/gomlx/core/tensors"
 )
 
-// batchNorm 推理期折叠：BN(x) = x·scale' + bias'，
-// scale'[c] = scale[c]/sqrt(var[c]+eps)，bias'[c] = bias[c] − mean[c]·scale'[c]。
-// 参数为 initializer 常量，折叠在 Go 侧完成；输入为 NHWC 物理。
+// batchNorm folds inference-time BN: BN(x) = x*scale' + bias',
+// scale'[c] = scale[c]/sqrt(var[c]+eps), bias'[c] = bias[c] - mean[c]*scale'[c].
+// Parameters are initializer constants; folding is done in Go. Input is physically NHWC.
 func (b *builder) batchNorm(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	if len(n.Inputs) != 5 {
 		return nil, fmt.Errorf("BatchNormalization inputs %d != 5", len(n.Inputs))
@@ -35,7 +35,7 @@ func (b *builder) batchNorm(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 		scaleN[i] = s
 		biasN[i] = bf[i] - mf[i]*s
 	}
-	// 广播到物理 NHWC 末轴
+	// broadcast to the physical NHWC last axis
 	dims := x.Shape().Dimensions
 	phys := append(append([]int{}, dims[:len(dims)-1]...), c)
 	scNode := b.broadcastToEnd(graph.Const(b.g, scaleN), phys)
@@ -43,8 +43,9 @@ func (b *builder) batchNorm(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	return graph.Add(graph.Mul(x, scNode), biNode), nil
 }
 
-// broadcastToEnd 把节点广播到目标形状（numpy 右对齐语义：低秩补前导 1 维，
-// 同秩不同维按 1 扩展；原轴保持在末位）。
+// broadcastToEnd broadcasts a node to the target shape (numpy right-align
+// semantics: lower rank gets leading 1 dims, matching rank expands size-1 dims;
+// original axes stay at the end).
 func (b *builder) broadcastToEnd(v *graph.Node, phys []int) *graph.Node {
 	if v.Rank() == len(phys) && sameDims(v.Shape().Dimensions, phys) {
 		return v
@@ -52,8 +53,8 @@ func (b *builder) broadcastToEnd(v *graph.Node, phys []int) *graph.Node {
 	return b.broadcastTo(v, phys)
 }
 
-// hardSigmoid：y = clamp(alpha·x + beta, 0, 1)。alpha/beta 取属性（opset ≤15）
-// 或输入 initializer（opset 16+），ONNX 缺省 0.2/0.5。
+// hardSigmoid: y = clamp(alpha*x + beta, 0, 1). alpha/beta come from attributes
+// (opset <= 15) or input initializers (opset 16+); ONNX defaults are 0.2/0.5.
 func (b *builder) hardSigmoid(n *onnx.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -74,7 +75,7 @@ func (b *builder) hardSigmoid(n *onnx.Node) (*graph.Node, error) {
 	return graph.Clamp(f32x(b.g, 0), z, f32x(b.g, 1)), nil
 }
 
-// hardSwish：y = x · clamp(x/6 + 0.5, 0, 1)（继承输入布局，逐元素）。
+// hardSwish: y = x * clamp(x/6 + 0.5, 0, 1) (inherits input layout, elementwise).
 func (b *builder) hardSwish(n *onnx.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -84,8 +85,9 @@ func (b *builder) hardSwish(n *onnx.Node) (*graph.Node, error) {
 	return graph.Mul(x, hs), nil
 }
 
-// cast：数值域转换。形状域（int64 常量链）直接传播值；float32 数据域借
-// gomlx ConvertDType；其余建图期不支持（SLANet 主图 Cast 全在形状域）。
+// cast: numeric domain conversion. Shape domain (int64 constant chain) propagates
+// values directly; float32 data domain uses gomlx ConvertDType; everything else
+// is unsupported at graph-build time (SLANet main-graph Casts are all in the shape domain).
 func (b *builder) cast(n *onnx.Node) (*graph.Node, error) {
 	to := attrInt(n, "to", 0)
 	if f, ok := b.constF[n.Inputs[0]]; ok {
@@ -109,7 +111,7 @@ func (b *builder) cast(n *onnx.Node) (*graph.Node, error) {
 	}
 	if cv, ok := b.constVals[n.Inputs[0]]; ok {
 		if to == int64(onnx.Float) {
-			// 浮点常量域（后续形状算术经 constBinop 续算）；秩随声明
+			// Float constant domain (subsequent shape arithmetic continues via constBinop); rank follows declaration
 			f := make([]float32, len(cv))
 			for i, v := range cv {
 				f[i] = float32(v)
@@ -130,7 +132,7 @@ func (b *builder) cast(n *onnx.Node) (*graph.Node, error) {
 		}
 		return graph.Const(b.g, cv), nil
 	}
-	// float/int 标量 initializer 直接提为 int64 常量（形状拼装场景）
+	// float/int scalar initializer is promoted directly to an int64 constant (shape assembly scenarios)
 	if t := b.m.Graph.Initializer(n.Inputs[0]); t != nil && t.NumElements() <= 1 {
 		v := int64(0)
 		switch {
@@ -162,14 +164,15 @@ func (b *builder) cast(n *onnx.Node) (*graph.Node, error) {
 	case int64(onnx.Int64):
 		return graph.ConvertDType(x, dtypes.Int64), nil
 	case int64(onnx.Bool):
-		// ONNX 语义：非零为 true
+		// ONNX semantics: non-zero is true
 		return graph.NotEqual(x, graph.ScalarZero(b.g, x.DType())), nil
 	}
 	return nil, fmt.Errorf("cast non-constant input to dtype %d unsupported", to)
 }
 
-// reduceMean：逻辑域算子。opset 13 起 axes 为输入；此前为属性。
-// keepdims=1 时保留 1 维；输入为 nhwc 时 4D 输出转回 NHWC 物理。
+// reduceMean: logical-domain op. Since opset 13, axes is an input; before that,
+// an attribute. keepdims=1 keeps 1-dims; when the input is nhwc, transposes the
+// 4D output back to NHWC physical.
 func (b *builder) reduceMean(n *onnx.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -184,7 +187,7 @@ func (b *builder) reduceMean(n *onnx.Node) (*graph.Node, error) {
 		axes = attrInts(n, "axes")
 	}
 	x = b.toLogical(n.Inputs[0], x)
-	mapped := asInts(axes) // 逻辑域，轴原样
+	mapped := asInts(axes) // logical domain, axes unchanged
 	if attrInt(n, "keepdims", 1) != 0 {
 		out := graph.ReduceAndKeep(x, graph.ReduceMean, mapped...)
 		if out.Rank() == 4 && b.layoutOf(n.Inputs[0], x) == "nhwc" {

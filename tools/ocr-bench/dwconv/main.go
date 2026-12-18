@@ -1,6 +1,8 @@
-// 深度卷积原型基准：标量参照 vs 可移植 simd 实现（NHWC 布局，步长 1，SAME 填充）。
-// 用于回答"自写深度卷积核在生产 CPU 上能到多少 GFLOP/s"。
-// 用法：go run ./dwconv [GOMAXPROCS]
+// Depthwise convolution prototype benchmark: scalar reference vs portable simd
+// implementation (NHWC layout, stride 1, SAME padding).
+// Answers "how many GFLOP/s can a hand-written depthwise conv kernel reach on
+// production CPUs".
+// Usage: go run ./dwconv [GOMAXPROCS]
 package main
 
 import (
@@ -23,7 +25,8 @@ var shapes = []shape{
 	{"det 7x7 dw C=192 @156x220", 7, 192, 156, 220},
 }
 
-// dwScalar 为逐通道的朴素实现，作为正确性参照。w 的布局是 [k*k][C]。
+// dwScalar is a per-channel naive implementation used as the correctness
+// reference. w layout is [k*k][C].
 func dwScalar(in, w, out []float32, h, wdt, c, k int) {
 	p := k / 2
 	for y := 0; y < h; y++ {
@@ -66,8 +69,8 @@ func main() {
 	if len(os.Args) > 1 {
 		runtime.GOMAXPROCS(atoi(os.Args[1]))
 	}
-	fmt.Printf("深度卷积原型（GOMAXPROCS=%d）%s\n", runtime.GOMAXPROCS(0), simdDesc())
-	fmt.Printf("%-26s %7s | %12s %9s | %10s %10s | %s\n", "形状", "GFLOP", "标量 ms", "GFLOP/s", "simd ms", "GFLOP/s", "最大绝对差")
+	fmt.Printf("depthwise convolution prototype (GOMAXPROCS=%d)%s\n", runtime.GOMAXPROCS(0), simdDesc())
+	fmt.Printf("%-26s %7s | %12s %9s | %10s %10s | %s\n", "shape", "GFLOP", "scalar ms", "GFLOP/s", "simd ms", "GFLOP/s", "max abs diff")
 	for _, s := range shapes {
 		in := make([]float32, s.h*s.w*s.c)
 		wt := make([]float32, s.k*s.k*s.c)
@@ -104,7 +107,7 @@ func main() {
 			simdMs := float64(time.Since(t1).Microseconds()) / 1000 / float64(iters)
 			line += fmt.Sprintf(" %10.2f %10.1f | %.2e", simdMs, gflop(s)/(simdMs/1000), maxDiff)
 		} else {
-			line += " （本构建不含 simd）"
+			line += " (simd not included in this build)"
 		}
 		fmt.Println(line)
 	}

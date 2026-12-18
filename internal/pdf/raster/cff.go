@@ -7,15 +7,15 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/font"
 )
 
-// cffFont 为嵌入 Type1C / CIDFontType0C（裸 CFF）字体数据：解析
-// CharStrings、Global/Local Subrs、Charset（字形名或 CID 映射）与
-// FDArray/FDSelect，供 Type2 轮廓解释器使用。
+// cffFont holds embedded Type1C / CIDFontType0C (bare CFF) font data: it
+// parses CharStrings, Global/Local Subrs, Charset (glyph names or CID
+// mapping), and FDArray/FDSelect for the Type2 outline interpreter.
 type cffFont struct {
 	data        []byte
 	charStrings [][]byte
 	gsubrs      [][]byte
 	fds         []cffFD
-	fdSelect    []int // CID-keyed：每 GID 的 FD 序号；nil 表示单 FD
+	fdSelect    []int // CID-keyed: FD index per GID; nil means a single FD
 	isCID       bool
 	gidToCID    []int
 	cidToGID    map[int]int
@@ -30,7 +30,7 @@ type cffFD struct {
 
 func be16(b []byte) int { return int(b[0])<<8 | int(b[1]) }
 
-// cffReadIndex 读取 CFF INDEX 结构，返回各条目与 INDEX 结束位置。
+// cffReadIndex reads a CFF INDEX structure and returns its entries and the end position.
 func cffReadIndex(data []byte, pos int) ([][]byte, int, bool) {
 	if pos < 0 || pos+2 > len(data) {
 		return nil, pos, false
@@ -86,7 +86,7 @@ func cffReadIndex(data []byte, pos int) ([][]byte, int, bool) {
 	return items, end, true
 }
 
-// cffDict 为解析后的 CFF DICT：op → 操作数栈（12 x 记作 1200+x）。
+// cffParseDict parses a CFF DICT into op -> operand stack (escaped op 12 x is encoded as 1200+x).
 func cffParseDict(b []byte) map[int][]float64 {
 	out := map[int][]float64{}
 	var ops []float64
@@ -247,7 +247,7 @@ func parseCFFCharset(data []byte, off, nGlyphs int) ([]int, bool) {
 		return out, true
 	}
 	if off <= 2 {
-		// 预定义 charset：ISOAdobe 的 GID↔SID 恒等；Expert 近似按恒等。
+		// Predefined charset: ISOAdobe is GID<->SID identity; Expert approximated as identity.
 		for i := 0; i < nGlyphs; i++ {
 			out[i] = i
 		}
@@ -350,7 +350,7 @@ func parseCFFFDSelect(data []byte, off, nGlyphs int) []int {
 	return out
 }
 
-// parseCFF 解析裸 CFF 字体数据。
+// parseCFF parses bare CFF font data.
 func parseCFF(data []byte) (*cffFont, error) {
 	if len(data) < 4 || data[0] != 1 {
 		return nil, errors.New("cff: invalid header")
@@ -402,7 +402,7 @@ func parseCFF(data []byte) (*cffFont, error) {
 	if !ok {
 		return nil, errors.New("cff: invalid charset")
 	}
-	// 私有字典与本地子程序
+	// Private DICT and local subrs
 	parsePrivate := func(size, off int) [][]byte {
 		if off <= 0 || size <= 0 || off+size > len(data) {
 			return nil
@@ -454,7 +454,7 @@ func parseCFF(data []byte) (*cffFont, error) {
 		}
 		return cf, nil
 	}
-	// 简单 CFF：构建字形名与映射
+	// Simple CFF: build glyph names and mappings
 	cf.fds = append(cf.fds, cffFD{localSubrs: privSet(top)})
 	cf.gidNames = make([]string, nGlyphs)
 	cf.nameToGID = make(map[string]int, nGlyphs)
@@ -517,8 +517,8 @@ func cffSubrBias(n int) int {
 	}
 }
 
-// cffOutline 解释 Type2 charstring 并追加设备空间轮廓到 out。
-// gtm 为字形空间（1000 单位/em）→设备的变换。
+// cffOutline interprets a Type2 charstring and appends its device-space outline
+// to out. gtm is the glyph-space (1000 units/em) -> device transform.
 func (c *cffFont) cffOutline(gid int, gtm matrix, out *path) {
 	if gid < 0 || gid >= len(c.charStrings) {
 		return
@@ -609,7 +609,7 @@ func standardEncName(code int) string {
 	return ""
 }
 
-// drawSeacComponent 绘制 Type 2 seac 的基字/重音组件（位移在字形空间）。
+// drawSeacComponent draws a Type 2 seac base/accent component (offset in glyph space).
 func (b *cffBuilder) drawSeacComponent(name string, dx, dy float64) {
 	if name == "" || b.c == nil || b.out == nil {
 		return
@@ -796,7 +796,7 @@ func (b *cffBuilder) run(code []byte, local [][]byte, depth int) {
 			b.op12(v2)
 		case 14: // endchar
 			if len(b.stack) >= 4 {
-				// Type 2 遗留 seac：adx ady bchar achar（前可有宽度）
+				// Type 2 legacy seac: adx ady bchar achar (an optional width may precede)
 				achar := int(b.pop())
 				bchar := int(b.pop())
 				ady := b.pop()
@@ -841,7 +841,7 @@ func (b *cffBuilder) run(code []byte, local [][]byte, depth int) {
 	}
 }
 
-// vcurve 消费一组 vhcurveto 曲线（见 Type2 规范；对齐 fontTools）。
+// vcurve consumes one vhcurveto curve (see Type2 spec; matches fontTools).
 func (b *cffBuilder) vcurve(args []float64) []float64 {
 	if len(args) < 4 {
 		return nil
@@ -872,7 +872,7 @@ func (b *cffBuilder) hcurve(args []float64) []float64 {
 	return args
 }
 
-// op12 处理转义算子（flex 系列与少量算术算子）。
+// op12 handles escaped operators (flex family and a few arithmetic operators).
 func (b *cffBuilder) op12(op int) {
 	switch op {
 	case 34: // hflex
@@ -1009,7 +1009,7 @@ func (b *cffBuilder) op12(op int) {
 			}
 		}
 	default:
-		// 其余算术/存储算子极少出现：忽略
+		// Other arithmetic/storage operators are rare: ignore
 	}
 }
 

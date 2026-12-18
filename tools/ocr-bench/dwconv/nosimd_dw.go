@@ -2,9 +2,10 @@
 
 package main
 
-// 未带 GOEXPERIMENT=simd 编译时没有 simd 实现，程序仍可构建并只跑标量参照。
+// Built without GOEXPERIMENT=simd there is no simd implementation; the program
+// still builds and runs only the scalar reference.
 const simdAvailable = false
 
-func simdDesc() string { return "（未启用 GOEXPERIMENT=simd）" }
+func simdDesc() string { return "(GOEXPERIMENT=simd not enabled)" }
 
 func dwSIMD(in, w, out []float32, h, wdt, c, k int) {}

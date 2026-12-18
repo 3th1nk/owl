@@ -21,13 +21,13 @@ import (
 	"github.com/3th1nk/owl/internal/ocr/pipeline"
 )
 
-// ---- 参照数据读取(E5 pipeline_ref.py / dbg 脚本落盘)----
+// Reference data loading (E5 pipeline_ref.py / dbg script dumps).
 
 func readDump(t *testing.T, path string) []float32 {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		t.Skipf("无参照 dump %s: %v", path, err)
+		t.Skipf("no reference dump %s: %v", path, err)
 	}
 	out := make([]float32, len(raw)/4)
 	for i := range out {
@@ -55,11 +55,11 @@ func imageToRGBT(t *testing.T, path string) *imops.Image {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		t.Skipf("读图 %s: %v", path, err)
+		t.Skipf("read image %s: %v", path, err)
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
-		t.Fatalf("解码 %s: %v", path, err)
+		t.Fatalf("decode %s: %v", path, err)
 	}
 	w := img.Bounds().Dx()
 	h := img.Bounds().Dy()
@@ -80,21 +80,22 @@ func compileDetT(t *testing.T, backend compute.Backend, w, h int) *build.Compile
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(os.Getenv("OWL_S0B_MODELS"), "det.onnx"))
 	if err != nil {
-		t.Skipf("无 det 模型: %v", err)
+		t.Skipf("no det model: %v", err)
 	}
 	m, err := onnx.Parse(data)
 	if err != nil {
-		t.Fatalf("解析: %v", err)
+		t.Fatalf("parse: %v", err)
 	}
 	c, err := build.Compile(backend, m, build.Options{BatchSize: 1, InputNCHW: []int{1, 3, h, w}})
 	if err != nil {
-		t.Fatalf("编译: %v", err)
+		t.Fatalf("compile: %v", err)
 	}
 	return c
 }
 
-// TestRefDetInput 前处理对拍:Go DetPreprocess vs 参照(E5 cv2,布局对齐后逐位比)。
-// 参照:/tmp/s0b-probe/det_input_long.bin(detnorm_long.png 的归一化 NCHW 输入)。
+// TestRefDetInput preprocessing cross-check: Go DetPreprocess vs reference (E5 cv2,
+// bit-wise compare after layout alignment).
+// Reference: /tmp/s0b-probe/det_input_long.bin (normalized NCHW input of detnorm_long.png).
 func TestRefDetInput(t *testing.T) {
 	refF := readDump(t, "/tmp/s0b-probe/det_input_long.bin")
 	const C, H, W = 3, 4000, 224
@@ -104,7 +105,7 @@ func TestRefDetInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	if in.W != W || in.H != H {
-		t.Fatalf("Go 前处理尺寸 %dx%d 与参照 %dx%d 不符", in.W, in.H, W, H)
+		t.Fatalf("Go preprocess size %dx%d != reference %dx%d", in.W, in.H, W, H)
 	}
 	refNHWC := toNHWCFromNCHW(refF, 1, C, H, W)
 	var maxd float64
@@ -118,11 +119,12 @@ func TestRefDetInput(t *testing.T) {
 			diff++
 		}
 	}
-	t.Logf("det 输入(布局对齐): 元素 %d, 最大绝对差 %g, 非零差 %d (%.3f%%)",
+	t.Logf("det input (layout aligned): elements %d, max abs diff %g, nonzero diffs %d (%.3f%%)",
 		len(in.Data), maxd, diff, 100*float64(diff)/float64(len(in.Data)))
 }
 
-// TestRefDetProb 同输入下 det 概率图对比(Go 引擎,应为逐位一致或极小)。
+// TestRefDetProb compares det probability maps under the same input (Go engine;
+// expected bit-identical or very small difference).
 func TestRefDetProb(t *testing.T) {
 	refInput := readDump(t, "/tmp/s0b-probe/det_input_long.bin")
 	refProb := readDump(t, "/tmp/s0b-probe/det_prob_long.bin")
@@ -151,14 +153,15 @@ func TestRefDetProb(t *testing.T) {
 			flip++
 		}
 	}
-	t.Logf("同输入 det 概率图: 最大绝对差 %g, 翻转 %d", maxd, flip)
+	t.Logf("same-input det prob map: max abs diff %g, flips %d", maxd, flip)
 }
 
-// TestRefCrop 裁剪对拍:参照框裁剪图 vs 参照落盘(crop6.bin,逐位一致)。
+// TestRefCrop crop cross-check: reference-box crop image vs reference dump
+// (crop6.bin, bit-identical).
 func TestRefCrop(t *testing.T) {
 	refB, err := os.ReadFile("/tmp/s0b-probe/crop6.bin")
 	if err != nil {
-		t.Skip("无参照 crop")
+		t.Skip("no reference crop")
 	}
 	const H, W = 46, 528
 	rgb := imageToRGBT(t, filepath.Join(os.Getenv("OWL_S0B_IMGS"), "detnorm_long.png"))
@@ -169,7 +172,7 @@ func TestRefCrop(t *testing.T) {
 	}
 	c := pipeline.CropLine(rgb, pts)
 	if c.W != W || c.H != H {
-		t.Fatalf("裁剪尺寸 %dx%d 与参照 %dx%d 不符", c.W, c.H, W, H)
+		t.Fatalf("crop size %dx%d != reference %dx%d", c.W, c.H, W, H)
 	}
 	diff := 0
 	for i := 0; i < len(refB); i++ {
@@ -177,8 +180,8 @@ func TestRefCrop(t *testing.T) {
 			diff++
 		}
 	}
-	t.Logf("crop6: 差异字节 %d / %d", diff, len(refB))
+	t.Logf("crop6: differing bytes %d / %d", diff, len(refB))
 	if diff > 0 {
-		t.Errorf("裁剪与 OpenCV 不一致: %d 字节", diff)
+		t.Errorf("crop differs from OpenCV: %d bytes", diff)
 	}
 }

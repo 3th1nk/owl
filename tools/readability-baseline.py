@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""readability 同源基准评测：owl HTML 后端 vs 标注的 title 对照。
+"""Same-origin readability baseline evaluation: owl HTML backend vs annotated title.
 
-用法：python3 tools/readability-baseline.py <test-pages 目录>
-  对每页 source.html 跑 owl（JSON 投影），统计 title 是否命中：
-  - hit：标注 title 出现在 IR（标题节点或任意节点文本）
-  - miss：未命中
-  - no_title：标注无 title（跳过）
-  同时统计正文抽取非空率。
+Usage: python3 tools/readability-baseline.py <test-pages dir>
+  Run owl (JSON projection) on each page's source.html and check whether the
+  annotated title is hit:
+  - hit: annotated title appears in the IR (heading node or any node text)
+  - miss: not hit
+  - no_title: no annotated title (skipped)
+  Also count the non-empty body extraction rate.
 """
 import json
 import subprocess
@@ -58,7 +59,7 @@ def run_page(page):
 def main(root):
     pages = sorted(Path(root).iterdir())
     pages = [p for p in pages if p.is_dir()]
-    print(f"页面 {len(pages)} 个")
+    print(f"{len(pages)} pages")
     counts = {}
     misses = []
     with ThreadPoolExecutor(max_workers=12) as ex:
@@ -71,11 +72,11 @@ def main(root):
             print(f"  {k}: {counts[k]}")
     titled = counts.get("hit", 0) + counts.get("miss", 0)
     if titled:
-        print(f"title 命中率：{counts.get('hit',0)}/{titled} = {100.0*counts.get('hit',0)/titled:.1f}%")
+        print(f"title hit rate: {counts.get('hit',0)}/{titled} = {100.0*counts.get('hit',0)/titled:.1f}%")
     if misses:
-        print("miss 清单（前 10）：")
+        print("miss list (first 10):")
         for name, title, extra in misses[:10]:
-            print(f"  {name}: 期望 {title!r}")
+            print(f"  {name}: expected {title!r}")
 
 if __name__ == "__main__":
     main(sys.argv[1])

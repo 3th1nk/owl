@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// buildSPA 构造 26 字节 SPA 项（lid + Rca + 位标志 + cTxbx）。
+// buildSPA builds a 26-byte SPA item (lid + Rca + flags + cTxbx).
 func buildSPA(lid, left, top, right, bottom int32, flags uint16) []byte {
 	item := make([]byte, 26)
 	binary.LittleEndian.PutUint32(item[0:], uint32(lid))
@@ -17,8 +17,9 @@ func buildSPA(lid, left, top, right, bottom int32, flags uint16) []byte {
 	return item
 }
 
-// TestSpaBoxOrigins 验证 SPA 矩形原点解析：页边直接取 rca，页边距/
-// 栏首与页上边距/段落顶按所在节边距近似；空矩形不产出 BBox。
+// TestSpaBoxOrigins verifies SPA rectangle origin resolution: page edges use
+// rca directly; margin/column-first and page-top/paragraph-top approximate with
+// the containing section's margins; empty rectangles produce no BBox.
 func TestSpaBoxOrigins(t *testing.T) {
 	secs := []sectionMargin{{cp: 0, left: 1134, top: 567}, {cp: 100, left: 2000, top: 800}}
 	flags := func(bx, by int) uint16 { return uint16(bx<<1) | uint16(by<<3) }
@@ -35,7 +36,7 @@ func TestSpaBoxOrigins(t *testing.T) {
 	for _, tc := range cases {
 		got := spaBox(buildSPA(1, 200, 100, 400, 300, flags(tc.bx, tc.by)), tc.cp, secs)
 		if got == nil {
-			t.Errorf("%s: 期望矩形非 nil", tc.name)
+			t.Errorf("%s: want non-nil rect", tc.name)
 			continue
 		}
 		near := func(a, b float64) bool {
@@ -44,10 +45,10 @@ func TestSpaBoxOrigins(t *testing.T) {
 		}
 		if !near(got.X0, tc.want.X0) || !near(got.Y0, tc.want.Y0) ||
 			!near(got.X1, tc.want.X1) || !near(got.Y1, tc.want.Y1) {
-			t.Errorf("%s: got %+v，期望 %+v", tc.name, *got, tc.want)
+			t.Errorf("%s: got %+v, want %+v", tc.name, *got, tc.want)
 		}
 	}
 	if got := spaBox(buildSPA(1, 200, 100, 200, 300, 0), 0, secs); got != nil {
-		t.Errorf("空矩形应返回 nil: %+v", got)
+		t.Errorf("empty rect should return nil: %+v", got)
 	}
 }

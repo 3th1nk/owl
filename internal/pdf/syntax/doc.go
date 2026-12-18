@@ -6,10 +6,10 @@ import (
 	"errors"
 )
 
-// ErrEncrypted 表示加密文件未提供密码。
+// ErrEncrypted indicates an encrypted file was opened without a password.
 var ErrEncrypted = errors.New("pdf: encrypted file requires a password")
 
-// Document 为打开的 PDF 文档。
+// Document is an opened PDF document.
 type Document struct {
 	data        []byte
 	xref        map[int]xrefEntry
@@ -18,17 +18,17 @@ type Document struct {
 	cache       map[int]Object
 	read        int64
 	encrypt     *encryption
-	encDictNum  int                 // 加密字典对象号（解密时跳过）
-	ctx         context.Context     // 时间预算（G4）；nil 视为永不取消
-	objstmPairs map[int]map[int]int // ObjStm pair 表缓存：objstm 号 → 内嵌对象号 → 流内偏移
+	encDictNum  int                 // encryption dictionary object number (skipped when decrypting)
+	ctx         context.Context     // time budget (G4); nil means never cancelled
+	objstmPairs map[int]map[int]int // ObjStm pair table cache: objstm number -> embedded object number -> in-stream offset
 }
 
-// Context 返回打开期注入的时间预算（G4）；由内容流解释器的检查点
-// 与页循环共享。恒非 nil。
+// Context returns the time budget injected at open time (G4); shared by content-stream
+// interpreter checkpoints and the page loop. Always non-nil.
 func (d *Document) Context() context.Context { return d.ctx }
 
-// Open 解析 PDF 字节流（空密码；加密文件返回 ErrEncrypted 时可改用
-// OpenWithPassword）。
+// Open parses PDF bytes (empty password; when an encrypted file returns ErrEncrypted,
+// use OpenWithPassword instead).
 func Open(data []byte, limits Limits) (*Document, error) {
 	doc, err := OpenWithPassword(data, limits, "")
 	if errors.Is(err, ErrWrongPassword) {
@@ -37,25 +37,25 @@ func Open(data []byte, limits Limits) (*Document, error) {
 	return doc, err
 }
 
-// OpenWithPassword 解析 PDF：按标准 security handler R2–R4 派生密钥
-// 并解密流与字符串。密码错误返回 ErrWrongPassword。
-// 两遍解析：第一遍仅为拿到 trailer 与加密字典（加密文档的 xref
-// stream 条目数据无密钥时无法展开），建立加密状态后第二遍带密钥
-// 完整解析。
+// OpenWithPassword parses a PDF: derives the key per standard security handler R2-R4
+// and decrypts streams and strings. Returns ErrWrongPassword on a wrong password.
+// Two-pass parsing: the first pass only gets the trailer and encryption dictionary
+// (an encrypted document's xref stream entry data cannot be expanded without a key);
+// after establishing encryption state, the second pass parses fully with the key.
 func OpenWithPassword(data []byte, limits Limits, password string) (*Document, error) {
 	return OpenWithContext(context.Background(), data, limits, password)
 }
 
-// OpenWithContext 同 OpenWithPassword，附带时间预算：打开期（xref
-// 链遍历、对象解析、修复扫描）各检查点发现取消/超时即中止。
+// OpenWithContext is like OpenWithPassword with a time budget: open-phase checkpoints
+// (xref chain traversal, object parsing, repair scan) abort on cancellation/timeout.
 func OpenWithContext(ctx context.Context, data []byte, limits Limits, password string) (*Document, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	doc := &Document{data: data, xref: map[int]xrefEntry{}, limits: limits, cache: map[int]Object{}, ctx: ctx}
 
-	// 第一遍：解析（加密时 xref stream 条目可能无效，只取 trailer）。
-	// 链条没走通（startxref 指向错误等）时从字节流回捞 trailer。
+	// First pass: parse (with encryption, xref stream entries may be invalid; only the trailer is taken).
+	// If the chain does not resolve (wrong startxref, etc.), recover the trailer from the byte stream.
 	_ = visitChain(doc, data, limits)
 	walked := doc.trailer != nil
 	if doc.trailer == nil {
@@ -67,7 +67,7 @@ func OpenWithContext(ctx context.Context, data []byte, limits Limits, password s
 			doc.encDictNum = ref.Num
 		}
 		if doc.Resolve(encRef) == nil {
-			// 加密字典不可解析：链条没走通、对象表不完整，扫描重建。
+			// Encryption dictionary unparseable: chain failed and object table incomplete; rebuild by scanning.
 			for num, entry := range scanRepair(data, limits) {
 				if _, exists := doc.xref[num]; !exists {
 					doc.xref[num] = entry
@@ -77,10 +77,10 @@ func OpenWithContext(ctx context.Context, data []byte, limits Limits, password s
 		}
 		encDict, ok := doc.Resolve(encRef).(*Dict)
 		if !ok {
-			return nil, errf("加密字典不可读")
+			return nil, errf("encryption dictionary unreadable")
 		}
-		// /CF 允许间接引用（spec 合法，如 /CF 7 0 R → /StdCF 8 0 R）：
-		// 就地解一层 crypt filter 字典供 cryptFilterFor 查表。
+		// /CF allows indirect references (valid per spec, e.g. /CF 7 0 R -> /StdCF 8 0 R):
+		// resolve one layer of crypt filter dicts in place for cryptFilterFor lookups.
 		if cf := encDict.Get("CF"); cf != nil {
 			if _, isDict := cf.(*Dict); !isDict {
 				if r, ok2 := doc.Resolve(cf).(*Dict); ok2 {
@@ -111,7 +111,7 @@ func OpenWithContext(ctx context.Context, data []byte, limits Limits, password s
 		doc.encrypt = enc
 		doc.encDictNum = 0
 		if walked {
-			// 第二遍：带密钥完整解析（先入优先规则下需清空重来）。
+			// Second pass: full parse with the key (first-wins rules require starting over).
 			doc.xref = map[int]xrefEntry{}
 			doc.cache = map[int]Object{}
 			doc.trailer = nil
@@ -120,30 +120,30 @@ func OpenWithContext(ctx context.Context, data []byte, limits Limits, password s
 				doc.trailer = NewDict()
 			}
 		} else {
-			// 链条没走通（修复模式取数）：保留修复的条目与回捞的
-			// trailer，只清缓存让对象带解密状态重读。
+			// Chain did not resolve (repair-mode entries): keep repaired entries and the recovered
+			// trailer; only clear the cache so objects are re-read with decryption state.
 			doc.cache = map[int]Object{}
 		}
 	}
 
 	if doc.trailer == nil {
-		// 两遍都失败且无加密：修复模式。
+		// Both passes failed and no encryption: repair mode.
 		doc.trailer = recoverTrailers(data)
 		doc.xref = scanRepair(data, limits)
 		if len(doc.xref) == 0 {
-			return nil, errf("交叉引用解析失败且修复未找到对象")
+			return nil, errf("cross-reference parsing failed and repair found no objects")
 		}
 		if doc.trailer == nil {
 			doc.trailer = NewDict()
 		}
 	}
 
-	// 合并修复（线性化条目错位与条目损坏容错）：当对象表覆盖不足
-	// （/Size 的 90% 以下）或 Root→Pages 链不可达时，用扫描重建的
-	// 条目补缺失；既有条目在其 offset 试解析失败（对象头缺失或号不
-	// 符）且候选完整可解析时覆盖——对齐 pdf.js issue13783 的试解析
-	// 覆盖语义，type-2（对象流条目）不受影响。清空缓存让修复后的
-	// 条目重新解析。
+	// Merge repair (tolerates linearized entry misalignment and corrupted entries): when object
+	// table coverage is low (below 90% of /Size) or the Root -> Pages chain is unreachable,
+	// fill missing entries from the scan rebuild; overwrite existing entries when trial parsing
+	// at their offset fails (missing object header or wrong number) and the candidate fully
+	// parses -- aligning with pdf.js issue13783's trial-parse overwrite semantics; type-2
+	// (object stream) entries are unaffected. Clear the cache so repaired entries are re-parsed.
 	expected := 0
 	if sizeV, ok := doc.trailer.Get("Size").(Int); ok {
 		expected = int(sizeV)
@@ -158,9 +158,9 @@ func OpenWithContext(ctx context.Context, data []byte, limits Limits, password s
 				merged++
 			} else if !cur.inObjStm && trialObject(data, entry.offset, num) &&
 				(cur.free || !trialOffset(data, cur.offset, num) || entry.offset > cur.offset) {
-				// 候选完整可解析才覆盖（pdf.js issue13783）；物理序更靠
-				// 后的副本是增量更新的新写入，既有条目可解析但内容错误
-				//（如条目落进另一对象）时同样让位（PDFBOX-4352-0）。
+				// Overwrite only when the candidate fully parses (pdf.js issue13783); a later copy in
+				// physical order is a newer incremental-update write and also wins when the existing
+				// entry parses but has wrong content (e.g. entry lands in another object) (PDFBOX-4352-0).
 				doc.xref[num] = entry
 				merged++
 			}
@@ -168,9 +168,9 @@ func OpenWithContext(ctx context.Context, data []byte, limits Limits, password s
 		if merged > 0 {
 			doc.cache = map[int]Object{}
 		}
-		// 兜底（pdf.js issue18986 同款）：回捞与合并修复后文档目录
-		// 仍不可用（缺失或 Root 指向非 Catalog）时，扫描对象找
-		// /Type/Catalog 或含 /Pages 的字典，合成仅含 /Root 的 trailer。
+		// Fallback (same as pdf.js issue18986): if the document catalog is still unusable
+		// after recovery and merge repair (missing, or Root points to a non-Catalog), scan
+		// objects for /Type/Catalog or a dict containing /Pages and synthesize a /Root-only trailer.
 		if !pagesReachable(doc) {
 			if rootNum, ok := scanForRoot(data, limits, repair); ok {
 				doc.trailer = NewDict()
@@ -178,9 +178,9 @@ func OpenWithContext(ctx context.Context, data []byte, limits Limits, password s
 				doc.cache = map[int]Object{}
 			}
 		}
-		// 兜底：Root→Pages 仍不可达时，对象流自身的 pair 表是其内
-		// 对象的权威目录——用重载的表覆盖损坏/缺失的 type-2 条目
-		//（bug1978317：条目指错对象；issue22370：/Index 覆盖缺口）。
+		// Fallback: if Root -> Pages is still unreachable, an object stream's own pair table is
+		// the authoritative directory for its objects -- reload tables to overwrite corrupted/missing
+		// type-2 entries (bug1978317: entry points to the wrong object; issue22370: /Index coverage gap).
 		if !pagesReachable(doc) {
 			if n := doc.reloadObjstmTables(); n > 0 {
 				doc.cache = map[int]Object{}
@@ -190,8 +190,8 @@ func OpenWithContext(ctx context.Context, data []byte, limits Limits, password s
 	return doc, nil
 }
 
-// pagesReachable 判定 Root→Pages 引用链可解（对齐 pdf.js parse 的
-// 恢复触发语义：root instanceof Dict && root.get("Pages") instanceof Dict）。
+// pagesReachable checks whether the Root -> Pages reference chain resolves (aligning with
+// pdf.js parse recovery trigger semantics: root instanceof Dict && root.get("Pages") instanceof Dict).
 func pagesReachable(doc *Document) bool {
 	root := doc.Root()
 	if root == nil {
@@ -201,10 +201,12 @@ func pagesReachable(doc *Document) bool {
 	return ok
 }
 
-// reloadObjstmTables 用对象流自身的 pair 表重建其内对象的 type-2
-// 条目（恢复模式下 ObjStm 表是权威，覆盖任何既有条目）。返回重载
-// 条目数。注意只解字典判 /Type/ObjStm 后才读流——经 objectByNum
-// 会把每个大内容流也解码一遍（65564 条目文档实测 30s+ 超时）。
+// reloadObjstmTables rebuilds type-2 entries for an object stream's embedded objects
+// from its own pair table (in recovery mode the ObjStm table is authoritative and
+// overwrites any existing entry). Returns the number of reloaded entries. Note: only
+// after parsing the dict and checking /Type/ObjStm does it read the stream -- going
+// through objectByNum would decode every large content stream too (a 65564-entry
+// document measured 30s+ timeout).
 func (d *Document) reloadObjstmTables() int {
 	fixed := 0
 	for num, entry := range d.xref {
@@ -259,7 +261,7 @@ func (d *Document) reloadObjstmTables() int {
 	return fixed
 }
 
-// Root 返回文档目录（trailer /Root）。
+// Root returns the document catalog (trailer /Root).
 func (d *Document) Root() *Dict {
 	v := d.Resolve(d.trailer.Get("Root"))
 	if dict, ok := v.(*Dict); ok {
@@ -268,7 +270,7 @@ func (d *Document) Root() *Dict {
 	return nil
 }
 
-// Resolve 递归解出间接引用，返回最终对象（带深度上限）。
+// Resolve recursively resolves indirect references and returns the final object (with a depth cap).
 func (d *Document) Resolve(v Object) Object {
 	return d.resolveDepth(v, 0)
 }
@@ -290,8 +292,9 @@ func (d *Document) resolveDepth(v Object, depth int) Object {
 	return v
 }
 
-// objectByNum 按对象号解析间接对象；结果缓存。objstmDepth 为对象流
-// 间接链深度（type-2 条目指向另一个 type-2 对象的层数），防环递归。
+// objectByNum resolves an indirect object by object number; results are cached.
+// objstmDepth tracks object-stream indirection depth (levels of type-2 entries pointing
+// to another type-2 object) to prevent recursion cycles.
 func (d *Document) objectByNum(num int) Object {
 	return d.objectByNumDepth(num, 0)
 }
@@ -302,7 +305,7 @@ func (d *Document) objectByNumDepth(num, objstmDepth int) Object {
 	}
 	if d.ctx != nil {
 		if err := d.ctx.Err(); err != nil {
-			return nil // 时间预算耗尽：对象降级为缺失，页循环检查点会中止
+			return nil // time budget exhausted: degrade object to missing; page-loop checkpoints will abort
 		}
 	}
 	entry, ok := d.xref[num]
@@ -320,8 +323,8 @@ func (d *Document) objectByNumDepth(num, objstmDepth int) Object {
 	return obj
 }
 
-// objectAtOffset 解析 "N G obj <object> endobj"，流对象读取数据，
-// 字符串按 StrF 解密（加密字典自身跳过）。
+// objectAtOffset parses "N G obj <object> endobj"; stream objects read data, and
+// strings are decrypted with StrF (the encryption dictionary itself is skipped).
 func (d *Document) objectAtOffset(offset, expectNum int) Object {
 	if offset < 0 || offset >= len(d.data) {
 		return nil
@@ -344,16 +347,17 @@ func (d *Document) objectAtOffset(offset, expectNum int) Object {
 		d.fillStreamData(stm, expectNum, 0)
 		return stm
 	}
-	// 字符串解密（对象流内的对象不经过此路径）。
+	// String decryption (objects inside object streams do not go through this path).
 	obj = d.decryptStrings(obj, expectNum, 0)
 	return obj
 }
 
-// objectInStream 从对象流读取内嵌对象（对象流内的字符串不加密）。
-// pair 表按 ObjStm 惰性解析一次并缓存——O(index) 重复扫描在高号
-// 对象多次解析时是平方级累积（bug1978317 实测 26s → 毫秒级）。
-// objstmDepth 防环：type-2 条目指向的对象号自身也是 type-2 时递归
-// 展开无界（crash 风险），合法文件深度为 1。
+// objectInStream reads an embedded object from an object stream (strings inside object
+// streams are not encrypted). The pair table is lazily parsed once per ObjStm and cached --
+// repeated O(index) scans accumulate quadratically when high object numbers are parsed
+// multiple times (bug1978317 measured 26s -> milliseconds). objstmDepth prevents cycles:
+// if a type-2 entry points to an object number that is itself type-2, expansion is
+// unbounded (crash risk); legal files have depth 1.
 func (d *Document) objectInStream(objstmNum, index, objstmDepth int) Object {
 	if objstmDepth > 4 {
 		return nil
@@ -380,9 +384,9 @@ func (d *Document) objectInStream(objstmNum, index, objstmDepth int) Object {
 	return obj
 }
 
-// objstmPairTable 解析 ObjStm 头部 pair 表，按**位置序号**存流内偏移
-// （type-2 条目的 index 是位置，不是对象号），按流缓存。表坏时返回
-// 已解析部分。
+// objstmPairTable parses the ObjStm header pair table, storing in-stream offsets keyed by
+// **position index** (a type-2 entry's index is a position, not an object number), cached
+// per stream. Returns the parsed prefix if the table is corrupt.
 func (d *Document) objstmPairTable(objstmNum int, stm *Stream) map[int]int {
 	if d.objstmPairs == nil {
 		d.objstmPairs = map[int]map[int]int{}
@@ -395,7 +399,7 @@ func (d *Document) objstmPairTable(objstmNum int, stm *Stream) map[int]int {
 	t := make(map[int]int, int(n))
 	for i := 0; i < int(n); i++ {
 		p.skipSpace()
-		if _, err := p.parseNumber(); err != nil { // 对象号（仅消费）
+		if _, err := p.parseNumber(); err != nil { // object number (consume only)
 			break
 		}
 		p.skipSpace()
@@ -411,8 +415,8 @@ func (d *Document) objstmPairTable(objstmNum int, stm *Stream) map[int]int {
 	return t
 }
 
-// atStreamEnd 判断位置 p（流数据声明结尾）跳过 EOL 后是否紧跟
-// "endstream"。
+// atStreamEnd reports whether "endstream" immediately follows position p (the declared
+// end of stream data) after skipping EOLs.
 func atStreamEnd(data []byte, p int64) bool {
 	i := int(p)
 	if i < 0 || i > len(data) {
@@ -424,7 +428,7 @@ func atStreamEnd(data []byte, p int64) bool {
 	return bytes.HasPrefix(data[i:], []byte("endstream"))
 }
 
-// fillStreamData 读取、解密并解码流数据（Length 允许间接引用）。
+// fillStreamData reads, decrypts and decodes stream data (Length may be an indirect reference).
 func (d *Document) fillStreamData(stm *Stream, num, gen int) {
 	if stm == nil || stm.Dict == nil || stm.dataOffset < 0 {
 		return
@@ -437,9 +441,9 @@ func (d *Document) fillStreamData(stm *Stream, num, gen int) {
 		length = int64(v)
 	}
 	if length <= 0 || stm.dataOffset+length > int64(len(d.data)) || !atStreamEnd(d.data, stm.dataOffset+length) {
-		// 容错：Length 缺失/非正（部分生成器写 0）、越界，或声明位置
-		// 不是 endstream（issue6069 的 /Length 截断于字符串中间）——
-		// 按 endstream 扫描恢复，qpdf/GS 修复行为一致。
+		// Tolerant: Length missing/non-positive (some generators write 0), out of bounds, or the
+		// declared position is not endstream (issue6069 /Length truncated mid-string) --
+		// recover by scanning for endstream, matching qpdf/GS repair behavior.
 		idx := bytes.Index(d.data[stm.dataOffset:], []byte("endstream"))
 		if idx < 0 {
 			return
@@ -454,9 +458,9 @@ func (d *Document) fillStreamData(stm *Stream, num, gen int) {
 		return
 	}
 	raw := d.data[stm.dataOffset : stm.dataOffset+length]
-	// 先解密（密文 → 明文 → 滤镜），xref stream 与元数据流同样参与。
-	// /Filter 含 /Crypt 的流不走文档缺省的 StmF，按其 /DecodeParms 的
-	// /Name 选 crypt filter（缺省 Identity）。
+	// Decrypt first (ciphertext -> plaintext -> filters); xref streams and metadata streams
+	// participate too. Streams whose /Filter contains /Crypt do not use the document-default
+	// StmF; they pick a crypt filter by their /DecodeParms /Name (default Identity).
 	if d.encrypt != nil {
 		if name, ok := cryptFilterParms(stm.Dict, d.Resolve); ok {
 			raw = d.encrypt.decryptCrypt(raw, num, gen, name)
@@ -477,8 +481,8 @@ func (d *Document) fillStreamData(stm *Stream, num, gen int) {
 	d.read += int64(len(stm.Data))
 }
 
-// decryptStrings 递归解密对象树中的字符串（StrF crypt filter）。
-// 加密字典对象自身跳过（/O /U 为密文原值）。
+// decryptStrings recursively decrypts strings in an object tree (StrF crypt filter).
+// The encryption dictionary object itself is skipped (/O /U are raw ciphertext values).
 func (d *Document) decryptStrings(v Object, num, gen int) Object {
 	if d.encrypt == nil || num == d.encDictNum {
 		return v
@@ -503,7 +507,7 @@ func (d *Document) decryptStrings(v Object, num, gen int) Object {
 	return v
 }
 
-// DictNum 按对象号取字典。
+// DictNum gets a dictionary by object number.
 func (d *Document) DictNum(num int) *Dict {
 	if dict, ok := d.Resolve(d.objectByNum(num)).(*Dict); ok {
 		return dict
@@ -511,7 +515,7 @@ func (d *Document) DictNum(num int) *Dict {
 	return nil
 }
 
-// ReadStreamData 返回流的解码数据（惰性触发填充）。
+// ReadStreamData returns decoded stream data (lazily triggers fill).
 func (d *Document) ReadStreamData(stm *Stream) []byte {
 	if stm == nil {
 		return nil

@@ -1,10 +1,12 @@
-// owlcmp 对拍命令：以参照文本量化 owl 文本提取的字符级召回（trigram
-// 覆盖率：正向 = 参照的 trigram 被 owl 覆盖，反向 = owl 的 trigram 被
-// 参照覆盖）与编辑距离相似度。
-// 用法：owlcmp [-pdftotext 路径 | -refdir 目录] [-ext 扩展名列表] <语料目录>
-// 参照缺省为 poppler 的 pdftotext；-refdir 改读预生成的外部参照文本
-// （tools/docling-ref.py 产出：docling-parse / docling 后端）。
-// 基线记录见 docs/benchmarks.md。
+// owlcmp comparison command: quantifies character-level recall of owl text
+// extraction against reference text (trigram coverage: forward = reference
+// trigrams covered by owl, reverse = owl trigrams covered by reference) and
+// edit-distance similarity.
+// Usage: owlcmp [-pdftotext path | -refdir dir] [-ext ext-list] <corpus dir>
+// Reference defaults to poppler's pdftotext; -refdir reads pre-generated
+// external reference text instead (produced by tools/docling-ref.py:
+// docling-parse / docling backends).
+// Baseline records are in docs/benchmarks.md.
 package main
 
 import (
@@ -24,16 +26,16 @@ import (
 	"github.com/3th1nk/owl"
 )
 
-// poppler 的 pdftotext 路径：优先 homebrew 原版，避免预装版行为差异。
+// poppler pdftotext path: prefer the Homebrew original to avoid behavior differences from the preinstalled build.
 const defaultPdftotext = "/opt/homebrew/bin/pdftotext"
 
 type result struct {
-	name            string // 相对语料目录的路径（-refdir 模式下参照按此对应）
+	name            string // path relative to the corpus dir (-refdir mode maps references by this)
 	owlChars        int
-	refChars        int // 参照侧字符数（poppler 或 -refdir 指定的外部参照）
+	refChars        int // reference character count (poppler or external reference from -refdir)
 	trigramCoverage float64
-	reverseCoverage float64 // owl 的 trigram 被参照覆盖的比例
-	similarity      float64 // 编辑距离相似度：1 - dist/max(len)
+	reverseCoverage float64 // fraction of owl trigrams covered by the reference
+	similarity      float64 // edit-distance similarity: 1 - dist/max(len)
 	err             string
 }
 
@@ -64,8 +66,9 @@ func main() {
 			extSet["."+strings.TrimPrefix(e, ".")] = true
 		}
 	}
-	// -dump：只导出 owl 侧文本到目录（<名字>.txt，可带 -no-notes），
-	// 供 P1 口径对齐脚本做两侧同规则归一化后比较。
+	// -dump: only export owl-side text to a directory (<name>.txt, may use
+	// -no-notes) for the P1 alignment script to normalize both sides by the
+	// same rules before comparing.
 	if *dumpDir != "" {
 		if err := dumpOwlTexts(dir, *exts, *password, *timeoutSec, *parallel, *noNotes, *dumpDir); err != nil {
 			fmt.Fprintf(os.Stderr, "owlcmp: export: %v\n", err)
@@ -74,7 +77,7 @@ func main() {
 		return
 	}
 
-	// 递归枚举：语料可带子目录（-refdir 的参照路径按相对路径对应）。
+	// Recursive walk: the corpus may contain subdirectories (-refdir reference paths map by relative path).
 	var names []string
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -99,7 +102,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// 并发对拍：文件间独立，结果按下标回填保持输出顺序确定。
+	// Concurrent comparison: files are independent; results are filled by index to keep output order deterministic.
 	var results = make([]result, len(names))
 	timeout := time.Duration(*timeoutSec) * time.Second
 	workers := *parallel
@@ -131,7 +134,6 @@ func main() {
 		return
 	}
 
-	// 汇总输出。
 	fmt.Printf("%-46s %9s %9s %8s %8s %8s\n", "sample", "owl chars", "ref chars", "coverage", "reverse", "similar")
 	var sum, sumRev, sumSim float64
 	var n int
@@ -152,9 +154,10 @@ func main() {
 	}
 }
 
-// printSummary 输出全量语料的汇总（-full）：分层口径——owl 解析失败
-// 清单（容错层不崩溃率）、双侧均有文本（≥20 字符）子集的一致率均值、
-// 单侧/零文本计数与覆盖最差清单。
+// printSummary prints the full-corpus summary (-full): layered convention -- owl
+// parse-failure list (tolerant-layer no-crash rate), mean agreement on the
+// both-sides-have-text (>= 20 chars) subset, single-side/empty counts and
+// worst-coverage list.
 func printSummary(results []result) {
 	const textThreshold = 20
 	var owlErrs, refErrs, textRows []result
@@ -216,8 +219,9 @@ func printSummary(results []result) {
 	}
 }
 
-// compareOne 对单个样本执行两侧提取与覆盖率计算。refdir 非空时参照
-// 文本取自 <refdir>/<rel 去扩展名>.txt，否则调 pdftotext。
+// compareOne extracts both sides and computes coverage for one sample. When
+// refdir is non-empty, reference text comes from <refdir>/<rel without
+// extension>.txt; otherwise it invokes pdftotext.
 func compareOne(path, rel, pdftotext, refdir, password string, timeout time.Duration, noNotes bool) result {
 	r := result{name: rel}
 
@@ -248,9 +252,11 @@ func compareOne(path, rel, pdftotext, refdir, password string, timeout time.Dura
 	return r
 }
 
-// extractOwl 用根包 API 提取文本，带看门狗超时。PDF 路径检查 ctx（取消
-// 即返回错误并保留已收集字形）；轻格式后端不检查，超时后解析 goroutine
-// 继续运行至结束——轻格式解析为线性时间，可接受。
+// extractOwl extracts text with the root package API under a watchdog timeout.
+// The PDF path checks ctx (cancellation returns an error and keeps collected
+// glyphs); light-format backends do not check it, and after a timeout the parse
+// goroutine keeps running until done -- light formats parse in linear time,
+// which is acceptable.
 func extractOwl(ctx context.Context, path, password string, timeout time.Duration, noNotes bool) (string, error) {
 	type outcome struct {
 		text string
@@ -258,8 +264,9 @@ func extractOwl(ctx context.Context, path, password string, timeout time.Duratio
 	}
 	ch := make(chan outcome, 1)
 	go func() {
-		// owl 内部仍有未排查净的 panic 点（语料批已修 nil 解析器与
-		// parseNumber EOF 两处）：单文件兜底转错误行，保证批次跑完。
+		// owl still has unresolved panic sites internally (the corpus batch fixed
+		// two: nil parser and parseNumber EOF): fall back to an error row per file
+		// so the batch completes.
 		defer func() {
 			if r := recover(); r != nil {
 				ch <- outcome{"", fmt.Errorf("internal panic: %v", r)}
@@ -286,7 +293,7 @@ func extractOwl(ctx context.Context, path, password string, timeout time.Duratio
 	}
 }
 
-// dumpOwlTexts 导出语料的 owl 文本到 outDir（<相对路径>.txt）。
+// dumpOwlTexts exports owl text for the corpus to outDir (<relative path>.txt).
 func dumpOwlTexts(dir, exts, password string, timeoutSec, parallel int, noNotes bool, outDir string) error {
 	extSet := map[string]bool{}
 	for _, e := range strings.Split(exts, ",") {
@@ -330,7 +337,7 @@ func dumpOwlTexts(dir, exts, password string, timeoutSec, parallel int, noNotes 
 			defer cancel()
 			text, err := extractOwl(ctx, filepath.Join(dir, filepath.FromSlash(name)), password, time.Duration(timeoutSec)*time.Second, noNotes)
 			if err != nil {
-				return // 失败样本不产出（对齐脚本按缺失处理）
+				return // failed samples produce no output (the alignment script treats them as missing)
 			}
 			out := filepath.Join(outDir, filepath.FromSlash(name)+".txt")
 			if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
@@ -351,8 +358,8 @@ func dumpOwlTexts(dir, exts, password string, timeoutSec, parallel int, noNotes 
 	}
 }
 
-// owlTextProj 文本投影；noNotes 时排除备注层（P1 口径对齐：docling
-// 的文本导出不包含 PPTX 备注）。
+// owlTextProj is the text projection; noNotes excludes the notes layer (P1
+// alignment convention: docling text export excludes PPTX notes).
 func owlTextProj(doc *owl.Document, noNotes bool) string {
 	if !noNotes {
 		return owl.Text(doc)
@@ -379,7 +386,7 @@ func owlTextProj(doc *owl.Document, noNotes bool) string {
 	return strings.TrimRight(b.String(), "\n") + "\n"
 }
 
-// tableLines 表格按行制表符拼接（与 owl.Text 的表格投影同形）。
+// tableLines joins table rows with tabs (same shape as owl.Text table projection).
 func tableLines(td *owl.TableData) string {
 	if td == nil {
 		return ""
@@ -395,8 +402,9 @@ func tableLines(td *owl.TableData) string {
 	return strings.TrimRight(strings.Join(rows, "\n"), "\n")
 }
 
-// extractReference 取参照文本：refdir 非空时读预生成文件（缺失即参照
-// 失败），否则调 pdftotext（ctx 超时杀进程）。
+// extractReference gets reference text: when refdir is non-empty, read a
+// pre-generated file (missing = reference failure); otherwise invoke pdftotext
+// (ctx timeout kills the process).
 func extractReference(ctx context.Context, path, rel, pdftotext, refdir string) (string, error) {
 	if refdir != "" {
 		refPath := filepath.Join(refdir, strings.TrimSuffix(rel, filepath.Ext(rel))+".txt")
@@ -408,7 +416,7 @@ func extractReference(ctx context.Context, path, rel, pdftotext, refdir string) 
 	}
 	out, err := exec.CommandContext(ctx, pdftotext, "-enc", "UTF-8", path, "-").Output()
 	if err != nil {
-		// pdftotext 对损坏文件也可能带部分输出：有输出则容忍。
+		// pdftotext may emit partial output for corrupt files: tolerate it if non-empty.
 		if ee, ok := err.(*exec.ExitError); ok && len(out) > 0 {
 			_ = ee
 			return string(out), nil
@@ -418,13 +426,13 @@ func extractReference(ctx context.Context, path, rel, pdftotext, refdir string) 
 	return string(out), nil
 }
 
-// normalize 归一化文本：压缩空白（比较只关心字符序列）。
+// normalize normalizes text: collapse whitespace (comparison only cares about the character sequence).
 func normalize(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// similarity 计算编辑距离相似度：1 - dist/max(len)。
-// 两行滚动数组 Levenshtein；超长文本截断到 maxCompareRunes。
+// similarity computes edit-distance similarity: 1 - dist/max(len).
+// Two-row rolling-array Levenshtein; very long texts are truncated to maxCompareRunes.
 func similarity(ref, test string) float64 {
 	const maxCompareRunes = 50_000
 	refR := []rune(ref)
@@ -449,7 +457,7 @@ func similarity(ref, test string) float64 {
 	return 1 - float64(dist)/float64(maxLen)
 }
 
-// levenshtein 两行滚动数组的编辑距离。
+// levenshtein is the two-row rolling-array edit distance.
 func levenshtein(a, b []rune) int {
 	prev := make([]int, len(b)+1)
 	cur := make([]int, len(b)+1)
@@ -480,8 +488,8 @@ func minInt(a, b, c int) int {
 	return a
 }
 
-// coverage 计算参照文本（ref）的字符三元组在 test 文本中的覆盖比例。
-// ref 过短时退化为字符集合覆盖。
+// coverage computes the fraction of reference (ref) character trigrams covered
+// in test text. Falls back to character-set coverage when ref is too short.
 func coverage(ref, test string) float64 {
 	refR := []rune(ref)
 	testR := []rune(test)
@@ -489,7 +497,7 @@ func coverage(ref, test string) float64 {
 		return 0
 	}
 	if len(refR) < 3 {
-		// 短参照：逐字符集合覆盖。
+		// Short reference: per-character set coverage.
 		set := map[rune]bool{}
 		for _, r := range testR {
 			set[r] = true

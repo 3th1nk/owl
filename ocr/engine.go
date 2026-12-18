@@ -22,37 +22,38 @@ var (
 	errInvalid = func(msg string) error { return fmt.Errorf("ocr: %s", msg) }
 )
 
-// Line 为一行识别结果(坐标为原图像素)。
+// Line is one recognized text line (coordinates in source image pixels).
 type Line struct {
 	Poly  [4][2]float64
 	Text  string
 	Score float64
 }
 
-// Engine 为 PP-OCRv6 small 三件套推理引擎。
+// Engine is the PP-OCRv6 small three-model inference engine.
 type Engine struct {
 	opts      Options
 	chars     []string
-	dwGrouped bool // 深度卷积走通用分组卷积(2D):compute v0.1.45 起 2D 深度卷积有 SIMD 核,较 1D 展开快;mps 亦仅支持 2D 卷积
+	dwGrouped bool // depthwise conv uses generic 2D grouped conv: since compute v0.1.45 2D depthwise has SIMD kernels and is faster than 1D unrolling; mps supports only 2D conv
 
 	backend compute.Backend
 
-	// recModel 为外部识别模型的已解析形式（多语种档）：New 时解析一次，
-	// 供字符表与编译复用，避免重复解析。
+	// recModel is the parsed external recognition model (multilingual tier):
+	// parsed once in New and reused for the character table and compilation to
+	// avoid re-parsing.
 	recModel *onnx.Model
 
 	mu         sync.Mutex
 	detCache   map[[2]int]*build.Compiled
 	recCache   map[int]*build.Compiled
 	clsExec    *build.Compiled
-	tableW     *pipeline.TableWeights // 表格结构识别(SLANet),惰性加载
+	tableW     *pipeline.TableWeights // table structure recognition (SLANet), lazily loaded
 	tableChars []string
-	tableExec  *build.Compiled       // encoder(输入固定 488;非 488 输入为模型分布外,见台账)
-	layoutExec *build.LayoutCompiled // 版面检测(PP-DocLayoutV2,外部目录惰性加载)
-	formula    *formulaEngine        // 公式识别(PP-FormulaNet,外部目录惰性加载)
+	tableExec  *build.Compiled       // encoder (fixed input width 488; non-488 input is out of model distribution, see ledger)
+	layoutExec *build.LayoutCompiled // layout detection (PP-DocLayoutV2, lazily loaded from external directory)
+	formula    *formulaEngine        // formula recognition (PP-FormulaNet, lazily loaded from external directory)
 }
 
-// New 按选项构造引擎并加载模型,校验非法值返回错误。
+// New builds the engine from options and loads models; invalid options return an error.
 func New(opts ...Option) (*Engine, error) {
 	o := defaultOptions()
 	for _, f := range opts {
@@ -86,9 +87,10 @@ func New(opts ...Option) (*Engine, error) {
 	}
 	e.backend = b
 	e.dwGrouped = true
-	// 字典:blank + 字典行 + 空格(CTCLabelDecode 的字符表组织)。
-	// 外部识别模型(多语种)自带字符表:以其为准——用户只需随附 onnx,
-	// 也避免模型与字典错配;无元数据时回退 dict.txt。
+	// Character table: blank + dict lines + space (CTCLabelDecode layout).
+	// An external recognition model (multilingual) carries its own character
+	// table and takes precedence: users only need to ship the onnx, and
+	// model/dict mismatch is avoided; fall back to dict.txt without metadata.
 	if dir := o.recDir(); dir != "" {
 		recData, err := readModel(dir, "rec.onnx")
 		if err != nil {
@@ -120,7 +122,7 @@ func New(opts ...Option) (*Engine, error) {
 		e.chars = append([]string{"blank"}, dict...)
 		e.chars = append(e.chars, " ")
 	}
-	// cls 固定 80×160,预编译
+	// cls is fixed 80x160; precompile it
 	clsData, err := readModel(o.ModelDir, "cls.onnx")
 	if err != nil {
 		return nil, fmt.Errorf("ocr: cls model: %w", err)
@@ -133,16 +135,16 @@ func New(opts ...Option) (*Engine, error) {
 	return e, nil
 }
 
-// Recognize 识别一张图,返回排序后的文本行。rgb 为 8 位 RGB,行优先
-// H×W×3,坐标与 w/h 同一像素坐标系。
+// Recognize recognizes one image and returns sorted text lines. rgb is 8-bit
+// RGB in row-major HxWx3; coordinates share the pixel coordinate system of w/h.
 func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
 	im := &imops.Image{W: w, H: h, RGB: rgb}
-	// ---- 倾斜矫正（WithDeskew）：小角度扫描页旋回水平后再检测 ----
+	// Deskew (WithDeskew): rotate small-angle scanned pages back to horizontal before detection
 	if e.opts.Deskew {
 		im, _ = imops.Deskew(im)
 	}
 
-	// ---- 检测 ----
+	// Detection
 	in, err := pipeline.DetPreprocess(im)
 	if err != nil {
 		return nil, err
@@ -166,7 +168,7 @@ func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
 	}
 	polys := post.DetPostprocess(prob, in.W, in.H, in.SrcW, in.SrcH)
 
-	// ---- 裁剪 ----
+	// Cropping
 	var crops []*imops.Image
 	var keep [][4][2]float64
 	for _, poly := range polys {
@@ -182,7 +184,7 @@ func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
 		keep = append(keep, poly)
 	}
 
-	// ---- 方向分类 ----
+	// Orientation classification
 	if e.opts.TextlineOrientation && len(crops) > 0 {
 		angles := make([]int, 0, len(crops))
 		bs := e.opts.ClsBatchSize
@@ -217,7 +219,7 @@ func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
 		}
 	}
 
-	// ---- 识别 ----
+	// Recognition
 	batches := pipeline.RecBatch(crops, e.opts.RecBatchSize)
 	texts := make([]string, len(crops))
 	scores := make([]float64, len(crops))
@@ -244,8 +246,9 @@ func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
 		for k, it := range batch {
 			text, score := pipeline.CTCDecode(f[k*steps*classes:(k+1)*steps*classes], steps, classes, e.chars)
 			if score >= e.opts.RecScoreThresh {
-				// RTL 脚本（阿拉伯/希伯来等）：识别模型按视觉序输出，
-				// 整行反转回逻辑序（非 RTL 行原样返回，见 rtl.go）。
+				// RTL scripts (Arabic/Hebrew etc.): the recognition model outputs
+				// visual order; reverse the line back to logical order (non-RTL
+				// lines are returned unchanged, see rtl.go).
 				texts[it.Index] = rtlNormalize(text)
 				scores[it.Index] = score
 			}
@@ -262,11 +265,10 @@ func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
 	return lines, nil
 }
 
-// Close 释放全部编译产物。
-// Close 释放引擎编译缓存（det/rec/cls/table 的 exec）。GPU 后端
-// （mps/cuda）的显存、cuBLAS 句柄与驱动资源的释放在上游 compute
-// 后端的 Finalize 语义内（goroutine-safe、幂等、无错误返回），故
-// Close 不返回 error。
+// Close releases the engine compile caches (det/rec/cls/table exec). GPU
+// backend (mps/cuda) memory, cuBLAS handles and driver resources are released
+// within the upstream compute backend's Finalize semantics (goroutine-safe,
+// idempotent, no error return), so Close returns no error.
 func (e *Engine) Close() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -340,7 +342,7 @@ func (e *Engine) compileData(data []byte, batch int, nchw []int) (*build.Compile
 	return build.Compile(e.backend.(compute.Backend), m, build.Options{BatchSize: batch, InputNCHW: nchw, DwGrouped: e.dwGrouped})
 }
 
-// backendName 取后端注册名(去掉 ":config" 部分)。
+// backendName returns the backend registration name (without the ":config" part).
 func backendName(s string) string {
 	if i := strings.IndexByte(s, ':'); i >= 0 {
 		return s[:i]
@@ -348,9 +350,10 @@ func backendName(s string) string {
 	return s
 }
 
-// newComputeBackend 按注册名构造 compute 后端。compute.NewWithConfig 在后端
-// 未注册时直接 panic(如 linux 上未导入 mps),此处转为错误返回:后端名由业务方
-// 指定,不可因配置错误让进程崩掉。
+// newComputeBackend builds a compute backend from its registration name.
+// compute.NewWithConfig panics when the backend is unregistered (e.g. mps not
+// imported on linux); convert that to an error since the backend name comes
+// from the caller and a config mistake must not crash the process.
 func newComputeBackend(config string) (b compute.Backend, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -382,8 +385,9 @@ func flatF32(t *tensors.Tensor) ([]float32, error) {
 	return out, err
 }
 
-// RecognizePage 实现根包 owl.OCR 接口：整页 RGB 图像识别出阅读序文
-// 本行。供业务方把 Engine 传入 owl.WithOCR。
+// RecognizePage implements the root-package owl.OCR interface: recognizes a
+// full-page RGB image into reading-order text lines. Lets callers pass an
+// Engine to owl.WithOCR.
 func (e *Engine) RecognizePage(w, h int, rgb []uint8) ([]owl.OCRLine, error) {
 	lines, err := e.Recognize(w, h, rgb)
 	if err != nil {
@@ -396,7 +400,7 @@ func (e *Engine) RecognizePage(w, h int, rgb []uint8) ([]owl.OCRLine, error) {
 	return out, nil
 }
 
-// newBackend 构造纯 Go 推理后端(独立函数便于测试桩替换)。
+// gobackendNew builds the pure-Go inference backend (separate var so tests can stub it).
 var gobackendNew = func(cfg string) (compute.Backend, error) {
 	return gobackend.New(cfg)
 }

@@ -2,8 +2,8 @@
 
 package syntax
 
-// CCITT 传真码表（ITU-T T.4/T.6 码字全集，谱系 xpdf → pdf.js，见 NOTICE）。
-// 条目为 [码长, 值]：码长非正表示无匹配；值 -2 为 EOL，其余为游程长度。
+// CCITT fax code tables (complete ITU-T T.4/T.6 codeword set, lineage xpdf -> pdf.js, see NOTICE).
+// Entries are [code length, value]: code length <= 0 means no match; value -2 is EOL, otherwise run length.
 
 var ccittTwoDimTable = [128][2]int{
 	{-1, -1},

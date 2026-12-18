@@ -2,10 +2,10 @@ package html
 
 import "regexp"
 
-// 以下常量与正则均照搬自 mozilla/readability 的 Readability.js
-// （Apache-2.0），保持字面量一致以便对照维护。
+// The constants and regexps below are copied from mozilla/readability's
+// Readability.js (Apache-2.0); literals are kept identical for easy cross-reference.
 
-// 抓取行为的开关位。
+// Flag bits controlling extraction behavior.
 const (
 	flagStripUnlikelys     = 0x1
 	flagWeightClasses      = 0x2
@@ -13,45 +13,45 @@ const (
 )
 
 const (
-	nTopCandidates = 5   // 参与竞争比较的头部候选数
-	charThreshold  = 500 // 正文返回的最短字符数
+	nTopCandidates = 5   // number of top candidates kept for comparison
+	charThreshold  = 500 // minimum content length in characters to return an article
 )
 
-// tagsToScore 默认参与评分的标签。
+// tagsToScore are the tags scored by default.
 var tagsToScore = map[string]bool{
 	"SECTION": true, "H2": true, "H3": true, "H4": true, "H5": true,
 	"H6": true, "P": true, "TD": true, "PRE": true,
 }
 
-// unlikelyRoles 对应 UNLIKELY_ROLES。
+// unlikelyRoles corresponds to UNLIKELY_ROLES.
 var unlikelyRoles = map[string]bool{
 	"menu": true, "menubar": true, "complementary": true, "navigation": true,
 	"alert": true, "alertdialog": true, "dialog": true,
 }
 
-// divToPElems 对应 DIV_TO_P_ELEMS。
+// divToPElems corresponds to DIV_TO_P_ELEMS.
 var divToPElems = map[string]bool{
 	"BLOCKQUOTE": true, "DL": true, "DIV": true, "IMG": true, "OL": true,
 	"P": true, "PRE": true, "TABLE": true, "UL": true,
 }
 
-// alterToDivExceptions 对应 ALTER_TO_DIV_EXCEPTIONS。
+// alterToDivExceptions corresponds to ALTER_TO_DIV_EXCEPTIONS.
 var alterToDivExceptions = map[string]bool{
 	"DIV": true, "ARTICLE": true, "SECTION": true, "P": true, "OL": true, "UL": true,
 }
 
-// presentationalAttributes 对应 PRESENTATIONAL_ATTRIBUTES。
+// presentationalAttributes corresponds to PRESENTATIONAL_ATTRIBUTES.
 var presentationalAttributes = []string{
 	"align", "background", "bgcolor", "border", "cellpadding", "cellspacing",
 	"frame", "hspace", "rules", "style", "valign", "vspace",
 }
 
-// deprecatedSizeAttributeElems 对应 DEPRECATED_SIZE_ATTRIBUTE_ELEMS。
+// deprecatedSizeAttributeElems corresponds to DEPRECATED_SIZE_ATTRIBUTE_ELEMS.
 var deprecatedSizeAttributeElems = map[string]bool{
 	"TABLE": true, "TH": true, "TD": true, "HR": true, "PRE": true,
 }
 
-// phrasingElems 对应 PHRASING_ELEMS。
+// phrasingElems corresponds to PHRASING_ELEMS.
 var phrasingElems = map[string]bool{
 	"ABBR": true, "AUDIO": true, "B": true, "BDO": true, "BR": true,
 	"BUTTON": true, "CITE": true, "CODE": true, "DATA": true, "DATALIST": true,
@@ -63,7 +63,7 @@ var phrasingElems = map[string]bool{
 	"SUP": true, "TEXTAREA": true, "TIME": true, "VAR": true, "WBR": true,
 }
 
-// readabilityRegexps 对应 REGEXPS，字面量照搬。
+// readabilityRegexps corresponds to REGEXPS with literals copied verbatim.
 var readabilityRegexps = struct {
 	unlikelyCandidates   *regexp.Regexp
 	okMaybeItsACandidate *regexp.Regexp
@@ -94,7 +94,7 @@ var readabilityRegexps = struct {
 	whitespace:    regexp.MustCompile(`^\s*$`),
 	hasContent:    regexp.MustCompile(`\S$`),
 	hashUrl:       regexp.MustCompile(`^#.+`),
-	// 拉丁、信德文、中文等多语种逗号（JS 源为 \uXXXX，RE2 记作 \x{}）。
+	// Multilingual commas (Latin, Sindhi, Chinese, etc.); JS source uses \uXXXX, RE2 uses \x{}.
 	commas: regexp.MustCompile(`\x{002C}|\x{060C}|\x{FE50}|\x{FE10}|\x{FE11}|\x{2E41}|\x{2E34}|\x{2E32}|\x{FF0C}`),
 	adWords: regexp.MustCompile(
 		`(?i)^(ad(vertising|vertisement)?|pub(licité)?|werb(ung)?|广告|Реклама|Anuncio)$`),
@@ -102,10 +102,10 @@ var readabilityRegexps = struct {
 		`(?i)^((loading|正在加载|Загрузка|chargement|cargando)(…|\.\.\.)?)$`),
 }
 
-// 兄弟段落判定用的句点后缀（对应 JS 内联正则 /\.( |$)/）。
+// Sentence-ending period matcher for sibling paragraph checks (JS inline regex /\.( |$)/).
 var dotFollowedBySpace = regexp.MustCompile(`\.( |$)`)
 
-// 内联样式中的隐藏声明（对应 _isProbablyVisible 对 style 的检查）。
+// Hidden-declaration checks on inline styles (JS _isProbablyVisible style checks).
 var (
 	displayNoneRe      = regexp.MustCompile(`(?i)display\s*:\s*none`)
 	visibilityHiddenRe = regexp.MustCompile(`(?i)visibility\s*:\s*hidden`)

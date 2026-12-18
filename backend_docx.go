@@ -9,8 +9,8 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml/docx"
 )
 
-// parseDOCX 把 DOCX 投影为 IR：正文块（标题/文本/列表/表格/图片）、
-// 页眉页脚归入页面家具层。
+// parseDOCX projects DOCX into IR: body blocks (headings/text/lists/tables/images),
+// headers/footers into the page furniture layer.
 func parseDOCX(ctx context.Context, doc *Document, data []byte, opts parseOptions) error {
 	pkg, err := ooxml.Open(data, ooxml.DefaultLimits())
 	if err != nil {
@@ -34,16 +34,16 @@ func parseDOCX(ctx context.Context, doc *Document, data []byte, opts parseOption
 		}
 	}
 
-	// 页眉页脚 → 页面家具层。
+	// Headers/footers -> page furniture layer.
 	proj.furniture(dx.Headers, "header")
 	proj.furniture(dx.Footers, "footer")
-	// 批注与脚注 → 备注层。
+	// Comments and footnotes -> notes layer.
 	proj.notes(dx.Comments, "comment")
 	proj.notes(dx.Footnotes, "footnote")
 	return nil
 }
 
-// notes 投影批注/脚注文本到备注层。
+// notes projects comment/footnote text into the notes layer.
 func (pj *docxProjector) notes(texts []string, kind string) {
 	for _, text := range texts {
 		id := pj.doc.NewNode()
@@ -56,27 +56,28 @@ func (pj *docxProjector) notes(texts []string, kind string) {
 	}
 }
 
-// docxProjector 持有单次 DOCX 投影的上下文。
+// docxProjector holds the state for a single DOCX projection.
 type docxProjector struct {
 	doc         *Document
 	styles      *docx.Styles
-	currentList NodeID // 当前连续列表容器，0 表示无
+	currentList NodeID // current consecutive list container; 0 means none
 	blockNum    int
 	ctx         context.Context
 	store       ResourceStore
 	pkg         *ooxml.Package
-	media       map[string]int // 包内路径 → Media 下标（同图多处引用共享条目）
+	media       map[string]int // package path -> Media index (shared entry for repeated image refs)
 }
 
-// para 投影段落：标题、列表项或正文。
+// para projects a paragraph: heading, list item, or body text.
 func (pj *docxProjector) para(p *docx.Para, index int) {
 	text := strings.TrimSpace(p.Text)
 	if text == "" && len(p.Images) == 0 {
 		return
 	}
 
-	// 标题判定：样式大纲级别（0 基）→ IR Level 加一。带编号的标题把
-	// 标签并入标题文本（docling 同语义：编号是标题本体的一部分）。
+	// Heading detection: style outline level (0-based) -> IR Level + 1. Numbered
+	// headings merge the label into the heading text (docling semantics: the
+	// number is part of the heading itself).
 	if level := pj.styles.OutlineLevel(p.StyleID); level >= 0 {
 		if p.Marker != "" {
 			text = p.Marker + " " + text
@@ -98,7 +99,7 @@ func (pj *docxProjector) para(p *docx.Para, index int) {
 	pj.textBlock(text, p, index)
 }
 
-// heading 投影标题节点。
+// heading projects a heading node.
 func (pj *docxProjector) heading(text string, level, index int) {
 	pj.currentList = 0
 	id := pj.doc.NewNode()
@@ -115,8 +116,9 @@ func (pj *docxProjector) heading(text string, level, index int) {
 	pj.doc.AddChild(pj.doc.Root, id)
 }
 
-// listItem 投影列表项：连续列表项归入同一容器，有序（真实编号）与
-// 无序（项目符号）性质变化时另起容器——Word 语义下它们是不同列表。
+// listItem projects a list item: consecutive items share one container; when
+// ordered (real numbering) vs unordered (bullet) changes, start a new container --
+// under Word semantics they are distinct lists.
 func (pj *docxProjector) listItem(text string, level int, marker string, index int) {
 	ordered := marker != ""
 	if pj.currentList != 0 {
@@ -154,7 +156,7 @@ func (pj *docxProjector) listItem(text string, level int, marker string, index i
 	pj.doc.AddChild(pj.currentList, id)
 }
 
-// formulaBlock 投影独立 OMML 公式段落为 LabelFormula 节点。
+// formulaBlock projects a standalone OMML formula paragraph as a LabelFormula node.
 func (pj *docxProjector) formulaBlock(latex string, index int) {
 	pj.currentList = 0
 	id := pj.doc.NewNode()
@@ -166,7 +168,7 @@ func (pj *docxProjector) formulaBlock(latex string, index int) {
 	pj.doc.AddChild(pj.doc.Root, id)
 }
 
-// textBlock 投影正文段落（含图片）。
+// textBlock projects a body text paragraph (including images).
 func (pj *docxProjector) textBlock(text string, p *docx.Para, index int) {
 	pj.currentList = 0
 	id := pj.doc.NewNode()
@@ -185,7 +187,7 @@ func (pj *docxProjector) textBlock(text string, p *docx.Para, index int) {
 	}
 }
 
-// picture 登记媒体并建图片节点。
+// picture registers media and creates a picture node.
 func (pj *docxProjector) picture(ref string, parent NodeID) {
 	if idx, ok := pj.media[ref]; ok {
 		id := pj.doc.NewNode()
@@ -212,8 +214,8 @@ func (pj *docxProjector) picture(ref string, parent NodeID) {
 	pj.doc.AddChild(parent, id)
 }
 
-// table 投影表格：跨度、gridBefore 前导空位、按逻辑列计算的 vMerge，
-// 嵌套内容已在单元格文本中。
+// table projects a table: spans, gridBefore leading gaps, vMerge computed on
+// logical columns; nested content is already in cell text.
 func (pj *docxProjector) table(t *docx.Table, index int) {
 	pj.currentList = 0
 	td := projectNested(t)
@@ -229,8 +231,8 @@ func (pj *docxProjector) table(t *docx.Table, index int) {
 	pj.doc.AddChild(pj.doc.Root, id)
 }
 
-// projectNested 把 docx.Table 投影为 TableData（网格/跨度/嵌套递归）。
-// applyVMerges 与 markHeaderRow 由调用方对返回值补齐。
+// projectNested projects docx.Table into TableData (grid/spans/nested recursion).
+// The caller applies applyVMerges and markHeaderRow to the result.
 func projectNested(t *docx.Table) *TableData {
 	td := &TableData{}
 	for _, row := range t.Rows {
@@ -259,13 +261,14 @@ func projectNested(t *docx.Table) *TableData {
 	return td
 }
 
-// applyVMerges 沿 restart/continue 标记现算垂直合并跨度，continue 格置空占位。
-// 跨行匹配按逻辑网格列（gridBefore + 前置单元格 gridSpan 累加）对齐，
-// 正确处理行首缩进（gridBefore）与前置水平合并（gridSpan）引起的切片下标偏移。
+// applyVMerges computes vertical merge spans from restart/continue markers;
+// continue cells become empty placeholders. Row matching aligns on logical grid
+// columns (gridBefore + preceding cell gridSpan sums), correctly handling slice
+// index offsets caused by leading gridBefore and preceding horizontal gridSpan.
 func applyVMerges(td *TableData, t *docx.Table) {
 	type cellRef struct {
-		cellIdx int // t.Rows[r].Cells 下标
-		tdIdx   int // td.Cells[r] 下标
+		cellIdx int // index into t.Rows[r].Cells
+		tdIdx   int // index into td.Cells[r]
 	}
 	rowByCol := make([]map[int]cellRef, len(t.Rows))
 	for r, row := range t.Rows {
@@ -317,7 +320,7 @@ func applyVMerges(td *TableData, t *docx.Table) {
 	}
 }
 
-// furniture 投影页眉页脚文本到页面家具层。
+// furniture projects header/footer text into the page furniture layer.
 func (pj *docxProjector) furniture(texts []string, kind string) {
 	for _, text := range texts {
 		id := pj.doc.NewNode()
@@ -330,5 +333,5 @@ func (pj *docxProjector) furniture(texts []string, kind string) {
 	}
 }
 
-// anchorAt 生成块序号锚点 "p:N"。
+// anchorAt builds the block ordinal anchor "p:N".
 func anchorAt(index int) string { return "p:" + strconv.Itoa(index) }

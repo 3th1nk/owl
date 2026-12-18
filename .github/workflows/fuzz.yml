@@ -2,7 +2,7 @@ name: Fuzz
 
 on:
   schedule:
-    - cron: "17 18 * * *" # 每日 UTC 18:17（北京时间凌晨 2:17，避开高峰）
+    - cron: "17 18 * * *" # daily 18:17 UTC (02:17 Beijing time, off-peak)
   workflow_dispatch:
 
 permissions:
@@ -17,17 +17,17 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      # 设计十二章：对象层、内容流词法、CMap 解析启用原生 fuzz。
-      # 种子语料（testdata/fuzz 与 f.Add 种子）在常规 CI 的 Test 步骤
-      # 已运行；此处每日做增量模糊。崩溃输入由 Go 写入包内
-      # testdata/fuzz/<Fuzz 名>/，失败时作为 artifact 上传。
-      - name: Fuzz 对象层
+      # Design chapter 12: native fuzzing for the object layer, content-stream lexer, and CMap parser.
+      # Seed corpus (testdata/fuzz and f.Add seeds) runs in the regular CI Test step;
+      # this runs daily incremental fuzzing. Crash inputs are written by Go into the package's
+      # testdata/fuzz/<Fuzz name>/ and uploaded as an artifact on failure.
+      - name: Fuzz object layer
         run: go test ./internal/pdf/syntax -run FuzzParse -fuzz FuzzParse -fuzztime 300s
-      - name: Fuzz 内容流词法
+      - name: Fuzz content-stream lexer
         run: go test ./internal/pdf/interpret -run FuzzContent -fuzz FuzzContent -fuzztime 300s
-      - name: Fuzz CMap 解析
+      - name: Fuzz CMap parser
         run: go test ./internal/pdf/font -run FuzzCMap -fuzz FuzzCMap -fuzztime 300s
-      - name: 上传崩溃语料
+      - name: Upload crashers
         if: failure()
         uses: actions/upload-artifact@v4
         with:

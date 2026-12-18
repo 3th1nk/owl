@@ -1,7 +1,7 @@
 package raster
 
-// 长尾收口批回归：非嵌入字体替代字形与容错行为（pdf.js 语料样本，
-// SHA-256 记 testdata/README.md）。
+// Long-tail regression tests for non-embedded font fallback glyphs and
+// tolerant parsing (pdf.js corpus samples; SHA-256 listed in testdata/README.md).
 
 import (
 	"os"
@@ -14,7 +14,7 @@ func renderSampleFile(t *testing.T, path string) (nonWhite int, warnings map[str
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("读样本: %v", err)
+		t.Fatalf("read sample: %v", err)
 	}
 	return renderSampleBytes(t, data)
 }
@@ -23,19 +23,19 @@ func renderSampleBytes(t *testing.T, data []byte) (nonWhite int, warnings map[st
 	t.Helper()
 	pdf, err := syntax.OpenWithContext(t.Context(), data, syntax.DefaultLimits(), "")
 	if err != nil {
-		t.Fatalf("打开: %v", err)
+		t.Fatalf("open: %v", err)
 	}
 	pagesDict, ok := pdf.Resolve(pdf.Root().Get("Pages")).(*syntax.Dict)
 	if !ok {
-		t.Fatalf("无页面树")
+		t.Fatalf("no page tree")
 	}
 	pages := collectTestPages(pdf, pagesDict)
 	if len(pages) == 0 {
-		t.Fatalf("无页面")
+		t.Fatalf("no pages")
 	}
 	pg, err := RenderPage(pdf, pages[0], Options{DPI: 72, Context: t.Context()})
 	if err != nil {
-		t.Fatalf("渲染: %v", err)
+		t.Fatalf("render: %v", err)
 	}
 	for i := 0; i+3 < len(pg.Image.Pix); i += 4 {
 		if pg.Image.Pix[i] != 255 || pg.Image.Pix[i+1] != 255 || pg.Image.Pix[i+2] != 255 {
@@ -48,56 +48,60 @@ func renderSampleBytes(t *testing.T, data []byte) (nonWhite int, warnings map[st
 func assertPainted(t *testing.T, name string, nonWhite int, warnings map[string]int) {
 	t.Helper()
 	if nonWhite <= 0 {
-		t.Errorf("%s 渲染空白（非白像素=%d），替代字形链路失效", name, nonWhite)
+		t.Errorf("%s rendered blank (non-white pixels=%d), fallback glyph path failed", name, nonWhite)
 	}
 	for k := range warnings {
-		t.Errorf("%s 出现告警 %q", name, k)
+		t.Errorf("%s produced warning %q", name, k)
 	}
 }
 
-// 非嵌入 Type0（预定义 CMap 90ms-RKSJ-V + Ordering Japan1）经 Droid
-// 替代字形出字：CID→Unicode 走文本路径同源语义。
+// Non-embedded Type0 (predefined CMap 90ms-RKSJ-V + Ordering Japan1) renders
+// via Droid fallback glyphs; CID->Unicode shares the text-path semantics.
 func TestRenderNoEmbedCIDFallback(t *testing.T) {
 	nw, warn := renderSampleFile(t, "../../../testdata/pdf/pdfjs-issue11555-noembedcid.pdf")
 	assertPainted(t, "issue11555", nw, warn)
 }
 
-// 非嵌入 Type0 Identity-H：CID 恒等直通（码即 Unicode）→ Droid 出字。
+// Non-embedded Type0 Identity-H: CID passes through unchanged (code ==
+// Unicode) -> Droid glyphs.
 func TestRenderNoEmbedIdentityCJK(t *testing.T) {
-	// "测试"（U+6D4B U+8BD5），非嵌入 CIDFontType2（无 FontFile2）。
+	// U+6D4B U+8BD5 (two CJK chars), non-embedded CIDFontType2 (no FontFile2).
 	data := buildNoEmbedIdentityPDF()
 	nw, warn := renderSampleBytes(t, []byte(data))
 	assertPainted(t, "identity-cjk", nw, warn)
 }
 
-// cmap 显式映射到 GID0 的含轮廓字形须绘制（issue8234 空格码藏字形）。
+// A glyph with contours explicitly mapped to GID0 by cmap must be drawn
+// (issue8234 hides a glyph under the space code).
 func TestRenderGID0ExplicitHit(t *testing.T) {
 	nw, warn := renderSampleFile(t, "../../../testdata/pdf/pdfjs-issue8234-gid0.pdf")
 	assertPainted(t, "issue8234", nw, warn)
 }
 
-// 内容流 /Length 截断于字符串中间：按 endstream 扫描恢复（qpdf/GS
-// 修复行为一致），此前整行丢失。
+// Content stream /Length truncated mid-string: recovered by scanning to
+// endstream (matches qpdf/GS repair); the whole line was previously lost.
 func TestRenderTruncatedStreamRecovery(t *testing.T) {
 	nw, warn := renderSampleFile(t, "../../../testdata/pdf/pdfjs-issue6069-truncstream.pdf")
 	assertPainted(t, "issue6069", nw, warn)
 }
 
-// 非嵌入 ZapfDingbats（/Differences aNN 名）经 dingbats 名表 + Droid
-// 出字，且平铺图案内容流的字体资源正确接入。
+// Non-embedded ZapfDingbats (/Differences aNN names) renders via the
+// dingbats name table + Droid, and tiling-pattern content streams wire in
+// their font resources correctly.
 func TestRenderDingbatsPatternFont(t *testing.T) {
 	nw, warn := renderSampleFile(t, "../../../testdata/pdf/pdfjs-issue15716-dingbats.pdf")
 	assertPainted(t, "issue15716", nw, warn)
 }
 
-// Type3 字形流内的颜色算子忽略：字形按调用时的填充色绘制
-// （poppler/GS 同口径；样本字形流以 rg 白色覆盖页面黑色）。
+// Color operators inside Type3 glyph streams are ignored: glyphs paint with
+// the fill color active at the call site (same as poppler/GS; the sample
+// glyph stream uses white rg over black page text).
 func TestRenderType3GlyphColorLock(t *testing.T) {
 	nw, warn := renderSampleFile(t, "../../../testdata/pdf/pdfjs-issue12705-type3color.pdf")
 	assertPainted(t, "issue12705", nw, warn)
 }
 
-// buildNoEmbedIdentityPDF 手工构造最小非嵌入 Identity-H 中文 PDF。
+// buildNoEmbedIdentityPDF hand-builds a minimal non-embedded Identity-H CJK PDF.
 func buildNoEmbedIdentityPDF() string {
 	objs := []string{
 		"<< /Type /Catalog /Pages 2 0 R >>",

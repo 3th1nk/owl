@@ -7,22 +7,23 @@ import (
 	"strings"
 )
 
-// parseCSV 把 CSV 解析为 IR：整个文件投影为一个表格节点，首行作表头。
+// parseCSV parses CSV into IR: the whole file projects as one table node with
+// the first row as header.
 func parseCSV(ctx context.Context, doc *Document, data []byte) error {
 	return parseDelimited(ctx, doc, data, ',')
 }
 
-// parseTSV 把 TSV 解析为 IR，与 CSV 同构，分隔符为制表符。
+// parseTSV parses TSV into IR; same structure as CSV, tab-delimited.
 func parseTSV(ctx context.Context, doc *Document, data []byte) error {
 	return parseDelimited(ctx, doc, data, '\t')
 }
 
-// parseDelimited 按分隔符解析表格文本：首行作表头，行宽取各记录最大列数，
-// 短行补空单元格。
+// parseDelimited parses delimited table text: first row as header, row width is
+// the max column count across records, short rows padded with empty cells.
 func parseDelimited(ctx context.Context, doc *Document, data []byte, comma rune) error {
 	r := csv.NewReader(strings.NewReader(string(data)))
 	r.Comma = comma
-	r.FieldsPerRecord = -1 // 允许各行列数不同，短列由下方补空单元格。
+	r.FieldsPerRecord = -1 // allow variable field counts; short rows are padded with empty cells below.
 	var records [][]string
 	for {
 		if err := ctxErr(ctx); err != nil {

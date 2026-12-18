@@ -8,8 +8,8 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
-// contentLexer 为渲染用内容流词法分析器：支持数值/名字/字符串/数组/
-// 字典与内联图像（BI…ID…EI）。
+// contentLexer is the content stream lexer for rendering: supports numbers,
+// names, strings, arrays, dictionaries and inline images (BI...ID...EI).
 type contentLexer struct {
 	src []byte
 	pos int
@@ -54,7 +54,7 @@ func (l *contentLexer) readRegular() string {
 	return string(l.src[start:l.pos])
 }
 
-// parseNumberToken 解析一个操作数或关键字词元。
+// parseNumberToken parses one operand or keyword token.
 func (l *contentLexer) parseNumberToken() (syntax.Object, bool, bool) {
 	start := l.pos
 	tok := l.readRegular()
@@ -75,14 +75,14 @@ func (l *contentLexer) parseNumberToken() (syntax.Object, bool, bool) {
 		}
 		return syntax.Real(f), true, true
 	}
-	return nil, false, true // 是关键字（非数值）
+	return nil, false, true // keyword (non-numeric)
 }
 
 func startedNumeric(c byte) bool {
 	return c == '+' || c == '-' || c == '.' || (c >= '0' && c <= '9')
 }
 
-// parseObject 解析一个操作数（名字/字符串/数组/字典/数值/布尔）。
+// parseObject parses one operand (name/string/array/dictionary/number/boolean).
 func (l *contentLexer) parseObject() (syntax.Object, bool) {
 	l.skipSpace()
 	if l.pos >= len(l.src) {
@@ -241,7 +241,7 @@ func (l *contentLexer) parseArray() syntax.Object {
 			arr = append(arr, v)
 			continue
 		}
-		// 非数值词元（关键字）不属数组操作数：跳过以推进
+		// Non-numeric tokens (keywords) are not array operands: skip to advance
 		if l.pos == start {
 			l.pos++
 		}
@@ -295,7 +295,7 @@ func (l *contentLexer) parseDict() *syntax.Dict {
 	}
 }
 
-// runContent 解释内容流并绘制到画布。
+// runContent interprets the content stream and draws onto the canvas.
 func (r *renderer) runContent(content []byte, res *resources) error {
 	l := &contentLexer{src: content}
 	var operands []syntax.Object
@@ -316,13 +316,13 @@ func (r *renderer) runContent(content []byte, res *resources) error {
 		case c == '/' || c == '(' || c == '[' || c == '<':
 			obj, okObj = l.parseObject()
 		case startedNumeric(c):
-			// 数值可能以 +/-/. 开头；若后续并非数字（如 '+' 作为孤立符号）则跳过
+			// Numbers may start with +/-/.; if what follows is not numeric (e.g. a lone '+'), skip
 			obj, okObj, _ = l.parseNumberToken()
 		case isRegular(c):
 			start := l.pos
 			tok := l.readRegular()
 			if tok == "" {
-				// 不应发生（isRegular 非空）
+				// Should not happen (isRegular is non-empty)
 				l.pos = start + 1
 				continue
 			}
@@ -370,7 +370,7 @@ func (r *renderer) runContent(content []byte, res *resources) error {
 	}
 }
 
-// parseInlineImage 解析 BI … ID <binary> EI。
+// parseInlineImage parses BI ... ID <binary> EI.
 func (l *contentLexer) parseInlineImage() (*syntax.Dict, []byte, bool) {
 	dict := syntax.NewDict()
 	for {
@@ -387,7 +387,7 @@ func (l *contentLexer) parseInlineImage() (*syntax.Dict, []byte, bool) {
 			l.skipSpace()
 			val, ok := l.parseInlineValue()
 			if !ok {
-				// 值缺失：尝试继续（若为 ID 关键字则结束）
+				// Missing value: try to continue (stop at the ID keyword)
 				if l.pos < len(l.src) && isRegular(l.src[l.pos]) {
 					start := l.pos
 					tok := l.readRegular()
@@ -497,7 +497,7 @@ func canonicalInlineKey(k string) string {
 	return k
 }
 
-// findInlineImageEnd 依据图像字典求数据结束位置与 EI 之后的位置。
+// findInlineImageEnd computes the data end position and the position after EI from the image dictionary.
 func (l *contentLexer) findInlineImageEnd(dict *syntax.Dict, start int) (pos, dataEnd int) {
 	w := int(intOf(dict.Get("Width")))
 	h := int(intOf(dict.Get("Height")))
@@ -511,12 +511,12 @@ func (l *contentLexer) findInlineImageEnd(dict *syntax.Dict, start int) (pos, da
 	}
 	filters := inlineFilters(dict)
 	hasFilter := len(filters) > 0
-	// 无滤镜：长度可精确计算。
+	// No filter: the length can be computed exactly.
 	if !hasFilter && w > 0 && h > 0 {
 		comps := 1
 		if !isMask {
 			if csObj := dict.Get("ColorSpace"); csObj != nil {
-				// 解析色彩空间需 renderer；此处用轻量判断：数组 Indexed=1，名 RGB=3/CMYK=4
+				// Parsing the color space needs a renderer; use a lightweight check here: array Indexed=1, name RGB=3/CMYK=4
 				comps = inlineComps(csObj)
 			}
 			if comps <= 0 {
@@ -539,7 +539,7 @@ func (l *contentLexer) findInlineImageEnd(dict *syntax.Dict, start int) (pos, da
 		}
 		return end, end
 	}
-	// DCT：找 JPEG EOI（FF D9）。
+	// DCT: find JPEG EOI (FF D9).
 	if len(filters) > 0 && (filters[0] == "DCTDecode" || filters[0] == "DCT") {
 		for i := start; i+1 < len(l.src); i++ {
 			if l.src[i] == 0xFF && l.src[i+1] == 0xD9 {
@@ -551,12 +551,12 @@ func (l *contentLexer) findInlineImageEnd(dict *syntax.Dict, start int) (pos, da
 				if p+1 < len(l.src) && l.src[p] == 'E' && l.src[p+1] == 'I' {
 					return p + 2, dataEnd
 				}
-				// 没有 EI 时也按 EOI 截断
+				// Without EI, truncate at EOI as well
 				return dataEnd, dataEnd
 			}
 		}
 	}
-	// 通用：扫描空白包围的 EI 候选，逐个尝试解码验证。
+	// Generic: scan whitespace-delimited EI candidates and validate each by attempting to decode.
 	lastE, lastEnd := -1, -1
 	attempts := 0
 	for i := start + 1; i+1 < len(l.src); i++ {
@@ -632,7 +632,7 @@ func inlineComps(csObj syntax.Object) int {
 	return 1
 }
 
-// operandNums 取操作数中的数值（跳过非数值项）。
+// operandNums extracts numbers from operands (skipping non-numeric items).
 func operandNums(ops []syntax.Object) []float64 {
 	out := make([]float64, 0, len(ops))
 	for _, o := range ops {
@@ -696,15 +696,16 @@ func truthy(v syntax.Object) bool {
 	return false
 }
 
-// exec 执行单个非 BI 算子。
+// exec executes a single non-BI operator.
 func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
 	if r.t3Glyph > 0 && t3ColorOps[op] {
-		// Type3 字形流内颜色算子忽略：字形按调用时的填充/描边色绘制
-		//（poppler/GS 同口径，见 t3ColorOps 注释）。
+		// Ignore color operators inside Type3 glyph streams: glyphs are
+		// painted with the fill/stroke color at call time (same convention
+		// as poppler/GS, see t3ColorOps comment).
 		return
 	}
 	switch op {
-	// ---- 图形状态 ----
+	// Graphics state.
 	case "q":
 		r.pushState()
 	case "Q":
@@ -755,11 +756,11 @@ func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
 			}
 		}
 	case "i":
-		// 平铺图案平滑参数：忽略
+		// Tiling pattern smoothing parameter: ignore
 	case "ri":
-		// 渲染意图：忽略
+		// Rendering intent: ignore
 
-	// ---- 颜色 ----
+	// Color.
 	case "g", "G":
 		if v, ok := lastNum(ops, -1); ok {
 			g := uint8(clamp01(v)*255 + 0.5)
@@ -811,11 +812,11 @@ func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
 			}
 		}
 	case "sc", "scn", "SC", "SCN":
-		// 图案颜色：最后一个操作数为 /Pattern 资源名
+		// Pattern color: the last operand is the /Pattern resource name
 		if patName, ok := lastName(ops, -1); ok {
 			pat := r.parsePattern(res.lookup("Pattern", patName))
 			if pat != nil && pat.kind == 1 && pat.paintType == 2 {
-				// 非着色平铺图案：基色来自 sc/scn 的数值分量
+				// Uncolored tiling pattern: the base color comes from the numeric components of sc/scn
 				nums := operandNums(ops)
 				cs := r.gs.fillCS
 				if op != "sc" && op != "scn" {
@@ -851,7 +852,7 @@ func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
 			r.gs.strokePattern = nil
 		}
 
-	// ---- 路径构造 ----
+	// Path construction.
 	case "m":
 		if m := operandNums(ops); len(m) >= 2 && finite(m[0]) && finite(m[1]) {
 			x, y := r.gs.ctm.apply(m[0], m[1])
@@ -929,7 +930,7 @@ func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
 			}
 		}
 
-	// ---- 路径绘制 ----
+	// Path painting.
 	case "S":
 		r.paintPath(false, false, fillNonZero, true)
 	case "s":
@@ -965,7 +966,7 @@ func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
 		r.clipPending = true
 		r.clipRule = fillEvenOdd
 
-	// ---- 文本 ----
+	// Text.
 	case "BT":
 		r.flushTextClip()
 		r.tm = identity
@@ -994,7 +995,7 @@ func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
 				r.gs.fontSize = size
 				r.gs.font = r.loadFont(name, res)
 				if r.gs.font == nil {
-					r.warn("字体缺失或无法加载")
+					r.warn("font missing or failed to load")
 				}
 			}
 		}
@@ -1061,7 +1062,7 @@ func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
 			}
 		}
 
-	// ---- XObject / 注释内容 / 其他 ----
+	// XObject / annotation content / misc.
 	case "Do":
 		if name, ok := lastName(ops, -1); ok {
 			r.execDo(name, res)
@@ -1071,21 +1072,22 @@ func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
 		if name, ok := lastName(ops, -1); ok {
 			sh, err := r.parseShading(res.lookup("Shading", name))
 			if err != nil || sh == nil {
-				r.warn("渐变着色(sh)跳过")
+				r.warn("shading (sh) skipped")
 			} else {
 				r.paintShading(sh, shadingToDevice(sh, identity, r.gs.ctm), r.gs.clip, r.gs.fillAlpha, r.gs.blend)
 			}
 		}
 	case "d0", "d1":
-		// Type3 字形宽度声明：宽度由 /Widths 提供，忽略
+		// Type3 glyph width declaration: width comes from /Widths, ignore
 	case "BMC", "BDC", "EMC", "MP", "DP", "BX", "EX":
-		// 标注内容/兼容性包装：不影响渲染
+		// Marked content/compatibility wrappers: do not affect rendering
 	}
 }
 
-// t3ColorOps 为 Type3 字形流内被忽略的颜色算子：字形按调用时的
-// 填充/描边色绘制（poppler/GS 同口径；issue12705 的字形流以 rg 白色
-// 覆盖页面黑色导致字形不可见）。
+// t3ColorOps are color operators ignored inside Type3 glyph streams: glyphs
+// are painted with the fill/stroke color at call time (same convention as
+// poppler/GS; the glyph stream in issue12705 paints white with rg over the
+// page's black, making the glyph invisible).
 var t3ColorOps = map[string]bool{
 	"g": true, "G": true, "rg": true, "RG": true, "k": true, "K": true,
 	"cs": true, "CS": true, "sc": true, "scn": true, "SC": true, "SCN": true,
@@ -1104,8 +1106,9 @@ func (r *renderer) clearPath() {
 	r.clipPending = false
 }
 
-// flushTextClip 把 Tr 4–7 累积的字形轮廓合并进裁剪蒙版（并集：一次
-// 相交整个字形路径，避免逐字形相交把不同字母裁成空集）。
+// flushTextClip merges the glyph outlines accumulated for Tr 4-7 into the clip
+// mask (union: intersect the whole glyph path at once, avoiding per-glyph
+// intersections cropping different letters to an empty set).
 func (r *renderer) flushTextClip() {
 	if !r.textClipActive {
 		return
@@ -1127,7 +1130,7 @@ func (r *renderer) applyPendingClip() {
 	r.clipPending = false
 }
 
-// paintPath 按算子语义执行路径绘制（fill/stroke 标志与填充规则）。
+// paintPath performs path painting per operator semantics (fill/stroke flags and fill rule).
 func (r *renderer) paintPath(fill, stroke bool, rule fillRule, strokeOnly bool) {
 	if r.analyze {
 		r.stats.PathPaints++
@@ -1193,18 +1196,18 @@ func (r *renderer) execDo(name string, res *resources) {
 		data := r.pdf.ReadStreamData(stm)
 		img, err := r.decodeImage(stm.Dict, data, false)
 		if err != nil {
-			r.warn("图像解码失败")
+			r.warn("image decode failed")
 			return
 		}
 		r.drawImage(img, r.gs.ctm, r.gs.fill, r.gs.fillAlpha, r.gs.clip, r.gs.blend)
 	case sub == "Form":
 		r.runForm(stm, res)
 	default:
-		// 未知 XObject 跳过
+		// Unknown XObject skipped
 	}
 }
 
-// execInlineImage 解码并绘制内联图像（BI…ID…EI）。
+// execInlineImage decodes and draws an inline image (BI...ID...EI).
 func (r *renderer) execInlineImage(dict *syntax.Dict, data []byte) {
 	r.flushTextClip()
 	if r.analyze {
@@ -1213,16 +1216,17 @@ func (r *renderer) execInlineImage(dict *syntax.Dict, data []byte) {
 	}
 	img, err := r.decodeImage(dict, data, true)
 	if err != nil {
-		r.warn("内联图像解码失败")
+		r.warn("inline image decode failed")
 		return
 	}
 	r.drawImage(img, r.gs.ctm, r.gs.fill, r.gs.fillAlpha, r.gs.clip, r.gs.blend)
 }
 
-// runForm 递归执行 Form XObject：递归/环引用保护，透明组走独立图层合成。
+// runForm recursively executes a Form XObject: recursion/cycle protection;
+// transparency groups use separate layer compositing.
 func (r *renderer) runForm(stm *syntax.Stream, parent *resources) {
 	if r.depth >= 24 || r.active[stm] {
-		r.warn("Form 递归过深/环引用跳过")
+		r.warn("Form recursion too deep or cyclic reference; skipped")
 		return
 	}
 	r.active[stm] = true
@@ -1236,7 +1240,7 @@ func (r *renderer) runForm(stm *syntax.Stream, parent *resources) {
 	r.runFormContent(stm, parent)
 }
 
-// runFormContent 执行 Form XObject 内容：应用 /Matrix、/BBox 裁剪与本地资源。
+// runFormContent executes Form XObject content: applies /Matrix, /BBox clipping and local resources.
 func (r *renderer) runFormContent(stm *syntax.Stream, parent *resources) {
 	savedGS := r.gs.clone()
 	stackBase := len(r.stack)
@@ -1258,7 +1262,7 @@ func (r *renderer) runFormContent(stm *syntax.Stream, parent *resources) {
 	oldRes := r.res
 	r.res = child
 	defer func() { r.res = oldRes }()
-	// /BBox 裁剪（表单空间经新 CTM 变换到设备）
+	// /BBox clipping (form space transformed to device via the new CTM)
 	if bb, ok := r.resolve(stm.Dict.Get("BBox")).(syntax.Array); ok && len(bb) == 4 {
 		x0, _ := numOf(r.resolve(bb[0]))
 		y0, _ := numOf(r.resolve(bb[1]))

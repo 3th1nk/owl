@@ -1,14 +1,15 @@
 package owl
 
-// EPUB 3 导出：IR → ZIP 容器。
-// 结构为最小合法集——mimetype（首条目 STORED 不压缩）、META-INF/
-// container.xml、OEBPS/content.opf（元数据/清单/spine）、OEBPS/
-// nav.xhtml（一级标题锚点目录）、OEBPS/content.xhtml（单内容文件）、
-// OEBPS/styles.css、OEBPS/images/*。输出字节确定（uuid 与
-// dcterms:modified 由内容派生/固定），同文档重复导出逐字节一致。
-// 投影口径与 Markdown/HTML 一致：页面家具、背景、隐藏文本与备注层
-// 不输出；公式 latex 经转义写入（XHTML 严格性要求，& 对齐符不得
-// 裸写）。
+// EPUB 3 export: IR to ZIP container.
+// Minimal valid structure: mimetype (first entry, STORED uncompressed),
+// META-INF/container.xml, OEBPS/content.opf (metadata/manifest/spine),
+// OEBPS/nav.xhtml (level-1 heading anchor TOC), OEBPS/content.xhtml
+// (single content file), OEBPS/styles.css, OEBPS/images/*. Output bytes
+// are deterministic (uuid derived from content, dcterms:modified fixed);
+// repeated exports of the same document are byte-identical. Projection
+// follows Markdown/HTML: page furniture, background, hidden text, and
+// notes layer are not emitted; formula latex is escaped (XHTML strictness
+// requires & alignment characters not be written raw).
 
 import (
 	"archive/zip"
@@ -21,18 +22,21 @@ import (
 	"time"
 )
 
-// epubEpoch 为固定时间戳：导出字节确定性（同文档重复导出逐字节一致，
-// 攒批逐字节 diff 纪律友好）；EPUB 语义上的修改时间由 dcterms:modified
-// 承担（同为固定值）。
+// epubEpoch is a fixed timestamp for deterministic export bytes (repeated
+// exports of the same document are byte-identical, friendly to batch
+// byte-diff discipline); EPUB's semantic modification time is carried by
+// dcterms:modified (also a fixed value).
 var epubEpoch = time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 
-// epubZeroTime 为 ZIP 条目用的零时间戳：archive/zip 仅在条目 Modified 非零
-// 时写扩展时间戳 extra field（0x5455），而 OCF 规范禁止 mimetype 条目带
-// extra field（epubcheck PKG-005）。mimetype 条目用零时间戳——既无 extra
-// field，又保持导出字节确定性。
+// epubZeroTime is the zero timestamp for ZIP entries: archive/zip writes
+// the extended timestamp extra field (0x5455) only when Modified is
+// non-zero, while OCF forbids the mimetype entry from carrying an extra
+// field (epubcheck PKG-005). A zero timestamp on the mimetype entry yields
+// no extra field and keeps export bytes deterministic.
 var epubZeroTime = time.Time{}
 
-// epubUUID 由文档节点数、文件名与内容摘要派生的确定性 UUID（v4 格式位）。
+// epubUUID returns a deterministic UUID (v4 format bits) derived from node
+// count, file name, and content digest.
 func epubUUID(doc *Document) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%d|%s|%s", len(doc.Nodes), doc.Source.Name, doc.Source.SHA256)
@@ -40,7 +44,7 @@ func epubUUID(doc *Document) string {
 	return s[:8] + "-" + s[8:12] + "-4" + s[13:16] + "-8" + s[17:20] + "-" + s[20:32]
 }
 
-// epubExt 由 MIME 推断媒体扩展名（未知返回 bin）。
+// epubExt infers the media extension from MIME type (returns bin if unknown).
 func epubExt(mime string) string {
 	switch mime {
 	case "image/jpeg":
@@ -57,8 +61,9 @@ func epubExt(mime string) string {
 	return "bin"
 }
 
-// epubMedia 为内嵌媒体条目：idx 为 doc.Media 下标（文件名与去重键），
-// href 为 OEBPS 内相对路径，seq 为清单序号（1 起）。
+// epubMedia is an embedded media entry: idx is the doc.Media index (file
+// name and dedup key), href is the relative path under OEBPS, seq is the
+// manifest sequence number (1-based).
 type epubMedia struct {
 	idx  int
 	href string
@@ -67,9 +72,11 @@ type epubMedia struct {
 	mime string
 }
 
-// EPUB 把文档投影为 EPUB 3 容器写入 w。媒体文件按 Media.Ref 经
-// WithMediaSource 注入的读取源取字节（缺省从磁盘路径读），读取失败
-// 的图片降级为替代文本段落。封面/章节拆分与样式定制未提供。
+// EPUB projects the document into an EPUB 3 container written to w. Media
+// bytes are fetched by Media.Ref through the reader source injected by
+// WithMediaSource (defaults to reading from disk); images that fail to read
+// degrade to alt-text paragraphs. Cover/chapter splitting and style
+// customization are not provided.
 func EPUB(doc *Document, w io.Writer, opts ...Option) error {
 	if doc == nil {
 		return ErrEmptySource
@@ -85,7 +92,7 @@ func EPUB(doc *Document, w io.Writer, opts ...Option) error {
 		return os.ReadFile(ref)
 	}
 
-	// 收集正文使用的媒体（按首次引用序唯一化），逐个读取一次。
+	// Collect media used in the body (deduplicated in first-reference order), reading each once.
 	var used []int
 	seen := map[int]bool{}
 	Walk(doc, func(n *Node) bool {
@@ -102,14 +109,14 @@ func EPUB(doc *Document, w io.Writer, opts ...Option) error {
 		}
 		return true
 	})
-	mediaBy := map[int]int{} // doc.Media 下标 → 清单序号（1 起，0 = 未内嵌）
+	mediaBy := map[int]int{} // doc.Media index -> manifest seq (1-based, 0 = not embedded)
 	degraded := map[int]bool{}
 	var media []epubMedia
 	for _, mi := range used {
 		m := doc.Media[mi]
 		data, err := readMedia(m.Ref)
 		if err != nil || len(data) == 0 {
-			degraded[mi] = true // 读取失败：图片降级为节点上的替代文本
+			degraded[mi] = true // read failed: image degrades to node alt text
 			continue
 		}
 		mime := m.MIMEType
@@ -126,13 +133,13 @@ func EPUB(doc *Document, w io.Writer, opts ...Option) error {
 		mediaBy[mi] = len(media)
 	}
 
-	// 内容 XHTML：单文件；一级标题加锚点供 nav 引用。
+	// Content XHTML: single file; level-1 headings get anchors for nav references.
 	var body strings.Builder
 	anchor := 0
 	epubBody(doc, doc.Root, &body, mediaBy, degraded, &anchor)
 	title := firstTitle(doc)
 	content := epubWrapXHTML(title, `<link rel="stylesheet" type="text/css" href="styles.css"/>`, body.String())
-	nav := epubWrapXHTML("导航", "", fmt.Sprintf(`<nav epub:type="toc" id="toc"><h2>目录</h2><ol>%s</ol></nav>`, epubNavItems(doc)))
+	nav := epubWrapXHTML("Navigation", "", fmt.Sprintf(`<nav epub:type="toc" id="toc"><h2>Contents</h2><ol>%s</ol></nav>`, epubNavItems(doc)))
 	opf := epubOPF(doc, title, media)
 	container := `<?xml version="1.0" encoding="utf-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -150,8 +157,9 @@ p.formula { text-align: center; }
 `
 
 	zw := zip.NewWriter(w)
-	// mimetype 必须为首个条目、不压缩、且不带 extra field（EPUB/OCF 规范；
-	// epubcheck PKG-005）——用零时间戳让 archive/zip 不写扩展时间戳字段。
+	// mimetype must be the first entry, stored uncompressed, and without an
+	// extra field (EPUB/OCF spec; epubcheck PKG-005) -- a zero timestamp
+	// keeps archive/zip from writing the extended timestamp field.
 	mh := &zip.FileHeader{Name: "mimetype", Method: zip.Store, Modified: epubZeroTime}
 	mf, err := zw.CreateHeader(mh)
 	if err != nil {
@@ -190,7 +198,8 @@ p.formula { text-align: center; }
 	return zw.Close()
 }
 
-// epubNavItems 收集一级标题锚点目录；无一级标题退化为单条全文链接。
+// epubNavItems collects level-1 heading anchor entries; with no level-1
+// headings it falls back to a single full-text link.
 func epubNavItems(doc *Document) string {
 	var items strings.Builder
 	id := 0
@@ -206,12 +215,12 @@ func epubNavItems(doc *Document) string {
 		return true
 	})
 	if id == 0 {
-		return `<li><a href="content.xhtml">全文</a></li>`
+		return `<li><a href="content.xhtml">Full text</a></li>`
 	}
 	return items.String()
 }
 
-// epubWrapXHTML 包一层 XHTML 壳（EPUB 3 content/nav 共用形态）。
+// epubWrapXHTML wraps an XHTML shell (shared by EPUB 3 content and nav).
 func epubWrapXHTML(title, headExtra, body string) string {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="utf-8"?>` + "\n")
@@ -225,9 +234,10 @@ func epubWrapXHTML(title, headExtra, body string) string {
 	return b.String()
 }
 
-// epubBody 递归输出 XHTML 内容体。与 HTML 投影的差异：公式转义
-// （XHTML 严格性）、图片 src 重写到 OEBPS 内路径、读取失败的图片
-// 降级为替代文本、一级标题加锚点 id。
+// epubBody recursively emits the XHTML body. Differences from HTML
+// projection: formula escaping (XHTML strictness), image src rewritten to
+// OEBPS-relative paths, failed images degraded to alt text, level-1
+// headings get anchor ids.
 func epubBody(doc *Document, id NodeID, b *strings.Builder, mediaBy map[int]int, degraded map[int]bool, anchor *int) {
 	n := doc.Node(id)
 	if n == nil {
@@ -279,7 +289,7 @@ func epubBody(doc *Document, id NodeID, b *strings.Builder, mediaBy map[int]int,
 		}
 		mi := n.Media.Index
 		if degraded[mi] || mi < 0 || mi >= len(doc.Media) {
-			// 媒体读取失败：降级为节点上的替代文本段落。
+			// Media read failed: degrade to the node's alt-text paragraph.
 			if n.Media.Desc != "" {
 				b.WriteString("<p>" + escapeHTML(n.Media.Desc) + "</p>\n")
 			}
@@ -287,7 +297,7 @@ func epubBody(doc *Document, id NodeID, b *strings.Builder, mediaBy map[int]int,
 		}
 		seq := mediaBy[mi]
 		if seq == 0 {
-			return // 未内嵌（异常引用）
+			return // not embedded (invalid reference)
 		}
 		href := "images/img-" + strconv.Itoa(mi) + "." + epubExt(doc.Media[mi].MIMEType)
 		alt := ""
@@ -296,8 +306,8 @@ func epubBody(doc *Document, id NodeID, b *strings.Builder, mediaBy map[int]int,
 		}
 		b.WriteString(`<p><img src="` + href + `"` + alt + `/></p>` + "\n")
 	case LabelFormula:
-		// 公式：MathML 显示（EPUB 3 允许；片段自带 xmlns 声明），解析
-		// 失败降级为转义 latex 文本。
+		// Formula: MathML display (allowed in EPUB 3; the fragment carries its
+		// own xmlns declaration); on parse failure fall back to escaped latex text.
 		if mml := latexToMathML(n.Text); mml != "" {
 			b.WriteString(`<p class="formula">` + mml + `</p>` + "\n")
 		} else if n.Text != "" {
@@ -326,7 +336,7 @@ func epubBody(doc *Document, id NodeID, b *strings.Builder, mediaBy map[int]int,
 				b.WriteString("</li>\n")
 			}
 			b.WriteString("</" + tag + ">\n")
-			return // 列表项已消费
+			return // list items already consumed
 		}
 	}
 
@@ -335,7 +345,7 @@ func epubBody(doc *Document, id NodeID, b *strings.Builder, mediaBy map[int]int,
 	}
 }
 
-// epubOPF 构造 package 文档（元数据/清单/spine）。
+// epubOPF builds the package document (metadata/manifest/spine).
 func epubOPF(doc *Document, title string, media []epubMedia) string {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="utf-8"?>` + "\n")

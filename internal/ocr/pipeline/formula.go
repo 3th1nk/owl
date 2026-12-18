@@ -1,10 +1,12 @@
-// PP-FormulaNet 公式识别前处理。
+// PP-FormulaNet formula recognition preprocessing.
 //
-// 链路逐段对齐 MinerU pp_formulanet_plus_m/processors.py（RapidDoc 同源）：
-// crop_margin（归一化后 <200 为墨迹的包围盒）→ 短边 resize 384（PIL BILINEAR，
-// 缩小带抗混叠）→ thumbnail 长边 384 → 居中 pad 黑边 → 归一化
-// (x/255−0.7931)/0.1738 → 灰度 0.114R+0.587G+0.299B（处理器对 RGB 数组按
-// BGR 权重求灰度的"反接"，三源一致）→ pad 至 16 倍数（常量 1）。
+// The chain follows MinerU pp_formulanet_plus_m/processors.py (same origin as
+// RapidDoc) segment by segment: crop_margin (bounding box of pixels <200 after
+// normalization as ink) -> short-side resize to 384 (PIL BILINEAR, anti-aliased
+// downscaling) -> thumbnail long side 384 -> center pad black border -> normalize
+// (x/255-0.7931)/0.1738 -> grayscale 0.114R+0.587G+0.299B (processors apply BGR
+// weights to RGB arrays -- the reversed wiring, consistent across three sources)
+// -> pad to multiple of 16 (constant 1).
 package pipeline
 
 import (
@@ -13,11 +15,11 @@ import (
 	"github.com/3th1nk/owl/internal/ocr/imops"
 )
 
-// FormulaInputSize 为模型输入边长（inference.yml UniMERNetImgDecode）。
+// FormulaInputSize is the model input side length (inference.yml UniMERNetImgDecode).
 const FormulaInputSize = 384
 
-// FormulaPreprocess 把公式裁剪图转为模型输入 [H,W] float32（已 pad 到 16 倍数，
-// 行优先单通道）。
+// FormulaPreprocess converts a formula crop image to model input [H,W] float32
+// (padded to a multiple of 16, row-major single channel).
 func FormulaPreprocess(im *imops.Image) []float32 {
 	im = formulaCropMargin(im)
 	if im.H == 0 || im.W == 0 {
@@ -25,11 +27,11 @@ func FormulaPreprocess(im *imops.Image) []float32 {
 	}
 	im = formulaResizeShort(im, FormulaInputSize)
 	im = formulaThumbnail(im, FormulaInputSize)
-	// 居中 pad 黑（0）：delta//2 在左上，其余在右下
+	// center pad black (0): delta//2 on top/left, remainder on bottom/right
 	dw := FormulaInputSize - im.W
 	dh := FormulaInputSize - im.H
 	pl, pt := dw/2, dh/2
-	// 居中 pad 为 RGB 黑（ImageOps.expand 缺省 fill=0），归一化域的黑不是 0
+	// center pad is RGB black (ImageOps.expand default fill=0); black in the normalized domain is not 0
 	gray := make([]float32, FormulaInputSize*FormulaInputSize)
 	blackNorm := (float32(0)/255 - 0.7931) / 0.1738
 	for i := range gray {
@@ -38,7 +40,7 @@ func FormulaPreprocess(im *imops.Image) []float32 {
 	for y := 0; y < im.H; y++ {
 		for x := 0; x < im.W; x++ {
 			r, g, b := im.At(x, y)
-			// 归一化后按通道加权：灰度 = 0.114R + 0.587G + 0.299B
+			// weight channels after normalization: gray = 0.114R + 0.587G + 0.299B
 			vg := (float32(r)/255-0.7931)/0.1738*0.114 +
 				(float32(g)/255-0.7931)/0.1738*0.587 +
 				(float32(b)/255-0.7931)/0.1738*0.299
@@ -48,8 +50,9 @@ func FormulaPreprocess(im *imops.Image) []float32 {
 	return formulaPad16(gray, FormulaInputSize, FormulaInputSize, 0, 0)
 }
 
-// formulaPad16 把 [h,w] 灰度图 pad 到 16 倍数（右/下补常量 1，UniMERNet 归一化
-// 域的白色背景）。返回 [H16,W16]。
+// formulaPad16 pads a [h,w] grayscale image to multiples of 16 (pad right/bottom
+// with constant 1, the white background in the UniMERNet normalized domain).
+// Returns [H16,W16].
 func formulaPad16(gray []float32, w, h, offX, offY int) []float32 {
 	hw := (h + 15) / 16 * 16
 	ww := (w + 15) / 16 * 16
@@ -66,15 +69,16 @@ func formulaPad16(gray []float32, w, h, offX, offY int) []float32 {
 	return out
 }
 
-// formulaCropMargin 对齐 UniMERNetImgDecode.crop_margin：灰度（PIL L 变换）
-// 按 min/max 归一化后 <200 为墨迹，取墨迹包围盒裁剪；无墨迹或全同色返回原图。
+// formulaCropMargin follows UniMERNetImgDecode.crop_margin: grayscale (PIL L
+// transform) normalized by min/max, pixels <200 are ink; crop to the ink bounding
+// box; returns the original image if no ink or uniform color.
 func formulaCropMargin(im *imops.Image) *imops.Image {
 	minV, maxV := 255, 0
 	gray := make([]uint8, im.W*im.H)
 	for y := 0; y < im.H; y++ {
 		for x := 0; x < im.W; x++ {
 			r, g, b := im.At(x, y)
-			// PIL convert("L")：L = (R*299 + G*587 + B*114) / 1000（截断）
+			// PIL convert("L"): L = (R*299 + G*587 + B*114) / 1000 (truncated)
 			l := (int(r)*299 + int(g)*587 + int(b)*114) / 1000
 			if l < 0 {
 				l = 0
@@ -96,7 +100,7 @@ func formulaCropMargin(im *imops.Image) *imops.Image {
 	x0, y0, x1, y1 := im.W, im.H, -1, -1
 	for y := 0; y < im.H; y++ {
 		for x := 0; x < im.W; x++ {
-			// 归一化后 <200 即墨迹（浮点比较与参照一致）
+			// <200 after normalization is ink (floating-point comparison matches reference)
 			if float64(int(gray[y*im.W+x])-minV)/float64(maxV-minV)*255 < 200 {
 				if x < x0 {
 					x0 = x
@@ -126,7 +130,7 @@ func formulaCropMargin(im *imops.Image) *imops.Image {
 	return out
 }
 
-// formulaResizeShort 把短边缩放到 size（长边等比），PIL BILINEAR 语义。
+// formulaResizeShort scales the short side to size (long side proportional), PIL BILINEAR semantics.
 func formulaResizeShort(im *imops.Image, size int) *imops.Image {
 	short, long := im.W, im.H
 	if im.H < short {
@@ -143,26 +147,22 @@ func formulaResizeShort(im *imops.Image, size int) *imops.Image {
 	return pilResizeBilinear(im, nw, nh)
 }
 
-// formulaThumbnail 对齐 PIL Image.thumbnail（缺省 resample=BILINEAR 由 processors
-// 显式传入？否——processors 调 thumbnail 不传 resample，走缺省 BICUBIC！见
-// formulaThumbnailImpl 注释）。
-//
-// 注意：MinerU processors.py 的 img_decode 调 img.thumbnail((384,384)) 未传
-// resample，Pillow 缺省 BICUBIC + reducing_gap=2.0。此处按其真实行为对齐，
-// 详见 thumbnailBicubic。
+// formulaThumbnail follows PIL Image.thumbnail: MinerU processors.py img_decode
+// calls img.thumbnail((384,384)) without resample, so Pillow defaults apply
+// (BICUBIC + reducing_gap=2.0); aligned with actual behavior, see thumbnailBicubic.
 func formulaThumbnail(im *imops.Image, size int) *imops.Image {
 	return thumbnailBicubic(im, size)
 }
 
-// thumbnailBicubic 复刻 PIL Image.thumbnail 缺省形态：BICUBIC 缩放 +
-// reducing_gap=2.0 两步（整数倍 reduce 后再 bicubic resize）。
+// thumbnailBicubic replicates PIL Image.thumbnail defaults: BICUBIC scaling +
+// reducing_gap=2.0 two-step (integer reduce, then bicubic resize).
 func thumbnailBicubic(im *imops.Image, size int) *imops.Image {
 	im0W, im0H := im.W, im.H
 	nw, nh := thumbnailSize(im, size)
 	if nw == im.W && nh == im.H {
 		return im
 	}
-	// reducing_gap=2.0：整数倍 reduce 后再缩（源码 factor = int(原/目标/2)，0 取 1）
+	// reducing_gap=2.0: integer reduce then resize (source factor = int(orig/target/2), 0 becomes 1)
 	fx := int(float64(im.W) / float64(nw) / 2.0)
 	if fx == 0 {
 		fx = 1
@@ -173,31 +173,33 @@ func thumbnailBicubic(im *imops.Image, size int) *imops.Image {
 	}
 	if fx > 1 || fy > 1 {
 		im = pilReduce(im, fx, fy)
-		// PIL 把原 box 同除 factor 作为后续 resize 的 box：右/下边界 = 原宽/factor
-		// （可为 .5），scale 用它而非 reduce 后的图尺寸——中心与窗口因此有差
+		// PIL uses the original box divided by factor as the box for subsequent
+		// resize: right/bottom edge = orig width/factor (may be .5); scale uses it
+		// instead of the reduced image size -- center and window therefore differ
 		return pilResizeBicubicBox(im, float64(im0W)/float64(fx), float64(im0H)/float64(fy), nw, nh)
 	}
 	return pilResizeBicubic(im, nw, nh)
 }
 
-// thumbnailSize 复刻 PIL thumbnail 的 preserve_aspect_ratio：长边不超 size，
-// 边长取 floor/ceil 中更接近目标的（round_aspect；两个分支的衡量公式等价于
-// 接近 number 本身，平局取 floor）。
+// thumbnailSize replicates PIL thumbnail preserve_aspect_ratio: long side <= size,
+// edge chosen as floor/ceil closer to target (round_aspect; both branch metrics
+// are equivalent to closeness to number itself, ties take floor).
 func thumbnailSize(im *imops.Image, size int) (int, int) {
 	if im.W <= size && im.H <= size {
 		return im.W, im.H
 	}
 	aspect := float64(im.W) / float64(im.H)
-	if float64(size)/float64(size) >= aspect { // 竖图：height 取 size
+	if float64(size)/float64(size) >= aspect { // portrait: height = size
 		return roundAspect(float64(size) * aspect), size
 	}
 	return size, roundAspect(float64(size) / aspect)
 }
 
-// roundAspect 复刻 PIL round_aspect：floor(n)/ceil(n) 取更接近 n 者，至少 1。
+// roundAspect replicates PIL round_aspect: pick whichever of floor(n)/ceil(n) is
+// closer to n, at least 1.
 func roundAspect(n float64) int {
 	f, c := math.Floor(n), math.Ceil(n)
-	r := f // 平局取 floor（PIL min 的先见者胜）
+	r := f // ties take floor (PIL min first-wins)
 	if math.Abs(c-n) < math.Abs(f-n) {
 		r = c
 	}
@@ -208,14 +210,15 @@ func roundAspect(n float64) int {
 	return v
 }
 
-// pilReduce 对齐 PIL Image.reduce（Reduce.c）：输出尺寸向上取整；整块区域
-// (ss+块/2)×multiplier>>24 定点平均（multiplier 按 float 除后截断），奇数尺寸的
-// 尾行/尾列/角由部分块平均补齐（ImagingReduceCorners）。
+// pilReduce follows PIL Image.reduce (Reduce.c): output size rounds up; whole
+// blocks use (ss+block/2)*multiplier>>24 fixed-point averaging (multiplier
+// computed by float division then truncated), odd-size trailing row/col/corner
+// are completed with partial-block averages (ImagingReduceCorners).
 func pilReduce(im *imops.Image, fx, fy int) *imops.Image {
 	nw := (im.W + fx - 1) / fx
 	nh := (im.H + fy - 1) / fy
 	out := &imops.Image{W: nw, H: nh, RGB: make([]uint8, nw*nh*3)}
-	// PIL division_UINT32(scale, 8) = UINT32(2^32 / (2^8 × scale))（float 截断）
+	// PIL division_UINT32(scale, 8) = UINT32(2^32 / (2^8 * scale)) (float truncation)
 	mul := func(scale int) uint64 {
 		return uint64((1 << 30) * 4.0 / (float64(1<<8) * float64(scale)))
 	}
@@ -251,7 +254,7 @@ func pilReduce(im *imops.Image, fx, fy int) *imops.Image {
 			out.Set(x, y, r, g, b)
 		}
 	}
-	// 尾列（整行高 × 余宽）
+	// trailing column (full row height x remaining width)
 	if remW := im.W % fx; remW > 0 {
 		m := mul(remW * fy)
 		for y := 0; y < fullH; y++ {
@@ -259,7 +262,7 @@ func pilReduce(im *imops.Image, fx, fy int) *imops.Image {
 			out.Set(fullW, y, r, g, b)
 		}
 	}
-	// 尾行（整块宽 × 余高）
+	// trailing row (full block width x remaining height)
 	if remH := im.H % fy; remH > 0 {
 		m := mul(fx * remH)
 		for x := 0; x < fullW; x++ {
@@ -267,7 +270,7 @@ func pilReduce(im *imops.Image, fx, fy int) *imops.Image {
 			out.Set(x, fullH, r, g, b)
 		}
 	}
-	// 右下角（余宽 × 余高）
+	// bottom-right corner (remaining width x remaining height)
 	if remW := im.W % fx; remW > 0 {
 		if remH := im.H % fy; remH > 0 {
 			m := mul(remW * remH)
@@ -278,23 +281,23 @@ func pilReduce(im *imops.Image, fx, fy int) *imops.Image {
 	return out
 }
 
-// pilResizeBilinear 为 PIL Image.resize(BILINEAR) 语义（三角形核，support 1）。
+// pilResizeBilinear implements PIL Image.resize(BILINEAR) semantics (triangle kernel, support 1).
 func pilResizeBilinear(im *imops.Image, dw, dh int) *imops.Image {
 	return pilResize(im, dw, dh, triKernel, 1.0)
 }
 
-// pilResizeBicubic 为 PIL Image.resize(BICUBIC) 语义（Catmull-Rom a=−0.5，support 2）。
+// pilResizeBicubic implements PIL Image.resize(BICUBIC) semantics (Catmull-Rom a=-0.5, support 2).
 func pilResizeBicubic(im *imops.Image, dw, dh int) *imops.Image {
 	return pilResize(im, dw, dh, cubicKernel, 2.0)
 }
 
-// pilResizeBicubicBox 为带 box 的 BICUBIC：scale 按 box 尺寸（浮点，PIL C 端
-// float32），窗口 clamp 仍按图实际尺寸。
+// pilResizeBicubicBox is BICUBIC with a box: scale uses box size (floating-point,
+// float32 at the PIL C end), window clamping still uses actual image size.
 func pilResizeBicubicBox(im *imops.Image, inWF, inHF float64, dw, dh int) *imops.Image {
 	return pilResizeBox(im, inWF, inHF, dw, dh, cubicKernel, 2.0)
 }
 
-// triKernel 为 PIL BILINEAR 的三角形核。
+// triKernel is PIL BILINEAR's triangle kernel.
 func triKernel(x float64) float64 {
 	x = math.Abs(x)
 	if x < 1 {
@@ -303,7 +306,7 @@ func triKernel(x float64) float64 {
 	return 0
 }
 
-// cubicKernel 为 PIL BICUBIC 核（a=−0.5）。
+// cubicKernel is the PIL BICUBIC kernel (a=-0.5).
 func cubicKernel(x float64) float64 {
 	x = math.Abs(x)
 	if x < 1 {
@@ -315,22 +318,25 @@ func cubicKernel(x float64) float64 {
 	return 0
 }
 
-// pilResize 为 PIL Image.resize 语义（源码 _imagingresample.c 逐段对齐）：
-// 水平→竖直两趟（中间 uint8）；权重 float64 计算后定点化为 int32（×2^22 取整），
-// 累加 int64 带 2^21 半点偏置，输出算术右移 22 位后 clamp（Pillow 8bpc 路径）。
+// pilResize implements PIL Image.resize semantics (aligned segment by segment
+// with _imagingresample.c): horizontal then vertical two passes (intermediate
+// uint8); weights computed in float64 then fixed-pointed to int32 (x2^22 rounded),
+// accumulation int64 with 2^21 half-point bias, output arithmetic right shift 22
+// then clamp (Pillow 8bpc path).
 func pilResize(im *imops.Image, dw, dh int, kernel func(float64) float64, baseSupport float64) *imops.Image {
 	return pilResizeBox(im, float64(im.W), float64(im.H), dw, dh, kernel, baseSupport)
 }
 
-// pilResizeBox 为 pilResize 的 box 泛型版：scale 按浮点 box 尺寸（float32 化对齐
-// PIL 的 C 端 float 参数），窗口 clamp 按图实际尺寸。
+// pilResizeBox is the box-generic version of pilResize: scale uses floating-point
+// box size (cast to float32 to match PIL C float parameters), window clamping uses
+// actual image size.
 func pilResizeBox(im *imops.Image, inWF, inHF float64, dw, dh int, kernel func(float64) float64, baseSupport float64) *imops.Image {
-	// PIL precompute_coeffs 的 in0/in1 是 C float
+	// PIL precompute_coeffs in0/in1 are C float
 	inWF = float64(float32(inWF))
 	inHF = float64(float32(inHF))
 	wx := pilResizeWeightsBox(im.W, inWF, dw, kernel, baseSupport)
 	wy := pilResizeWeightsBox(im.H, inHF, dh, kernel, baseSupport)
-	// 水平趟：H×W → H×dw（uint8，PIL 中间缓冲即 uint8）
+	// horizontal pass: HxW -> Hxdw (uint8, PIL intermediate buffer is uint8)
 	mid := make([]uint8, im.H*dw*3)
 	for y := 0; y < im.H; y++ {
 		for x := 0; x < dw; x++ {
@@ -347,7 +353,7 @@ func pilResizeBox(im *imops.Image, inWF, inHF float64, dw, dh int, kernel func(f
 			mid[o+2] = pilFix8(acc[2])
 		}
 	}
-	// 竖直趟：H×dw → dh×dw
+	// vertical pass: Hxdw -> dhxdw
 	out := &imops.Image{W: dw, H: dh, RGB: make([]uint8, dw*dh*3)}
 	for y := 0; y < dh; y++ {
 		for x := 0; x < dw; x++ {
@@ -367,16 +373,18 @@ func pilResizeBox(im *imops.Image, inWF, inHF float64, dw, dh int, kernel func(f
 	return out
 }
 
-// pilWeight 为单个定点权重（K 为 ×2^22 定点值，Pos 为输入下标）。
+// pilWeight is a single fixed-point weight (K is the x2^22 fixed-point value,
+// Pos is the input index).
 type pilWeight struct {
 	Pos int
 	K   int32
 }
 
-// pilPrecisionBits 为 Pillow 8bpc 路径的定点精度（32−8−2）。
+// pilPrecisionBits is the fixed-point precision of the Pillow 8bpc path (32-8-2).
 const pilPrecisionBits = 22
 
-// pilFix8 对齐 Pillow clip8：定点和加 2^(P−1) 半点偏置后算术右移，0–255 截断。
+// pilFix8 matches Pillow clip8: add the 2^(P-1) half-point bias to the fixed-point
+// sum, arithmetic right shift, clamp to 0-255.
 func pilFix8(acc int64) uint8 {
 	v := (acc + 1<<(pilPrecisionBits-1)) >> pilPrecisionBits
 	if v < 0 {
@@ -388,15 +396,17 @@ func pilFix8(acc int64) uint8 {
 	return uint8(v)
 }
 
-// pilResizeWeights 计算一维的 PIL 重采样定点权重（源码 precompute_coeffs +
-// normalize_coeffs_8bpc）：center=(i+0.5)×scale；窗口 [round(center−support),
-// round(center+support)]（clamp）；权重 filter(d/filterscale) 归一化后按符号
-// ±0.5 偏置定点化（round half away from zero）。
+// pilResizeWeights computes 1D PIL resampling fixed-point weights (source
+// precompute_coeffs + normalize_coeffs_8bpc): center=(i+0.5)*scale; window
+// [round(center-support), round(center+support)] (clamped); weights
+// filter(d/filterscale) normalized then fixed-pointed with +/-0.5 bias by sign
+// (round half away from zero).
 func pilResizeWeights(sx, dx int, kernel func(float64) float64, baseSupport float64) [][]pilWeight {
 	return pilResizeWeightsBox(sx, float64(sx), dx, kernel, baseSupport)
 }
 
-// pilResizeWeightsBox：scale 用 box 浮点尺寸 inF，窗口 clamp 用图实际尺寸 sx。
+// pilResizeWeightsBox: scale uses the floating-point box size inF, window clamp
+// uses actual image size sx.
 func pilResizeWeightsBox(sx int, inF float64, dx int, kernel func(float64) float64, baseSupport float64) [][]pilWeight {
 	scale := inF / float64(dx)
 	filterscale := scale
@@ -407,7 +417,7 @@ func pilResizeWeightsBox(sx int, inF float64, dx int, kernel func(float64) float
 	invScale := 1.0 / filterscale
 	out := make([][]pilWeight, dx)
 	for i := 0; i < dx; i++ {
-		center := (float64(i)+0.5)*scale - 0.5 + 0.5 // = (i+0.5)×scale（kernel 参数含 +0.5）
+		center := (float64(i)+0.5)*scale - 0.5 + 0.5 // = (i+0.5)*scale (kernel argument includes +0.5)
 		lo := int(center - support + 0.5)
 		if lo < 0 {
 			lo = 0
@@ -425,7 +435,7 @@ func pilResizeWeightsBox(sx int, inF float64, dx int, kernel func(float64) float
 			sum += w
 		}
 		if sum == 0 {
-			// PIL：ww==0 时权重保持全零（输出黑）。取最近点防御。
+			// PIL: when ww==0 weights stay all-zero (black output). Use nearest point as defense.
 			x := int(math.Round(center - 0.5))
 			if x < 0 {
 				x = 0

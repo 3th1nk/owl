@@ -2,8 +2,9 @@ package font
 
 import "testing"
 
-// FuzzCMap CMap 解析模糊测试（设计十二章强制项：CMap 解析启用原生
-// fuzz）。覆盖 bfchar/bfrange/codespace 与代理对处理。
+// FuzzCMap fuzzes CMap parsing (design ch. 12 mandatory item: native fuzz
+// for CMap parsing). Covers bfchar/bfrange/codespace and surrogate pair
+// handling.
 func FuzzCMap(f *testing.F) {
 	f.Add(`/CIDInit /ProcSet findresource begin
 begincmap

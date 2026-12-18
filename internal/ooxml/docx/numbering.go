@@ -9,47 +9,50 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// 编号定义与计数器（ECMA-376 §17.9）：numbering.xml 的 abstractNum/lvl
-// 给出各级的起始值、格式与标签模板（lvlText，%N 引用第 N 级计数），
-// num 经 abstractNumId 引用 abstract 并可用 lvlOverride/startOverride
-// 覆盖。段落经 numPr 直接引用，或经样式的 numPr（沿 basedOn 链继承，
-// 见 styles.go）。计数按 (numId, ilvl) 推进：首次使用为 start，更深
-// 层级在使用更浅层级时复位——语义对齐 docling msword_backend 与 Word。
+// Numbering definitions and counters (ECMA-376 §17.9): abstractNum/lvl in
+// numbering.xml gives each level's start value, format and label template
+// (lvlText, %N references level N's counter); num references an abstract via
+// abstractNumId and may override with lvlOverride/startOverride. Paragraphs
+// reference numbering directly via numPr, or via the style's numPr (inherited
+// along the basedOn chain, see styles.go). Counts advance by (numId, ilvl):
+// first use takes start, and deeper levels reset when a shallower level is
+// used -- semantics aligned with docling msword_backend and Word.
 
-// numLvl 为一级编号定义。
+// numLvl is one level's numbering definition.
 type numLvl struct {
-	start int    // w:start，缺省 1
+	start int    // w:start, default 1
 	fmt   string // w:numFmt
-	text  string // w:lvlText 模板
+	text  string // w:lvlText template
 }
 
-// numOverride 为 num 对某一级的覆盖。
+// numOverride is a num's override for one level.
 type numOverride struct {
-	start   int     // startOverride，-1 表示无
-	replace *numLvl // w:lvl 完整替换，nil 表示无
+	start   int     // startOverride; -1 means none
+	replace *numLvl // full w:lvl replacement; nil means none
 }
 
-// abstractNum 为一个 abstractNum 的 9 级定义。
+// abstractNum is the 9-level definition of one abstractNum.
 type abstractNum struct {
 	lvls [9]numLvl
 }
 
-// numDef 为一个 num：引用的 abstract 与各级覆盖。
+// numDef is one num: referenced abstract and per-level overrides.
 type numDef struct {
 	abstract  int
 	overrides map[int]numOverride
 }
 
-// Numbering 为 numbering.xml 的解析结果与文档内的计数器状态。
+// Numbering holds the parsed numbering.xml and in-document counter state.
 type Numbering struct {
 	abstracts map[int]*abstractNum
 	nums      map[int]*numDef
-	counters  map[[2]int]int // (numId, ilvl) → 当前值
+	counters  map[[2]int]int // (numId, ilvl) -> current value
 	used      map[[2]int]bool
 }
 
-// ReadNumbering 定位并解析 numbering.xml（主部件 rels 的 numbering
-// 关系，回退 word/numbering.xml）。缺失或损坏返回 nil（无编号还原）。
+// ReadNumbering locates and parses numbering.xml (the numbering relationship
+// of the main part rels, falling back to word/numbering.xml). Returns nil if
+// missing or malformed (no numbering restoration).
 func ReadNumbering(p *ooxml.Package, mainPart string) *Numbering {
 	var data []byte
 	if rel, ok := p.RelsOf(mainPart).First("numbering"); ok && !rel.External {
@@ -64,10 +67,11 @@ func ReadNumbering(p *ooxml.Package, mainPart string) *Numbering {
 	return parseNumbering(data)
 }
 
-// parseNumbering 解析 numbering.xml。mc:AlternateContent 里 Choice 与
-// Fallback 的同名子元素按文档序取首个（custom 格式的 Fallback 为
-// decimal，两路都收时等价于取 Choice 的 custom，经 formatCounter 的
-// 缺省分支同样落到十进制）。
+// parseNumbering parses numbering.xml. Among same-named children in
+// mc:AlternateContent, Choice and Fallback take the first in document order
+// (a custom-format Fallback is decimal, so collecting both is equivalent to
+// taking Choice's custom, which also falls into decimal via formatCounter's
+// default branch).
 func parseNumbering(data []byte) *Numbering {
 	root, _ := ooxml.ParseTree(data)
 	n := &Numbering{
@@ -123,7 +127,7 @@ func parseNumbering(data []byte) *Numbering {
 	return n
 }
 
-// parseLvl 解析一级定义（abstractNum 的 lvl 或 lvlOverride 的 lvl）。
+// parseLvl parses one level definition (lvl in abstractNum or lvlOverride).
 func parseLvl(l *ooxml.TreeNode) numLvl {
 	lvl := numLvl{start: 1}
 	if e := l.Child("start"); e != nil {
@@ -140,8 +144,8 @@ func parseLvl(l *ooxml.TreeNode) numLvl {
 	return lvl
 }
 
-// level 取 (numId, ilvl) 的有效定义：num 的 lvlOverride 优先于
-// abstract 的定义。
+// level returns the effective definition for (numId, ilvl): num's lvlOverride
+// takes precedence over the abstract definition.
 func (n *Numbering) level(numId, ilvl int) (numLvl, bool) {
 	d, ok := n.nums[numId]
 	if !ok {
@@ -171,9 +175,10 @@ func (n *Numbering) abstractLevel(abstract, ilvl int) (numLvl, bool) {
 	return an.lvls[ilvl], true
 }
 
-// Marker 推进 (numId, ilvl) 的计数器并返回标签。项目符号（bullet）与
-// 无编号（none）返回空串——owl 以无序列表表达，不加字符标签；格式未知
-// 时按十进制（custom 与 ECMA 缺省分支）。未定义的 numId 返回空串。
+// Marker advances the (numId, ilvl) counter and returns the label. Bullets
+// and none return an empty string -- owl expresses them as unordered lists
+// without character labels; unknown formats fall back to decimal (custom and
+// the ECMA default branch). Undefined numId returns an empty string.
 func (n *Numbering) Marker(numId, ilvl int) string {
 	if n == nil || numId <= 0 {
 		return ""
@@ -198,8 +203,9 @@ func (n *Numbering) Marker(numId, ilvl int) string {
 		n.used[key] = true
 	}
 	n.resetDeeper(numId, ilvl)
-	// 标签模板：%N 引用第 N 级（1 基）计数；被引用层级尚未使用时取其
-	// 起始值（Word 语义：模板层级必先在浅层出现过，此为兜底）。
+	// Label template: %N references level N's (1-based) counter; a referenced
+	// level not yet used takes its start value (Word semantics: template levels
+	// must have appeared at a shallower level first; this is the fallback).
 	return placeholderRe.ReplaceAllStringFunc(lvl.text, func(s string) string {
 		d, err := parseInt(s[1:])
 		if err != nil || d < 1 || d > 9 {
@@ -217,8 +223,8 @@ func (n *Numbering) Marker(numId, ilvl int) string {
 	})
 }
 
-// resetDeeper 复位同一 numId 下更深层级的计数（切回浅层时，Word 重新
-// 从 start 计数）。
+// resetDeeper resets counters of deeper levels under the same numId (when
+// returning to a shallower level, Word restarts counting from start).
 func (n *Numbering) resetDeeper(numId, ilvl int) {
 	for j := ilvl + 1; j <= 8; j++ {
 		key := [2]int{numId, j}
@@ -227,12 +233,13 @@ func (n *Numbering) resetDeeper(numId, ilvl int) {
 	}
 }
 
-// placeholderRe 匹配 lvlText 的 %N 占位。
+// placeholderRe matches %N placeholders in lvlText.
 var placeholderRe = regexp.MustCompile(`%\d`)
 
-// formatCounter 把计数按编号格式转成文本（集合对齐 docling 的可见
-// 编号格式；ideographTraditional/Zodiac 与 decimalEnclosedCircle 超出
-// 符号表时按 ECMA 落回十进制）。
+// formatCounter converts a counter to text by numbering format (the set
+// aligns with docling's visible numbering formats; ideographTraditional/Zodiac
+// and decimalEnclosedCircle fall back to decimal per ECMA beyond the symbol
+// table).
 func formatCounter(v int, kind string) string {
 	switch kind {
 	case "lowerRoman":
@@ -244,7 +251,7 @@ func formatCounter(v int, kind string) string {
 	case "upperLetter":
 		return letterMarker(v, 'A')
 	case "decimalZero":
-		return fmt.Sprintf("%02d", v) // 占位：见下方 import 修正
+		return fmt.Sprintf("%02d", v) // placeholder: see import fix below
 	case "decimalFullWidth":
 		if v < 0 {
 			return strconv.Itoa(v)
@@ -255,7 +262,7 @@ func formatCounter(v int, kind string) string {
 	case "chineseCounting":
 		return chineseCounting(v)
 	case "chineseCountingThousand":
-		if v >= 10 && v <= 19 { // 十..十九不带一（Word 同）
+		if v >= 10 && v <= 19 { // 10..19 have no leading 1 (same as Word)
 			return "十" + string(letterDigit(v-10))
 		}
 		return chineseGrouped(v, "一二三四五六七八九", [4]string{"", "十", "百", "千"}, "万", "〇")
@@ -269,12 +276,12 @@ func formatCounter(v int, kind string) string {
 		return sequenceMarker(v, "子丑寅卯辰巳午未申酉戌亥")
 	case "decimalEnclosedCircle":
 		return sequenceMarker(v, "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳")
-	default: // decimal、ordinal、custom 与未知格式
+	default: // decimal, ordinal, custom and unknown formats
 		return strconv.Itoa(v)
 	}
 }
 
-// letterMarker 字母编号：1→a、26→z、27→aa（docling/Word 同公式）。
+// letterMarker produces alphabetic numbering: 1->a, 26->z, 27->aa (same formula as docling/Word).
 func letterMarker(v int, base rune) string {
 	if v < 1 {
 		return strconv.Itoa(v)
@@ -284,7 +291,7 @@ func letterMarker(v int, base rune) string {
 	return strings.Repeat(string(base+rune(n-1)), repeat)
 }
 
-// positionalMarker 位置数字：逐位映射（10 → 一〇），越界落回十进制。
+// positionalMarker maps digits positionally (digit by digit), falling back to decimal when out of range.
 func positionalMarker(v int, digits string) string {
 	if v < 0 {
 		return strconv.Itoa(v)
@@ -301,7 +308,7 @@ func positionalMarker(v int, digits string) string {
 	return b.String()
 }
 
-// sequenceMarker 符号序列（1 基），越界落回十进制（ECMA 缺省）。
+// sequenceMarker indexes a symbol sequence (1-based), falling back to decimal out of range (ECMA default).
 func sequenceMarker(v int, symbols string) string {
 	runes := []rune(symbols)
 	if v >= 1 && v <= len(runes) {
@@ -310,7 +317,7 @@ func sequenceMarker(v int, symbols string) string {
 	return strconv.Itoa(v)
 }
 
-// roman 罗马数字（1..3999，越界落回十进制）。
+// roman converts to Roman numerals (1..3999, decimal out of range).
 func roman(v int) string {
 	if v < 1 || v > 3999 {
 		return strconv.Itoa(v)
@@ -333,8 +340,8 @@ func roman(v int) string {
 	return b.String()
 }
 
-// chineseCounting 中文计数：1..99 按十一、二十一（十不带一），100 起
-// 逐位映射（零为 ECMA 的 ○）。
+// chineseCounting: Chinese counting: below 100 uses tens and ones (no
+// leading one before ten); 100+ mapped positionally (zero is ECMA's ○).
 func chineseCounting(v int) string {
 	if v < 0 {
 		return strconv.Itoa(v)
@@ -361,9 +368,10 @@ func chineseCounting(v int) string {
 
 func letterDigit(i int) rune { return []rune("一二三四五六七八九")[i] }
 
-// chineseGrouped 带位分组（对齐 docling/Word）：每个非零数字跟其单位
-// （个十百千循环），万位处理后接万字符，其后首个非零数字前补一个零字
-// （101 → 一百〇一，100010 → 一十万〇一十）。
+// chineseGrouped does positional grouping (aligned with docling/Word): each
+// nonzero digit is followed by its unit (ones/tens/hundreds/thousands cycle),
+// the myriad position is followed by the myriad char, and a zero char precedes
+// the next nonzero digit after it (101 and 100010 include the zero marker).
 func chineseGrouped(v int, digits string, units [4]string, myriad, zero string) string {
 	if v < 0 {
 		return strconv.Itoa(v)
@@ -371,7 +379,7 @@ func chineseGrouped(v int, digits string, units [4]string, myriad, zero string) 
 	if v == 0 {
 		return zero
 	}
-	if v >= 1000000 { // Word：百万起渲染为空
+	if v >= 1000000 { // Word: renders as empty from one million
 		return ""
 	}
 	d := []rune(digits)
@@ -398,7 +406,9 @@ func chineseGrouped(v int, digits string, units [4]string, myriad, zero string) 
 	return b.String()
 }
 
-// japaneseCounting 日文计数：千/百/十前的一省略（千以下），万组后带一千。
+// japaneseCounting: Japanese counting: omits the leading one before
+// thousand/hundred/ten (below 1000), and writes one before thousand after a
+// myriad group.
 func japaneseCounting(v int) string {
 	if v < 0 {
 		return strconv.Itoa(v)

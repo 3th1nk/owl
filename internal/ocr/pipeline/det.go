@@ -1,5 +1,6 @@
-// Package pipeline 组装 PP-OCR 管线的检测、方向分类与识别三个模块的
-// 前后处理(语义对齐 paddlex 3.8 源码)。
+// Package pipeline assembles the pre/post-processing of the PP-OCR pipeline's
+// detection, direction classification and recognition modules (semantics
+// aligned with the paddlex 3.8 source).
 package pipeline
 
 import (
@@ -9,7 +10,8 @@ import (
 	"github.com/3th1nk/owl/internal/ocr/imops"
 )
 
-// RoundHalfEven 半偶取整(Python 的 round;det 尺寸与坐标换算依赖它)。
+// RoundHalfEven rounds half to even (Python's round; det size and coordinate
+// conversions depend on it).
 func RoundHalfEven(v float64) float64 {
 	f := math.Floor(v)
 	diff := v - f
@@ -25,16 +27,17 @@ func RoundHalfEven(v float64) float64 {
 	return f + 1
 }
 
-// DetInput 为检测模型的输入(NHWC float32,已归一化)。
+// DetInput is the detection model input (NHWC float32, normalized).
 type DetInput struct {
 	Data           []float32
-	W, H           int // 网络输入尺寸(32 倍数)
-	SrcW, SrcH     int // 原图尺寸
+	W, H           int // network input size (multiple of 32)
+	SrcW, SrcH     int // source image size
 	RatioW, RatioH float64
 }
 
-// DetPreprocess 检测前处理:RGB 图 → 缩放(limit_type=min)→ 归一化(ImageNet)。
-// 语义对齐 paddlex DetResizeForTest(resize_type 0)+ NormalizeImage。
+// DetPreprocess performs detection preprocessing: RGB image -> resize
+// (limit_type=min) -> normalize (ImageNet).
+// Semantics aligned with paddlex DetResizeForTest(resize_type 0) + NormalizeImage.
 func DetPreprocess(im *imops.Image) (*DetInput, error) {
 	h, w := im.H, im.W
 	if h+w < 64 {
@@ -73,7 +76,7 @@ func DetPreprocess(im *imops.Image) (*DetInput, error) {
 		nw = 32
 	}
 	data := imops.ResizeF32(im, nw, nh)
-	// 归一化:RGB × 1/255,减 ImageNet 均值除方差(通道维 stride 3)
+	// normalize: RGB * 1/255, subtract ImageNet mean and divide by std (channel stride 3)
 	for p := 0; p < len(data); p += 3 {
 		data[p] = (data[p]/255 - DET_MEAN[0]) / DET_STD[0]
 		data[p+1] = (data[p+1]/255 - DET_MEAN[1]) / DET_STD[1]
@@ -92,7 +95,7 @@ func maxI(a, b int) int {
 	return b
 }
 
-// 检测参数(OCR.yaml 官方缺省)。
+// Detection parameters (official OCR.yaml defaults).
 const (
 	DET_LIMIT    = 64
 	DET_MAX_SIDE = 4000
@@ -107,8 +110,9 @@ var (
 	DET_STD  = [3]float32{0.229, 0.224, 0.225}
 )
 
-// DetPostprocess DB 后处理:概率图 → 原图坐标四点框(已排序)。
-// prob 为 det 输出 (1,1,nh,nw) 逻辑 NCHW 的连续数据。
+// DetPostprocess is DB postprocessing: probability map -> sorted 4-point boxes
+// in source-image coordinates.
+// prob is det output (1,1,nh,nw) in contiguous logical NCHW layout.
 func (p *DetParams) DetPostprocess(prob []float32, nw, nh, srcW, srcH int) [][4][2]float64 {
 	if p.Thresh == 0 {
 		p.Thresh = DB_THRESH
@@ -148,7 +152,7 @@ func (p *DetParams) DetPostprocess(prob []float32, nw, nh, srcW, srcH int) [][4]
 		if p.BoxThresh > score {
 			continue
 		}
-		// 圆角外扩(pyclipper 整数坐标)
+		// unclip rounded corners (pyclipper integer coordinates)
 		ipts := make([][2]float64, 4)
 		for i, q := range pts {
 			ipts[i] = [2]float64{math.Round(q[0]), math.Round(q[1])}
@@ -171,7 +175,7 @@ func (p *DetParams) DetPostprocess(prob []float32, nw, nh, srcW, srcH int) [][4]
 		if sside2 < 5 { // min_size + 2
 			continue
 		}
-		// 映射回原图坐标(round 半偶 + clip)
+		// map back to source image coordinates (round half even + clip)
 		ws := float64(srcW) / float64(nw)
 		hs := float64(srcH) / float64(nh)
 		var poly [4][2]float64
@@ -198,7 +202,7 @@ func (p *DetParams) DetPostprocess(prob []float32, nw, nh, srcW, srcH int) [][4]
 	return out
 }
 
-// DetParams 为检测后处理的参数集合(由引擎选项填充)。
+// DetParams holds detection postprocessing parameters (populated from engine options).
 type DetParams struct {
 	Thresh    float64
 	BoxThresh float64
@@ -207,7 +211,8 @@ type DetParams struct {
 	Dilate    bool
 }
 
-// dilate3x3 对二值图做 3×3 最大值膨胀(官方 dilated=True 时的形态学膨胀)。
+// dilate3x3 applies a 3x3 max dilation to the binary bitmap (morphological
+// dilation when official dilated=True).
 func dilate3x3(bitmap []uint8, w, h int) {
 	out := make([]uint8, len(bitmap))
 	for y := 0; y < h; y++ {
@@ -230,8 +235,8 @@ func dilate3x3(bitmap []uint8, w, h int) {
 	copy(bitmap, out)
 }
 
-// CropLine 对应 get_minarea_rect_crop:最小面积矩形规范化 + 透视裁剪;
-// 高宽比 ≥ 1.5 时旋转 90°。
+// CropLine corresponds to get_minarea_rect_crop: minimum-area rectangle
+// normalization + perspective crop; rotates 90 degrees when aspect ratio >= 1.5.
 func CropLine(im *imops.Image, pts [][2]float64) *imops.Image {
 	ip := make([]geom.Point, len(pts))
 	for i, p := range pts {

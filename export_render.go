@@ -1,11 +1,13 @@
 package owl
 
-// 公共页面渲染：PDF 页面栅格化为位图（internal/pdf/raster 的包装层，
-// 不暴露对象层类型）。渲染为 OCR 级保真——保证内容完整可读（文字/
-// 图形/图像/渐变/注释，pdf.js 语料全页渲染零失败），色彩管理为近似
-// （ICCBased 按分量数映射设备空间）。输入独立重新解析，与 Parse
-// 返回的 Document 无关（不延长其内存生命周期）。渲染只产出像素，
-// 编码格式（PNG/JPEG/WebP…）由业务层自行选择。
+// Public page rendering: rasterizes PDF pages to bitmaps (wrapper around
+// internal/pdf/raster; object-layer types are not exposed). Rendered at
+// OCR-grade fidelity -- content stays complete and readable (text, graphics,
+// images, gradients, annotations; zero failures across pdf.js full-page corpus
+// renders), with approximate color management (ICCBased space mapped by
+// component count). Input is re-parsed independently of the Document returned
+// by Parse (does not extend its memory lifetime). Rendering returns pixels only;
+// the encoding format (PNG/JPEG/WebP...) is chosen by the caller.
 
 import (
 	"context"
@@ -16,22 +18,23 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
-// RenderPageResult 为单页渲染结果。
+// RenderPageResult is the single-page render result.
 type RenderPageResult struct {
-	// Image 为不透明白底位图（左上原点）。
+	// Image is an opaque white-background bitmap (top-left origin).
 	Image *image.RGBA
-	// PageW/PageH 为页面显示宽高（pt，经 /CropBox 截切与 /Rotate 归一）；
-	// 像素坐标与 pt 的换算 = px × PageW / Image 边界宽。
+	// PageW/PageH are the displayed page dimensions in pt (after /CropBox
+	// clipping and /Rotate normalization); pixel-to-pt conversion =
+	// px * PageW / Image bounds width.
 	PageW float64
 	PageH float64
-	// Rotate 为页面显示旋转（0/90/180/270），已作用于 Image。
+	// Rotate is the displayed page rotation (0/90/180/270), already applied to Image.
 	Rotate int
 }
 
-// RenderPage 把 PDF 文档的第 page 页（1 起始）栅格化为位图。data 为
-// 完整 PDF 文件字节；分辨率由 WithRenderDPI 控制（缺省 200），加密
-// 文档用 WithPassword。渲染为解析 + 栅格化两步，耗时随页面复杂度
-// 与 DPI 线性增长。
+// RenderPage rasterizes the given page (1-based) of a PDF document to a bitmap.
+// data is the full PDF file bytes; resolution is controlled by WithRenderDPI
+// (default 200); encrypted documents use WithPassword. Rendering has two steps,
+// parse and rasterize, with time growing linearly with page complexity and DPI.
 func RenderPage(ctx context.Context, data []byte, page int, opts ...Option) (*RenderPageResult, error) {
 	if len(data) == 0 {
 		return nil, ErrEmptySource

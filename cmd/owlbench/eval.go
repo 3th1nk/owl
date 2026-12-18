@@ -1,13 +1,16 @@
 package main
 
-// olmOCR-Bench 测试判定（对齐 allenai/olmocr olmocr/bench/tests.py，
-// 2026-12-15 核对；math 类型需 KaTeX 渲染比对，Go 不移植——调用方跳过）。
+// olmOCR-Bench test judgments (matching allenai/olmocr
+// olmocr/bench/tests.py, checked 2026-12-15; math requires KaTeX rendering
+// comparison and is not ported to Go -- callers skip it).
 //
-// 与 Python 原版的刻意偏差：partial_ratio 与
-// find_near_matches 的原生实现为 rapidfuzz/fuzzysearch 库；此处以
-// Levenshtein 自由起点对齐 DP 等价实现（partial_ratio 的库实现基于
-// Indel 距离，替换计 2 分而非 1 分——对判定阈值的影响在等价性校验里
-// 以 owl 基线跑批口径覆盖，回归门按 owl 自身基线计）。
+// Deliberate deviations from the Python original: partial_ratio and
+// find_near_matches natively use the rapidfuzz/fuzzysearch libraries; here
+// they are implemented equivalently with free-start Levenshtein alignment DP
+// (the partial_ratio library implementation uses Indel distance, counting a
+// substitution as 2 instead of 1 -- its impact on thresholds is covered by the
+// owl baseline run convention in equivalence checks; regression gates use owl's
+// own baseline).
 
 import (
 	"fmt"
@@ -17,27 +20,24 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// normalizeText 对齐 tests.py 的 normalize_text：markdown 剥离 → 空白
-// 折叠 → NFC → 标点 ASCII 化。
+// normalizeText matches tests.py normalize_text: markdown stripping ->
+// whitespace collapsing -> NFC -> ASCII punctuation.
 func normalizeText(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
-	// <br> 与 <br/> → 空格
+	// <br> and <br/> -> space
 	s = replaceRegex(s, "<br>", "<br/>", " ")
-	// 粗体（**…** 与 __…__，单行内）
+	// Bold (**...** and __...__, within a line)
 	s = stripPaired(s, "**")
 	s = stripPaired(s, "__")
 	s = strings.ReplaceAll(s, "<b>", "")
 	s = strings.ReplaceAll(s, "</b>", "")
 	s = strings.ReplaceAll(s, "<i>", "")
 	s = strings.ReplaceAll(s, "</i>", "")
-	// 斜体（*…* 与 _…_ 成对，单行内）
+	// Italic (*...* and _..._ paired, within a line)
 	s = stripPaired(s, "*")
 	s = stripPaired(s, "_")
-	// 空白折叠
 	s = collapseSpace(s)
-	// NFC 归一
 	s = normNFC(s)
-	// 标点 ASCII 化
 	r := strings.NewReplacer(
 		"‘", "'", "’", "'", "‚", "'",
 		"“", `"`, "”", `"`, "„", `"`,
@@ -47,8 +47,8 @@ func normalizeText(s string) string {
 	return r.Replace(s)
 }
 
-// replaceRegex 替换字面 <br>/<br/> 变体（避免引入 regexp 依赖路径——
-// 就地处理两种形态）。
+// replaceRegex replaces literal <br>/<br/> variants (avoiding a regexp
+// dependency path -- handles both forms in place).
 func replaceRegex(s, a, b, repl string) string {
 	for _, pat := range []string{a, b} {
 		s = strings.ReplaceAll(s, pat, repl)
@@ -56,10 +56,12 @@ func replaceRegex(s, a, b, repl string) string {
 	return s
 }
 
-// stripPaired 移除成对标记（单行内：闭合不得跨行；未闭合的标记按
-// 字面保留）。线性单遍：每个标记出现至多触发一次 Index，整体 O(n×标记数)
-// ——旧实现遇未闭合标记逐字节全文重扫为 O(n²)，评测"挂起"数十分钟的根因
-// （md 里孤立 * / _ 极常见：3*3、snake_case）。
+// stripPaired removes paired markers (within a line: closing must not cross
+// lines; unclosed markers are kept literally). Linear single pass: each marker
+// occurrence triggers at most one Index, O(n * marker count) overall -- the old
+// implementation rescanned the full text byte by byte on unclosed markers,
+// O(n^2), which caused evaluations to "hang" for tens of minutes (isolated * /
+// _ are very common in md: 3*3, snake_case).
 func stripPaired(s, mark string) string {
 	if !strings.Contains(s, mark) {
 		return s
@@ -72,7 +74,7 @@ func stripPaired(s, mark string) string {
 		if lineEnd >= 0 {
 			segEnd = i + lineEnd
 		}
-		// 行内逐对消费标记。
+		// Consume markers in pairs within the line.
 		j := i
 		for j < segEnd {
 			k := strings.Index(s[j:segEnd], mark)
@@ -84,7 +86,7 @@ func stripPaired(s, mark string) string {
 			k += j
 			closeK := strings.Index(s[k+len(mark):segEnd], mark)
 			if closeK < 0 {
-				// 未闭合：标记按字面保留，跳过该标记继续。
+				// Unclosed: keep the marker literally and skip past it.
 				b.WriteString(s[j : k+len(mark)])
 				j = k + len(mark)
 				continue
@@ -103,7 +105,7 @@ func stripPaired(s, mark string) string {
 	return b.String()
 }
 
-// collapseSpace 折叠全部空白为单空格。
+// collapseSpace collapses all whitespace to a single space.
 func collapseSpace(s string) string {
 	var b strings.Builder
 	prevSpace := false
@@ -121,12 +123,12 @@ func collapseSpace(s string) string {
 	return strings.Trim(b.String(), " ")
 }
 
-// normNFC 经 x/text/unicode/norm。
+// normNFC uses x/text/unicode/norm.
 func normNFC(s string) string { return norm.NFC.String(s) }
 
-// partialRatio 计算 needle 相对 haystack 的最佳模糊包含相似度（0–100）。
-// 自由起点 Levenshtein 对齐：best = min_j dp[m][j]，similarity =
-// (1 - best/len(needle)) × 100。
+// partialRatio computes the best fuzzy containment similarity of needle in
+// haystack (0-100). Free-start Levenshtein alignment: best = min_j dp[m][j],
+// similarity = (1 - best/len(needle)) * 100.
 func partialRatio(needle, hay string) float64 {
 	if len(needle) == 0 || len(hay) == 0 {
 		if len(needle) == len(hay) {
@@ -139,7 +141,7 @@ func partialRatio(needle, hay string) float64 {
 	prev := make([]int, len(h)+1)
 	cur := make([]int, len(h)+1)
 	for j := 0; j <= len(h); j++ {
-		prev[j] = 0 // 自由起点
+		prev[j] = 0 // free start
 	}
 	best := m
 	for i := 1; i <= m; i++ {
@@ -149,12 +151,12 @@ func partialRatio(needle, hay string) float64 {
 			if n[i-1] == h[j-1] {
 				cost = 0
 			}
-			v := prev[j-1] + cost // 替换/匹配
+			v := prev[j-1] + cost // substitution/match
 			if prev[j]+1 < v {
-				v = prev[j] + 1 // needle 删字符
+				v = prev[j] + 1 // delete needle char
 			}
 			if cur[j-1]+1 < v {
-				v = cur[j-1] + 1 // needle 插字符
+				v = cur[j-1] + 1 // insert needle char
 			}
 			cur[j] = v
 		}
@@ -163,7 +165,7 @@ func partialRatio(needle, hay string) float64 {
 		}
 		for j := 0; j <= len(h); j++ {
 			if cur[j] < best {
-				best = cur[j] // 任意中间位置即可能是最佳窗口终点
+				best = cur[j] // any intermediate position can be the best window end
 			}
 		}
 		prev, cur = cur, prev
@@ -171,8 +173,9 @@ func partialRatio(needle, hay string) float64 {
 	return (1 - float64(best)/float64(m)) * 100
 }
 
-// nearMatchStarts 返回 needle 在 haystack 中编辑距离 ≤ maxDist 的全部
-// 匹配起点（自由起点 DP，start 列随最优路径回溯）。
+// nearMatchStarts returns all match start positions where needle in haystack
+// has edit distance <= maxDist (free-start DP; the start column traces back
+// along the optimal path).
 func nearMatchStarts(needle, hay string, maxDist int) []int {
 	n, h := []rune(needle), []rune(hay)
 	m := len(n)
@@ -213,7 +216,7 @@ func nearMatchStarts(needle, hay string, maxDist int) []int {
 		prevD, curD = curD, prevD
 		prevS, curS = curS, prevS
 	}
-	// 去重保序。
+	// Deduplicate, preserving order.
 	seen := map[int]bool{}
 	var out []int
 	for _, s := range ends {
@@ -225,7 +228,7 @@ func nearMatchStarts(needle, hay string, maxDist int) []int {
 	return out
 }
 
-// runTest 分派单条测试判定。math 返回 (false, "not-implemented")。
+// runTest dispatches a single test judgment. math returns (false, "not-implemented").
 func runTest(tc *testcase, md string) (bool, string) {
 	switch tc.Type {
 	case "present", "absent":
@@ -246,7 +249,7 @@ func runTest(tc *testcase, md string) (bool, string) {
 	return false, "unknown type " + tc.Type
 }
 
-// presenceThreshold 阈值 = 1 - max_diffs/len(query)。
+// presenceThreshold returns 1 - max_diffs/len(query).
 func presenceThreshold(query string, maxDiffs int) float64 {
 	l := len([]rune(query))
 	if l == 0 {
@@ -255,14 +258,14 @@ func presenceThreshold(query string, maxDiffs int) float64 {
 	return 1.0 - float64(maxDiffs)/float64(l)
 }
 
-// runPresence present/absent。
+// runPresence judges present/absent.
 func runPresence(tc *testcase, md string, absent bool) (bool, string) {
 	query := normalizeText(tc.Text)
 	doc := normalizeText(md)
 	if tc.CaseSensitiveOff {
 		query, doc = strings.ToLower(query), strings.ToLower(doc)
 	}
-	// first_n / last_n 截断（基准语料当前未用，支持保留）。
+	// first_n / last_n truncation (unused by the current benchmark corpus, retained for support).
 	rn := []rune(doc)
 	if tc.FirstN != nil && tc.LastN != nil {
 		doc = string(rn[:minInt(*tc.FirstN, len(rn))]) + string(rn[maxInt(0, len(rn)-*tc.LastN):])
@@ -285,7 +288,7 @@ func runPresence(tc *testcase, md string, absent bool) (bool, string) {
 	return false, fmt.Sprintf("expected present %q (threshold %.3f, best %.3f)", trunc(query, 40), threshold, best)
 }
 
-// runOrder order：before 与 after 双 near-match 且 before 在前。
+// runOrder judges order: both before and after near-match and before comes first.
 func runOrder(tc *testcase, md string) (bool, string) {
 	doc := normalizeText(md)
 	before := normalizeText(tc.Before)

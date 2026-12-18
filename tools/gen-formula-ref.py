@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""生成公式前处理链的逐阶段参照 dump（Go 侧 formula_pre_test.go 对拍）。
+"""Generate per-stage reference dumps of the formula preprocessing chain (cross-checked by Go formula_pre_test.go).
 
-用法: <venv-python> tools/gen-formula-ref.py <输出目录>
-      （脚本依赖 Pillow 与 numpy，需使用装有二者的 Python 解释器）
+Usage: <venv-python> tools/gen-formula-ref.py <output dir>
+      (script depends on Pillow and numpy; use a Python interpreter with both installed)
 
-处理器逻辑内联自 MinerU mineru/model/mfr/pp_formulanet/processors.py
-（Apache-2.0），不改行为：crop_margin → 短边 resize(BILINEAR) →
-thumbnail（缺省 BICUBIC + reducing_gap=2）→ 居中 pad → 归一化 →
-灰度(0.114R+0.587G+0.299B) → pad 16 倍数。
+Processor logic is inlined from MinerU mineru/model/mfr/pp_formulanet/processors.py
+(Apache-2.0), behavior unchanged: crop_margin -> short-side resize(BILINEAR) ->
+thumbnail (default BICUBIC + reducing_gap=2) -> center pad -> normalize ->
+grayscale (0.114R+0.587G+0.299B) -> pad to multiple of 16.
 
-输出: <目录>/case<N>/{stage0..3.bin, final.bin, meta.json}，
-Go 测试设 OWL_FORMULA_PRE_REF=<目录> 运行。
+Output: <dir>/case<N>/{stage0..3.bin, final.bin, meta.json}; run Go tests with
+OWL_FORMULA_PRE_REF=<dir>.
 """
 
 import json
@@ -46,7 +46,7 @@ def transform(img):
     mean = np.array([0.7931] * 3, dtype="float32").reshape(1, 1, 3)
     std = np.array([0.1738] * 3, dtype="float32").reshape(1, 1, 3)
     x = (img.astype("float32") * (1 / 255.0) - mean) / std
-    # gray_image(img, color_order='bgr') 对 RGB 序数组 = ch0*0.114+ch1*0.587+ch2*0.299
+    # gray_image(img, color_order='bgr') on RGB-ordered array = ch0*0.114+ch1*0.587+ch2*0.299
     gray = x[:, :, 0] * 0.114 + x[:, :, 1] * 0.587 + x[:, :, 2] * 0.299
     return np.stack([gray] * 3, axis=2)
 
@@ -60,7 +60,7 @@ def format16(img):
 
 
 def synth_formula(rng, w, h):
-    """合成公式样张：白底黑色笔画段。"""
+    """Synthesize a formula sample: black stroke segments on white background."""
     img = np.full((h, w, 3), 255, dtype=np.uint8)
     for _ in range(max(w * h // 30, 200)):
         y0 = rng.integers(0, h - 6)
@@ -91,7 +91,7 @@ def main() -> None:
             c1.thumbnail((384, 384))
             np.array(c1).tofile(os.path.join(case, "stage3.bin"))
             meta.update({"th_w": c1.width, "th_h": c1.height})
-            # 居中 pad（img_decode 尾段）→ transform → format16
+            # center pad (img_decode tail) -> transform -> format16
             dw, dh = 384 - c1.width, 384 - c1.height
             pw, ph = dw // 2, dh // 2
             dec = np.array(ImageOps.expand(c1, (pw, ph, dw - pw, dh - ph)))

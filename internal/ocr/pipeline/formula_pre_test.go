@@ -1,8 +1,9 @@
-// 公式前处理链逐阶段对拍（参照由 tools/gen-formula-ref.py 的同源逻辑落盘）：
-// stage1 crop_margin / stage2 短边 resize / stage3 thumbnail / final 归一化
-// 灰度输入。门控环境变量：
+// Formula preprocessing chain stage-by-stage cross-check (references written by
+// matching logic in tools/gen-formula-ref.py): stage1 crop_margin / stage2
+// short-side resize / stage3 thumbnail / final normalized grayscale input.
+// Env gate:
 //
-//	OWL_FORMULA_PRE_REF  参照目录（/tmp/fml-pre-ref）
+//	OWL_FORMULA_PRE_REF  reference directory (/tmp/fml-pre-ref)
 package pipeline
 
 import (
@@ -19,7 +20,7 @@ func readMeta(t *testing.T, dir string) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
 	if err != nil {
-		t.Skipf("无参照 meta: %v", err)
+		t.Skipf("no reference meta: %v", err)
 	}
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -32,13 +33,13 @@ func readRGBBin(t *testing.T, dir, name string, wKey, hKey string) *imops.Image 
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
-		t.Skipf("无参照 %s: %v", name, err)
+		t.Skipf("no reference %s: %v", name, err)
 	}
 	meta := readMeta(t, dir)
 	iv := func(k string) int { return int(meta[k].(float64)) }
 	w, h := iv(wKey), iv(hKey)
 	if len(raw) != w*h*3 {
-		t.Fatalf("%s 尺寸 %d != %dx%d", name, len(raw), w, h)
+		t.Fatalf("%s size %d != %dx%d", name, len(raw), w, h)
 	}
 	return &imops.Image{W: w, H: h, RGB: raw}
 }
@@ -46,11 +47,11 @@ func readRGBBin(t *testing.T, dir, name string, wKey, hKey string) *imops.Image 
 func TestFormulaPreprocessReference(t *testing.T) {
 	root := os.Getenv("OWL_FORMULA_PRE_REF")
 	if root == "" {
-		t.Skip("未设 OWL_FORMULA_PRE_REF(参照目录),跳过")
+		t.Skip("OWL_FORMULA_PRE_REF (reference dir) not set, skipping")
 	}
 	cases, err := filepath.Glob(filepath.Join(root, "case*"))
 	if err != nil || len(cases) == 0 {
-		t.Skipf("参照目录无 case: %v", err)
+		t.Skipf("no case in reference dir: %v", err)
 	}
 	for _, dir := range cases {
 		dir := dir
@@ -70,14 +71,14 @@ func TestFormulaPreprocessReference(t *testing.T) {
 
 			got := FormulaPreprocess(src)
 			if got == nil {
-				t.Fatal("FormulaPreprocess 返回空")
+				t.Fatal("FormulaPreprocess returned empty")
 			}
 			wantRaw, err := os.ReadFile(filepath.Join(dir, "final.bin"))
 			if err != nil {
-				t.Skipf("无 final: %v", err)
+				t.Skipf("no final: %v", err)
 			}
 			if len(got)*4 != len(wantRaw) {
-				t.Fatalf("final 元素数 %d != 参照 %d", len(got), len(wantRaw)/4)
+				t.Fatalf("final elements %d != reference %d", len(got), len(wantRaw)/4)
 			}
 			maxD := 0.0
 			for i, v := range got {
@@ -87,9 +88,9 @@ func TestFormulaPreprocessReference(t *testing.T) {
 				}
 			}
 			if maxD > 1e-4 {
-				t.Fatalf("final 最大差 %.3e（>1e-4）", maxD)
+				t.Fatalf("final max diff %.3e (>1e-4)", maxD)
 			}
-			t.Logf("final 最大差 %.3e", maxD)
+			t.Logf("final max diff %.3e", maxD)
 		})
 	}
 }
@@ -98,11 +99,12 @@ func f32le(b []byte) float32 {
 	return math.Float32frombits(uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24)
 }
 
-// diffPix 逐像素比较两图，超阈报错并打印首个差异位置。
+// diffPix compares two images pixel by pixel; fails on threshold excess and
+// prints the first differing position.
 func diffPix(t *testing.T, stage string, got, want *imops.Image) {
 	t.Helper()
 	if got.W != want.W || got.H != want.H {
-		t.Fatalf("%s 尺寸 %dx%d != 参照 %dx%d", stage, got.W, got.H, want.W, want.H)
+		t.Fatalf("%s size %dx%d != reference %dx%d", stage, got.W, got.H, want.W, want.H)
 	}
 	n := 0
 	for y := 0; y < got.H; y++ {
@@ -111,7 +113,7 @@ func diffPix(t *testing.T, stage string, got, want *imops.Image) {
 			wr, wg, wb := want.At(x, y)
 			if gr != wr || gg != wg || gb != wb {
 				if n < 5 {
-					t.Logf("%s 首差异 (%d,%d): got (%d,%d,%d) want (%d,%d,%d)",
+					t.Logf("%s first diff (%d,%d): got (%d,%d,%d) want (%d,%d,%d)",
 						stage, x, y, gr, gg, gb, wr, wg, wb)
 				}
 				n++
@@ -119,6 +121,6 @@ func diffPix(t *testing.T, stage string, got, want *imops.Image) {
 		}
 	}
 	if n > 0 {
-		t.Fatalf("%s 差异像素 %d/%d", stage, n, got.W*got.H)
+		t.Fatalf("%s differing pixels %d/%d", stage, n, got.W*got.H)
 	}
 }

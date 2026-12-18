@@ -1,8 +1,8 @@
 package rtf
 
-// RTF 列表编号定义（listtable/listoverridetable）预解析：正文段落无
-// \listtext 时按 \ls/\ilvl 查 override 定义生成编号标记（对齐 DocVortex
-// _parse_lists/_format_marker）。
+// RTF list numbering definitions (listtable/listoverridetable) pre-parsing: when a body paragraph has no
+// \listtext, look up the override definition by \ls/\ilvl to generate the number marker
+// (aligned with DocVortex _parse_lists/_format_marker).
 
 import (
 	"fmt"
@@ -11,13 +11,13 @@ import (
 	"strings"
 )
 
-// rtfListLevel 为一个列表层级的编号格式与起始值。
+// rtfListLevel is the number format and start value for one list level.
 type rtfListLevel struct {
 	marker string // decimal/upper_roman/lower_roman/upper_alpha/lower_alpha/bullet/none
 	start  int
 }
 
-// rtfListDef 为一个 \ls 覆写实例对应的层级定义。
+// rtfListDef holds level definitions for one \ls override instance.
 type rtfListDef struct {
 	levels []rtfListLevel
 }
@@ -29,7 +29,7 @@ var (
 	reLevelStart = regexp.MustCompile(`\\levelstartat(-?\d+)`)
 )
 
-// rtfNFC 把 \levelnfc 值映射为内部 marker 名称。
+// rtfNFC maps a \levelnfc value to the internal marker name.
 func rtfNFC(n int) string {
 	switch n {
 	case 1:
@@ -48,8 +48,8 @@ func rtfNFC(n int) string {
 	return "decimal"
 }
 
-// matchingBrace 返回从 start 处 '{' 开始的匹配 '}' 下标（含嵌套，跳过
-// 转义的结构字符）；未闭合返回 -1。
+// matchingBrace returns the index of the '}' matching the '{' at start (nested groups handled,
+// escaped structural characters skipped); returns -1 if unclosed.
 func matchingBrace(data []byte, start int) int {
 	if start < 0 || start >= len(data) || data[start] != '{' {
 		return -1
@@ -61,7 +61,7 @@ func matchingBrace(data []byte, start int) int {
 			if i+1 < len(data) {
 				switch data[i+1] {
 				case '\\', '{', '}':
-					i++ // 转义结构字符
+					i++ // escaped structural character
 				}
 			}
 		case '{':
@@ -76,7 +76,7 @@ func matchingBrace(data []byte, start int) int {
 	return -1
 }
 
-// matchControlWord 判断 data[pos:] 是否以 \name 后跟非字母边界开始。
+// matchControlWord reports whether data[pos:] starts with \name followed by a non-letter boundary.
 func matchControlWord(data []byte, pos int, name string) bool {
 	if pos < 0 || pos+1+len(name) > len(data) || data[pos] != '\\' {
 		return false
@@ -88,8 +88,8 @@ func matchControlWord(data []byte, pos int, name string) bool {
 	return end >= len(data) || !isAlpha(data[end])
 }
 
-// destinationGroups 返回 data 中所有以 \name（允许前置 \*）为目标的组
-// 字节区间（含外层花括号），跳过已匹配组的内部。
+// destinationGroups returns byte ranges (including outer braces) of all groups in data targeting \name
+// (optional leading \*), skipping the interior of matched groups.
 func destinationGroups(data []byte, name string) [][]byte {
 	var out [][]byte
 	for i := 0; i < len(data); i++ {
@@ -122,7 +122,7 @@ func destinationGroups(data []byte, name string) [][]byte {
 	return out
 }
 
-// firstIntMatch 从正则匹配中取第一个整数（无则返回 ok=false）。
+// firstIntMatch takes the first integer from the regex match (ok=false if none).
 func firstIntMatch(re *regexp.Regexp, group []byte, start int) (int, bool) {
 	m := re.FindSubmatch(group)
 	if m == nil {
@@ -138,8 +138,8 @@ func firstIntMatch(re *regexp.Regexp, group []byte, start int) (int, bool) {
 	return v, true
 }
 
-// parseRTFLists 预解析 \listtable 与 \listoverridetable，返回 ls 覆写号
-// → 层级定义（无 listtext 时的编号来源）。
+// parseRTFLists pre-parses \listtable and \listoverridetable, returning ls override number
+// -> level definitions (the numbering source when there is no listtext).
 func parseRTFLists(data []byte) map[int]rtfListDef {
 	byListID := map[int][]rtfListLevel{}
 	for _, lt := range destinationGroups(data, "listtable") {
@@ -195,7 +195,7 @@ func parseRTFLists(data []byte) map[int]rtfListDef {
 	return result
 }
 
-// rtfRoman 把正整数格式化为罗马数字（越界回退十进制）。
+// rtfRoman formats a positive integer as Roman numerals (falls back to decimal when out of range).
 func rtfRoman(value int) string {
 	if value <= 0 || value > 3999 {
 		return strconv.Itoa(value)
@@ -217,7 +217,7 @@ func rtfRoman(value int) string {
 	return b.String()
 }
 
-// rtfAlpha 把正整数格式化为 Excel 风格字母编号。
+// rtfAlpha formats a positive integer as Excel-style letter numbering.
 func rtfAlpha(value int) string {
 	if value <= 0 {
 		return strconv.Itoa(value)
@@ -234,7 +234,7 @@ func rtfAlpha(value int) string {
 	return string(parts)
 }
 
-// formatRTFMarker 按层级 marker 格式化编号值。
+// formatRTFMarker formats a numbering value according to the level marker.
 func formatRTFMarker(marker string, value int) string {
 	switch marker {
 	case "upper_roman":
@@ -249,8 +249,8 @@ func formatRTFMarker(marker string, value int) string {
 	return strconv.Itoa(value)
 }
 
-// nextListMarker 生成无 \listtext 时的列表标记（有序含 "." 后缀；无序
-// 返回空串由调用方按项目符号处理）。
+// nextListMarker generates the list marker when there is no \listtext (ordered markers have a "."
+// suffix; unordered returns an empty string and the caller handles it as a bullet).
 func (p *parser) nextListMarker(ls, level int, def rtfListDef) string {
 	if level < 0 {
 		level = 0

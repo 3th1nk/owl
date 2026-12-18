@@ -1,7 +1,7 @@
-// Package assemble 提供 PDF 页面事实到结构的规则装配：行聚合、
-// 页眉页脚判定、字号标题推断与列表检测。规则思路参照
-// PdfCraft（text/order、reading，MIT OR Apache-2.0）与 docling，
-// 全部为保守启发式。
+// Package assemble performs rule-based assembly from PDF page facts to
+// structure: line grouping, header/footer detection, size-based title inference
+// and list detection. Rule ideas reference PdfCraft (text/order, reading, MIT
+// OR Apache-2.0) and docling; all are conservative heuristics.
 package assemble
 
 import (
@@ -13,24 +13,26 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
-// Line 为聚合后的一行文本事实。
+// Line is one aggregated line of text facts.
 type Line struct {
 	Text                  string
-	X0, X1                float64 // 行的横向范围（用户空间，原点左下）
-	Y                     float64 // 行基线中心
-	Size                  float64 // 行内字号（取最大）
-	Page                  int     // 页码，1 起
+	X0, X1                float64 // horizontal extent of the line (user space, origin bottom-left)
+	Y                     float64 // line baseline center
+	Size                  float64 // max font size within the line
+	Page                  int     // page number, 1-based
 	PageWidth, PageHeight float64
-	FontName              string // 行内占比最大的字体基础名，供粗体信号；可为空
-	Rotated               bool   // 过半字符事实带旋转分量（竖排水印戳等）
-	// Marks 为行内标记内容 (StructParents, MCID) → 字符数直方图，仅
-	// Tagged PDF 文档非 nil（syntax.MarkKey 编码键），供结构树锚定标题。
+	FontName              string // base font name with the largest share in the line, used for bold signals; may be empty
+	Rotated               bool   // more than half the character facts carry a rotation component (vertical watermark stamps etc.)
+	// Marks is a histogram of in-line marked content (StructParents, MCID) ->
+	// character count, non-nil only for Tagged PDF documents (keys encoded by
+	// syntax.MarkKey), used to anchor titles in the structure tree.
 	Marks map[int64]int
 }
 
-// GroupLines 把字符事实聚合为行：y 中心聚类（容差取全部字号的中位数
-// 一半），行内按 x 排序，间距超过 0.5 倍字号补空格。
-// coordinates 保持用户空间（原点左下），翻转为投影层职责。
+// GroupLines groups character facts into lines: cluster by y center (tolerance
+// is half the median of all font sizes), sort within a line by x, insert a
+// space for gaps over 0.5x the font size. Coordinates stay in user space
+// (origin bottom-left); flipping is the projection layer's responsibility.
 func GroupLines(glyphs []interpret.Glyph, pageNum int, pageWidth, pageHeight float64) []Line {
 	if len(glyphs) == 0 {
 		return nil
@@ -75,10 +77,12 @@ func GroupLines(glyphs []interpret.Glyph, pageNum int, pageWidth, pageHeight flo
 		if math.IsNaN(curY) {
 			curY = g.Y
 		}
-		// 重叠去重：同字符且位置几乎重合（假粗体/阴影的双字体逐字形
-		// 重绘）丢弃后一个，对齐 poppler TextBlock::coalesce 的
-		// keepSecond 语义（dupMaxPriDelta 0.1 / dupMaxSecDelta 0.2 ×
-		// 字号）。正常重复字符（如 LL）的字距远超阈值不受影响。
+		// Overlap dedup: identical characters at nearly identical positions
+		// (fake-bold/shadow double-font glyph-by-glyph redraw) drop the second
+		// one, matching poppler TextBlock::coalesce keepSecond semantics
+		// (dupMaxPriDelta 0.1 / dupMaxSecDelta 0.2 x font size). Normal repeated
+		// characters (e.g. LL) have advance far above the threshold and are
+		// unaffected.
 		if prevGlyph != nil && g.Text == prevGlyph.Text &&
 			math.Abs(g.X-prevGlyph.X) < 0.1*g.Size &&
 			math.Abs(g.Y-prevGlyph.Y) < 0.2*g.Size {
@@ -91,14 +95,15 @@ func GroupLines(glyphs []interpret.Glyph, pageNum int, pageWidth, pageHeight flo
 	return lines
 }
 
-// buildLine 由一行内的字符事实构造行事实。
+// buildLine constructs line facts from the character facts in one line.
 func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64) Line {
 	sort.SliceStable(cur, func(i, j int) bool { return cur[i].X < cur[j].X })
 
-	// RTL 行按 glyph 级重构逻辑序：块序反转、glyph 文本保持原样——
-	// ToUnicode dst（单连字字形映射双码位）是规范规定的逻辑序，
-	// 字符级反转会把 dst 颠倒（lam-alef 连字实测：poppler 字符级
-	// 反转输出 0623 0644，规范序为 0644 0623）。
+	// RTL lines rebuild logical order at glyph level: reverse the block order,
+	// keep glyph text as-is -- the ToUnicode dst (a ligature glyph mapping to two
+	// code points) is the spec-mandated logical order, and character-level
+	// reversal inverts dst (measured on lam-alef ligatures: poppler's
+	// character-level reversal outputs 0623 0644, spec order is 0644 0623).
 	rtl := lineIsRTL(cur)
 	if rtl {
 		cur = reverseRuns(cur)
@@ -122,14 +127,18 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 	}
 	prevLTR := false
 
-	// 词界两段式（对齐 poppler TextOutputDev 的 addChar + TextLine::
-	// coalesce）：第一段按 0.1×字号切原始词段（相关实测：RelatedWork
-	// 边界 gap/size=0.250 须切），负间隙重叠（-0.2×字号）与字号变化
-	// 同切；第二段行级自适应回并——全部子词为单字符时（均匀字距被
-	// 第一段切散的形态，如 french_diacritics 全行 0.331 均匀间距），
-	// 阈值取 1.3×行内最小正间隙（封顶 0.4×字号），显著大于行内特征
-	// 间距的边界才成词界；含多字符子词的行阈值为 0.03×字号。单一
-	// 静态阈值无法同时满足两形态（0.36 阈值实验全量净负已回滚）。
+	// Two-stage word boundaries (matching poppler TextOutputDev addChar +
+	// TextLine::coalesce): stage 1 splits raw words at 0.1x font size
+	// (measured: RelatedWork boundary gap/size=0.250 must split), negative-gap
+	// overlap (-0.2x font size) and size changes also split; stage 2 re-merges
+	// adaptively per line -- when all sub-words are single characters (uniform
+	// spacing split apart by stage 1, e.g. french_diacritics full line at 0.331
+	// uniform gap), the threshold is 1.3x the smallest positive gap in the line
+	// (capped at 0.4x font size), so only boundaries clearly larger than the
+	// line's characteristic spacing become word breaks; lines with
+	// multi-character sub-words use a threshold of 0.03x font size. No single
+	// static threshold satisfies both forms (the 0.36 threshold experiment was
+	// net negative overall and rolled back).
 	breaks := make([]bool, len(cur))
 	deltas := make([]float64, len(cur))
 	for i := 1; i < len(cur); i++ {
@@ -139,11 +148,13 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 			gap = g.X - p.X
 		}
 		deltas[i] = gap
-		// CJK-CJK 边界切分阈值放宽到 0.4×字号：CJK 排版无词间空格，
-		// ≤0.4em 的字距拉开是排版行为而非分词（vertical-text-selection
-		// 的 0.2em 跟踪实测被逐字切分；issue8424 韩文 jamo 表列间隙
-		// 3.75×size 仍切分保空格）。0.4 与 poppler 的 maxWideCharSpacing
-		// 上限同源。
+		// CJK-CJK boundary split threshold widens to 0.4x font size: CJK
+		// typesetting has no inter-word spaces, and <=0.4em letter-spacing is
+		// typographic rather than word separation (vertical-text-selection's
+		// 0.2em tracking was split character by character in measurements;
+		// issue8424 Korean jamo table-column gap of 3.75x size still splits to
+		// preserve the space). 0.4 matches poppler's maxWideCharSpacing upper
+		// bound.
 		splitThr := 0.1 * g.Size
 		if cjkRune(p.Text) && cjkRune(g.Text) {
 			splitThr = 0.4 * g.Size
@@ -187,8 +198,10 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 
 	for i, g := range cur {
 		if i > 0 {
-			// 仅子词边界处按行级自适应阈值补空格；子词内部（均匀字距）
-			// 不补——poppler 的 0.1×字号切词 + 行级回并的两段语义。
+			// Insert a space only at sub-word boundaries using the
+			// line-adaptive threshold; inside sub-words (uniform spacing)
+			// none is inserted -- poppler's two-stage semantics of 0.1x font
+			// size word split plus line-level re-merge.
 			if breaks[i] && deltas[i] >= threshold {
 				text.WriteString(" ")
 			}
@@ -213,8 +226,10 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 		openLTR(false)
 		text.WriteRune('\u202C')
 	}
-	// 字体基础名按字符数取占比最大者；旋转按字符事实过半计。
-	// 标记内容直方图同场累计（仅 Tagged PDF 文档的字形带非负 SP/MCID）。
+	// Base font name is the largest by character share; rotated when more than
+	// half of character facts are rotated. Marked-content histogram is
+	// accumulated in the same pass (only Tagged PDF glyphs carry non-negative
+	// SP/MCID).
 	fontCounts := map[string]int{}
 	var marks map[int64]int
 	rotated := 0
@@ -254,8 +269,9 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 	}
 }
 
-// glyphIsLTR 判定 glyph 的方向：Text 内首个强方向字符决定；全中性
-// （标点/空格）随前一段方向。
+// glyphIsLTR determines a glyph's direction: the first strong-direction
+// character in Text decides; all-neutral (punctuation/spaces) follow the
+// previous run's direction.
 func glyphIsLTR(g interpret.Glyph, prevLTR bool) bool {
 	for _, r := range g.Text {
 		if isLTRChar(r) {
@@ -268,7 +284,8 @@ func glyphIsLTR(g interpret.Glyph, prevLTR bool) bool {
 	return prevLTR
 }
 
-// lineIsRTL 判定 glyph 序列是否 RTL 主导：强方向字符过半。
+// lineIsRTL reports whether the glyph sequence is RTL-dominant: strong-direction
+// characters are more than half.
 func lineIsRTL(cur []interpret.Glyph) bool {
 	total, rtl := 0, 0
 	for _, g := range cur {
@@ -284,14 +301,17 @@ func lineIsRTL(cur []interpret.Glyph) bool {
 	return total > 0 && rtl*2 > total
 }
 
-// isRTLStrong 判定强方向字符（希伯来/阿拉伯基本区与呈现形区）。
+// isRTLStrong reports strong-direction characters (Hebrew/Arabic base and
+// presentation-form blocks).
 func isRTLStrong(r rune) bool {
 	return (r >= 0x0590 && r <= 0x08FF) || (r >= 0xFB50 && r <= 0xFDFF) || (r >= 0xFE70 && r <= 0xFEFF)
 }
 
-// splitGlyphsByDir 把多字符 glyph 按字符方向预切成单方向子 glyph
-// （整行单 TJ 串的情形：字符级 run 边界在 glyph 内部）；Logical 段
-// （dst 逻辑序）整体保持不切。子段共享原 glyph 几何（段内无词界）。
+// splitGlyphsByDir pre-splits multi-character glyphs into single-direction
+// sub-glyphs by character direction (the whole-line single-TJ-string case:
+// character-level run boundaries fall inside a glyph); Logical segments (dst
+// logical order) are kept whole. Sub-segments share the original glyph geometry
+// (no word boundary inside).
 func splitGlyphsByDir(cur []interpret.Glyph) []interpret.Glyph {
 	out := make([]interpret.Glyph, 0, len(cur))
 	for _, g := range cur {
@@ -299,9 +319,10 @@ func splitGlyphsByDir(cur []interpret.Glyph) []interpret.Glyph {
 			out = append(out, g)
 			continue
 		}
-		// 仅方向混合（LTR 与强 RTL 并存）才拆：纯 RTL+中性段（呈现
-		// 形连写等）整段保持——Basmala 类样本整段反转才是正确行为，
-		// 拆分会让元音符号脱离宿主字母。
+		// Split only when directions mix (LTR and strong RTL both present):
+		// pure RTL+neutral segments (presentation-form ligatures etc.) stay
+		// whole -- reversing the whole segment is correct for Basmala-like
+		// samples, while splitting detaches vowel marks from their host letters.
 		hasLTR, hasRTL := false, false
 		for _, r := range g.Text {
 			if isLTRChar(r) {
@@ -338,11 +359,12 @@ func splitGlyphsByDir(cur []interpret.Glyph) []interpret.Glyph {
 	return out
 }
 
-// reverseRuns 把 X 升序 glyph 序列按方向切 run 后重构逻辑序：
-// run 序列反转（RTL 主行从右往左读）；RTL run 内 glyph 顺序反转，
-// 且非 Logical 的多字符 glyph 段内字符反转（解码直出的视觉序字节
-// 串）；Logical（单码位 dst 逻辑序）与 LTR run 内文本保持。
-// 中性 glyph 随前一个 run。
+// reverseRuns splits an X-ascending glyph sequence into runs by direction and
+// rebuilds logical order: runs are reversed (RTL-dominant lines read right to
+// left); within an RTL run the glyph order is reversed and non-Logical
+// multi-character glyphs have their characters reversed (visual-order byte
+// strings straight from decoding); Logical (single code point, dst logical
+// order) and LTR run text stay as-is. Neutral glyphs follow the previous run.
 func reverseRuns(cur []interpret.Glyph) []interpret.Glyph {
 	cur = splitGlyphsByDir(cur)
 	type run struct {
@@ -378,7 +400,7 @@ func reverseRuns(cur []interpret.Glyph) []interpret.Glyph {
 	return out
 }
 
-// reverseString 按 rune 反转字符串。
+// reverseString reverses a string by rune.
 func reverseString(s string) string {
 	r := []rune(s)
 	for i, j := 0, len(r)-1; i < j; i, j = i+1, j-1 {
@@ -387,17 +409,19 @@ func reverseString(s string) string {
 	return string(r)
 }
 
-// isLTRChar 判定 LTR 子 run 的成员：数字与拉丁字母（弱/LTR 方向）。
+// isLTRChar reports LTR sub-run membership: digits and Latin letters (weak/LTR
+// direction).
 func isLTRChar(r rune) bool {
 	return (r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z')
 }
 
-// estimateWidth 估算字符事实的横向宽度：无字宽度量时按字号 × 字符
-// 估值（CJK 满宽、拉丁半宽的混合近似）。
+// estimateWidth estimates the horizontal width of a character fact when no
+// glyph advance is available: size x per-character estimate (mixed
+// approximation of full-width CJK and half-width Latin).
 func estimateWidth(g interpret.Glyph) float64 {
 	w := 0.0
 	for _, r := range g.Text {
-		if r > 0x2E80 { // CJK 与全宽区
+		if r > 0x2E80 { // CJK and full-width blocks
 			w += g.Size
 		} else {
 			w += g.Size * 0.5
@@ -409,14 +433,16 @@ func estimateWidth(g interpret.Glyph) float64 {
 	return w
 }
 
-// NormalizeText 归一化行文本用于重复性比较：压缩空白。
+// NormalizeText normalizes line text for repetition comparison: collapses
+// whitespace.
 func NormalizeText(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// cjkRune 判断文本段首字符是否 CJK/表意文种：CJK 部首/表意/假名
-// 0x2E80 起、全宽形式 0xFF00 起、谚文 jamo 与兼容 jamo、CJK 符号在
-// 0x2E80 以下需单列（issue8424 韩文 jamo 表）。
+// cjkRune reports whether the first character of a text segment is
+// CJK/ideographic: CJK radicals/ideographs/kana from 0x2E80, full-width forms
+// from 0xFF00; Hangul jamo and compatibility jamo and CJK symbols below 0x2E80
+// need separate entries (issue8424 Korean jamo table).
 func cjkRune(text string) bool {
 	for _, r := range text {
 		return r >= 0x2E80 || (r >= 0x1100 && r <= 0x11FF) || (r >= 0x3000 && r <= 0x318F)

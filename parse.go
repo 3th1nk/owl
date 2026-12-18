@@ -8,11 +8,11 @@ import (
 	"github.com/3th1nk/owl/internal/detect"
 )
 
-// parseOptions 为各后端共享的解析选项（与 options 同构）。
+// parseOptions is the parse options alias shared by all backends (identical to options).
 type parseOptions = options
 
-// Parse 读入并解析一份文档，返回统一 IR。格式由探测自动确定；
-// 已识别但尚无后端的格式返回 ErrUnsupported。
+// Parse reads and parses a document into the unified IR. The format is
+// auto-detected; recognized formats without a backend return ErrUnsupported.
 func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) {
 	if src == nil {
 		return nil, ErrEmptySource
@@ -26,14 +26,15 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	for _, opt := range opts {
 		opt(&o)
 	}
-	// 媒体根目录（WithMediaDir）：库托管按文档隔离的子目录。显式的
-	// WithResourceStore 优先（高级出口，命名由实现方负责）。
+	// Media root (WithMediaDir): the library manages per-document isolated
+	// subdirectories. An explicit WithResourceStore takes precedence (advanced
+	// escape hatch; naming is the implementer's responsibility).
 	if o.store == nil && o.mediaDir != "" {
 		o.store = &DirStore{Dir: filepath.Join(o.mediaDir, mediaScope(src))}
 	}
 
 	if err := ctxErr(ctx); err != nil {
-		return nil, err // 已取消的 context：所有格式立即返回
+		return nil, err // canceled context: return immediately for all formats
 	}
 
 	doc := &Document{Schema: SchemaVersion, Root: 0}
@@ -82,7 +83,7 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	case FormatXLS:
 		err = parseXLS(ctx, doc, data, o.store)
 	default:
-		// 已识别但尚无后端的格式，与无法识别的格式区分报错。
+		// Recognized format with no backend yet: report separately from unknown formats.
 		if doc.Format != FormatUnknown {
 			return nil, fmt.Errorf("%w: %s", ErrUnsupported, doc.Format)
 		}
@@ -94,8 +95,9 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	return doc, nil
 }
 
-// ctxErr 报告 context 取消：轻格式在解析循环边界检查（PDF 路径在
-// 解释器内检查），设计十二章"全部接口接受 context"。
+// ctxErr reports context cancellation: lightweight formats check at parse-loop
+// boundaries (the PDF path checks inside the interpreter); design chapter 12,
+// "all interfaces accept context".
 func ctxErr(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("parse aborted: %w", err)
@@ -103,7 +105,8 @@ func ctxErr(ctx context.Context) error {
 	return nil
 }
 
-// newRoot 创建根虚拟容器节点。根的 Parent 指向自身，表示无父节点。
+// newRoot creates the root virtual container node. The root's Parent points to
+// itself to indicate no parent.
 func (d *Document) newRoot() {
 	d.Root = d.NewNode()
 	root := d.Node(d.Root)
@@ -112,7 +115,7 @@ func (d *Document) newRoot() {
 	root.Parent = d.Root
 }
 
-// mimeOf 返回格式对应的 MIME 类型。
+// mimeOf returns the MIME type for a format.
 func mimeOf(f Format) string {
 	switch f {
 	case FormatPDF:
@@ -154,7 +157,8 @@ func mimeOf(f Format) string {
 	case FormatXLS:
 		return "application/vnd.ms-excel"
 	case FormatImage:
-		// MIME 细分到具体子格式，由图片后端解码后回填 doc.Source.MIME。
+		// MIME is refined to the concrete subformat; the image backend backfills
+		// doc.Source.MIME after decoding.
 		return ""
 	default:
 		return "text/plain"

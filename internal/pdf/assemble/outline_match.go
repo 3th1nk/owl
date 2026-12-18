@@ -6,17 +6,21 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
-// ApplyOutlineLevels 用书签树锚定标题：两段式。
+// ApplyOutlineLevels anchors titles to the bookmark tree in two stages.
 //
-// 第一段：已检出标题行在同一页与书签文本配对（归一化互为包含，沿用
-// 既有行为），命中行以书签深度覆盖启发式层级——每条书签至多消费一次。
+// Stage 1: detected title lines pair with bookmark text on the same page
+// (normalized mutual containment, preserving existing behavior); matched lines
+// take the bookmark depth over the heuristic level -- each bookmark is consumed
+// at most once.
 //
-// 第二段（反推）：未消费书签在同一页找正文行，归一化**相等**或强包含
-// （较短方 ≥ 长方 60% 且 ≥6 字符）时把该行升为标题、层级取书签深度
-// ——LaTeX 小型大写（LMRomanCaps10）与更小字号（9pt "Setting"）等
-// 无静态信号可辨的小节样式是 arXiv 语料 L2 漏检 1078 条的主要构成，
-// 只有书签能给权威答案，MinerU 的版面模型同理。防误升：仅正文行、
-// 非列表、非边区，弱包含不升。
+// Stage 2 (inference): unused bookmarks look for body lines on the same page;
+// on normalized **equality** or strong containment (shorter side >= 60% of the
+// longer and >= 6 chars) the line is promoted to a title with the bookmark
+// depth -- section styles with no static signal such as LaTeX small caps
+// (LMRomanCaps10) and smaller sizes (9pt "Setting") account for most of the
+// 1078 arXiv L2 misses, and only bookmarks give the authoritative answer, as
+// with MinerU's layout model. Promotion guards: body lines only, not lists, not
+// edge-zone, weak containment does not promote.
 func ApplyOutlineLevels(classified [][]ClassifiedLine, items []syntax.OutlineItem) {
 	used := make([]bool, len(items))
 	byPage := make(map[int][]int, len(items))
@@ -25,7 +29,7 @@ func ApplyOutlineLevels(classified [][]ClassifiedLine, items []syntax.OutlineIte
 			byPage[it.Page] = append(byPage[it.Page], i)
 		}
 	}
-	// 第一段：标题行配对，覆盖层级。
+	// Stage 1: pair title lines and override the level.
 	for _, lines := range classified {
 		for li := range lines {
 			cl := &lines[li]
@@ -38,7 +42,7 @@ func ApplyOutlineLevels(classified [][]ClassifiedLine, items []syntax.OutlineIte
 			}
 		}
 	}
-	// 第二段：反推升格。
+	// Stage 2: infer and promote.
 	for _, lines := range classified {
 		for li := range lines {
 			cl := &lines[li]
@@ -54,8 +58,10 @@ func ApplyOutlineLevels(classified [][]ClassifiedLine, items []syntax.OutlineIte
 	}
 }
 
-// bestBookmark 在同页未消费书签中找与文本归一化互为包含的最佳条目；
-// strict 时要求相等或强包含（防正文句偶含书签词被误升）。
+// bestBookmark finds the best unused bookmark on the same page whose normalized
+// text mutually contains the line text; with strict, requires equality or
+// strong containment (prevents body sentences that happen to contain bookmark
+// words from being promoted).
 func bestBookmark(byPage map[int][]int, items []syntax.OutlineItem, used []bool, page int, text string, strict bool) (int, bool) {
 	t := NormalizeText(text)
 	if t == "" {
@@ -86,7 +92,8 @@ func bestBookmark(byPage map[int][]int, items []syntax.OutlineItem, used []bool,
 	return best, true
 }
 
-// strongPair 强包含判定：相等直过；否则较短方 ≥ 长方 60% 且 ≥6 字符。
+// strongPair is the strong-containment check: equality passes; otherwise the
+// shorter side is >= 60% of the longer and >= 6 chars.
 func strongPair(a, b string) bool {
 	if a == b {
 		return true
@@ -98,8 +105,8 @@ func strongPair(a, b string) bool {
 	return m >= 6 && m*5 >= n*3
 }
 
-// commonPrefixLen 归一化文本的最长公共前缀（字节级，UTF-8 自同步保证
-// 前缀字节即前缀字符）。
+// commonPrefixLen is the longest common prefix of normalized text (byte-level;
+// UTF-8 self-synchronization ensures prefix bytes are prefix characters).
 func commonPrefixLen(a, b string) int {
 	n := 0
 	for n < len(a) && n < len(b) && a[n] == b[n] {

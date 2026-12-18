@@ -2,22 +2,25 @@ package font
 
 import "sort"
 
-// Type0 的 /Encoding 嵌入 CMap 流判定：Prince 等生成器用 1 字节码的
-// Type0（codespace <00> <XX>、cidrange code→CID 恒等线性，与
-// OneByteIdentityH 同形态但 CMapName 任意，bug1019475_1）。此前仅按
-// CMapName 后缀识别，其余流一律透传不支持 → 按双字节切码全部 miss。
-// 本判定读 CMap 内容：codespace 宽度一致且 cidrange/cidchar 合并后
-// 恰为恒等（dst0 == lo、区间相接）时返回码宽，否则返回 0。
+// Detection of an embedded Type0 /Encoding CMap stream: generators such as
+// Prince emit Type0 with 1-byte codes (codespace <00> <XX>, cidrange code->CID
+// linear identity; same shape as OneByteIdentityH but with an arbitrary
+// CMapName, bug1019475_1). Previously only CMapName suffixes were recognized
+// and other streams passed through as unsupported -> all codes split as
+// 2-byte missed. This check reads CMap content: if codespace widths are
+// uniform and merged cidrange/cidchar are exactly identity (dst0 == lo,
+// contiguous ranges), it returns the code width; otherwise 0.
 
-// EncodingCMapIdentity 返回 Type0 /Encoding 嵌入 CMap 流的恒等码宽
-// （1/2/4），映射非线性或结构异常返回 0——返回非 0 时 code 即 CID，
-// 调用方按该码宽切分解码（与 OneByteIdentityH 同语义）。
+// EncodingCMapIdentity returns the identity code width (1/2/4) of an embedded
+// Type0 /Encoding CMap stream, or 0 when the mapping is nonlinear or
+// structurally invalid -- a nonzero result means code == CID and the caller
+// splits/decodes with that width (same semantics as OneByteIdentityH).
 func EncodingCMapIdentity(data string) int {
 	return encodingCMapIdentity(data)
 }
 
-// encodingCMapIdentity 返回嵌入 Encoding CMap 的恒等码宽（1/2/4），
-// 映射非线性或结构异常返回 0。
+// encodingCMapIdentity returns the identity code width (1/2/4) of an embedded Encoding CMap,
+// or 0 when the mapping is nonlinear or structurally invalid.
 func encodingCMapIdentity(data string) int {
 	toks := tokenize(data)
 	width := 0
@@ -28,11 +31,11 @@ func encodingCMapIdentity(data string) int {
 			for i+2 < len(toks) && toks[i+1] != "endcodespacerange" {
 				lo, hi := toks[i+1], toks[i+2]
 				if isHexTok(lo) && isHexTok(hi) {
-					w := (len(lo) - 2) / 2 // <XX> → 1 字节
+					w := (len(lo) - 2) / 2 // <XX> -> 1 byte
 					if width == 0 {
 						width = w
 					} else if width != w {
-						return 0 // 混合码宽
+						return 0 // mixed code widths
 					}
 				}
 				i += 2
@@ -61,7 +64,7 @@ func encodingCMapIdentity(data string) int {
 		return 0
 	}
 	sort.Slice(ranges, func(a, b int) bool { return ranges[a].lo < ranges[b].lo })
-	// 恒等判定：首段 dst==lo，后续段 dst==lo 且与前一区间相接。
+	// Identity check: first range has dst==lo; each following range has dst==lo and is contiguous with the previous one.
 	if ranges[0].dst != ranges[0].lo {
 		return 0
 	}
@@ -73,10 +76,10 @@ func encodingCMapIdentity(data string) int {
 	return width
 }
 
-// encodingRange 为 cidrange/cidchar 折算的条目。
+// encodingRange is an entry converted from cidrange/cidchar.
 type encodingRange struct{ lo, hi, dst uint64 }
 
-// hexNum 把十六进制字节序列按大端转数值（溢出无妨）。
+// hexNum converts a big-endian hex byte sequence to a number (overflow is harmless).
 func hexNum(b []byte) int {
 	n := 0
 	for _, v := range b {
@@ -107,12 +110,13 @@ func atoiTok(t string) int {
 	return n
 }
 
-// EncodingCMapUtf8 判定嵌入 Encoding CMap 是否 UTF-8 变长码
-// （Uni-Utf8 类：codespace 覆盖 1/2/3/4 字节段，段宽与首字节 UTF-8
-// 前缀一致）。码流即 UTF-8 字节序列，CID=解码后码位（issue18117）。
+// EncodingCMapUtf8 reports whether an embedded Encoding CMap uses UTF-8
+// variable-length codes (Uni-Utf8-like: codespace covers 1/2/3/4-byte ranges
+// whose widths match the first-byte UTF-8 prefixes). The code stream is a
+// UTF-8 byte sequence and CID = the decoded code point (issue18117).
 func EncodingCMapUtf8(data string) bool {
 	toks := tokenize(data)
-	widths := map[int][2]int{} // 宽 → [该宽段首字节最小, 最大]
+	widths := map[int][2]int{} // width -> [min, max first byte for that width]
 	saw := map[int]bool{}
 	for i := 0; i < len(toks); i++ {
 		if toks[i] != "begincodespacerange" {
@@ -139,8 +143,8 @@ func EncodingCMapUtf8(data string) bool {
 			i += 2
 		}
 	}
-	// 形态校验：1 字节段首字节 < 0x80；n 字节段首字节落在对应
-	// UTF-8 前缀区（2:C0-DF 3:E0-EF 4:F0-F7）。
+	// Shape check: 1-byte range first byte < 0x80; n-byte range first byte
+	// falls in the matching UTF-8 prefix range (2:C0-DF 3:E0-EF 4:F0-F7).
 	if !saw[1] || widths[1][0] >= 0x80 {
 		return false
 	}
@@ -154,16 +158,17 @@ func EncodingCMapUtf8(data string) bool {
 			return false
 		}
 	}
-	// 至少含 4 字节段（纯 ASCII 码的 Type0 不走此路径）。
+	// Must include at least the 4-byte range (pure-ASCII Type0 does not take this path).
 	return saw[2] || saw[3] || saw[4]
 }
 
-// EncodingCMap 为嵌入 Encoding CMap 的通用解码结构：codespace 按宽
-// 度切分（多 codespace 时同起点取最长匹配，PerfSansCMap 的 1+2 字节
-// 混合形态）+ cidrange/cidchar 的 code→CID 映射。
+// EncodingCMap is the general decode structure for an embedded Encoding CMap:
+// codespace-based width splitting (with multiple codespaces, longest match
+// wins at a given position, as in PerfSansCMap's mixed 1+2-byte form) plus
+// cidrange/cidchar code -> CID mapping.
 type EncodingCMap struct {
 	spaces []encSpace
-	ranges []encodingRange // lo 升序
+	ranges []encodingRange // ascending lo
 }
 
 type encSpace struct {
@@ -171,8 +176,8 @@ type encSpace struct {
 	lo, hi uint64
 }
 
-// ParseEncodingCMap 解析嵌入 Encoding CMap 流；无有效 codespace 或
-// 映射时返回 nil（调用方回退双字节恒等）。
+// ParseEncodingCMap parses an embedded Encoding CMap stream; returns nil when
+// there are no valid codespaces or mappings (the caller falls back to 2-byte identity).
 func ParseEncodingCMap(data string) *EncodingCMap {
 	toks := tokenize(data)
 	cm := &EncodingCMap{}
@@ -224,11 +229,11 @@ func ParseEncodingCMap(data string) *EncodingCMap {
 	return cm
 }
 
-// Decode 按 codespace 最长匹配切分码流并映射 CID。返回 CID 与原码
-// 序列及"该码是否被 cidrange 覆盖"。
+// Decode splits the code stream by longest codespace match and maps CIDs.
+// Returns CIDs, original code values, and whether each code was covered by a cidrange.
 func (cm *EncodingCMap) Decode(data []byte) (cids, codes []uint32, mapped []bool) {
 	for pos := 0; pos < len(data); {
-		// 最长匹配：宽度大的 space 优先。
+		// Longest match: wider space wins.
 		best := 0
 		for _, sp := range cm.spaces {
 			if sp.width <= best || pos+sp.width > len(data) {
@@ -243,7 +248,7 @@ func (cm *EncodingCMap) Decode(data []byte) (cids, codes []uint32, mapped []bool
 			}
 		}
 		if best == 0 {
-			pos++ // 无合法码：跳字节（对齐 CMap 解码的容错）
+			pos++ // no valid code: skip a byte (tolerant CMap decoding)
 			continue
 		}
 		v := uint64(0)
@@ -252,7 +257,7 @@ func (cm *EncodingCMap) Decode(data []byte) (cids, codes []uint32, mapped []bool
 		}
 		pos += best
 		cid, hit := uint32(v), false
-		for _, rg := range cm.ranges { // 段少，线性足够
+		for _, rg := range cm.ranges { // few ranges; linear scan suffices
 			if v >= rg.lo && v <= rg.hi {
 				cid = uint32(int(rg.dst) + int(v) - int(rg.lo))
 				hit = true

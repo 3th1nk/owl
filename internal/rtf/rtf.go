@@ -1,7 +1,9 @@
-// Package rtf 解析 RTF（Rich Text Format）文档为轻量块模型：段落
-// （含标题层级与列表项标记）与表格。覆盖 Word/LibreOffice 导出的常见
-// 控制字：字符集与 Unicode、段落/字符样式、\outlinelevel 标题、
-// \ls/\listtext 列表、\trowd/\cell/\row 表格及 \clmgf/\clmrg 水平合并。
+// Package rtf parses RTF (Rich Text Format) documents into a lightweight block
+// model: paragraphs (including heading levels and list item markers) and
+// tables. It covers common control words exported by Word/LibreOffice:
+// charsets and Unicode, paragraph/character styles, \outlinelevel headings,
+// \ls/\listtext lists, \trowd/\cell/\row tables, and \clmgf/\clmrg horizontal
+// merges.
 package rtf
 
 import (
@@ -16,7 +18,7 @@ import (
 	"golang.org/x/text/encoding/htmlindex"
 )
 
-// Kind 为块类型。
+// Kind is the block type.
 type Kind int
 
 const (
@@ -25,54 +27,55 @@ const (
 	Formula
 )
 
-// Block 为解析产出的块：段落、表格或公式（互斥）。
+// Block is a parsed block: paragraph, table or formula (mutually exclusive).
 type Block struct {
 	Kind Kind
-	Text string // 段落文本（Formula 为其 LaTeX；表格为空）
-	// Style 为段落样式信息。
+	Text string // paragraph text (LaTeX for Formula; empty for tables)
+	// Style holds paragraph style info.
 	FontName string
 	FontSize float64
 	Bold     bool
 	Italic   bool
-	// Level 为标题层级（1 起；0 表示正文）。
+	// Level is the heading level (1-based; 0 means body text).
 	Level int
-	// List 标记列表项与其编号/项目符号文本。
+	// List marks a list item along with its numbering/bullet text.
 	List   bool
 	Marker string
-	// Layer 为所属层（空为正文；"notes" 脚注；"furniture" 页眉页脚）。
+	// Layer is the content layer (empty = body; "notes" = footnote; "furniture" = header/footer).
 	Layer string
-	// Links 为该段落内 HYPERLINK 域目标列表。
+	// Links is the list of HYPERLINK field targets in this paragraph.
 	Links []string
-	// Images 为该段落内 \pict 图片。
+	// Images holds the \pict images in this paragraph.
 	Images []Image
-	// Rows 为表格行（Kind == Table）。
+	// Rows holds the table rows (Kind == Table).
 	Rows [][]Cell
 }
 
-// Image 为 \pict 捕获的图片载荷。
+// Image is a picture payload captured from \pict.
 type Image struct {
 	Data []byte
 	Ext  string // png/jpg/emf/wmf/bmp/gif/tiff...
 	MIME string
 }
 
-// Cell 为表格单元格。
+// Cell is a table cell.
 type Cell struct {
 	Text    string
 	RowSpan int
 	ColSpan int
 	Header  bool
-	Nested  []TableData // 格内嵌套表格（\itap 更深层）
+	Nested  []TableData // nested tables in the cell (deeper \itap levels)
 }
 
-// TableData 为嵌套表格的行网格。
+// TableData is the row grid of a nested table.
 type TableData struct {
 	Rows [][]Cell
 }
 
-// Parse 解析 RTF 字节流。宽容处理未知控制字与截断；无法读取时返回错误。
-// meta 为 \info 元数据（键带 rtf. 前缀：title/author/subject/keywords/
-// comment/company/created/modified）。
+// Parse parses an RTF byte stream. Unknown control words and truncation are
+// handled tolerantly; an error is returned when the stream cannot be read.
+// meta holds \info metadata (keys prefixed with rtf.: title/author/subject/
+// keywords/comment/company/created/modified).
 func Parse(data []byte) ([]Block, map[string]string, error) {
 	b := bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	trimmed := bytes.TrimLeft(b, " \t\r\n")
@@ -118,8 +121,9 @@ func Parse(data []byte) ([]Block, map[string]string, error) {
 	return p.blocks, meta, nil
 }
 
-// formatRTFMetaDate 把 \creatim/\revtim 的 yr/mo/dy/hr/min/sec 拼为
-// ISO 时间（缺失组件即截断，对齐 DocVortex 的 _rtf_date）。
+// formatRTFMetaDate joins yr/mo/dy/hr/min/sec of \creatim/\revtim into an ISO
+// timestamp (truncated at the first missing component, aligned with DocVortex's
+// _rtf_date).
 func formatRTFMetaDate(parts map[string]int) string {
 	if len(parts) == 0 {
 		return ""
@@ -152,7 +156,7 @@ const (
 	modeNotes
 	modeFurniture
 	modeInfo
-	modeObject // \object 目标内：默认抑制，仅 \result 子组恢复正文
+	modeObject // inside an \object target: suppressed by default; only the \result subgroup restores body text
 )
 
 type state struct {
@@ -165,12 +169,12 @@ type state struct {
 	italic       bool
 	ucSkip       int
 	styleNum     int
-	outlineLevel int // -1 未设置
+	outlineLevel int // -1 unset
 	listID       int
 	listLevel    int
 	inTable      bool
-	tableDepth   int  // \itap：表格嵌套深度（1 外层，0 不在表内）
-	noPict       bool // \nonshppict 组内：抑制 \pict 捕获
+	tableDepth   int  // \itap: table nesting depth (1 = outer, 0 = not in a table)
+	noPict       bool // inside a \nonshppict group: suppress \pict capture
 }
 
 type fontInfo struct {
@@ -180,7 +184,7 @@ type fontInfo struct {
 
 type styleInfo struct {
 	Name     string
-	Outline  int // -1 未设置
+	Outline  int // -1 unset
 	Bold     bool
 	Italic   bool
 	FontSize float64
@@ -195,7 +199,8 @@ type cellProp struct {
 	verticalCont  bool
 }
 
-// cellMeta 记录当前行每格的垂直合并角色与列下标。
+// cellMeta records the vertical merge role and column index of each cell in
+// the current row.
 type cellMeta struct {
 	col    int
 	vFirst bool
@@ -212,26 +217,26 @@ type parser struct {
 
 	blocks []Block
 
-	textBuf      strings.Builder // 当前段落文本
-	pendingBytes []byte          // 待解码文本字节
+	textBuf      strings.Builder // current paragraph text
+	pendingBytes []byte          // pending text bytes to decode
 	highSur      rune
 	ucSkipLeft   int
 
-	pict         *pictCapture // 正在捕获的 \pict 目标
-	paraImages   []Image      // 当前段落已捕获图片
-	pendingLinks []string     // 当前段落待挂载的 HYPERLINK 目标
-	math         *mathCapture // 正在捕获的 \mmath 公式组
+	pict         *pictCapture // \pict target being captured
+	paraImages   []Image      // images captured for the current paragraph
+	pendingLinks []string     // HYPERLINK targets pending attachment to the current paragraph
+	math         *mathCapture // \mmath formula group being captured
 
-	meta        map[string]string         // \info 字段文本
-	metaDates   map[string]map[string]int // \creatim/\revtim 日期部件
-	metaDateCur string                    // 当前日期字段名
+	meta        map[string]string         // \info field text
+	metaDates   map[string]map[string]int // \creatim/\revtim date parts
+	metaDateCur string                    // current date field name
 
-	// 文本/样式采集（字体表、样式表、listtext）。
+	// Text/style capture (font table, stylesheet, listtext).
 	capKind     string // "", "font", "style", "listtext"
 	capDepth    int
 	capIndex    int
 	capCharset  int
-	capOutline  int // -1 未设置
+	capOutline  int // -1 unset
 	capBold     bool
 	capItalic   bool
 	capFontSize float64
@@ -245,34 +250,35 @@ type parser struct {
 	encCache  map[string]encoding.Encoding
 	defaultFn int
 
-	// 段落属性。
+	// Paragraph properties.
 	listMarker   string
-	listDefs     map[int]rtfListDef // \ls 覆写号 → 层级编号定义
-	listCounters map[[2]int]int     // (ls, level) → 已生成编号计数
+	listDefs     map[int]rtfListDef // \ls override number -> level numbering definition
+	listCounters map[[2]int]int     // (ls, level) -> generated number count
 
-	// 表格构造：按 \itap 嵌套深度分桶（深度 1 为外层表格）。
+	// Table construction: bucketed by \itap nesting depth (depth 1 is the outer table).
 	tables map[int]*tableBuilder
 }
 
-// maxTableDepth 为 RTF 表格最大嵌套深度（对齐 DocVortex）。
+// maxTableDepth is the maximum RTF table nesting depth (aligned with DocVortex).
 const maxTableDepth = 4
 
-// tableBuilder 为某一嵌套深度上的表格构建状态。
+// tableBuilder is the table construction state at a given nesting depth.
 type tableBuilder struct {
-	rows        [][]Cell   // 已完结的行，等待成块
-	rowCells    []Cell     // 当前行已产出单元格
-	rowProps    []cellProp // 当前行各单元格定义（\trowd ... \cellx）
+	rows        [][]Cell   // finished rows waiting to become a block
+	rowCells    []Cell     // cells produced for the current row
+	rowProps    []cellProp // per-cell definitions of the current row (\trowd ... \cellx)
 	curCellProp cellProp
 	rowHasProps bool
 	rowHeader   bool
 	cellIdx     int
 	rowMeta     []cellMeta
-	vmerge      map[int]int // 列 → 进行中的垂直合并首行下标
+	vmerge      map[int]int // column -> index of the first row in an ongoing vertical merge
 	cellBuf     strings.Builder
 	cellNested  []TableData
 }
 
-// activeDepth 返回当前生效的表格深度（至少 1，封顶 maxTableDepth）。
+// activeDepth returns the currently effective table depth (at least 1, capped
+// at maxTableDepth).
 func (p *parser) activeDepth() int {
 	d := p.st.tableDepth
 	if d < 1 {
@@ -284,7 +290,7 @@ func (p *parser) activeDepth() int {
 	return d
 }
 
-// tableBuilder 取（必要时创建）指定深度的构建器。
+// tableBuilder returns the builder for depth, creating it if needed.
 func (p *parser) tableBuilder(depth int) *tableBuilder {
 	if depth < 1 {
 		depth = 1
@@ -303,7 +309,8 @@ func (p *parser) tableBuilder(depth int) *tableBuilder {
 	return tb
 }
 
-// finishTableDepth 结束指定深度的表格：挂到父表格当前单元格或产出表格块。
+// finishTableDepth finishes the table at depth: attaches it to the parent
+// table's current cell or emits a table block.
 func (p *parser) finishTableDepth(depth int) {
 	tb := p.tables[depth]
 	if tb == nil {
@@ -332,7 +339,8 @@ func (p *parser) finishTableDepth(depth int) {
 	p.blocks = append(p.blocks, Block{Kind: Table, Rows: rows})
 }
 
-// setTableDepth 切换 \itap 深度，并收束更深的表格挂回父格。
+// setTableDepth switches the \itap depth and finishes deeper tables, attaching
+// them back to their parent cell.
 func (p *parser) setTableDepth(depth int) {
 	if depth < 0 {
 		depth = 0
@@ -348,7 +356,7 @@ func (p *parser) setTableDepth(depth int) {
 	p.st.tableDepth = depth
 }
 
-// flushTables 从深到浅结束全部表格构建器。
+// flushTables finishes all table builders from deepest to shallowest.
 func (p *parser) flushTables() {
 	for d := maxTableDepth; d >= 1; d-- {
 		if _, ok := p.tables[d]; ok {
@@ -358,7 +366,7 @@ func (p *parser) flushTables() {
 	p.tables = nil
 }
 
-// textStyle 为段落最终采用的字符样式。
+// textStyle is the character style finally used by a paragraph.
 type textStyle struct {
 	FontName string
 	FontSize float64
@@ -366,20 +374,23 @@ type textStyle struct {
 	Italic   bool
 }
 
-// suppressing 判断当前模式是否抑制普通文本与控制字处理。
+// suppressing reports whether the current mode suppresses normal text and
+// control word processing.
 func (m mode) suppressing() bool {
 	return m == modeSkip || m == modeObject
 }
 
-// mathCapture 为 \mmath 组捕获状态：depth 为所在组深度，start 为
-// \mmath 控制字之后的原始字节起点。
+// mathCapture is the \mmath group capture state: depth is the depth of the
+// enclosing group, and start is the raw byte offset just after the \mmath
+// control word.
 type mathCapture struct {
 	depth int
 	start int
 }
 
-// captureMath 扫描 \mmath 组剩余字节直到匹配的右花括号，再交给数学
-// 解析；右花括号本身留给主循环按常规弹栈处理。
+// captureMath scans the remaining bytes of the \mmath group up to the matching
+// closing brace and hands them to math parsing; the closing brace itself is
+// left to the main loop for normal stack popping.
 func (p *parser) captureMath() {
 	mc := p.math
 	data := p.data
@@ -456,8 +467,9 @@ func (p *parser) captureMath() {
 	p.finishMath(raw)
 }
 
-// finishMath 把捕获的 \mmath 组内容转为 LaTeX：行间（oMathPara）产出
-// 公式块，行内追加 $...$ 到当前段落文本；解析失败时回退组内 \pict。
+// finishMath converts the captured \mmath group content to LaTeX: display math
+// (oMathPara) emits a formula block, inline math appends $...$ to the current
+// paragraph text; on parse failure it falls back to \pict inside the group.
 func (p *parser) finishMath(raw []byte) {
 	formulas, display := parseRTFMath(raw, p.decode)
 	if len(formulas) == 0 {
@@ -481,7 +493,8 @@ func (p *parser) finishMath(raw []byte) {
 	}
 }
 
-// rtfSingleInlineFormula 判断段落文本是否恰为单个行内公式 $...$。
+// rtfSingleInlineFormula reports whether the paragraph text is exactly a single
+// inline formula $...$.
 func rtfSingleInlineFormula(text string) (string, bool) {
 	if len(text) < 3 || text[0] != '$' || text[len(text)-1] != '$' {
 		return "", false
@@ -494,7 +507,7 @@ func rtfSingleInlineFormula(text string) (string, bool) {
 }
 
 func (p *parser) run() {
-	// token 循环：内联实现词法，便于处理 \binN 与原始字节。
+	// Token loop: lexing is inlined to handle \binN and raw bytes easily.
 	for p.pos < len(p.data) {
 		if p.math != nil {
 			p.captureMath()
@@ -524,7 +537,7 @@ func (p *parser) run() {
 			p.pos++
 			p.readControl()
 		case '\r', '\n':
-			p.pos++ // RTF 文本流中的原始换行忽略
+			p.pos++ // raw newlines in the RTF text stream are ignored
 		default:
 			p.pos++
 			p.handleChar(c)
@@ -537,7 +550,7 @@ func (p *parser) run() {
 	p.flushTables()
 }
 
-// readControl 解析 '\' 后的控制字/控制符号。
+// readControl parses the control word/control symbol after '\'.
 func (p *parser) readControl() {
 	if p.pos >= len(p.data) {
 		return
@@ -568,7 +581,8 @@ func (p *parser) readControl() {
 				param, hasParam = v, true
 			}
 		}
-		// 控制字的分隔符：空格被消费；其余字符留给主循环。
+		// Control word delimiter: a space is consumed; other characters are left
+		// to the main loop.
 		if p.pos < len(p.data) && p.data[p.pos] == ' ' {
 			p.pos++
 		}
@@ -592,11 +606,11 @@ func (p *parser) readControl() {
 		p.processCtrl(word, param, hasParam)
 		return
 	}
-	// 控制符号。
+	// Control symbols.
 	p.pos++
 	switch c {
 	case '\'':
-		// \'hh 十六进制字节。
+		// \'hh hex byte.
 		if p.pos+1 < len(p.data) {
 			if h, ok := hexByte(p.data[p.pos], p.data[p.pos+1]); ok {
 				p.pos += 2
@@ -604,7 +618,7 @@ func (p *parser) readControl() {
 				return
 			}
 		}
-		// 非法则跳过 1-2 个字符。
+		// Invalid: skip 1-2 characters.
 	case '\\', '{', '}':
 		p.flushPending()
 		p.handleChar(c)
@@ -612,7 +626,7 @@ func (p *parser) readControl() {
 		p.flushPending()
 		p.emitRune('\u00a0')
 	case '-':
-		// 可选连字符：不输出
+		// Optional hyphen: not emitted
 	case '_':
 		p.flushPending()
 		p.emitRune('-')
@@ -630,19 +644,20 @@ func (p *parser) readControl() {
 		p.flushPending()
 		p.processCtrl("par", 0, false)
 	default:
-		// 未知控制符号忽略。
+		// Unknown control symbols are ignored.
 	}
 }
 
 func (p *parser) processCtrl(word string, param int, hasParam bool) {
-	// 跳过目标：\* 之后或已知非内容目标。
+	// Skipped destinations: after \* or known non-content destinations.
 	if p.st.mode == modeSkip && word != "u" {
-		// 仍可在 skip 内嵌套关闭，无需解析。
+		// Nested closing is still possible inside skip; no parsing needed.
 	}
 	if word != "u" {
 		p.ucSkipLeft = 0
 	}
-	// pict 内只关心图片类型控制字，其余（尺寸/目标等）忽略。
+	// Inside pict only picture-type control words matter; others (size/target
+	// etc.) are ignored.
 	if p.pict != nil && p.depth >= p.pict.depth && word != "pict" {
 		switch word {
 		case "pngblip":
@@ -660,7 +675,8 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		}
 		return
 	}
-	// \mmath 公式组：整组字节交给数学解析（\* 前缀下也识别）。
+	// \mmath formula group: the whole group's bytes go to math parsing (also
+	// recognized under a \* prefix).
 	if word == "mmath" {
 		if p.math == nil {
 			p.flushPending()
@@ -668,7 +684,7 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		}
 		return
 	}
-	// \info 组内的字段捕获与日期部件。
+	// Field capture and date parts inside an \info group.
 	if p.st.mode == modeInfo {
 		switch word {
 		case "title", "author", "subject", "keywords", "doccomm", "company", "operator":
@@ -695,7 +711,7 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 	}
 
 	switch word {
-	// 目标切换
+	// Destination switches
 	case "fonttbl":
 		p.st.mode = modeFontTbl
 		return
@@ -728,7 +744,8 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		p.startCapture("furniture", -1)
 		return
 	case "object":
-		// OLE 对象：直接内容抑制，\result 子组内的缓存文本照常输出。
+		// OLE object: direct content is suppressed; cached text in the \result
+		// subgroup is emitted as usual.
 		p.st.mode = modeObject
 		return
 	case "result":
@@ -737,7 +754,8 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		}
 		return
 	case "nonshppict":
-		// 屏蔽非形状图片回退（与 shppict 重复），也不允许其内 \pict 捕获。
+		// Suppress the non-shape picture fallback (duplicates shppict) and
+		// disallow \pict capture inside it.
 		p.st.mode = modeSkip
 		p.st.noPict = true
 		return
@@ -749,8 +767,9 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		p.st.mode = modeSkip
 		return
 	case "nesttableprops":
-		// 嵌套行的 \trowd 定义在 cell 内容之后、位于该目标组内；
-		// 解除 \* 带来的跳过以便处理行/列定义与 \nestrow。
+		// A nested row's \trowd is defined after the cell content inside this
+		// destination group; clear the skip from \* so row/column definitions
+		// and \nestrow are processed.
 		p.st.mode = modeNormal
 		return
 	case "fldrslt":
@@ -762,7 +781,7 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		return
 	}
 
-	// 字体表/样式表条目内控制字处理。
+	// Control words inside font table/stylesheet entries.
 	if p.st.mode == modeFontTbl {
 		switch word {
 		case "f":
@@ -823,7 +842,7 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 		return
 	}
 
-	// 段落/字符属性与结构控制字。
+	// Paragraph/character properties and structural control words.
 	switch word {
 	case "par":
 		p.flushParagraph()
@@ -878,9 +897,11 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 	case "trhdr":
 		p.tableBuilder(p.activeDepth()).rowHeader = true
 	case "pard":
-		// \pard 重置段落属性：只清当前段落表格深度，不结束已积累的
-		// 嵌套表（后续段落会以 \itapN 重新声明深度；更深表在父层
-		// 单元格/行收束或父层段落输出时统一挂回）。
+		// \pard resets paragraph properties: it only clears the current
+		// paragraph's table depth and does not end accumulated nested tables
+		// (later paragraphs redeclare depth with \itapN; deeper tables are
+		// attached back when the parent cell/row is finished or the parent
+		// paragraph is emitted).
 		p.st.tableDepth = 0
 		p.st.styleNum = 0
 		p.st.outlineLevel = -1
@@ -977,7 +998,7 @@ func (p *parser) processCtrl(word string, param int, hasParam bool) {
 	}
 }
 
-// startCapture 开始一次字体/样式/listtext 捕获。
+// startCapture starts a font/style/listtext capture.
 func (p *parser) startCapture(kind string, index int) {
 	p.capKind = kind
 	p.capDepth = p.depth
@@ -997,7 +1018,7 @@ func (p *parser) capturable() bool {
 	return p.capKind != "" && p.depth >= p.capDepth
 }
 
-// flushCapture 把当前捕获内容落入字体/样式/列表标记。
+// flushCapture commits the current capture into fonts/styles/list markers.
 func (p *parser) flushCapture() {
 	if p.capKind == "" {
 		return
@@ -1047,14 +1068,16 @@ func (p *parser) flushCapture() {
 	p.capText.Reset()
 }
 
-// flushCaptureIfDepth 在组关闭时结算对应深度的捕获；嵌套子组关闭不结算。
+// flushCaptureIfDepth commits a capture when its depth's group closes; closing
+// nested subgroups does not commit it.
 func (p *parser) flushCaptureIfDepth() {
 	if p.capKind != "" && p.depth == p.capDepth {
 		p.flushCapture()
 	}
 }
 
-// maybeEndCaptureOnSemi 遇到分号时结束当前字体/样式条目（listtext 不因分号结束）。
+// maybeEndCaptureOnSemi ends the current font/style entry at a semicolon
+// (listtext does not end at a semicolon).
 func (p *parser) maybeEndCaptureOnSemi() {
 	if p.capKind == "font" || p.capKind == "style" {
 		p.flushCapture()
@@ -1091,7 +1114,7 @@ func (p *parser) flushCapBytes() {
 	p.capText.WriteString(s)
 }
 
-// decode 用当前字体字符集/代码页解码字节串。
+// decode decodes a byte string using the current font charset/codepage.
 func (p *parser) decode(b []byte) string {
 	cp := p.st.codepage
 	if p.st.fontCharset != 0 {
@@ -1117,7 +1140,7 @@ func (p *parser) decode(b []byte) string {
 	return string(out)
 }
 
-// handleChar 处理一个原文字节（含 \'hh）。
+// handleChar handles one raw byte (including from \'hh).
 func (p *parser) handleChar(b byte) {
 	if p.pict != nil && p.depth >= p.pict.depth {
 		p.pict.feedHex(b)
@@ -1126,20 +1149,20 @@ func (p *parser) handleChar(b byte) {
 	if p.st.mode.suppressing() {
 		return
 	}
-	// \uN 之后的回退字符按 \ucN 跳过。
+	// Fallback characters after \uN are skipped per \ucN.
 	if p.ucSkipLeft > 0 {
 		p.ucSkipLeft--
 		return
 	}
 	p.pendingBytes = append(p.pendingBytes, b)
-	// 分号结束字体/样式条目（可能转义为 \'3b）。
+	// A semicolon ends a font/style entry (may be escaped as \'3b).
 	if b == ';' && (p.capKind == "font" || p.capKind == "style") {
 		p.flushPending()
 		p.maybeEndCaptureOnSemi()
 	}
 }
 
-// emitRune 输出一个 Unicode 码位（处理代理对）。
+// emitRune emits one Unicode code point (handling surrogate pairs).
 func (p *parser) emitRune(r rune) {
 	if p.st.mode.suppressing() {
 		return
@@ -1184,7 +1207,8 @@ func (p *parser) appendText(s string) {
 	p.textBuf.WriteString(s)
 }
 
-// flushParagraph 结束当前段落：在表格内并入单元格文本，否则产出段落块。
+// flushParagraph ends the current paragraph: inside a table it is merged into
+// the cell text, otherwise a paragraph block is emitted.
 func (p *parser) flushParagraph() {
 	if p.highSur != 0 {
 		p.appendRune('\uFFFD')
@@ -1213,7 +1237,8 @@ func (p *parser) flushParagraph() {
 		return
 	}
 	p.flushTables()
-	// 纯行内公式段（无其它文本/图片）提升为公式块，与 ODF 纯公式段口径一致。
+	// A purely inline-formula paragraph (no other text/images) is promoted to a
+	// formula block, matching the ODF pure-formula paragraph convention.
 	if len(p.paraImages) == 0 {
 		if latex, ok := rtfSingleInlineFormula(text); ok {
 			p.listMarker = ""
@@ -1294,7 +1319,8 @@ func clampLevel(l int) int {
 	return l
 }
 
-// finishDeeper 结束所有比 depth 更深的表格（嵌套表挂到父格）。
+// finishDeeper finishes all tables deeper than depth (nested tables attach to
+// the parent cell).
 func (p *parser) finishDeeper(depth int) {
 	for d := maxTableDepth; d > depth; d-- {
 		if _, ok := p.tables[d]; ok {
@@ -1303,21 +1329,23 @@ func (p *parser) finishDeeper(depth int) {
 	}
 }
 
-// finishTableCell 结束当前深度单元格（先收束更深嵌套表挂到该格）。
+// finishTableCell finishes the cell at the current depth (first finishing
+// deeper nested tables attached to that cell).
 func (p *parser) finishTableCell() {
 	d := p.activeDepth()
 	p.finishDeeper(d)
 	p.tableBuilder(d).finishCell(p)
 }
 
-// finishTableRow 结束当前深度行（先收束更深嵌套表挂到该行当前格）。
+// finishTableRow finishes the row at the current depth (first finishing deeper
+// nested tables attached to the current cell of that row).
 func (p *parser) finishTableRow() {
 	d := p.activeDepth()
 	p.finishDeeper(d)
 	p.tableBuilder(d).finishRow(p, d)
 }
 
-// finishCell 结束当前表格单元格。
+// finishCell finishes the current table cell.
 func (tb *tableBuilder) finishCell(p *parser) {
 	cellText := strings.TrimSpace(p.textBuf.String())
 	if cellText != "" {
@@ -1342,7 +1370,8 @@ func (tb *tableBuilder) finishCell(p *parser) {
 	case prop.verticalCont:
 		tb.rowCells = append(tb.rowCells, Cell{})
 	case prop.mergeCont && len(tb.rowCells) > 0:
-		// 先找到被合并的首格（可能已有若干占位格），累加跨度并补零值占位。
+		// First find the merged first cell (several placeholder cells may
+		// precede it), accumulate the span and add zero-value placeholders.
 		idx := len(tb.rowCells) - 1
 		for idx > 0 && tb.rowCells[idx].Text == "" && tb.rowCells[idx].ColSpan == 0 {
 			idx--
@@ -1365,7 +1394,8 @@ func (tb *tableBuilder) finishCell(p *parser) {
 	tb.rowMeta = append(tb.rowMeta, meta)
 }
 
-// finishRow 结束当前表格行，并按 \clvmgf/\clvmrg 现算垂直合并跨度。
+// finishRow finishes the current table row and computes vertical merge spans
+// on the fly from \clvmgf/\clvmrg.
 func (tb *tableBuilder) finishRow(p *parser, depth int) {
 	if len(tb.rowCells) > 0 {
 		row := make([]Cell, len(tb.rowCells))
@@ -1429,8 +1459,9 @@ func (tb *tableBuilder) finishRow(p *parser, depth int) {
 	p.textBuf.Reset()
 }
 
-// pictCapture 为 \pict 目标捕获状态：类型由 \pngblip 等或数据签名确定，
-// 数据来自十六进制文本或 \binN 原始字节。
+// pictCapture is the \pict target capture state: the type comes from
+// \pngblip etc. or from the data signature, and data comes from hex text or
+// \binN raw bytes.
 type pictCapture struct {
 	depth  int
 	ext    string
@@ -1454,7 +1485,8 @@ func (pc *pictCapture) feedHex(b byte) {
 	pc.hasNib = false
 }
 
-// finishPictIfDepth 在 pict 所在组关闭时结算图片并挂到当前段落。
+// finishPictIfDepth commits the picture when the pict group closes and attaches
+// it to the current paragraph.
 func (p *parser) finishPictIfDepth() {
 	if p.pict == nil || p.depth != p.pict.depth {
 		return
@@ -1474,7 +1506,8 @@ func (p *parser) finishPictIfDepth() {
 	p.paraImages = append(p.paraImages, Image{Data: pc.data, Ext: ext, MIME: mime})
 }
 
-// detectPictType 按文件魔数推断未声明类型的图片扩展名与 MIME。
+// detectPictType infers the extension and MIME of an undeclared picture type
+// from its file magic bytes.
 func detectPictType(data []byte) (string, string) {
 	switch {
 	case len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}):
@@ -1497,10 +1530,12 @@ func detectPictType(data []byte) (string, string) {
 	return "", ""
 }
 
-// rtfHyperlinkRe 匹配 DocVortex 的 RTF HYPERLINK 域指令形态。
+// rtfHyperlinkRe matches the RTF HYPERLINK field instruction form used by
+// DocVortex.
 var rtfHyperlinkRe = regexp.MustCompile(`(?i)\bHYPERLINK\b(\s+\\l)?\s+(?:"([^"]*)"|(\S+))`)
 
-// parseRTFHyperlink 从 \fldinst 指令解析链接目标（\l 开关表示站内锚点）。
+// parseRTFHyperlink parses the link target from a \fldinst instruction (the \l
+// switch means an in-page anchor).
 func parseRTFHyperlink(instruction string) string {
 	m := rtfHyperlinkRe.FindStringSubmatch(instruction)
 	if m == nil {
@@ -1546,7 +1581,8 @@ func hexVal(c byte) (byte, bool) {
 	return 0, false
 }
 
-// charsetCodepage 把 RTF \fcharsetN 映射到 Windows 代码页（0 表示未指定）。
+// charsetCodepage maps RTF \fcharsetN to a Windows codepage (0 means
+// unspecified).
 func charsetCodepage(charset int) int {
 	switch charset {
 	case 0, 1, 2:
@@ -1581,7 +1617,7 @@ func charsetCodepage(charset int) int {
 	return 0
 }
 
-// codepageLabel 把代码页映射到 htmlindex 可识别的编码标签。
+// codepageLabel maps a codepage to an encoding label recognized by htmlindex.
 func codepageLabel(cp int) string {
 	switch cp {
 	case 936:

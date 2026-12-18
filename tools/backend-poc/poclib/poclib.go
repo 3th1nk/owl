@@ -1,16 +1,23 @@
-// Package poclib 为候选推理后端(compute-cuda 等)的 PoC 共用跑批:
-// 对 OCR 三模型做"构图 → 执行 → 对 gobackend 参照数值 → 延迟"四项探测。
-// det/rec/cls 各自再探 DwGrouped 两种深度卷积路径——2D 通用分组卷积
-// (compute v0.1.45 起为引擎缺省)与 1D 展开对照路径在该后端的兼容性/耗时。
+// Package poclib is the shared PoC batch runner for candidate inference
+// backends (compute-cuda, etc.): for the three OCR models it runs four probes:
+// graph construction -> execution -> numeric comparison against the gobackend
+// reference -> latency. det/rec/cls each also probe both DwGrouped depthwise
+// convolution paths -- the 2D general grouped convolution (engine default since
+// compute v0.1.45) and the 1D unfolded comparison path -- for
+// compatibility/latency on that backend.
 //
-// 参照后端固定 gobackend:同一二进制自包含,不依赖 onnxruntime。darwin 上
-// 曾须设 GOMLX_GO_SIMD_SME=false 防参照受 gomlx/compute#108 污染,上游
-// v0.1.42 修复后不再需要(旧版本跑参照仍建议设)。判定线:数值最大绝对差
-// ≤ 1e-3(与 M1 验收同源)。
+// The reference backend is fixed to gobackend: self-contained in the same
+// binary, with no onnxruntime dependency. On darwin, GOMLX_GO_SIMD_SME=false
+// used to be required to keep the reference from being polluted by
+// gomlx/compute#108; no longer needed after upstream v0.1.42 fixed it (old
+// versions still recommend setting it when running the reference). Acceptance
+// threshold: max absolute numeric difference <= 1e-3 (same as the M1
+// acceptance).
 //
-// 探测入口为本包内 build tag 门控的测试(owl_cuda),不进缺省构建;
-// compute-cuda 为主模块直接依赖(ocr/backend_cuda.go 注册)。用法见
-// tools/backend-poc/README.md。
+// Probe entry points are build-tag-gated tests in this package (owl_cuda),
+// excluded from the default build; compute-cuda is a direct dependency of the
+// main module (registered by ocr/backend_cuda.go). Usage: see
+// tools/backend-poc/README.md.
 package poclib
 
 import (
@@ -29,7 +36,8 @@ import (
 	"github.com/3th1nk/owl/internal/ocr/onnx"
 )
 
-// modelSpec 三模型的名义输入形状(逻辑 NCHW,32 倍数,动态维取名义值)。
+// modelSpecs are the nominal input shapes of the three models (logical NCHW,
+// multiples of 32, dynamic dims at nominal values).
 var modelSpecs = []struct {
 	Name string
 	Dims []int
@@ -39,12 +47,12 @@ var modelSpecs = []struct {
 	{"cls", []int{1, 3, 80, 160}},
 }
 
-// Logger 探测输出走调用方注入(t.Logf / fmt.Printf)。
+// Logger receives probe output from the caller (t.Logf / fmt.Printf).
 type Logger interface {
 	Printf(format string, args ...any)
 }
 
-// ModelsDir 规范化模型目录:显式传入 > OWL_S0B_MODELS > /tmp/owl-ocr-models。
+// ModelsDir resolves the model directory: explicit argument > OWL_S0B_MODELS > /tmp/owl-ocr-models.
 func ModelsDir(dir string) string {
 	if dir != "" {
 		return dir
@@ -55,27 +63,27 @@ func ModelsDir(dir string) string {
 	return "/tmp/owl-ocr-models"
 }
 
-// Run 在 target 后端上对三模型逐项探测,logger 输出明细。
+// Run probes the three models one by one on the target backend; logger prints details.
 func Run(logger Logger, target compute.Backend, dir string) {
 	ref, err := gobackend.New("")
 	if err != nil {
-		logger.Printf("参照后端构造失败: %v", err)
+		logger.Printf("failed to construct reference backend: %v", err)
 		return
 	}
 	defer ref.Finalize()
-	logger.Printf("目标后端: %s", target)
-	logger.Printf("参照后端: %s", ref)
+	logger.Printf("target backend: %s", target)
+	logger.Printf("reference backend: %s", ref)
 
 	rng := rand.New(rand.NewPCG(1, 2))
 	for _, m := range modelSpecs {
 		data, err := os.ReadFile(filepath.Join(dir, m.Name+".onnx"))
 		if err != nil {
-			logger.Printf("%s: 读模型失败: %v", m.Name, err)
+			logger.Printf("%s: failed to read model: %v", m.Name, err)
 			continue
 		}
 		mm, err := onnx.Parse(data)
 		if err != nil {
-			logger.Printf("%s: ONNX 解析失败: %v", m.Name, err)
+			logger.Printf("%s: failed to parse ONNX: %v", m.Name, err)
 			continue
 		}
 		n := 1
@@ -86,27 +94,29 @@ func Run(logger Logger, target compute.Backend, dir string) {
 		for i := range inData {
 			inData[i] = rng.Float32()
 		}
-		// Compile 约定输入为 NHWC 物理布局(逻辑 NCHW 的 H,W,C 换位);
-		// 探测只比较参照与目标在同一输入下的输出,数据顺序语义无关。
+		// Compile expects inputs in NHWC physical layout (logical NCHW with H,W,C
+		// transposed); the probe only compares reference and target outputs on
+		// the same input, so data order semantics do not matter.
 		phys := []int{m.Dims[0], m.Dims[2], m.Dims[3], m.Dims[1]}
-		// 张量一经在某后端上 materialize 即绑定该实例,参照与目标不可共用
-		// 同一输入张量——每个后端各自 fresh 一份(同数据)。
+		// Once a tensor is materialized on a backend it is bound to that
+		// instance, so reference and target cannot share one input tensor --
+		// each backend gets a fresh copy (same data).
 		newInput := func() *tensors.Tensor {
 			return tensors.FromFlatDataAndDimensions(append([]float32(nil), inData...), phys...)
 		}
 
-		// 单模型失败(执行 panic 等)只记录不中断整批。
+		// A single model failure (execution panic, etc.) is recorded without aborting the batch.
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					logger.Printf("%s: 执行 panic: %v", m.Name, firstLine(fmt.Sprint(r)))
+					logger.Printf("%s: execution panic: %v", m.Name, firstLine(fmt.Sprint(r)))
 				}
 			}()
 
 			in := newInput()
 			refC, err := build.Compile(ref, mm, build.Options{BatchSize: 1, InputNCHW: m.Dims})
 			if err != nil {
-				logger.Printf("%s: 参照构图失败(不应发生): %v", m.Name, err)
+				logger.Printf("%s: reference build failed (unexpected): %v", m.Name, err)
 				return
 			}
 			defer refC.Finalize()
@@ -117,18 +127,18 @@ func Run(logger Logger, target compute.Backend, dir string) {
 				label := fmt.Sprintf("%s DwGrouped=%v", m.Name, dw)
 				c, err := build.Compile(target, mm, build.Options{BatchSize: 1, InputNCHW: m.Dims, DwGrouped: dw})
 				if err != nil {
-					logger.Printf("%s: 构图失败: %v", label, firstLine(err.Error()))
+					logger.Printf("%s: build failed: %v", label, firstLine(err.Error()))
 					continue
 				}
-				ti := newInput() // 目标后端专用输入(与参照张量互不绑定)
+				ti := newInput() // input dedicated to the target backend (not bound to the reference tensor)
 				out, first := timing(c, ti, 1)
 				_, steady := timing(c, ti, 3)
 				diff := maxDiff(out, refOut)
-				verdict := "达标(≤1e-3)"
+				verdict := "pass (<=1e-3)"
 				if diff > 1e-3 {
-					verdict = "超差"
+					verdict = "exceeds tolerance"
 				}
-				logger.Printf("%s: 数值最大绝对差 %.3g(%s) | 首跑(含编译) %v | 稳态 %v | 参照稳态 %v",
+				logger.Printf("%s: max abs diff %.3g (%s) | first run (with compile) %v | steady %v | reference steady %v",
 					label, diff, verdict, first.Round(time.Millisecond), steady.Round(time.Millisecond), refSteady.Round(time.Millisecond))
 				c.Finalize()
 			}
@@ -145,7 +155,8 @@ func runOnce(c *build.Compiled, in *tensors.Tensor) []float32 {
 	return append([]float32(nil), f...)
 }
 
-// timing 跑 runs 次,返回最后一次的输出与该次耗时(首跑含惰性编译)。
+// timing runs runs times and returns the last output and that run's duration
+// (the first run includes lazy compilation).
 func timing(c *build.Compiled, in *tensors.Tensor, runs int) ([]float32, time.Duration) {
 	var out []float32
 	var d time.Duration
@@ -170,7 +181,8 @@ func maxDiff(a, b []float32) float64 {
 	return m
 }
 
-// firstLine 取错误首行(构图报错常带多行堆栈式上下文)。
+// firstLine returns the first line of an error (graph build errors often
+// carry multi-line stack-like context).
 func firstLine(s string) string {
 	for i := 0; i < len(s); i++ {
 		if s[i] == '\n' {

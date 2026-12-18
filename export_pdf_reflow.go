@@ -1,10 +1,13 @@
 package owl
 
-// PDF reflow 排版：无版面几何的文档（DOCX/HTML/Markdown/
-// EPUB 等解析结果）按流式排版自动分页——A4（或文档首页尺寸）、页边距、
-// 按度量换行（CJK 逐字可断、标点避头尾）、标题层级字号、列表悬挂缩进、
-// 代码块等宽字体、公式居中、图片等比缩放、表格绘制真格线（行列跨度、
-// 表头底纹与加粗、格内换行、自动分页）。
+// PDF reflow layout: documents without page geometry (DOCX/HTML/Markdown/
+// EPUB parse results) paginate automatically in flowing layout -- A4 (or the
+// document's first-page size), margins, metric-based line wrapping (CJK
+// breaks per character, punctuation line-start/line-end avoidance), heading
+// level font sizes, list hanging indent, monospace font for code blocks,
+// centered formulas, aspect-preserving scaled images, tables drawn with real
+// grid lines (row/column spans, header shading and bold, in-cell newlines,
+// automatic pagination).
 
 import (
 	"fmt"
@@ -14,17 +17,18 @@ import (
 )
 
 const (
-	pdfFlowMargin   = 56.0 // 页边距（pt，约 2cm）
-	pdfBodySize     = 11.0 // 正文字号
-	pdfBodyLead     = 1.45 // 正文行距倍数
-	pdfTableSize    = 9.5  // 表格字号
-	pdfTableCellPad = 4.0  // 单元格内边距
+	pdfFlowMargin   = 56.0 // page margin (pt, about 2cm)
+	pdfBodySize     = 11.0 // body font size
+	pdfBodyLead     = 1.45 // body line spacing multiplier
+	pdfTableSize    = 9.5  // table font size
+	pdfTableCellPad = 4.0  // cell padding
 )
 
-// pdfHeadingSizes 为标题层级 1–6 的字号（pt）。
+// pdfHeadingSizes holds font sizes (pt) for heading levels 1-6.
 var pdfHeadingSizes = [...]float64{20, 17, 15, 13, 12, 11}
 
-// pdfReflow 为流式排版器：持有页面列表与当前页游标（top 为距页顶 pt）。
+// pdfReflow is the flowing layout engine: holds the page list and current
+// page cursor (top is distance from page top in pt).
 type pdfReflow struct {
 	doc     *Document
 	rc      *pdfRunCtx
@@ -50,27 +54,27 @@ func newPDFReflow(doc *Document, rc *pdfRunCtx, pageW, pageH float64, imgName ma
 	return f
 }
 
-// newPage 追加一页并把游标移回上边距。
+// newPage appends a page and moves the cursor back to the top margin.
 func (f *pdfReflow) newPage() {
 	f.pages = append(f.pages, pdfPage{w: f.pageW, h: f.pageH})
 	f.idx = len(f.pages) - 1
 	f.top = f.margin
 }
 
-// ensure 保证当前页剩余高度够 h（不够则分页）。
+// ensure ensures the current page has h remaining height (starts a new page if not).
 func (f *pdfReflow) ensure(h float64) {
 	if f.top+h > f.pageH-f.margin && f.top > f.margin+0.01 {
 		f.newPage()
 	}
 }
 
-// drawLine 在当前页 top 处绘制一行文本（基线 = top + 0.8×字号）。
+// drawLine draws a line of text at top on the current page (baseline = top + 0.8*size).
 func (f *pdfReflow) drawLine(text string, lat *font.Widths, res string, size, x float64) {
 	base := f.pageH - (f.top + size*0.8)
 	f.rc.placeText(&f.pages[f.idx].content, text, res, lat, size, x, base)
 }
 
-// layout 遍历文档块并排版。
+// layout walks document blocks and lays them out.
 func (f *pdfReflow) layout() {
 	f.body(f.doc.Root)
 }
@@ -112,7 +116,7 @@ func (f *pdfReflow) body(id NodeID) {
 	}
 }
 
-// heading 排标题：按 Level 取字号、加粗、段前段后距。
+// heading lays out a heading: font size by Level, bold, space before and after.
 func (f *pdfReflow) heading(n *Node) {
 	text := strings.TrimSpace(n.Text)
 	if text == "" {
@@ -141,7 +145,7 @@ func (f *pdfReflow) heading(n *Node) {
 	f.top += size * 0.3
 }
 
-// paragraph 排正文段落（自动换行，段后微距）。
+// paragraph lays out a body paragraph (auto wrap, small space after).
 func (f *pdfReflow) paragraph(text string) {
 	text = strings.Trim(text, " \t\r\n")
 	if text == "" {
@@ -159,7 +163,8 @@ func (f *pdfReflow) paragraph(text string) {
 	f.top += 4
 }
 
-// list 排列表容器：每项带标记与悬挂缩进，嵌套列表 level+1。
+// list lays out a list container: each item has a marker and hanging indent,
+// nested lists use level+1.
 func (f *pdfReflow) list(g *Node, level int) {
 	ordered, _ := g.Attrs["md.ordered"].(bool)
 	counter := 0
@@ -198,7 +203,8 @@ func (f *pdfReflow) list(g *Node, level int) {
 	}
 }
 
-// listItem 排单个列表项：标记在首行左缘，文本换行与续行对齐文本起点。
+// listItem lays out a single list item: marker at the left edge of the first
+// line, wrapped and continuation lines align with the text start.
 func (f *pdfReflow) listItem(marker, text string, level int) {
 	size := pdfBodySize
 	lead := size * pdfBodyLead
@@ -231,7 +237,8 @@ func (f *pdfReflow) listItem(marker, text string, level int) {
 	f.top += 2
 }
 
-// code 排代码块：Courier 等宽、保留原行、超宽硬折。
+// code lays out a code block: Courier monospace, original lines preserved,
+// overlong lines hard-wrapped.
 func (f *pdfReflow) code(text string) {
 	text = strings.TrimRight(text, "\n")
 	if text == "" {
@@ -253,7 +260,7 @@ func (f *pdfReflow) code(text string) {
 	f.top += 5
 }
 
-// formula 排公式块：居中、超宽折行。
+// formula lays out a formula block: centered, wraps when too wide.
 func (f *pdfReflow) formula(text string) {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -281,8 +288,9 @@ func (f *pdfReflow) formula(text string) {
 	f.top += 5
 }
 
-// picture 排图片：按固有尺寸等比缩放进内容宽度（最大 90% 页高），
-// 居中；媒体缺失时降级为替代文本段落。
+// picture lays out an image: aspect-preserving fit to content width by
+// intrinsic size (max 90% page height), centered; missing media degrades to
+// an alt-text paragraph.
 func (f *pdfReflow) picture(n *Node) {
 	if n.Media != nil {
 		if name, ok := f.imgName[n.Media.Index]; ok && name != "" {
@@ -313,7 +321,8 @@ func (f *pdfReflow) picture(n *Node) {
 	}
 }
 
-// table 排表格：先算整体布局（列宽/行高/折行），再逐行分页绘制。
+// table lays out a table: compute overall layout first (column widths, row
+// heights, wrapping), then paginate and draw row by row.
 func (f *pdfReflow) table(td *TableData) {
 	tl := pdfLayoutTable(f.rc, td, f.width, pdfTableSize)
 	if tl == nil {
@@ -334,7 +343,7 @@ func (f *pdfReflow) table(td *TableData) {
 	f.top += 8
 }
 
-// pdfTableCell 为一个持有格（起点 + 跨度 + 预折行）。
+// pdfTableCell is an owning cell (origin + spans + pre-wrapped lines).
 type pdfTableCell struct {
 	row, col int
 	rs, cs   int
@@ -343,7 +352,8 @@ type pdfTableCell struct {
 	bold     bool
 }
 
-// pdfTableLayout 为表格排版结果（列宽、行高、逐格折行）。
+// pdfTableLayout is the table layout result (column widths, row heights,
+// per-cell wrapped lines).
 type pdfTableLayout struct {
 	rows, cols      int
 	colW, rowH      []float64
@@ -352,7 +362,7 @@ type pdfTableLayout struct {
 	size, lead, pad float64
 }
 
-// spanWidth 返回列 col 起跨 cs 列的总宽。
+// spanWidth returns the total width of cs columns starting at col.
 func (tl *pdfTableLayout) spanWidth(col, cs int) float64 {
 	var w float64
 	for j := col; j < col+cs && j < tl.cols; j++ {
@@ -361,7 +371,7 @@ func (tl *pdfTableLayout) spanWidth(col, cs int) float64 {
 	return w
 }
 
-// holderHeight 返回持有格（含行跨度）的总高。
+// holderHeight returns the total height of an owning cell (including row spans).
 func (tl *pdfTableLayout) holderHeight(h *pdfTableCell) float64 {
 	var hh float64
 	for r := h.row; r < h.row+h.rs && r < tl.rows; r++ {
@@ -370,7 +380,7 @@ func (tl *pdfTableLayout) holderHeight(h *pdfTableCell) float64 {
 	return hh
 }
 
-// pdfTableHeight 返回表格总高。
+// pdfTableHeight returns the total table height.
 func pdfTableHeight(tl *pdfTableLayout) float64 {
 	if tl == nil {
 		return 0
@@ -382,8 +392,8 @@ func pdfTableHeight(tl *pdfTableLayout) float64 {
 	return h
 }
 
-// pdfFitTable 在给定高度内选尽量大的字号排表格（几何路径用；都放不下
-// 时取最小字号）。
+// pdfFitTable picks the largest font size that fits the table within the
+// given height (geometry path; if none fit, uses the smallest size).
 func pdfFitTable(rc *pdfRunCtx, td *TableData, width, maxH float64) *pdfTableLayout {
 	var best *pdfTableLayout
 	for _, sz := range []float64{9, 8.5, 8, 7.5, 7, 6.5, 6, 5.5, 5} {
@@ -399,8 +409,8 @@ func pdfFitTable(rc *pdfRunCtx, td *TableData, width, maxH float64) *pdfTableLay
 	return best
 }
 
-// pdfCellText 取单元格排版文本：格内文本 + 嵌套表格平铺为行文本
-// （内容不丢失）。
+// pdfCellText returns the cell layout text: cell text + nested tables
+// flattened to row text (no content loss).
 func pdfCellText(cell *Cell) string {
 	t := strings.TrimRight(cell.Text, "\n")
 	for _, nt := range cell.NestedTables {
@@ -416,8 +426,9 @@ func pdfCellText(cell *Cell) string {
 	return t
 }
 
-// pdfLayoutTable 计算表格排版：占用网格（跨度）、列宽按单列格自然宽度
-// 归一化到 width、逐格折行、行高含跨行格补偿。
+// pdfLayoutTable computes table layout: occupancy grid (spans), column
+// widths normalized from single-column cell natural widths to width,
+// per-cell wrapping, row heights with row-spanning cell compensation.
 func pdfLayoutTable(rc *pdfRunCtx, td *TableData, width, size float64) *pdfTableLayout {
 	if td == nil {
 		return nil
@@ -488,7 +499,7 @@ func pdfLayoutTable(rc *pdfRunCtx, td *TableData, width, size float64) *pdfTable
 		tl.holdByRow[tl.hold[i].row] = append(tl.holdByRow[tl.hold[i].row], i)
 	}
 
-	// 列宽：单列单元格自然宽度（不换行的最长行）归一化到可用宽度。
+	// Column widths: single-column cell natural width (longest unwrapped line) normalized to available width.
 	nat := make([]float64, cols)
 	for j := range nat {
 		nat[j] = 24
@@ -519,7 +530,7 @@ func pdfLayoutTable(rc *pdfRunCtx, td *TableData, width, size float64) *pdfTable
 		tl.colW[j] = nat[j] * width / total
 	}
 
-	// 逐格折行与行高：单行跨度先定高，跨行格不足时补到末行。
+	// Per-cell wrapping and row heights: single-row cells set height first; row-spanning cells top up the last row when short.
 	tl.rowH = make([]float64, rows)
 	minH := tl.lead + 2*tl.pad
 	for r := range tl.rowH {
@@ -567,8 +578,9 @@ func pdfLayoutTable(rc *pdfRunCtx, td *TableData, width, size float64) *pdfTable
 	return tl
 }
 
-// drawPDFTableRow 绘制起始于 row 的所有持有格（含跨行跨列格的边框、
-// 表头底纹与文本）。top 为该行顶端的距页顶坐标。
+// drawPDFTableRow draws all owning cells starting at row (borders, header
+// shading, and text, including row/column spans). top is the row top's
+// distance from page top.
 func drawPDFTableRow(b *strings.Builder, pageH, x, top float64, tl *pdfTableLayout, row int, rc *pdfRunCtx) {
 	for _, hi := range tl.holdByRow[row] {
 		h := &tl.hold[hi]
@@ -597,8 +609,9 @@ func drawPDFTableRow(b *strings.Builder, pageH, x, top float64, tl *pdfTableLayo
 	}
 }
 
-// pdfWrapLines 按宽度把文本折行为多行（换行符强制分段）。lat 为西文
-// 度量表（普通/粗体/等宽由调用方传入）。
+// pdfWrapLines wraps text into multiple lines by width (newlines force
+// segments). lat is the Latin metrics table (regular/bold/mono passed by
+// caller).
 func pdfWrapLines(rc *pdfRunCtx, text string, lat *font.Widths, size, maxW float64) []string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
@@ -613,8 +626,10 @@ func pdfWrapLines(rc *pdfRunCtx, text string, lat *font.Widths, size, maxW float
 	return out
 }
 
-// pdfWrapParagraph 对单段（无换行符）做贪心折行：空格处与 CJK 字符间
-// 可断，行首禁排闭标点、行尾禁留开标点（避头尾，必要时允许轻微溢出）。
+// pdfWrapParagraph greedily wraps a single paragraph (no newlines): breaks
+// at spaces and between CJK characters, disallowing closing punctuation at
+// line start and opening punctuation at line end (kinsoku; slight overflow
+// allowed when necessary).
 func pdfWrapParagraph(rc *pdfRunCtx, para string, lat *font.Widths, size, maxW float64) []string {
 	if para == "" {
 		return []string{""}
@@ -655,7 +670,7 @@ func pdfWrapParagraph(rc *pdfRunCtx, para string, lat *font.Widths, size, maxW f
 		tw := rc.runWidth(tok, lat, size)
 		if r == ' ' {
 			if len(cur) == 0 {
-				continue // 行首空格丢弃
+				continue // drop leading spaces on a line
 			}
 			cur = append(cur, tok...)
 			curW += tw
@@ -665,7 +680,7 @@ func pdfWrapParagraph(rc *pdfRunCtx, para string, lat *font.Widths, size, maxW f
 			flush()
 		}
 		if len(cur) == 0 && tw > maxW+0.01 {
-			// 单个 token 超宽：逐字符硬折。
+			// Single token wider than maxW: hard-wrap per character.
 			for _, cr := range tok {
 				cw := rc.runWidth([]rune{cr}, lat, size)
 				if len(cur) > 0 && curW+cw > maxW+0.01 {
@@ -685,7 +700,7 @@ func pdfWrapParagraph(rc *pdfRunCtx, para string, lat *font.Widths, size, maxW f
 	return lines
 }
 
-// pdfAllowBreak 判断在 cur 后、tok 前断行是否合法（避头尾）。
+// pdfAllowBreak reports whether breaking after cur and before tok is legal (kinsoku).
 func pdfAllowBreak(cur, tok []rune) bool {
 	if len(tok) > 0 && pdfClosingPunct(tok[0]) {
 		return false
@@ -700,7 +715,7 @@ func pdfAllowBreak(cur, tok []rune) bool {
 	return true
 }
 
-// pdfWrapHard 按 rune 硬折行（代码块用，不按词断）。
+// pdfWrapHard hard-wraps by rune (for code blocks, not by word).
 func pdfWrapHard(rc *pdfRunCtx, line string, lat *font.Widths, size, maxW float64) []string {
 	runes := []rune(line)
 	if len(runes) == 0 {
@@ -725,8 +740,8 @@ func pdfWrapHard(rc *pdfRunCtx, line string, lat *font.Widths, size, maxW float6
 	return out
 }
 
-// pdfCJKRune 判断 rune 是否为可逐字断行的 CJK 系字符（含假名、谚文、
-// 全角标点）。
+// pdfCJKRune reports whether the rune is a CJK-family character that can
+// break per character (including kana, Hangul, fullwidth punctuation).
 func pdfCJKRune(r rune) bool {
 	switch {
 	case r >= 0x2E80 && r <= 0x9FFF:

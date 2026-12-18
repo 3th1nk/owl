@@ -2,9 +2,10 @@ package interpret
 
 import "testing"
 
-// FuzzContent 内容流词法模糊测试（设计十二章强制项：内容流词法启用
-// 原生 fuzz）。覆盖算子分派、操作数栈、文本解码与字体回退，输出
-// 上限截断保证快速失败。
+// FuzzContent fuzzes content stream tokenization (design ch. 12 mandatory
+// item: native fuzz for content stream parsing). Covers operator dispatch,
+// operand stack, text decoding, and font fallbacks; the output cap truncates
+// to keep failures fast.
 func FuzzContent(f *testing.F) {
 	f.Add([]byte("BT /F1 12 Tf 72 720 Td (Hello) Tj ET"))
 	f.Add([]byte("BT [ (a) -20 (b) ] TJ ET 100 100 m 200 200 l S"))

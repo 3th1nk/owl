@@ -11,17 +11,17 @@ import (
 	"github.com/gomlx/gomlx/core/tensors"
 )
 
-// TestSegTime det 分段计时:主干末端(cast94)与整模型。
+// TestSegTime segments det timing: backbone end (cast94) and the full model.
 func TestSegTime(t *testing.T) {
 	models := os.Getenv("OWL_S0B_MODELS")
 	dump := os.Getenv("OWL_S0B_DUMP")
 	if models == "" || dump == "" {
-		t.Skip("需要环境变量")
+		t.Skip("requires env vars")
 	}
 	backend, _ := gobackend.New("")
 	data, err := os.ReadFile(filepath.Join(models, "PP-OCRv6_det_small.onnx"))
 	if err != nil {
-		t.Skip("无模型")
+		t.Skip("no model")
 	}
 	m, err := onnx.Parse(data)
 	if err != nil {
@@ -48,9 +48,9 @@ func TestSegTime(t *testing.T) {
 		ms := float64(time.Since(t0).Microseconds()) / 1000 / float64(iters)
 		name := seg
 		if name == "" {
-			name = "(整模型)"
+			name = "(full model)"
 		}
-		t.Logf("%-28s %.1f ms/次(%d 次)", name, ms, iters)
+		t.Logf("%-28s %.1f ms/iter (%d iters)", name, ms, iters)
 		c.Finalize()
 	}
 }

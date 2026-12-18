@@ -1,5 +1,5 @@
-// owl 命令行工具：解析文档并导出文本、Markdown、HTML、EPUB、DOCX、PDF、content_list 或 IR JSON。
-// 用法：owl [-format text|md|html|epub|docx|pdf|content_list|json] [-password pwd] [-o out] <input>
+// owl command line tool: parses documents and exports text, Markdown, HTML, EPUB, DOCX, PDF, content_list or IR JSON.
+// Usage: owl [-format text|md|html|epub|docx|pdf|content_list|json] [-password pwd] [-o out] <input>
 package main
 
 import (
@@ -147,7 +147,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "owl: JSON serialization: %v\n", err)
 			os.Exit(1)
 		}
-		// JSON 以行为单位阅读时换行美化。
+		// Pretty-print so JSON is readable line by line.
 		var pretty map[string]any
 		if json.Unmarshal(data, &pretty) == nil {
 			if pretty2, e := json.MarshalIndent(pretty, "", "  "); e == nil {
@@ -170,11 +170,13 @@ func main() {
 	}
 }
 
-// hintRuntime 打印一次性运行时提示(设计 8.2/O5):非 SIMD 构建慢一到两个
-// 数量级。历史上 darwin/arm64 + SIMD 的 gobackend SME 内核存在输出不确定
-// 缺陷(gomlx/compute#108),曾要求部署侧注入 GOMLX_GO_SIMD_SME=false;
-// 上游 v0.1.42(#109)修复并在修复版本复跑通过(2026-12-14),提示移除,
-// ocr/determinism_test.go 保留作上游回归警报。
+// hintRuntime prints a one-time runtime hint (design 8.2/O5): non-SIMD builds
+// are 1-2 orders of magnitude slower. Historically the darwin/arm64 + SIMD
+// gobackend SME kernel had a nondeterministic output bug (gomlx/compute#108),
+// which required deployments to inject GOMLX_GO_SIMD_SME=false; upstream
+// v0.1.42 (#109) fixed it and reruns passed on the fixed version (2026-12-14),
+// so the hint was removed; ocr/determinism_test.go remains as an upstream
+// regression alarm.
 func hintRuntime() {
 	if !ocr.Capabilities().SIMD {
 		fmt.Fprintln(os.Stderr, "owl: hint: this build lacks GOEXPERIMENT=simd; OCR inference is 1-2 orders of magnitude slower (set GOEXPERIMENT=simd at build time to enable SIMD kernels)")

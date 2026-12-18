@@ -27,7 +27,7 @@ func boundsheetPayload(name string, offset int, sheetType byte) []byte {
 	p[4] = 0
 	p[5] = sheetType
 	p[6] = byte(len(name))
-	p[7] = 0 // 窄字符（BIFF8 flags=0）
+	p[7] = 0 // narrow characters (BIFF8 flags=0)
 	copy(p[8:], name)
 	return p
 }
@@ -54,8 +54,8 @@ func numberRec(row, col int, v float64) []byte {
 	return biffRec(0x0203, p)
 }
 
-// buildChartTestWorkbook 构造含 worksheet "Data" 与 chart sheet "Chart1" 的
-// 最小 BIFF8 Workbook 流（chart BRAI 引用 Data!B1:B3）。
+// buildChartTestWorkbook builds a minimal BIFF8 Workbook stream with worksheet
+// "Data" and chart sheet "Chart1" (chart BRAI references Data!B1:B3).
 func buildChartTestWorkbook() []byte {
 	makeGlobals := func(dataOff, chartOff int) []byte {
 		var g []byte
@@ -92,26 +92,26 @@ func buildChartTestWorkbook() []byte {
 	return out
 }
 
-// TestChartSourceSelection 验证 BRAI PtgArea3d/PtgRef 引用解析。
+// TestChartSourceSelection verifies BRAI PtgArea3d/PtgRef reference parsing.
 func TestChartSourceSelection(t *testing.T) {
 	records := []biffRecord{
 		{typ: recChartBRAI, data: braiArea3dPayload(0, 0, 2, 1, 1)},
 	}
 	sel, ok := chartSourceSelection(records, 0, []int{0})
 	if !ok {
-		t.Fatal("chartSourceSelection 失败")
+		t.Fatal("chartSourceSelection failed")
 	}
 	if sel.sheetIndex != 0 || len(sel.rows) != 3 || sel.rows[0] != 0 || sel.rows[2] != 2 || len(sel.cols) != 1 || sel.cols[0] != 1 {
-		t.Errorf("选区不符: %+v", sel)
+		t.Errorf("selection mismatch: %+v", sel)
 	}
 	rows, cols, ok := chartSourceAxes(records, 0, []int{0})
 	if !ok || len(rows) != 3 || len(cols) != 1 {
-		t.Errorf("当前表 axes 不符: rows=%v cols=%v ok=%v", rows, cols, ok)
+		t.Errorf("same-sheet axes mismatch: rows=%v cols=%v ok=%v", rows, cols, ok)
 	}
 	if _, _, ok := chartSourceAxes(records, 1, []int{0}); ok {
-		t.Error("引用其它工作表时 chartSourceAxes 应拒绝")
+		t.Error("chartSourceAxes should reject references to other worksheets")
 	}
-	// PtgRef：单格 B2（row1 col1）。
+	// PtgRef: single cell B2 (row 1, col 1).
 	tokens := make([]byte, 5)
 	tokens[0] = 0x04
 	binary.LittleEndian.PutUint16(tokens[1:], 1)
@@ -121,12 +121,12 @@ func TestChartSourceSelection(t *testing.T) {
 	copy(ref[8:], tokens)
 	sel2, ok := chartSourceSelection([]biffRecord{{typ: recChartBRAI, data: ref}}, 0, []int{0})
 	if !ok || len(sel2.rows) != 1 || sel2.rows[0] != 1 || len(sel2.cols) != 1 || sel2.cols[0] != 1 {
-		t.Errorf("PtgRef 选区不符: %+v ok=%v", sel2, ok)
+		t.Errorf("PtgRef selection mismatch: %+v ok=%v", sel2, ok)
 	}
 }
 
-// TestParseChartSheetSynthetic 验证独立 chart sheet 的 BRAI 选区解析与
-// 图表数据表回填（源 worksheet 单元格）。
+// TestParseChartSheetSynthetic verifies BRAI selection parsing for a standalone
+// chart sheet and chart data table population from source worksheet cells.
 func TestParseChartSheetSynthetic(t *testing.T) {
 	stream := buildChartTestWorkbook()
 	sheets, err := Parse(stream)
@@ -134,31 +134,32 @@ func TestParseChartSheetSynthetic(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 	if len(sheets) != 2 {
-		t.Fatalf("sheet 数 = %d, 期望 2: %+v", len(sheets), sheets)
+		t.Fatalf("sheets = %d, want 2: %+v", len(sheets), sheets)
 	}
 	if sheets[0].Name != "Data" || sheets[1].Name != "Chart1" {
-		t.Fatalf("sheet 名不符: %q %q", sheets[0].Name, sheets[1].Name)
+		t.Fatalf("sheet names mismatch: %q %q", sheets[0].Name, sheets[1].Name)
 	}
 	if sheets[1].Hidden {
-		t.Error("Chart1 不应隐藏")
+		t.Error("Chart1 should not be hidden")
 	}
 	if len(sheets[1].Charts) != 1 {
-		t.Fatalf("chart sheet 数据表数 = %d, 期望 1: %+v", len(sheets[1].Charts), sheets[1].Charts)
+		t.Fatalf("chart sheet tables = %d, want 1: %+v", len(sheets[1].Charts), sheets[1].Charts)
 	}
 	ct := sheets[1].Charts[0]
 	if ct.NumRows != 3 || ct.NumCols != 1 {
-		t.Fatalf("图表数据表 = %dx%d, 期望 3x1", ct.NumRows, ct.NumCols)
+		t.Fatalf("chart table = %dx%d, want 3x1", ct.NumRows, ct.NumCols)
 	}
 	want := []string{"2", "4", "6"}
 	for i, w := range want {
 		if got := ct.Cells[i][0].Text; got != w {
-			t.Errorf("图表数据[%d] = %q, 期望 %q", i, got, w)
+			t.Errorf("chart data[%d] = %q, want %q", i, got, w)
 		}
 	}
-	// 嵌入图表工作簿提取接口：同一流作为独立 Excel.Chart workbook 解析。
+	// Embedded chart workbook extraction: parse the same stream as a standalone
+	// Excel.Chart workbook.
 	embedded, ok := ExtractEmbeddedChartTable(stream)
 	if !ok || embedded == nil || embedded.NumRows != 3 || embedded.Cells[0][0].Text != "2" {
-		t.Fatalf("ExtractEmbeddedChartTable 不符: %+v ok=%v", embedded, ok)
+		t.Fatalf("ExtractEmbeddedChartTable mismatch: %+v ok=%v", embedded, ok)
 	}
 }
 
@@ -184,7 +185,7 @@ func graphNumberPayload(row, col int, v float64) []byte {
 	return p
 }
 
-// TestExtractGraphChartTable 验证 MSGraph chart datasheet 数据表提取。
+// TestExtractGraphChartTable verifies MSGraph chart datasheet table extraction.
 func TestExtractGraphChartTable(t *testing.T) {
 	var stream []byte
 	stream = append(stream, biffRec(recBOF, bofPayload(graphVersion, graphWorkbookSubstr))...)
@@ -199,16 +200,16 @@ func TestExtractGraphChartTable(t *testing.T) {
 	stream = append(stream, biffRec(recEOF, nil)...)
 	ct, ok := ExtractEmbeddedChartTable(stream)
 	if !ok || ct == nil {
-		t.Fatal("MSGraph 图表提取失败")
+		t.Fatal("MSGraph chart extraction failed")
 	}
 	if ct.NumRows != 3 || ct.NumCols != 2 {
-		t.Fatalf("MSGraph 表规模 = %dx%d, 期望 3x2", ct.NumRows, ct.NumCols)
+		t.Fatalf("MSGraph table size = %dx%d, want 3x2", ct.NumRows, ct.NumCols)
 	}
 	want := [][]string{{"Name", "Value"}, {"A", "10"}, {"B", "20"}}
 	for r := 0; r < 3; r++ {
 		for c := 0; c < 2; c++ {
 			if got := ct.Cells[r][c].Text; got != want[r][c] {
-				t.Errorf("MSGraph 数据[%d][%d] = %q, 期望 %q", r, c, got, want[r][c])
+				t.Errorf("MSGraph data[%d][%d] = %q, want %q", r, c, got, want[r][c])
 			}
 		}
 	}

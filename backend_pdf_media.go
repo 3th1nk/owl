@@ -1,10 +1,12 @@
 package owl
 
-// PDF 内嵌图片提取（WithPDFMedia + ResourceStore）：图像 Do 的流按
-// 滤镜形态落盘——JPEG（DCTDecode 链）字节透传，其余已解滤镜位图
-// （8bpc 灰度/RGB/Indexed 与 1bpp，CCITT 已入滤镜层）解码转 PNG；
-// ImageMask、JBIG2/JPX 与病态声明跳过。同对象跨页共享一份 Media。
-// 对齐 MinerU 的 img_path 形态（content_list 的 image 块）。
+// PDF embedded image extraction (WithPDFMedia + ResourceStore): image Do
+// streams are stored by filter form -- JPEG (DCTDecode chain) bytes pass
+// through, other decoded-filter bitmaps (8bpc gray/RGB/Indexed and 1bpp,
+// CCITT handled in the filter layer) are decoded and converted to PNG;
+// ImageMask, JBIG2/JPX, and pathological declarations are skipped. The same
+// object shares one Media across pages. Matches MinerU's img_path form
+// (content_list image blocks).
 
 import (
 	"bytes"
@@ -18,24 +20,26 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
-// mediaPlacement 为一页内收集到的图像放置：对象号与用户空间包围盒
-// （原点左下）。
+// mediaPlacement is an image placement collected within a page: object number
+// and user-space bbox (origin bottom-left).
 type mediaPlacement struct {
 	refNum int
 	bbox   [4]float64
 }
 
-// mediaNode 为待投影的图片节点载荷：Media 在 doc.Media 的下标、页码
-// 与顶原点包围盒（供阅读序插入）。
+// mediaNode is the pending picture node payload: index into doc.Media, page
+// number, and top-origin bbox (for reading-order insertion).
 type mediaNode struct {
 	mediaIdx int
 	pageNum  int
 	bbox     Rect
 }
 
-// extractPageMedia 提取一页收集到的图像放置：解码/透传后写入 store
-// 并登记 doc.Media，返回按顶边 Y0 排序的待投影载荷。shared 记录对象
-// 号 → 已有载荷（同对象再次放置如跨页 logo 复用同一 Media 条目）。
+// extractPageMedia extracts image placements collected for one page:
+// decode/pass through, write to store, register in doc.Media, and return
+// pending payloads sorted by top edge Y0. shared maps object number -> existing
+// payload (repeated placement of the same object, e.g. a cross-page logo,
+// reuses the same Media entry).
 func extractPageMedia(doc *Document, pdf *syntax.Document, ctx context.Context, placements []mediaPlacement, store ResourceStore, shared map[int]mediaNode, pageNum int, pageH float64) []mediaNode {
 	if store == nil || len(placements) == 0 {
 		return nil
@@ -54,7 +58,7 @@ func extractPageMedia(doc *Document, pdf *syntax.Document, ctx context.Context, 
 		}
 		iw, ih := int(toFloat(stm.Dict.Get("Width"))), int(toFloat(stm.Dict.Get("Height")))
 		if iw <= 0 || ih <= 0 || iw*ih > 1<<28 {
-			continue // 上限约 268M 像素，防病态声明
+			continue // cap ~268M pixels to guard against pathological declarations
 		}
 		data, ext := mediaBytes(pdf, stm, iw, ih)
 		if len(data) == 0 {
@@ -63,7 +67,7 @@ func extractPageMedia(doc *Document, pdf *syntax.Document, ctx context.Context, 
 		m := Media{}
 		storeMedia(ctx, store, &m, "img-"+strconv.Itoa(mp.refNum)+"."+ext, data)
 		if m.Ref == "" {
-			continue // 写入失败：无落盘引用的图片节点无下游价值
+			continue // write failed: a picture node with no stored ref has no downstream value
 		}
 		mn := mediaNode{
 			mediaIdx: len(doc.Media),
@@ -78,9 +82,10 @@ func extractPageMedia(doc *Document, pdf *syntax.Document, ctx context.Context, 
 	return out
 }
 
-// mediaBytes 取图像流的落盘字节：JPEG 链透传原始字节（滤镜链在 DCT
-// 处提前返回，前置 ASCIIHex/ASCII85/Flate 已解），其余按已解滤镜产出
-// 的像素解码为 RGB 后编码 PNG。失败返回 nil。
+// mediaBytes returns the bytes to store for an image stream: JPEG chains pass
+// through the raw bytes (the filter chain stops at DCT after decoding
+// preceding ASCIIHex/ASCII85/Flate), otherwise the decoded-filter pixels are
+// decoded to RGB and encoded as PNG. Returns nil on failure.
 func mediaBytes(pdf *syntax.Document, stm *syntax.Stream, iw, ih int) ([]byte, string) {
 	data := pdf.ReadStreamData(stm)
 	if len(data) == 0 {
@@ -104,12 +109,12 @@ func mediaBytes(pdf *syntax.Document, stm *syntax.Stream, iw, ih int) ([]byte, s
 	return buf.Bytes(), "png"
 }
 
-// flipBBox 把用户空间包围盒（原点左下）翻转为 IR 的顶原点坐标。
+// flipBBox flips a user-space bbox (origin bottom-left) to IR top-origin coordinates.
 func flipBBox(b [4]float64, pageH float64) Rect {
 	return Rect{X0: b[0], Y0: pageH - b[3], X1: b[2], Y1: pageH - b[1]}
 }
 
-// sortMediaNodes 按顶边 Y0 排序（阅读序插入按顶边推进）。
+// sortMediaNodes sorts by top edge Y0 (reading-order insertion advances by top edge).
 func sortMediaNodes(nodes []mediaNode) {
 	mn := mediaNodeSlice(nodes)
 	sort.Sort(mn)
@@ -121,8 +126,8 @@ func (s mediaNodeSlice) Len() int           { return len(s) }
 func (s mediaNodeSlice) Less(i, j int) bool { return s[i].bbox.Y0 < s[j].bbox.Y0 }
 func (s mediaNodeSlice) Swap(i, j int)      { s[i], s[j] = s[j], s[i] }
 
-// picture 投影图片节点（Media 已提取落盘；说明文本已由
-// associateCaptions 记入 pdf.caption）。
+// picture projects a picture node (Media already extracted and stored; caption
+// text was recorded into pdf.caption by associateCaptions).
 func (p *pdfProjector) picture(mn mediaNode) {
 	id := p.doc.NewNode()
 	n := p.doc.Node(id)
@@ -133,19 +138,23 @@ func (p *pdfProjector) picture(mn mediaNode) {
 	p.doc.AddChild(p.doc.Root, id)
 }
 
-// associateCaptions 图表说明关联（投影后全树一遍）：
-//   - 图片（WithPDFMedia 产出，无图片节点时自然为空）：紧贴下缘的首个
-//     正文行 → pdf.caption（content_list image_caption 读取）；
-//   - 表格（线框/结构树/版面表格，常开——纯元数据不动正文流，对拍
-//     零影响）：紧贴上缘的首个正文行 → pdf.table_caption（MinerU 的
-//     table_caption 口径，表题在表上方）。
+// associateCaptions associates figure/table captions (one pass over the full
+// tree after projection):
+//   - pictures (produced by WithPDFMedia; naturally empty with no picture
+//     nodes): the first body line touching the bottom edge -> pdf.caption
+//     (read by content_list image_caption);
+//   - tables (ruled/struct-tree/layout tables, always on -- metadata only,
+//     body flow unchanged, zero effect on cross-checks): the first body line
+//     touching the top edge -> pdf.table_caption (MinerU table_caption
+//     convention; table titles are above the table).
 //
-// 正文流保持原样；同一正文行只归属一个图表（图片先认领）。
+// Body flow is unchanged; each body line belongs to at most one figure/table
+// (pictures claim first).
 func associateCaptions(doc *Document) {
 	const (
-		maxImageGap = 16.0 // pt，图片下缘与说明行顶边的最大间距
-		maxTableGap = 10.0 // pt，表格上缘与表题行底边的最大间距
-		edgeOverlap = 2.0  // pt，容贴边重叠
+		maxImageGap = 16.0 // pt, max gap between picture bottom edge and caption line top edge
+		maxTableGap = 10.0 // pt, max gap between table top edge and title line bottom edge
+		edgeOverlap = 2.0  // pt, tolerated edge overlap
 	)
 	var pics, tables []*Node
 	texts := map[*Node]bool{}
@@ -169,22 +178,22 @@ func associateCaptions(doc *Document) {
 		}
 		return true
 	})
-	// nearestClaim 在候选说明行中找与图表 bbox 贴合最近的一行并认领。
+	// nearestClaim finds and claims the closest candidate caption line touching the figure/table bbox.
 	nearestClaim := func(blocks []*Node, attr string, maxGap float64, above bool) {
 		for _, blk := range blocks {
 			bb := blk.Prov[0].BBox
 			best, bestGap := (*Node)(nil), math.Inf(1)
 			for n := range texts {
 				tb := n.Prov[0].BBox
-				// 水平重叠须过半（说明行横跨图表主体，非边栏文字）。
+				// horizontal overlap must exceed half (a caption line spans the figure, not sidebar text)
 				ov := math.Min(bb.X1, tb.X1) - math.Max(bb.X0, tb.X0)
 				if ov < 0.5*(tb.X1-tb.X0) {
 					continue
 				}
 				var gap float64
-				if above { // 表题：表格上缘 − 行底边
+				if above { // table title: table top edge - line bottom edge
 					gap = bb.Y0 - tb.Y1
-				} else { // 图注：行顶边 − 图片下缘
+				} else { // picture caption: line top edge - picture bottom edge
 					gap = tb.Y0 - bb.Y1
 				}
 				if gap < -edgeOverlap || gap > maxGap {
@@ -199,7 +208,7 @@ func associateCaptions(doc *Document) {
 					blk.Attrs = Attrs{}
 				}
 				blk.Attrs[attr] = best.Text
-				delete(texts, best) // 一行说明只归属一个图表
+				delete(texts, best) // a caption line belongs to one figure/table only
 			}
 		}
 	}

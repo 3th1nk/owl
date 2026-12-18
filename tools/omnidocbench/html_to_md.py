@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""owl 语义 HTML → Markdown（omnidocbench-eval 只吃每页 .md）。
+"""owl semantic HTML -> Markdown (omnidocbench-eval only accepts per-page .md).
 
-owl HTML 导出标签集有限（h1-h6/p/ul/ol>li/pre>code/table/img），机械
-转写：<hN>→#N、<p>→段落、<li>→- /N. 、<pre><code>→围栏、<table> 原样
-保留（评测器 html_table 路径直接消费，与 md 口径的 table_body 同形）、
-<img>→![](src)。公式 $$..$$ 原文直通。
-用法：html_to_md.py <pred-html 目录> <输出 md 目录>。
+owl HTML export has a limited tag set (h1-h6/p/ul/ol>li/pre>code/table/img), mechanically
+transcribe: <hN> -> #N, <p> -> paragraph, <li> -> - / N. , <pre><code> -> fence, <table> kept as-is
+(the evaluator html_table path consumes it directly, same form as md table_body),
+<img> -> ![](src). Formulas $$..$$ pass through as-is.
+Usage: html_to_md.py <pred-html dir> <output md dir>.
 """
 import pathlib
 import re

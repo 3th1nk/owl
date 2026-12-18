@@ -13,10 +13,11 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// parseEPUB 解析 EPUB 输入：container.xml → OPF manifest/spine → 按
-// 阅读顺序逐章走 HTML 后端（不重复产出各章 <title>）。书籍元数据标题
-// 作为一级标题置顶，并写入根节点属性 epub.title；章节内图片按包内
-// 相对路径读取，经 HTML 媒体链路写入 ResourceStore。
+// parseEPUB parses EPUB input: container.xml -> OPF manifest/spine -> each
+// chapter in reading order goes through the HTML backend (chapter <title> is
+// not emitted again). The book metadata title is placed first as a level-1
+// heading and stored in root attr epub.title; chapter images are read by
+// package-relative path and stored via the HTML media pipeline into ResourceStore.
 func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOptions) error {
 	z, err := openZipPackage(data, 20000, 256<<20, 512<<20)
 	if err != nil {
@@ -57,7 +58,7 @@ func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOption
 	if opfDir == "." {
 		opfDir = ""
 	}
-	// manifest 包内路径 → MIME（供归档图片回填）。
+	// manifest package path -> MIME (for archive image metadata backfill).
 	itemTypes := map[string]string{}
 	for _, it := range pkg.Items {
 		if it.Href == "" || it.MediaType == "" {
@@ -97,7 +98,7 @@ func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOption
 		full := path.Clean(path.Join(opfDir, strings.TrimPrefix(href, "/")))
 		chapter, err := z.Read(full)
 		if err != nil {
-			continue // 单章缺失不拖垮整书
+			continue // a missing chapter does not fail the whole book
 		}
 		chapterDir := path.Dir(full)
 		media := &htmlMedia{ctx: ctx, store: opts.store, resolve: func(src string) (string, []byte, string, bool) {
@@ -134,8 +135,8 @@ func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOption
 	return nil
 }
 
-// parseEPUBSVGSpine 投影独立 SVG spine 项（DocVortex convert_svg_spine
-// 的最小对应）：提取 title/desc/text 文本与静态 image 引用。
+// parseEPUBSVGSpine projects a standalone SVG spine item (minimal counterpart of
+// DocVortex convert_svg_spine): extracts title/desc/text content and static image refs.
 func parseEPUBSVGSpine(doc *Document, data []byte, media *htmlMedia) {
 	tree, _ := ooxml.ParseTree(decodeXMLCharset(data))
 	if tree == nil {
@@ -164,7 +165,7 @@ func parseEPUBSVGSpine(doc *Document, data []byte, media *htmlMedia) {
 					addSVGPicture(doc, media, href)
 				}
 			case "defs", "style", "script", "clipPath", "mask", "pattern", "symbol":
-				// 不可见定义子树跳过
+				// skip invisible definition subtrees
 			default:
 				walk(c)
 			}
@@ -173,7 +174,7 @@ func parseEPUBSVGSpine(doc *Document, data []byte, media *htmlMedia) {
 	walk(tree)
 }
 
-// svgNodeText 递归拼接 SVG 元素的混合文本内容。
+// svgNodeText recursively concatenates mixed text content of an SVG element.
 func svgNodeText(n *ooxml.TreeNode) string {
 	var b strings.Builder
 	var walk func(*ooxml.TreeNode)
@@ -190,7 +191,7 @@ func svgNodeText(n *ooxml.TreeNode) string {
 	return b.String()
 }
 
-// addSVGPicture 把 SVG image 的引用登记为媒体并建 picture 节点。
+// addSVGPicture registers an SVG image reference as media and creates a picture node.
 func addSVGPicture(doc *Document, media *htmlMedia, href string) {
 	m := Media{Ref: href}
 	if media != nil && media.resolve != nil {
@@ -214,7 +215,7 @@ func addSVGPicture(doc *Document, media *htmlMedia, href string) {
 	doc.AddChild(doc.Root, id)
 }
 
-// epubRootfile 从 container.xml 取首个 rootfile 的 full-path。
+// epubRootfile returns the full-path of the first rootfile in container.xml.
 func epubRootfile(data []byte) (string, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	dec.Strict = false
@@ -252,7 +253,7 @@ type opfPackage struct {
 	Version string
 }
 
-// parseOPF 读取 OPF 的元数据标题、manifest 与 spine。
+// parseOPF reads OPF metadata title, manifest, and spine.
 func parseOPF(data []byte) (*opfPackage, error) {
 	p := &opfPackage{Items: map[string]opfItem{}}
 	dec := xml.NewDecoder(bytes.NewReader(data))
@@ -311,7 +312,7 @@ func parseOPF(data []byte) (*opfPackage, error) {
 	return p, nil
 }
 
-// nodeAt 报告栈中是否存在指定元素名。
+// nodeAt reports whether the stack contains the given element name.
 func nodeAt(stack []string, name string) bool {
 	for _, s := range stack {
 		if s == name {
@@ -321,7 +322,7 @@ func nodeAt(stack []string, name string) bool {
 	return false
 }
 
-// xmlAttr 取 XML 起始元素的属性值（按 Local 名匹配）。
+// xmlAttr returns the attribute value of an XML start element (matched by Local name).
 func xmlAttr(se xml.StartElement, name string) string {
 	for _, a := range se.Attr {
 		if a.Name.Local == name {

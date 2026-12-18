@@ -4,13 +4,14 @@ import "math"
 
 const strokeEps = 1e-6
 
-// strokeOutline 把设备空间的描边路径展开为可填充多边形（非零环绕）。
-// width 为设备像素线宽；capMode/joinMode 取 PDF 常量（cap: 0 平头、
-// 1 圆、2 方头；join: 0 尖角、1 圆角、2 斜角）；miterLimit 为尖角
-// 限制；dash 与 phase 已换算到设备像素。
+// strokeOutline expands a device-space stroked path into fillable polygons
+// (nonzero winding). width is the device-pixel line width; capMode/joinMode are
+// PDF constants (cap: 0 butt, 1 round, 2 square; join: 0 miter, 1 round, 2 bevel);
+// miterLimit is the miter limit; dash and phase are already in device pixels.
 //
-// 采用保守近似：每段独立四边形 + 顶点连接三角形（尖角/斜角/圆角），
-// 归并到同一路径后按非零环绕一次填充，避免逐段混合叠色。
+// Conservative approximation: an independent quad per segment plus vertex join
+// triangles (miter/bevel/round), merged into one path and filled once with
+// nonzero winding to avoid per-segment overdraw.
 func strokeOutline(p path, width, miterLimit float64, capMode, joinMode int, dash []float64, phase float64) path {
 	if width <= 0 {
 		width = 1
@@ -48,7 +49,7 @@ func strokeOutline(p path, width, miterLimit float64, capMode, joinMode int, das
 		}
 		addPoly(pts...)
 	}
-	// join 在顶点 V 处连接入边方向 u 与出边方向 v（单位向量）。
+	// join connects incoming direction u and outgoing direction v (unit vectors) at vertex V.
 	join := func(prev, v, next point) {
 		ux, uy := v.x-prev.x, v.y-prev.y
 		ul := math.Hypot(ux, uy)
@@ -68,7 +69,7 @@ func strokeOutline(p path, width, miterLimit float64, capMode, joinMode int, das
 			ax, ay := v.x+s*(-uy)*halfw, v.y+s*(ux)*halfw
 			bx, by := v.x+s*(-vy)*halfw, v.y+s*(vx)*halfw
 			if joinMode == 0 && math.Abs(cross) > 1e-6 {
-				// A + t*u = B + q*v 的偏移线交点（尖角）
+				// Intersection of offset lines A + t*u = B + q*v (miter)
 				bax, bay := bx-ax, by-ay
 				t := (bax*vy - bay*vx) / cross
 				mx, my := ax+t*ux, ay+t*uy
@@ -106,7 +107,7 @@ func strokeOutline(p path, width, miterLimit float64, capMode, joinMode int, das
 		}
 	}
 	strokeOpen := func(pts []point) {
-		// 去重相邻重合点
+		// Remove consecutive duplicate points
 		clean := pts[:0]
 		for _, pt := range pts {
 			if len(clean) == 0 || math.Hypot(pt.x-clean[len(clean)-1].x, pt.y-clean[len(clean)-1].y) > 1e-9 {
@@ -143,7 +144,7 @@ func strokeOutline(p path, width, miterLimit float64, capMode, joinMode int, das
 	for _, sp := range p {
 		pts := append([]point(nil), sp.pts...)
 		if sp.closed && len(pts) > 1 {
-			// 闭合子路径用末尾重复起点表达，便于虚线走线；无虚线时走闭合分支。
+			// Closed subpaths repeat the start point at the end for dashing; without dashes take the closed branch.
 			if math.Hypot(pts[0].x-pts[len(pts)-1].x, pts[0].y-pts[len(pts)-1].y) > 1e-9 {
 				if len(dashPattern) == 0 {
 					strokeClosed(pts)
@@ -192,8 +193,8 @@ func normalizeDash(dash []float64) []float64 {
 	return out
 }
 
-// dashPolyline 把折线按虚线模式切分为若干开放折线（phase 为已换算
-// 到设备像素的相位）。
+// dashPolyline splits a polyline into open polylines by the dash pattern
+// (phase already converted to device pixels).
 func dashPolyline(pts []point, pattern []float64, phase float64) [][]point {
 	period := 0.0
 	for _, d := range pattern {
@@ -262,7 +263,7 @@ func dashPolyline(pts []point, pattern []float64, phase float64) [][]point {
 	return out
 }
 
-// strokePath 用描边颜色绘制路径。
+// strokePath draws a path with the stroke color.
 func (c *canvas) strokePath(p path, width, miterLimit float64, capMode, joinMode int, dash []float64, phase float64, col rgbColor, alpha float64, clip *clipMask, mode blendMode) {
 	if len(p) == 0 || alpha <= 0 {
 		return

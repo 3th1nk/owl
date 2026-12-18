@@ -1,17 +1,21 @@
 package ocr
 
-// 表格结构识别（SLANet-plus，O4 四件套之 table）：给定一张表格区域的
-// 裁剪图与该区域内的文本行（扫描件来自 OCR，数字版来自 PDF 文本层），
-// 输出逻辑网格（行/列/跨度）与逐格文本。
+// Table structure recognition (SLANet-plus, table in the O4 four-model set):
+// given a cropped table-region image and the text lines inside it (from OCR
+// for scans, from the PDF text layer for digital PDFs), outputs the logical
+// grid (rows/cols/spans) and per-cell text.
 //
-// 模型分两段：encoder（CNN）由 build.CompileTableEncoder 截断编译为
-// gomlx 前向；解码头是 ONNX Loop 自回归 GRU，静态图不可表达，由
-// pipeline.TableDecode 按权重手写。后处理（结构 token → 逻辑网格、
-// 文本行 → cell 匹配）语义对齐 RapidTable。
+// The model has two parts: the encoder (CNN) is truncated by
+// build.CompileTableEncoder and compiled as a gomlx forward; the decoder head
+// is an ONNX Loop autoregressive GRU, inexpressible as a static graph, so it
+// is hand-written over weights by pipeline.TableDecode. Post-processing
+// (structure tokens -> logical grid, text lines -> cell matching) aligns with
+// RapidTable semantics.
 //
-// 输入边长固定 488（官方口径）。非 488 输入属模型分布外——2026-12-14
-// 以同一份预处理数据对拍 onnxruntime 严格验证：ort 与本引擎在 768 下
-// 同样输出全 sos（501 步无 EOS），488 是唯一可靠档（见台账）。
+// Input side length is fixed at 488 (official criterion). Non-488 input is out
+// of model distribution -- on 2026-12-14, cross-checked against onnxruntime on
+// identical preprocessed data: ort and this engine both output all sos at 768
+// (501 steps without EOS); 488 is the only reliable setting (see ledger).
 
 import (
 	"fmt"
@@ -24,31 +28,32 @@ import (
 	"github.com/3th1nk/owl/internal/ocr/pipeline"
 )
 
-// TableCell 为一个单元格：逻辑网格位置与合并跨度，Text 为匹配到的文本。
+// TableCell is one cell: logical grid position and merge spans; Text is the matched text.
 type TableCell struct {
-	Row, Col         int        // 逻辑起点（0 基）
-	RowSpan, ColSpan int        // 跨度，≥1（与 1 同义省略）
-	Text             string     // 匹配文本（未匹配为空）
-	Box              [8]float64 // 单元格四角（x1y1…x4y4，输入图像素系）
+	Row, Col         int        // logical start (0-based)
+	RowSpan, ColSpan int        // span, >= 1 (omitted means 1)
+	Text             string     // matched text (empty if unmatched)
+	Box              [8]float64 // cell four corners (x1y1...x4y4, input image pixel system)
 }
 
-// TableResult 为一张表格图的识别结果。
+// TableResult is the recognition result for one table image.
 type TableResult struct {
-	Rows  int // 逻辑行数
-	Cols  int // 逻辑列数
+	Rows  int // number of logical rows
+	Cols  int // number of logical columns
 	Cells []TableCell
 }
 
-// tableEncoderOut 为表格模型 encoder 输出张量名（Paddle 导出固定名）；
-// tableProjName 为解码头注意力的公共线性投影权重名（[96,256]）。
+// tableEncoderOut is the table model encoder output tensor name (fixed Paddle
+// export name); tableProjName is the decoder-head attention shared linear
+// projection weight name ([96,256]).
 const (
 	tableEncoderOut = "transpose_0.tmp_0.0"
 	tableProjName   = "linear_0.w_0"
 	tableModelFile  = "table.onnx"
 )
 
-// loadTable 惰性加载：解析权重与词表、编译 encoder（输入固定 488×488，
-// 编译一次终身复用）。
+// loadTable lazily loads: parses weights and vocabulary, compiles the encoder
+// (input fixed 488x488, compiled once and reused for the engine lifetime).
 func (e *Engine) loadTable() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -67,7 +72,7 @@ func (e *Engine) loadTable() error {
 	if err != nil {
 		return fmt.Errorf("ocr: table model: %w", err)
 	}
-	// 词表：BOS + metadata character（逐行）+ EOS，共 Classes 项
+	// Vocabulary: BOS + metadata character (line by line) + EOS, Classes entries total
 	chars := make([]string, 0, w.Classes+2)
 	chars = append(chars, "sos")
 	if line := m.Metadata["character"]; line != "" {
@@ -96,8 +101,9 @@ func (e *Engine) loadTable() error {
 	return nil
 }
 
-// RecognizeTable 识别一张表格区域图。lines 为该区域内已有的文本行
-// （坐标为 im 的像素系）；nil 时只出结构不出文本。
+// RecognizeTable recognizes one table-region image. lines are existing text
+// lines in the region (coordinates in im's pixel system); when nil, only
+// structure is returned without text.
 func (e *Engine) RecognizeTable(w, h int, rgb []uint8, lines []Line) (*TableResult, error) {
 	im := &imops.Image{W: w, H: h, RGB: rgb}
 	if err := e.loadTable(); err != nil {
@@ -112,7 +118,7 @@ func (e *Engine) RecognizeTable(w, h int, rgb []uint8, lines []Line) (*TableResu
 	if err != nil {
 		return nil, err
 	}
-	shape := out.Shape().Dimensions // [1, HW, 352]：前 256 投影特征，后 96 原始特征
+	shape := out.Shape().Dimensions // [1, HW, 352]: first 256 projected features, last 96 raw features
 	if len(shape) != 3 || shape[2] != 256+96 {
 		return nil, fmt.Errorf("ocr: table encoder output shape %v mismatch", shape)
 	}
@@ -126,9 +132,11 @@ func (e *Engine) RecognizeTable(w, h int, rgb []uint8, lines []Line) (*TableResu
 	seq := pipeline.TableDecode(e.tableW, encProj, encFeat, hw)
 	st := pipeline.TableStructure(seq, e.tableChars, im.W, im.H)
 
-	// 兜底：SLANet 退化（整表塌成 1~2 行）时用 OCR 框几何重建网格——
-	// wire-less 表（无格线、点线/空白分列，报纸行情表典型）SLANet 只给
-	// 得下列、切不出行，行信息散在检测框的几何里。详见 table_geo.go。
+	// Fallback: when SLANet degrades (whole table collapses to 1-2 rows), rebuild
+	// the grid from OCR box geometry -- for wire-less tables (no grid lines;
+	// dotted lines or whitespace columns, typical of newspaper quote tables)
+	// SLANet only yields columns and cannot split rows, while row information is
+	// scattered in detection-box geometry. See table_geo.go.
 	if len(lines) > 0 && st.Rows <= 2 {
 		if g := geoFallback(lines); g != nil {
 			return g, nil
@@ -155,7 +163,7 @@ func (e *Engine) RecognizeTable(w, h int, rgb []uint8, lines []Line) (*TableResu
 	return res, nil
 }
 
-// closeTable 释放表格编译产物（由 Close 调用）。
+// closeTable releases table compilation artifacts (called by Close).
 func (e *Engine) closeTable() {
 	if e.tableExec != nil {
 		e.tableExec.Finalize()

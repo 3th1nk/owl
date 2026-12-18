@@ -1,6 +1,6 @@
-// Package ppt 解析 PowerPoint 97-2003 二进制演示文稿（[MS-PPT]）的
-// PowerPoint Document 流：经持久化目录定位幻灯片，按演示顺序递归提取
-// 形状/文本记录（TextCharsAtom/TextBytesAtom）。
+// Package ppt parses the PowerPoint Document stream of PowerPoint 97-2003 binary presentations
+// ([MS-PPT]): it locates slides via the persist directory and recursively extracts shape/text
+// records (TextCharsAtom/TextBytesAtom) in presentation order.
 package ppt
 
 import (
@@ -13,7 +13,7 @@ import (
 	"github.com/3th1nk/owl/internal/xls"
 )
 
-// 记录类型。
+// Record types.
 const (
 	recDocument          = 0x03E8
 	recSlide             = 0x03EE
@@ -29,7 +29,7 @@ const (
 	recTextBytesAtom     = 0x0FA8
 )
 
-// Block 为幻灯片内一段文本，携带段落级样式与列表/链接语义。
+// Block is a text block within a slide, carrying paragraph-level style and list/link semantics.
 type Block struct {
 	Text      string
 	Title     bool
@@ -37,20 +37,20 @@ type Block struct {
 	Italic    bool
 	Underline bool
 	Strike    bool
-	Baseline  int // >0 上标，<0 下标
-	Depth     int // 列表缩进层级（0 基）
+	Baseline  int // >0 superscript, <0 subscript
+	Depth     int // list indent level (0-based)
 	List      bool
 	Ordered   bool
 	Links     []string
 }
 
-// Slide 为一页幻灯片。
+// Slide is a single slide.
 type Slide struct {
 	Blocks []Block
-	// Elements 为按形状遍历序输出的混合元素（表格/文本/图片）；非空时
-	// 优先于 Blocks（Blocks 保留为无形状文本时的旧原子回退）。
+	// Elements are mixed elements (table/text/picture) in shape traversal order; when non-empty they take
+	// precedence over Blocks (Blocks remain the legacy atom fallback when no shape text is found).
 	Elements []Element
-	// Notes 为演讲者备注段落（NotesAtom.slideIdRef 绑定）。
+	// Notes are speaker notes paragraphs (bound via NotesAtom.slideIdRef).
 	Notes []string
 }
 
@@ -63,8 +63,8 @@ type record struct {
 	data   []byte
 }
 
-// Parse 解析 PowerPoint Document 流与可选 Pictures 流，返回按演示顺序
-// 排列的幻灯片。
+// Parse parses the PowerPoint Document stream and optional Pictures stream
+// and returns slides in presentation order.
 func Parse(stream, pictures []byte) ([]Slide, error) {
 	if len(stream) < 8 {
 		return nil, errors.New("ppt: stream too short")
@@ -74,7 +74,7 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 	if !ok {
 		return nil, errors.New("ppt: cannot parse top-level record")
 	}
-	// 取最新的 UserEditAtom 并沿编辑链汇集持久化目录。
+	// Take the newest UserEditAtom and gather the persist directory along the edit chain.
 	var lastEdit *record
 	for i := range top {
 		if top[i].typ == recUserEditAtom {
@@ -86,7 +86,7 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 	if lastEdit != nil {
 		persist, docRef = collectPersist(stream, lastEdit.off)
 	}
-	// 定位 Document 容器与其中的 SlideListWithText（instance 0 = 幻灯片顺序）。
+	// Locate the Document container and its SlideListWithText (instance 0 = slide order).
 	var docRec *record
 	if off, ok := persist[docRef]; ok && off >= 0 && off+8 <= len(stream) {
 		if r, ok := readRecordAt(stream, off); ok && r.typ == recDocument {
@@ -104,7 +104,7 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 	type slideOrder struct {
 		ref     uint32
 		slideID int
-		blocks  []Block // SlideListWithText 内的文本（部分文件仅此处存文本）
+		blocks  []Block // text inside SlideListWithText (some files store text only here)
 	}
 	var order []slideOrder
 	var noteRefs []uint32
@@ -118,8 +118,8 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 					return
 				}
 				if r.typ == recSlideListWithText && r.inst == 0 {
-					// 收集直接子记录：SlidePersistAtom 的 refID/slideId 与
-					// TextHeaderAtom/TextCharsAtom/TextBytesAtom 文本。
+					// Collect direct child records: SlidePersistAtom refID/slideId and
+					// TextHeaderAtom/TextCharsAtom/TextBytesAtom text.
 					coff := r.off + 8
 					cend := coff + r.length
 					cur := -1
@@ -160,7 +160,7 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 					continue
 				}
 				if r.typ == recSlideListWithText && r.inst == 1 {
-					// MasterListWithText：主母版持久化引用与 master id。
+					// MasterListWithText: main master persist ref and master id.
 					coff := r.off + 8
 					cend := coff + r.length
 					for coff+8 <= cend {
@@ -181,7 +181,7 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 					continue
 				}
 				if r.typ == recSlideListWithText && r.inst == 2 {
-					// NotesListWithText：收集备注持久化引用。
+					// NotesListWithText: collect notes persist refs.
 					coff := r.off + 8
 					cend := coff + r.length
 					for coff+8 <= cend {
@@ -207,7 +207,7 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 		}
 		find(docRec.off+8, docRec.off+8+docRec.length, 0)
 	}
-	// 备注按 NotesAtom.slideIdRef 绑定到幻灯片；无主备注按顺序兜底。
+	// Bind notes to slides via NotesAtom.slideIdRef; unbound notes fall back in order.
 	notesBySlide := map[int][]string{}
 	var unboundNotes [][]string
 	for _, ref := range noteRefs {
@@ -248,7 +248,7 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 	hyperlinks := hyperlinkTargets(docData)
 	masters, fallbackMaster := collectMasterStyles(stream, persist, masterOrder)
 	charts := pptChartMap(stream, persist, docData)
-	// 按持久化目录顺序解析幻灯片；失败则退回顶层 Slide 容器的流序。
+	// Parse slides in persist directory order; on failure fall back to the stream order of top-level Slide containers.
 	seen := map[int]bool{}
 	unboundIdx := 0
 	if len(order) > 0 {
@@ -264,7 +264,7 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 			seen[off] = true
 			sl := parseSlide(stream, r)
 			if len(sl.Blocks) == 0 && len(entry.blocks) > 0 {
-				sl.Blocks = entry.blocks // 文本只在 SlideListWithText 中
+				sl.Blocks = entry.blocks // text only exists in SlideListWithText
 			}
 			ms := fallbackMaster
 			if st, ok := masters[slideMasterID(r.data)]; ok {
@@ -295,8 +295,8 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 	return slides, nil
 }
 
-// setSlideElements 计算形状级元素；若形状元素无文本但旧路径有外置文本
-// （SlideListWithText / 全局文本原子），把文本块置前并入元素，避免丢字。
+// setSlideElements computes shape-level elements; if shape elements have no text but the legacy path
+// has external text (SlideListWithText / global text atoms), prepend the text blocks so no text is lost.
 func setSlideElements(sl *Slide, slideData []byte, images map[int]Image, slideW, slideH float64, masters map[int][]masterLevel, hyperlinks map[uint32]string, charts map[uint32]*xls.ChartTable) {
 	elems := slideElements(slideData, images, slideW, slideH, masters, hyperlinks, charts)
 	if len(elems) > 0 && len(sl.Blocks) > 0 {
@@ -318,7 +318,7 @@ func setSlideElements(sl *Slide, slideData []byte, images map[int]Image, slideW,
 	sl.Elements = elems
 }
 
-// parseTopLevel 顺序解析顶层记录（不递归）。
+// parseTopLevel parses top-level records sequentially (non-recursive).
 func parseTopLevel(stream []byte) ([]record, bool) {
 	var out []record
 	off := 0
@@ -356,7 +356,7 @@ func readRecordAt(b []byte, off int) (record, bool) {
 	}, true
 }
 
-// collectPersist 沿 UserEditAtom 链解析持久化目录（persistId → 流偏移）。
+// collectPersist resolves the persist directory (persistId -> stream offset) along the UserEditAtom chain.
 func collectPersist(stream []byte, editOff int) (map[uint32]int, uint32) {
 	persist := map[uint32]int{}
 	docRef := uint32(1)
@@ -382,8 +382,8 @@ func collectPersist(stream []byte, editOff int) (map[uint32]int, uint32) {
 	return persist, docRef
 }
 
-// parsePersistBlock 解析一个 PersistPtr 记录，并链式沿其后续块？增量块
-// 自身为一条记录；信息字低 20 位为起始 persistId、高 12 位为偏移数。
+// parsePersistBlock parses a PersistPtr record (incremental blocks are each one record);
+// low 20 bits of the info word are the starting persistId, high 12 bits are the offset count.
 func parsePersistBlock(stream []byte, off int, persist map[uint32]int, seen map[int]bool) {
 	if off <= 0 || seen[off] || off+8 > len(stream) {
 		return
@@ -410,7 +410,7 @@ func parsePersistBlock(stream []byte, off int, persist map[uint32]int, seen map[
 	}
 }
 
-// notesSlideID 在 Notes 容器内查找 NotesAtom 的 slideIdRef。
+// notesSlideID finds NotesAtom.slideIdRef within a Notes container.
 func notesSlideID(stream []byte, note record) int {
 	var walk func(off, end, depth int) int
 	walk = func(off, end, depth int) int {
@@ -434,10 +434,10 @@ func notesSlideID(stream []byte, note record) int {
 	return walk(note.off+8, note.off+8+note.length, 0)
 }
 
-// parseSlide 递归提取一页幻灯片内全部文本原子。
+// parseSlide recursively extracts all text atoms within a slide.
 func parseSlide(stream []byte, slide record) Slide {
 	var out Slide
-	textType := uint32(1) // 缺省按正文
+	textType := uint32(1) // default to body text
 	var walk func(off, end, depth int)
 	walk = func(off, end, depth int) {
 		if depth > 24 {
@@ -472,7 +472,7 @@ func parseSlide(stream []byte, slide record) Slide {
 	return out
 }
 
-// splitTextBlocks 把文本原子按段落结束符切分为块（\r 段落，\x0b 软换行）。
+// splitTextBlocks splits text atoms into blocks on paragraph terminators (\r paragraph, \x0b soft line break).
 func splitTextBlocks(text string, title bool) []Block {
 	text = strings.ReplaceAll(text, "\x0b", "\n")
 	parts := strings.Split(text, "\r")
@@ -484,7 +484,7 @@ func splitTextBlocks(text string, title bool) []Block {
 		}
 		out = append(out, Block{Text: p, Title: title})
 	}
-	// 若首个块是 Title，只有首块保留标题语义。
+	// If the first block is a title, only the first block keeps title semantics.
 	if title && len(out) > 1 {
 		for i := 1; i < len(out); i++ {
 			out[i].Title = false
@@ -504,8 +504,8 @@ func decodeUTF16LE(b []byte) string {
 	return string(utf16.Decode(u))
 }
 
-// decodeBytes 解码 TextBytesAtom：每个字节是一个 UTF-16 码元的低字节
-// （码位 U+0000–U+00FF），直接按字节值转 Unicode 码点。
+// decodeBytes decodes TextBytesAtom: each byte is the low byte of a UTF-16 code unit
+// (code points U+0000-U+00FF), converted directly by byte value to a Unicode code point.
 func decodeBytes(b []byte) string {
 	var sb strings.Builder
 	sb.Grow(len(b))

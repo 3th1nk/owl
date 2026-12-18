@@ -6,20 +6,20 @@ import (
 	"strings"
 )
 
-// listLevel 为 Word 列表某一级的编号定义。
+// listLevel is the numbering definition for one level of a Word list.
 type listLevel struct {
 	marker string // decimal/upper_roman/lower_roman/upper_alpha/lower_alpha/bullet/none
 	start  int
 	tokens []listToken
 }
 
-// listToken 为编号模板中的一项：level ≥ 0 为层级占位符，level < 0 为文本。
+// listToken is one item in a numbering template: level >= 0 is a level placeholder, level < 0 is text.
 type listToken struct {
 	level int
 	text  string
 }
 
-// listDef 为一个 LFO 解析后的完整列表定义。
+// listDef is the complete list definition parsed from an LFO.
 type listDef struct {
 	lsid        int
 	levels      [9]listLevel
@@ -27,20 +27,20 @@ type listDef struct {
 	hasOverride [9]bool
 }
 
-// listCounter 为同一 lsid 的多级编号运行状态。
+// listCounter is the multilevel numbering state shared by one lsid.
 type listCounter struct {
 	values  [9]int
 	started [9]bool
 }
 
-// listTables 为 PlfLst/PlfLfo 的解析结果与逐段落编号状态。
+// listTables holds the parsed PlfLst/PlfLfo and per-paragraph numbering state.
 type listTables struct {
-	defs         map[int]*listDef // ilfo（1 基）→ 定义
+	defs         map[int]*listDef // ilfo (1-based) -> definition
 	counters     map[int]*listCounter
 	overrideUsed map[[2]int]bool
 }
 
-// listMarkerForNFC 把 MS-OSHARED 编号格式（nfc）映射为内部 marker。
+// listMarkerForNFC maps an MS-OSHARED numbering format (nfc) to an internal marker.
 func listMarkerForNFC(nfc int) string {
 	switch nfc {
 	case 0:
@@ -61,7 +61,7 @@ func listMarkerForNFC(nfc int) string {
 	return "decimal"
 }
 
-// parseListLevel 解析一个 LVL（28 字节头 + papx/chpx + 编号模板文本）。
+// parseListLevel parses one LVL (28-byte header + papx/chpx + numbering template text).
 func parseListLevel(data []byte, off int) (listLevel, int, bool) {
 	if off < 0 || off+28 > len(data) {
 		return listLevel{}, off, false
@@ -109,7 +109,7 @@ func parseListLevel(data []byte, off int) (listLevel, int, bool) {
 	return listLevel{marker: marker, start: start, tokens: tokens}, cursor + charCount*2, true
 }
 
-// defaultListLevels 返回全 bullet 的缺省九级定义。
+// defaultListLevels returns nine default levels all using marker.
 func defaultListLevels(marker string) [9]listLevel {
 	var lv [9]listLevel
 	for i := range lv {
@@ -118,9 +118,9 @@ func defaultListLevels(marker string) [9]listLevel {
 	return lv
 }
 
-// parseListTables 解析 PlfLst（FIB 第 73 对）与 PlfLfo（第 74 对）。
-// PlfLst 的 LVL 数组紧随 LSTF 数组之后（不计入 lcb），从 fc+2+count*28
-// 继续读取。
+// parseListTables parses PlfLst (FIB pair 73) and PlfLfo (pair 74).
+// The PlfLst LVL array immediately follows the LSTF array (not counted in lcb),
+// read starting at fc+2+count*28.
 func parseListTables(wordDoc, table []byte) *listTables {
 	lfc, llcb := fibPair(wordDoc, 73)
 	if lfc < 0 || llcb < 2 || lfc+llcb > len(table) {
@@ -250,8 +250,9 @@ func parseListTables(wordDoc, table []byte) *listTables {
 	return lt
 }
 
-// info 推进指定列表层级的计数并返回段落的列表信息（对齐 DocVortex
-// ListTables.paragraph_info：未知 ilfo 按 bullet 回退）。
+// info advances the counter for the given list level and returns the
+// paragraph's list info (aligned with DocVortex ListTables.paragraph_info:
+// unknown ilfo falls back to bullet).
 func (lt *listTables) info(ilfo, level int) *ListInfo {
 	if lt == nil || ilfo == 0 || ilfo == 0xF801 {
 		return nil
@@ -298,7 +299,7 @@ func (lt *listTables) info(ilfo, level int) *ListInfo {
 	return &ListInfo{Ordered: true, Level: level, Marker: renderListLabel(def, counter, level, value)}
 }
 
-// formatListMarker 按 marker 类型格式化编号值。
+// formatListMarker formats a numbering value by marker type.
 func formatListMarker(marker string, value int) string {
 	switch marker {
 	case "upper_roman":
@@ -313,7 +314,7 @@ func formatListMarker(marker string, value int) string {
 	return strconv.Itoa(value)
 }
 
-// renderListLabel 用当前各层编号替换 LVL 模板中的占位符。
+// renderListLabel replaces placeholders in the LVL template with current level numbering.
 func renderListLabel(def *listDef, counter *listCounter, level, value int) string {
 	lv := def.levels[level]
 	if len(lv.tokens) == 0 {
@@ -339,7 +340,7 @@ func renderListLabel(def *listDef, counter *listCounter, level, value int) strin
 	return strings.TrimSpace(b.String())
 }
 
-// upperRoman 把正整数格式化为罗马数字。
+// upperRoman formats a positive integer as Roman numerals.
 func upperRoman(value int) string {
 	if value <= 0 {
 		return strconv.Itoa(value)
@@ -363,7 +364,7 @@ func upperRoman(value int) string {
 	return b.String()
 }
 
-// alphaNum 把正整数格式化为 Excel 风格字母序号（1→A，26→Z，27→AA）。
+// alphaNum formats a positive integer as Excel-style letters (1->A, 26->Z, 27->AA).
 func alphaNum(value int) string {
 	if value <= 0 {
 		return strconv.Itoa(value)

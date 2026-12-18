@@ -11,51 +11,51 @@ import (
 	"errors"
 )
 
-// ErrWrongPassword 表示密码校验失败（区别于 ErrEncrypted）。
+// ErrWrongPassword indicates password verification failed (distinct from ErrEncrypted).
 var ErrWrongPassword = errors.New("pdf: incorrect password")
 
-// padBytes 为规范规定的 32 字节密码填充（ISO 32000 7.6.3.3）。
+// padBytes is the spec-defined 32-byte password padding (ISO 32000 7.6.3.3).
 var padBytes = []byte{
 	0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56,
 	0xFF, 0xFA, 0x01, 0x08, 0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80,
 	0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A,
 }
 
-// saltConst 为 AESV2 对象密钥派生的追加常量（"sAlT"）。
+// saltConst is the extra constant appended for AESV2 object key derivation ("sAlT").
 var saltConst = []byte{0x73, 0x41, 0x6C, 0x54}
 
-// encryption 为标准 security handler（/Filter /Standard）R2–R6 的
-// 解密状态（R2–R4 为 RC4/AESV2，R5/R6 为 AES-256，后者另见 r6Fields）。
+// encryption holds decryption state for the standard security handler (/Filter /Standard)
+// R2-R6 (R2-R4 use RC4/AESV2, R5/R6 use AES-256; the latter also has r6Fields).
 type encryption struct {
 	fileKey     []byte
-	keyLen      int // 文件密钥字节数（Length/8）
+	keyLen      int // file key size in bytes (Length/8)
 	revision    int
 	encryptMeta bool
-	stmFilter   string    // 流的 crypt filter 名（StmF），空为 Identity
-	strFilter   string    // 字符串的 crypt filter 名（StrF）
-	cf          *Dict     // /CF crypt filter 字典
-	r6          *r6Fields // R6 字段（仅 R6 非空）
+	stmFilter   string    // stream crypt filter name (StmF); empty means Identity
+	strFilter   string    // string crypt filter name (StrF)
+	cf          *Dict     // /CF crypt filter dictionary
+	r6          *r6Fields // R6 fields (non-nil only for R6)
 }
 
-// newEncryption 从加密字典与 /ID 首项派生文件密钥（Algorithm 2），
-// 并按 Algorithm 3/4/5 校验密码。
+// newEncryption derives the file key from the encryption dictionary and the first /ID
+// item (Algorithm 2), and checks the password per Algorithm 3/4/5.
 func newEncryption(encrypt *Dict, id0 []byte, password string) (*encryption, error) {
 	if nameOf(encrypt.Get("Filter")) != "Standard" {
-		return nil, errf("不支持的 security handler: %q", nameOf(encrypt.Get("Filter")))
+		return nil, errf("unsupported security handler: %q", nameOf(encrypt.Get("Filter")))
 	}
 	revision := int(toInt(encrypt.Get("R")))
 	if revision == 5 || revision == 6 {
-		// R5（Acrobat X 过渡版，已废弃）与 R6 唯一算法差异是密码
-		// 哈希为单轮 SHA-256；盐布局、UE/OE 与流/字符串解密完全
-		// 相同（对齐 pypdf AlgV5 / pdf.js PDF17，2026-12-11 核实）。
+		// R5 (Acrobat X transitional, deprecated) differs from R6 only in hashing the password
+		// with single-round SHA-256; salt layout, UE/OE and stream/string decryption are identical
+		// (aligned with pypdf AlgV5 / pdf.js PDF17, verified 2026-12-11).
 		return newEncryptionAES256(encrypt, password, revision)
 	}
 	if revision < 2 || revision > 4 {
-		return nil, errf("不支持的 security handler 修订: R%d", revision)
+		return nil, errf("unsupported security handler revision: R%d", revision)
 	}
-	// 密钥长度按 /Length（位）取，缺失时 V1/V2 缺省 40 位、R3+ 缺省
-	// 128 位（对齐 pdf.js：/Length 存在即尊重，不再按修订强制覆盖）。
-	// MD5 派生上限 16 字节，超出不合法，封顶。
+	// Key length comes from /Length (bits); when missing, V1/V2 default to 40 bits and R3+
+	// to 128 bits (aligned with pdf.js: respect /Length when present, no longer force by
+	// revision). MD5 derivation is capped at 16 bytes; larger values are invalid, so clamp.
 	keyLen := int(toInt(encrypt.Get("Length")) / 8)
 	if keyLen == 0 {
 		if revision >= 3 {
@@ -71,9 +71,9 @@ func newEncryption(encrypt *Dict, id0 []byte, password string) (*encryption, err
 	uValue := bytesOf(encrypt.Get("U"))
 	pValue := int(toInt(encrypt.Get("P")))
 
-	// 密码尝试序列（对齐 pdf.js）：先按用户密码走 Algorithm 5 校验；
-	// 失败后把密码当作所有者密码按 Algorithm 3 逆解出用户密码重试
-	// （空密码加密文档常用 owner-only 机制）。
+	// Password attempt sequence (aligned with pdf.js): first verify as the user password per
+	// Algorithm 5; on failure treat it as the owner password, recover the user password per
+	// Algorithm 3 and retry (owner-only is common in empty-password encrypted documents).
 	encryptMeta := true
 	if v, ok := encrypt.Get("EncryptMetadata").(bool); ok {
 		encryptMeta = v
@@ -94,9 +94,9 @@ func newEncryption(encrypt *Dict, id0 []byte, password string) (*encryption, err
 			return nil, ErrWrongPassword
 		}
 	}
-	// V=4 且密钥不足 16 字节：补零到 16（Acrobat 的未文档化行为，
-	// pdf.js #19555，issue19484_1/2 即此——/U 校验仍按原长度，
-	// 补零只影响其后的对象密钥派生）。
+	// V=4 with key shorter than 16 bytes: zero-pad to 16 (undocumented Acrobat behavior,
+	// pdf.js #19555, as in issue19484_1/2 -- /U check still uses the original length;
+	// padding affects only subsequent object key derivation).
 	if int(toInt(encrypt.Get("V"))) == 4 && len(key) < 16 {
 		key = append(append([]byte{}, key...), make([]byte, 16-len(key))...)
 	}
@@ -113,7 +113,7 @@ func newEncryption(encrypt *Dict, id0 []byte, password string) (*encryption, err
 	return e, nil
 }
 
-// padPassword 密码补齐或截断到 32 字节。
+// padPassword pads or truncates a password to 32 bytes.
 func padPassword(password string) []byte {
 	b := []byte(password)
 	if len(b) >= 32 {
@@ -122,8 +122,8 @@ func padPassword(password string) []byte {
 	return append(b, padBytes[:32-len(b)]...)
 }
 
-// fileKey 为 Algorithm 2：文件密钥派生。encryptMeta 为 R4 的
-// /EncryptMetadata 值（缺省 true；false 时追加 FFFFFFFF）。
+// fileKey implements Algorithm 2: file key derivation. encryptMeta is the R4
+// /EncryptMetadata value (default true; appends FFFFFFFF when false).
 func fileKey(password string, oValue []byte, p int, id0 []byte, revision, keyLen int, encryptMeta bool) []byte {
 	h := md5.New()
 	h.Write(padPassword(password))
@@ -145,7 +145,7 @@ func fileKey(password string, oValue []byte, p int, id0 []byte, revision, keyLen
 	}
 	sum := h.Sum(nil)
 
-	// R3+：50 次 RC4 迭代（密钥为前 keyLen 字节）。
+	// R3+: 50 MD5 iterations (key is the first keyLen bytes).
 	if revision >= 3 {
 		for round := 0; round < 50; round++ {
 			h2 := md5.New()
@@ -156,7 +156,7 @@ func fileKey(password string, oValue []byte, p int, id0 []byte, revision, keyLen
 	return sum[:keyLen]
 }
 
-// checkUserPassword 为 Algorithm 4/5 的 /U 校验。
+// checkUserPassword performs the Algorithm 4/5 /U check.
 func checkUserPassword(password string, oValue, uValue []byte, p int, id0 []byte, revision, keyLen int, encryptMeta bool) bool {
 	if len(uValue) < 16 {
 		return false
@@ -165,11 +165,11 @@ func checkUserPassword(password string, oValue, uValue []byte, p int, id0 []byte
 	return bytes.Equal(u[:16], uValue[:16])
 }
 
-// computeUValue 为 Algorithm 4（R2）与 Algorithm 5（R3+）：
-// 用户密码 → /U 的前 16 字节。R3+ 的起步值为 RC4(key, MD5(pad+ID0))。
+// computeUValue implements Algorithm 4 (R2) and Algorithm 5 (R3+):
+// user password -> first 16 bytes of /U. R3+ starts from RC4(key, MD5(pad+ID0)).
 func computeUValue(password string, oValue []byte, p int, id0 []byte, revision, keyLen int, encryptMeta bool) []byte {
-	// Algorithm 5 步骤 a 是完整的 Algorithm 2（/O 参与、含
-	// EncryptMetadata 处理），不可省略。
+	// Algorithm 5 step a is the full Algorithm 2 (/O included, with EncryptMetadata
+	// handling) and must not be skipped.
 	key := fileKey(password, oValue, p, id0, revision, keyLen, encryptMeta)
 	if revision >= 3 {
 		h := md5.New()
@@ -183,14 +183,14 @@ func computeUValue(password string, oValue []byte, p int, id0 []byte, revision, 
 			}
 			val = rc4Crypt(k, val)
 		}
-		return val // 前 16 字节参与校验
+		return val // first 16 bytes participate in the check
 	}
 	return rc4Crypt(key, padPassword(password))
 }
 
-// decodeUserPassword 为 Algorithm 3 的逆（pdf.js #decodeUserPassword）：
-// 以所有者密码从 /O 恢复用户密码。R3+ 时 MD5 自身迭代 50 轮后，
-// 按 j=19→0 逐轮 RC4（密钥为 hash 与 j 异或）。
+// decodeUserPassword inverts Algorithm 3 (pdf.js #decodeUserPassword):
+// recover the user password from /O using the owner password. For R3+, iterate MD5
+// 50 times, then RC4 for j=19->0 (key is hash XOR j).
 func decodeUserPassword(password string, oValue []byte, revision, keyLen int) (string, bool) {
 	if len(oValue) < 32 {
 		return "", false
@@ -221,8 +221,8 @@ func decodeUserPassword(password string, oValue []byte, revision, keyLen int) (s
 	return string(userPassword), true
 }
 
-// objectKey 为 Algorithm 1：对象级密钥（n+5 位上限）。
-// aes 为 true 时追加 "sAlT" 常量（AESV2）。
+// objectKey implements Algorithm 1: object-level key (capped at n+5 bytes).
+// When aes is true, appends the "sAlT" constant (AESV2).
 func (e *encryption) objectKey(num, gen int, aes bool) []byte {
 	ext := make([]byte, 0, len(e.fileKey)+9)
 	ext = append(ext, e.fileKey...)
@@ -238,8 +238,8 @@ func (e *encryption) objectKey(num, gen int, aes bool) []byte {
 	return sum[:n]
 }
 
-// cryptFilterFor 返回指定用途的 crypt filter 名与 CFM。
-// 用途 Identity 时返回空名（不加密）。
+// cryptFilterFor returns the crypt filter name and CFM for the given purpose.
+// For purpose Identity it returns an empty name (no encryption).
 func (e *encryption) cryptFilterFor(forStream bool) (name, cfm string) {
 	name = e.stmFilter
 	if !forStream {
@@ -251,14 +251,14 @@ func (e *encryption) cryptFilterFor(forStream bool) (name, cfm string) {
 	if cfd, ok := e.cf.Get(name).(*Dict); ok {
 		return name, nameOf(cfd.Get("CFM"))
 	}
-	return "", "V2" // 无 CF 字典时按 R2/R3 的 RC4 缺省
+	return "", "V2" // without a CF dict, default to R2/R3 RC4
 }
 
-// decryptBytes 解密一段对象数据：R2–R4 的密钥掺对象号与代数（无
-// /CF 时缺省仍解密，"Identity" 只是 cryptFilterFor 对"无命名 filter"
-// 的表达）；R6（AESV3）直接用 32 字节文件密钥，格式同 AESV2（前置
-// IV + PKCS# 填充）。aes256DecryptNoPadding 的零 IV 无填充形态仅用于
-// UE/OE 解密。
+// decryptBytes decrypts object data: R2-R4 keys mix in object number and generation (with
+// no /CF it still decrypts by default; "Identity" is just cryptFilterFor's expression for
+// "no named filter"); R6 (AESV3) uses the 32-byte file key directly, same format as AESV2
+// (prefixed IV + PKCS# padding). aes256DecryptNoPadding's zero-IV no-padding form is only
+// used for UE/OE decryption.
 func (e *encryption) decryptBytes(data []byte, num, gen int, forStream bool) []byte {
 	if e == nil || len(data) == 0 {
 		return data
@@ -271,22 +271,23 @@ func (e *encryption) decryptBytes(data []byte, num, gen int, forStream bool) []b
 		if cfm == "AESV3" {
 			return aesDecrypt(e.fileKey, data)
 		}
-		return data // 未知 CFM：容错直通
+		return data // unknown CFM: pass through tolerantly
 	}
 	_, cfm := e.cryptFilterFor(forStream)
 	key := e.objectKey(num, gen, cfm == "AESV2")
 	switch cfm {
 	case "AESV2":
 		return aesDecrypt(key, data)
-	default: // "V2" 与缺省：RC4
+	default: // "V2" and default: RC4
 		return rc4Crypt(key, data)
 	}
 }
 
-// cryptFilterParms 处理 /Filter 链里的 /Crypt（PDF 2.0 §7.4.10）：它不是
-// 数据滤镜，而是声明本流用哪个 crypt filter 解密——名字取 /DecodeParms
-// 里与之对位的项的 /Name，缺省 Identity（不加密）。链里没有 /Crypt 时
-// 返回 ok=false，调用方按文档缺省（StmF）解密。
+// cryptFilterParms handles /Crypt in the /Filter chain (PDF 2.0 7.4.10): it is
+// not a data filter but declares which crypt filter decrypts this stream -- the name comes
+// from /Name of the positionally matching /DecodeParms item, default Identity (no
+// encryption). Returns ok=false when the chain has no /Crypt; the caller then decrypts
+// with the document default (StmF).
 func cryptFilterParms(dict *Dict, resolve func(Object) Object) (name string, ok bool) {
 	names := filterNames(dict, resolve)
 	index := -1
@@ -318,12 +319,13 @@ func cryptFilterParms(dict *Dict, resolve func(Object) Object) (name string, ok 
 	return "", true
 }
 
-// decryptCrypt 解密 /Filter 含 /Crypt 的流，crypt filter 由 name 指定
-// （见 cryptFilterParms）。与文档缺省不同，这里的 Identity（含查无此名
-// 与 CFM /None）是真义的不加密——不能走 decryptBytes 的 R2–R4 缺省路径，
-// 那里的 "Identity" 只表示"无命名 filter"而照常 RC4。加密方法由该 filter
-// 的 CFM 决定；R5/R6 恒为 AES-256 + 文件密钥（对齐 pdf.js resolveCipher：
-// V=5 不看 CFM，有生成器把 CFM 写成 AESV2）。
+// decryptCrypt decrypts streams whose /Filter contains /Crypt; the crypt filter is named by
+// name (see cryptFilterParms). Unlike the document default, Identity here (including an
+// unknown name and CFM /None) really means no encryption -- it must not go through
+// decryptBytes' R2-R4 default path, where "Identity" only means "no named filter" and
+// still applies RC4. The cipher is determined by that filter's CFM; R5/R6 always use
+// AES-256 + file key (aligned with pdf.js resolveCipher: V=5 ignores CFM, since some
+// generators write CFM as AESV2).
 func (e *encryption) decryptCrypt(data []byte, num, gen int, name string) []byte {
 	if e == nil || len(data) == 0 {
 		return data
@@ -347,7 +349,7 @@ func (e *encryption) decryptCrypt(data []byte, num, gen int, name string) []byte
 	return rc4Crypt(key, data)
 }
 
-// rc4Crypt RC4 加解密（对称）。
+// rc4Crypt performs RC4 encryption/decryption (symmetric).
 func rc4Crypt(key, data []byte) []byte {
 	if len(key) == 0 {
 		return data
@@ -361,9 +363,9 @@ func rc4Crypt(key, data []byte) []byte {
 	return out
 }
 
-// aesDecrypt AES-128-CBC：IV 前置 16 字节，PKCS#5 去填充。
+// aesDecrypt performs AES-128-CBC: 16-byte IV prefix, PKCS#5 unpadding.
 func aesDecrypt(key, data []byte) []byte {
-	if len(data) < 32 || len(data)%16 != 0 { // 至少 IV + 1 块
+	if len(data) < 32 || len(data)%16 != 0 { // at least IV + 1 block
 		return nil
 	}
 	block, err := aes.NewCipher(key)
@@ -374,14 +376,14 @@ func aesDecrypt(key, data []byte) []byte {
 	body := data[16:]
 	mode := cipher.NewCBCDecrypter(block, iv)
 	mode.CryptBlocks(body, body)
-	// 去 PKCS#5 填充。
+	// Strip PKCS#5 padding.
 	if n := int(body[len(body)-1]); n > 0 && n <= 16 {
 		body = body[:len(body)-n]
 	}
 	return body
 }
 
-// bytesOf 取对象的字符串字节值。
+// bytesOf returns the string bytes of an object.
 func bytesOf(v Object) []byte {
 	if s, ok := v.(String); ok {
 		return s
@@ -389,17 +391,17 @@ func bytesOf(v Object) []byte {
 	return nil
 }
 
-// ---------- R6（V5，AES-256）支持（ISO 32000-2 7.6.4.3） ----------
+// R6 (V5, AES-256) support (ISO 32000-2 7.6.4.3).
 
-// hashR6 为 Algorithm 2.B：R6 的密码哈希（SHA-2 家族按字节和模 3
-// 轮换 + AES-128-CBC 无填充混合，i ≥ 64 且末字节 ≤ i-32 时收敛）。
-// salt 为 Validation/Key Salt（8 字节），udata 为 U 的前 48 字节或空。
+// hashR6 implements Algorithm 2.B: the R6 password hash (SHA-2 family rotated by byte
+// sum mod 3 + unpadded AES-128-CBC mixing; converges when i >= 64 and last byte <= i-32).
+// salt is the Validation/Key Salt (8 bytes); udata is the first 48 bytes of U or empty.
 func hashR6(password, salt, udata []byte) []byte {
 	return hashAES256(6, password, salt, udata)
 }
 
-// hashAES256 为 V5 密码哈希：R5 = 单轮 SHA-256(password+salt+udata)
-// 截 32 字节（Acrobat X 过渡版）；R6 = 完整 Algorithm 2.B。
+// hashAES256 implements the V5 password hash: R5 = single-round SHA-256(password+salt+udata)
+// truncated to 32 bytes (Acrobat X transitional); R6 = full Algorithm 2.B.
 func hashAES256(rev int, password, salt, udata []byte) []byte {
 	if rev < 6 {
 		sum := sha256.Sum256(append(append(append([]byte{}, password...), salt...), udata...))
@@ -422,14 +424,14 @@ func hashAES256(rev int, password, salt, udata []byte) []byte {
 		for j := 0; j < 64; j++ {
 			k1 = append(k1, comb...)
 		}
-		// AES-128-CBC 无填充：key = k[:16]、IV = k[16:32]。
+		// Unpadded AES-128-CBC: key = k[:16], IV = k[16:32].
 		block, err := aes.NewCipher(k[:16])
 		if err != nil {
 			return nil
 		}
 		e = make([]byte, len(k1))
 		cipher.NewCBCEncrypter(block, k[16:32]).CryptBlocks(e, k1)
-		// 大整数 mod 3 简化：256 ≡ 1 (mod 3) → 字节和取模等价。
+		// Big-integer mod 3 shortcut: 256 == 1 (mod 3) -> byte sum mod 3 is equivalent.
 		remainder := 0
 		for _, b := range e[:16] {
 			remainder += int(b)
@@ -450,8 +452,8 @@ func hashAES256(rev int, password, salt, udata []byte) []byte {
 	return k[:32]
 }
 
-// newEncryptionAES256 为 V5/R5+R6（AES-256）的加密状态：/U 校验
-// → UE 解密得文件密钥 → /Perms 校验。
+// newEncryptionAES256 builds encryption state for V5/R5+R6 (AES-256): /U check
+// -> decrypt UE to get file key -> /Perms check.
 func newEncryptionAES256(encrypt *Dict, password string, revision int) (*encryption, error) {
 	f, err := prepareR6(encrypt)
 	if err != nil {
@@ -467,9 +469,9 @@ func newEncryptionAES256(encrypt *Dict, password string, revision int) (*encrypt
 	}
 	e.cf, _ = encrypt.Get("CF").(*Dict)
 	if !checkR6UserPassword(password, f, revision) {
-		// owner 路径（Algorithm 8 的 O 版）：先校验 owner 哈希
-		// （hash(pw + O 的 ValidationSalt + U 前 48 字节) == O 前 32 字节），
-		// 通过后以 O 的 Key Salt 解 OE 恢复文件密钥。
+		// owner path (O variant of Algorithm 8): first verify the owner hash
+		// (hash(pw + O ValidationSalt + first 48 bytes of U) == first 32 bytes of O);
+		// if it passes, decrypt OE with O's Key Salt to recover the file key.
 		ownerHash := hashAES256(revision, []byte(password), f.ownerVS, f.uValue[:48])
 		if !bytes.Equal(ownerHash, f.oValue[:32]) {
 			return nil, ErrWrongPassword
@@ -478,8 +480,8 @@ func newEncryptionAES256(encrypt *Dict, password string, revision int) (*encrypt
 		if len(key) != 32 {
 			return nil, ErrWrongPassword
 		}
-		// Perms 校验失败仅容忍（对齐 pypdf/pdf.js：非规范生成器常写入
-		// 重写的保留位，权限位以 /P 为准）。
+		// Perms check failure is tolerated (aligned with pypdf/pdf.js: non-conforming generators
+		// often write rewritten reserved bits; permission bits come from /P).
 		e.fileKey = key
 		return e, nil
 	}
@@ -487,18 +489,18 @@ func newEncryptionAES256(encrypt *Dict, password string, revision int) (*encrypt
 	if len(key) != 32 {
 		return nil, ErrWrongPassword
 	}
-	// Perms 校验失败仅容忍（同上）。
+	// Perms check failure is tolerated (same as above).
 	e.fileKey = key
 	return e, nil
 }
 
-// prepareR6 从加密字典抽取 R6 各字段（U/O/OE/UE/Perms 与 salts）。
+// prepareR6 extracts the R6 fields from the encryption dictionary (U/O/OE/UE/Perms and salts).
 type r6Fields struct {
-	uValue, oValue   []byte // 前 32 字节哈希
-	userVS, userKS   []byte // U 的 Validation/Key Salt（各 8 字节）
-	ownerVS, ownerKS []byte // O 的 Validation/Key Salt
-	ueValue, oeValue []byte // 32 字节
-	permsValue       []byte // 16 字节
+	uValue, oValue   []byte // first 32 bytes are the hash
+	userVS, userKS   []byte // U's Validation/Key Salts (8 bytes each)
+	ownerVS, ownerKS []byte // O's Validation/Key Salts
+	ueValue, oeValue []byte // 32 bytes
+	permsValue       []byte // 16 bytes
 	pValue           int
 }
 
@@ -510,19 +512,19 @@ func prepareR6(encrypt *Dict) (*r6Fields, error) {
 	r.oeValue = bytesOf(encrypt.Get("OE"))
 	r.permsValue = bytesOf(encrypt.Get("Perms"))
 	if len(r.uValue) < 48 || len(r.oValue) < 48 {
-		return nil, errf("R6 加密字典的 /U 或 /O 长度不足 48 字节")
+		return nil, errf("R6 encryption dictionary /U or /O shorter than 48 bytes")
 	}
 	if len(r.ueValue) < 32 || len(r.oeValue) < 32 || len(r.permsValue) != 16 {
-		return nil, errf("R6 加密字典的 /UE /OE /Perms 缺失或长度不符")
+		return nil, errf("R6 encryption dictionary missing /UE, /OE or /Perms, or wrong length")
 	}
 	r.userVS, r.userKS = r.uValue[32:40], r.uValue[40:48]
 	r.ownerVS, r.ownerKS = r.oValue[32:40], r.oValue[40:48]
 	return r, nil
 }
 
-// aes256DecryptNoPadding AES-256-CBC 零 IV 无填充解密（R6 的 UE/OE
-// 与对象流解密形态）。长度非块倍数的输入视为未加密原样返回
-// （非规范生成器的容忍降级）。
+// aes256DecryptNoPadding performs AES-256-CBC decryption with zero IV and no padding (the
+// form used for R6 UE/OE and object stream decryption). Input whose length is not a block
+// multiple is returned unchanged as unencrypted (tolerant fallback for non-conforming generators).
 func aes256DecryptNoPadding(key, data []byte) []byte {
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -538,16 +540,16 @@ func aes256DecryptNoPadding(key, data []byte) []byte {
 	return out
 }
 
-// checkR6UserPassword 为 V5 的用户密码校验（输入 = 密码 +
-// ValidationSalt，无 udata）输出前 32 字节对比 /U 前 32 字节。
+// checkR6UserPassword is the V5 user password check (input = password +
+// ValidationSalt, no udata); compares the first 32 output bytes with the first 32 bytes of /U.
 func checkR6UserPassword(password string, f *r6Fields, revision int) bool {
 	hash := hashAES256(revision, []byte(password), f.userVS, nil)
 	return bytes.Equal(hash, f.uValue[:32])
 }
 
-// deriveR6FileKey 为 Algorithm 9/11：由 Key Salt 走 V5 哈希派生中间
-// 密钥（32 字节）后，AES-256-CBC 零 IV 解密 UE/OE 得到 32 字节文件
-// 密钥。udata 为 /U 前 48 字节（owner 路径）或空（user 路径）。
+// deriveR6FileKey implements Algorithm 9/11: derive a 32-byte intermediate key from Key Salt
+// via the V5 hash, then decrypt UE/OE with AES-256-CBC zero IV to get the 32-byte file
+// key. udata is the first 48 bytes of /U (owner path) or empty (user path).
 func deriveR6FileKey(password string, keySalt, encrypted []byte, udata []byte, revision int) []byte {
 	intermediate := hashAES256(revision, []byte(password), keySalt, udata)
 	if len(intermediate) != 32 {
@@ -560,14 +562,14 @@ func deriveR6FileKey(password string, keySalt, encrypted []byte, udata []byte, r
 	return key
 }
 
-// verifyR6Perms 为 Algorithm 13：/Perms 解密后校验 'adb' 标记与
-// 权限位（R6 的权限以明文高 32 位之外的独立串保护）。
+// verifyR6Perms implements Algorithm 13: after decrypting /Perms, check the 'adb' marker and
+// permission bits (R6 permissions are protected by a separate string beyond the plaintext high 32 bits).
 func verifyR6Perms(key, permsValue []byte, p int) bool {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return false
 	}
-	// AES-ECB 等价于 IV 为零的 CBC 逐块模式：手动逐块解密。
+	// AES-ECB is equivalent to CBC with a zero IV block by block: decrypt manually per block.
 	out := make([]byte, len(permsValue))
 	for i := 0; i+block.BlockSize() <= len(permsValue); i += block.BlockSize() {
 		block.Decrypt(out[i:i+block.BlockSize()], permsValue[i:i+block.BlockSize()])

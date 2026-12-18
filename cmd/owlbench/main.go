@@ -1,25 +1,29 @@
-// owlbench 命令行工具：olmOCR-Bench 评测运行器（AI2 OCR 基准的 Go
-// 实现）。对语料中每份单页 PDF 以 owl 命令行抽取文本（SUT 可配），
-// 按测试用例逐条判定，输出逐类与总评分。
+// owlbench command line tool: olmOCR-Bench evaluation runner (Go implementation
+// of the AI2 OCR benchmark). Extracts text with the owl CLI (SUT configurable)
+// for each single-page PDF in the corpus, judges each test case, and prints
+// per-category and overall scores.
 //
-// 评测语义对齐 allenai/olmocr 的 olmocr/bench/tests.py（2026-12 核对）：
-//   - normalize_text：markdown 剥离 + 空白折叠 + NFC + 标点 ASCII 化
-//   - present/absent：partial_ratio 模糊包含（阈值 = 1 - max_diffs/len）
-//   - order：before/after 双 near-match（Levenshtein ≤ max_diffs）且序
-//   - table：markdown + HTML 表格网格的格关系模糊判定
-//   - format：heading/bold/italic 标记抽取（原文上做，非规范化文本）
-//   - baseline：非空 + 尾部重复 ngram + 字符集白名单
-//   - footnote：marker 多形态出现 + 前后文锚定
-//   - math：KaTeX 渲染比对，Go 无移植——本运行器跳过并单独记账
-//     （arxiv_math / old_scans_math 两类整体为 math，总评分按已实现
-//     类别平均）
+// Evaluation semantics match allenai/olmocr olmocr/bench/tests.py (checked
+// 2026-12):
+//   - normalize_text: markdown stripping + whitespace collapsing + NFC + ASCII
+//     punctuation
+//   - present/absent: partial_ratio fuzzy containment (threshold = 1 - max_diffs/len)
+//   - order: before/after near-match pair (Levenshtein <= max_diffs) in order
+//   - table: fuzzy cell-relation judgment on markdown + HTML table grids
+//   - format: heading/bold/italic marker extraction (on raw text, not normalized)
+//   - baseline: non-empty + trailing repeated ngrams + character-set allowlist
+//   - footnote: marker appearing in multiple forms + before/after anchoring
+//   - math: KaTeX rendering comparison, not ported to Go -- this runner skips
+//     it and accounts for it separately (arxiv_math / old_scans_math are
+//     entirely math; overall score averages implemented categories)
 //
-// 用法：owlbench [-bench /tmp/olmocr-bench] [-sut "owl -format md"] [-P 4]
+// Usage: owlbench [-bench /tmp/olmocr-bench] [-sut "owl -format md"] [-P 4]
 //
 //	[-category multi_column] [-limit N] [-out results.json]
 //
-// 断点续跑：每页抽取结果缓存在 <bench>/md-cache/<sha>.md，重跑跳过
-// 已缓存页（SUT 变更时删缓存目录）。
+// Resumable runs: per-page extraction results are cached in
+// <bench>/md-cache/<sha>.md; reruns skip cached pages (delete the cache
+// directory when the SUT changes).
 package main
 
 import (
@@ -52,12 +56,12 @@ type testcase struct {
 	Left             string `json:"left"`
 	Right            string `json:"right"`
 	TopHeading       string `json:"top_heading"`
-	LeftHeading      string `json:"left_heading"` // 表头锚（左列首格）
+	LeftHeading      string `json:"left_heading"` // header anchor (first cell of left column)
 	Format           string `json:"format"`
 	Marker           string `json:"marker"`
 	BeforeMark       string `json:"appears_before_marker"`
 	AfterMark        string `json:"appears_after_marker"`
-	CaseSensitiveOff bool   `json:"case_sensitive"` // jsonl 显式 true = 关闭大小写折叠（原版缺省大小写敏感）
+	CaseSensitiveOff bool   `json:"case_sensitive"` // jsonl explicit true = disable case folding (original defaults to case-sensitive)
 	FirstN           *int   `json:"first_n"`
 	LastN            *int   `json:"last_n"`
 	MaxLength        *int   `json:"max_length"`
@@ -88,7 +92,7 @@ func main() {
 		cats = []string{"headers_footers", "long_tiny_text", "multi_column", "old_scans", "table_tests"}
 	}
 
-	// 收集各类别的 (pdf → 测试列表)。
+	// Collect (pdf -> test list) per category.
 	type pdfJob struct {
 		cat   string
 		pdf   string
@@ -122,7 +126,7 @@ func main() {
 		}
 	}
 
-	// 并发跑 SUT（结果缓存 md-cache/<sha>.md）。
+	// Run the SUT concurrently (results cached in md-cache/<sha>.md).
 	var pdfKeys []string
 	for k := range jobs {
 		pdfKeys = append(pdfKeys, k)
@@ -153,7 +157,7 @@ func main() {
 		sum := sha256.Sum256([]byte(j.pdf))
 		cachePath := filepath.Join(cacheDir, hex.EncodeToString(sum[:8])+".md")
 		if _, err := os.ReadFile(cachePath); err == nil {
-			continue // 已缓存
+			continue // already cached
 		}
 		wg.Add(1)
 		sem <- struct{}{}
@@ -181,7 +185,7 @@ func main() {
 	}
 	wg.Wait()
 
-	// 逐测试判定。
+	// Judge each test.
 	var results []result
 	for _, k := range pdfKeys {
 		j := jobs[k]
@@ -201,7 +205,7 @@ func main() {
 		}
 	}
 
-	// 汇总：官方口径 = 各 jsonl 文件得分的平均（每文件内为通过占比）。
+	// Summary: official convention = mean of per-jsonl-file scores (within each file, pass fraction).
 	fileScore := map[string]*[2]int{}
 	var fileOrder []string
 	for _, r := range results {

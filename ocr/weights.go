@@ -1,7 +1,8 @@
 package ocr
 
-// 内嵌 PP-OCRv6 small 三件套权重与识别字典（O4）。来源与许可登记见
-// NOTICE 与 ATTRIBUTION.md；外部目录加载其它档位用 WithModelDir。
+// Embedded PP-OCRv6 small three-model weights and recognition dictionary (O4).
+// Sources and license registration in NOTICE and ATTRIBUTION.md; use
+// WithModelDir to load other tiers from an external directory.
 
 import (
 	"embed"
@@ -13,8 +14,8 @@ import (
 //go:embed weights/det.onnx weights/rec.onnx weights/cls.onnx weights/table.onnx weights/dict.txt
 var weightsFS embed.FS
 
-// readModel 按约定名取模型文件：外部目录（WithModelDir）优先，缺省
-// 走内嵌权重。
+// readModel loads a model file by convention name: external directory
+// (WithModelDir) takes precedence; otherwise uses embedded weights.
 func readModel(dir, name string) ([]byte, error) {
 	if dir != "" {
 		return os.ReadFile(filepath.Join(dir, name))
@@ -26,8 +27,9 @@ func readModel(dir, name string) ([]byte, error) {
 	return data, nil
 }
 
-// recDir 返回识别模型来源目录：多语种专用的 RecModelDir 优先于全量的
-// ModelDir；两者都缺省时为空（走内嵌权重）。
+// recDir returns the recognition model source directory: multilingual-specific
+// RecModelDir takes precedence over the full ModelDir; empty when both are
+// unset (embedded weights).
 func (o *Options) recDir() string {
 	if o.RecModelDir != "" {
 		return o.RecModelDir
@@ -35,8 +37,9 @@ func (o *Options) recDir() string {
 	return o.ModelDir
 }
 
-// readDict 取识别字典：外部识别目录的 dict.txt 优先，其次 ModelDir，
-// 最后内嵌。仅当识别模型未自带字符表时用到。
+// readDict returns the recognition dictionary: dict.txt from the external
+// recognition directory first, then ModelDir, finally embedded. Only used when
+// the recognition model has no embedded character table.
 func (o *Options) readDict() ([]byte, error) {
 	if o.RecModelDir != "" {
 		if data, err := os.ReadFile(filepath.Join(o.RecModelDir, "dict.txt")); err == nil {

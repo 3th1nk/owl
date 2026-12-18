@@ -1,22 +1,26 @@
 package owl
 
-// TrueType 字体子集化（PDF 导出）：按用到的字形（含复合字形
-// 递归依赖）重建稠密 GID 字体——重写 glyf/loca/hmtx/maxp/hhea/head，
-// 按用到的 rune 重建 cmap（format 4 + 12），保留 name/OS/2 与少量
-// hinting 表（cvt/fpgm/prep/gasp），post 压成 format 3.0。返回子集
-// 字节与旧 GID→新 GID 映射（含 0→0）；字体无 glyf 表（CFF/OTF）或
-// 结构异常时返回 false，由调用方回退整字体嵌入。
+// TrueType font subsetting (PDF export): rebuilds a dense GID font from
+// used glyphs (including recursive composite glyph dependencies) -- rewrite
+// glyf/loca/hmtx/maxp/hhea/head, rebuild cmap from used runes (format 4 +
+// 12), keep name/OS/2 and a few hinting tables (cvt/fpgm/prep/gasp),
+// compress post to format 3.0. Returns subset bytes and old GID -> new GID
+// mapping (including 0 -> 0); returns false when the font has no glyf table
+// (CFF/OTF) or is structurally malformed, letting the caller fall back to
+// whole-font embedding.
 //
-// 输出按 OpenType 规范：表按 tag 排序、4 字节对齐、逐表 checksum、
-// head.checkSumAdjustment 按 0xB1B0AFBA − 全文校验和回填（计算时
-// 该字段置 0）。
+// Output follows the OpenType spec: tables sorted by tag, 4-byte aligned,
+// per-table checksum, head.checkSumAdjustment backfilled as
+// 0xB1B0AFBA - whole-file checksum (with that field set to 0 during
+// computation).
 
 import (
 	"encoding/binary"
 	"sort"
 )
 
-// parseSfntTables 解析 sfnt 表目录并返回 tag→表数据切片（引用 raw）。
+// parseSfntTables parses the sfnt table directory and returns tag -> table
+// data slices (referencing raw).
 func parseSfntTables(raw []byte) map[string][]byte {
 	if len(raw) < 12 || string(raw[:4]) == "ttcf" {
 		return nil
@@ -39,12 +43,13 @@ func parseSfntTables(raw []byte) map[string][]byte {
 	return out
 }
 
-// ttGlyphIsComposite 判断 TrueType 字形数据是否为复合字形。
+// ttGlyphIsComposite reports whether TrueType glyph data is a composite glyph.
 func ttGlyphIsComposite(g []byte) bool {
 	return len(g) >= 2 && int16(binary.BigEndian.Uint16(g[:2])) < 0
 }
 
-// ttCompositeRefs 解析复合字形的组件字形号列表（到最后一个组件为止）。
+// ttCompositeRefs parses the component glyph ID list of a composite glyph
+// (up to the last component).
 func ttCompositeRefs(g []byte) []int {
 	if !ttGlyphIsComposite(g) {
 		return nil
@@ -76,7 +81,8 @@ func ttCompositeRefs(g []byte) []int {
 	return refs
 }
 
-// ttRemapComposite 把复合字形数据里的组件字形号按 oldToNew 改写（副本）。
+// ttRemapComposite rewrites component glyph IDs in composite glyph data
+// according to oldToNew (copy).
 func ttRemapComposite(g []byte, oldToNew map[int]int) []byte {
 	cp := append([]byte(nil), g...)
 	p := 10
@@ -109,7 +115,8 @@ func ttRemapComposite(g []byte, oldToNew map[int]int) []byte {
 	return cp
 }
 
-// ttChecksum 计算 sfnt 表/文件校验和（大端 32 位累加，尾部补零）。
+// ttChecksum computes the sfnt table/file checksum (big-endian 32-bit
+// accumulation, zero-padded tail).
 func ttChecksum(data []byte) uint32 {
 	var sum uint32
 	n := len(data)
@@ -124,16 +131,17 @@ func ttChecksum(data []byte) uint32 {
 	return sum
 }
 
-// cmapPair 为子集 cmap 的 rune→新 GID 条目。
+// cmapPair is a subset cmap rune -> new GID entry.
 type cmapPair struct {
 	cp  rune
 	gid int
 }
 
-// buildSubsetCmap 构造仅含用到的 rune→新 GID 的 cmap 表：format 4
-// （BMP）与 format 12（全平面）各一份，platform 0/3 编码记录共用。
+// buildSubsetCmap builds a cmap table with only used rune -> new GID
+// mappings: one format 4 (BMP) and one format 12 (all planes), shared by
+// platform 0/3 encoding records.
 func buildSubsetCmap(pairs []cmapPair) []byte {
-	// format 4（BMP）。
+	// format 4 (BMP).
 	type seg struct {
 		start, end, delta uint16
 	}
@@ -183,9 +191,9 @@ func buildSubsetCmap(pairs []cmapPair) []byte {
 		binary.BigEndian.PutUint16(fmt4[off:], s.delta)
 		off += 2
 	}
-	// idRangeOffset 全 0 已由零值填充。
+	// idRangeOffset is all 0 (already zero-filled).
 
-	// format 12（全平面，连续 cp/gid 分组）。
+	// format 12 (all planes, consecutive cp/gid grouped).
 	type grp struct{ start, end, gid uint32 }
 	var groups []grp
 	for _, p := range pairs {
@@ -213,7 +221,7 @@ func buildSubsetCmap(pairs []cmapPair) []byte {
 		off += 12
 	}
 
-	// 表头：version 0 + 4 条编码记录（platform 0/3 × BMP/全平面）。
+	// Header: version 0 + 4 encoding records (platform 0/3 x BMP/all planes).
 	recs := [...][2]uint16{{0, 3}, {0, 4}, {3, 1}, {3, 10}}
 	headLen := 4 + len(recs)*8
 	out := make([]byte, headLen+len(fmt4)+len(fmt12))
@@ -235,8 +243,9 @@ func buildSubsetCmap(pairs []cmapPair) []byte {
 	return out
 }
 
-// subsetTrueTypeFont 生成稠密字形子集。usedRunes 为 rune→旧 GID
-// （来自嵌入字体用量表，GID 0 的 miss 忽略）。
+// subsetTrueTypeFont generates a dense glyph subset. usedRunes maps
+// rune -> old GID (from the embedded font usage table; GID 0 misses are
+// ignored).
 func subsetTrueTypeFont(raw []byte, usedRunes map[rune]int) ([]byte, map[int]int, bool) {
 	tables := parseSfntTables(raw)
 	if tables == nil {
@@ -256,7 +265,7 @@ func subsetTrueTypeFont(raw []byte, usedRunes map[rune]int) ([]byte, map[int]int
 		return nil, nil, false
 	}
 
-	// loca 偏移（短格式值 ×2）。
+	// loca offsets (short format values *2).
 	locs := make([]int, numGlyphs+1)
 	if binary.BigEndian.Uint16(head[50:52]) != 0 { // indexToLocFormat
 		if len(loca) < (numGlyphs+1)*4 {
@@ -285,7 +294,7 @@ func subsetTrueTypeFont(raw []byte, usedRunes map[rune]int) ([]byte, map[int]int
 		return glyf[locs[gid]:locs[gid+1]]
 	}
 
-	// 保留集：用到的字形 + 递归复合组件 + .notdef（0）。
+	// Keep set: used glyphs + recursive composite components + .notdef (0).
 	keep := map[int]bool{0: true}
 	var addGlyph func(gid int)
 	addGlyph = func(gid int) {
@@ -317,7 +326,7 @@ func subsetTrueTypeFont(raw []byte, usedRunes map[rune]int) ([]byte, map[int]int
 		oldToNew[old] = i
 	}
 
-	// 重建 glyf/loca（4 字节对齐，长 loca）。
+	// Rebuild glyf/loca (4-byte aligned, long loca).
 	newGlyf := make([]byte, 0, len(glyf)/8+64)
 	newOffsets := make([]int, len(order)+1)
 	for i, old := range order {
@@ -340,12 +349,12 @@ func subsetTrueTypeFont(raw []byte, usedRunes map[rune]int) ([]byte, map[int]int
 		binary.BigEndian.PutUint32(newLoca[i*4:], uint32(off))
 	}
 
-	// head：indexToLocFormat=1（长格式），checkSumAdjustment 置 0 待回填。
+	// head: indexToLocFormat=1 (long format), checkSumAdjustment set to 0 for later backfill.
 	newHead := append([]byte(nil), head...)
 	binary.BigEndian.PutUint16(newHead[50:52], 1)
 	binary.BigEndian.PutUint32(newHead[8:12], 0)
 
-	// hmtx/hhea：重建为每字形 4 字节全度量（numberOfHMetrics = 字形数）。
+	// hmtx/hhea: rebuilt as 4-byte full metrics per glyph (numberOfHMetrics = glyph count).
 	nHM := int(binary.BigEndian.Uint16(hhea[34:36]))
 	if nHM < 1 || nHM > numGlyphs || len(hmtx) < nHM*4 {
 		return nil, nil, false
@@ -372,11 +381,11 @@ func subsetTrueTypeFont(raw []byte, usedRunes map[rune]int) ([]byte, map[int]int
 	newHhea := append([]byte(nil), hhea...)
 	binary.BigEndian.PutUint16(newHhea[34:36], uint16(len(order)))
 
-	// maxp：numGlyphs。
+	// maxp: numGlyphs.
 	newMaxp := append([]byte(nil), maxp...)
 	binary.BigEndian.PutUint16(newMaxp[4:6], uint16(len(order)))
 
-	// cmap：按用到的 rune 重建（format 4 + format 12）。
+	// cmap: rebuilt from used runes (format 4 + format 12).
 	var pairs []cmapPair
 	for r, oldGID := range usedRunes {
 		if oldGID <= 0 || r < 0 || r > 0x10FFFF || (r >= 0xD800 && r <= 0xDFFF) {
@@ -401,13 +410,13 @@ func subsetTrueTypeFont(raw []byte, usedRunes map[rune]int) ([]byte, map[int]int
 		}
 	}
 	newPost := make([]byte, 32)
-	binary.BigEndian.PutUint32(newPost[0:4], 0x00030000) // format 3.0：无 glyph 名
+	binary.BigEndian.PutUint32(newPost[0:4], 0x00030000) // format 3.0: no glyph names
 	if p, ok := tables["post"]; ok && len(p) >= 32 {
 		copy(newPost[4:32], p[4:32])
 	}
 	newTables["post"] = newPost
 
-	// 组装 sfnt：表按 tag 排序、4 字节对齐、逐表 checksum。
+	// Assemble sfnt: tables sorted by tag, 4-byte aligned, per-table checksum.
 	tags := make([]string, 0, len(newTables))
 	for tag := range newTables {
 		tags = append(tags, tag)

@@ -1,7 +1,8 @@
 package pptx
 
-// 图表（DrawingML Chart，ECMA-376 §21.2）与 SmartArt（DrawingML Diagram，
-// ECMA-376 §21.4）解析。部件损坏或缺少缓存数据时返回 nil，不影响同页其它形状。
+// Chart (DrawingML Chart, ECMA-376 §21.2) and SmartArt (DrawingML Diagram,
+// ECMA-376 §21.4) parsing. Returns nil on corrupt parts or missing cached
+// data without affecting other shapes on the same slide.
 
 import (
 	"sort"
@@ -10,15 +11,16 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// chartSeries 为单个图表系列提取出的名称、分类与数值。
+// chartSeries holds the name, categories, and values extracted for one chart series.
 type chartSeries struct {
 	name string
 	cats []string
 	vals []string
 }
 
-// readChart 解析图表部件（如 ppt/charts/chart1.xml），提取标题与各系列
-// 缓存数据表。若标题与数据均为空返回 nil。
+// readChart parses a chart part (e.g. ppt/charts/chart1.xml), extracting the
+// title and each series' cached data table. Returns nil if both title and data
+// are empty.
 func readChart(p *ooxml.Package, target string) *Chart {
 	data, err := p.Part(target)
 	if err != nil {
@@ -70,8 +72,8 @@ func readChart(p *ooxml.Package, target string) *Chart {
 	return ch
 }
 
-// chartTxText 提取图表标题或系列名的文本：支持 c:rich（a:p/a:r/a:t）、
-// c:strRef/c:strCache 与直接 c:v 字面值。
+// chartTxText extracts chart title or series name text: supports c:rich
+// (a:p/a:r/a:t), c:strRef/c:strCache, and direct c:v literals.
 func chartTxText(tx *ooxml.TreeNode) string {
 	if tx == nil {
 		return ""
@@ -96,13 +98,13 @@ func chartTxText(tx *ooxml.TreeNode) string {
 	return ""
 }
 
-// chartPoints 解析 c:strCache / c:strLit / c:numCache / c:numLit /
-// c:multiLvlStrCache 下的点序列，按 pt@idx 归位。
+// chartPoints parses point sequences under c:strCache / c:strLit / c:numCache /
+// c:numLit / c:multiLvlStrCache, placed by pt@idx.
 func chartPoints(el *ooxml.TreeNode) []string {
 	if el == nil {
 		return nil
 	}
-	// 多层分类（如 "2025 / Q1"）：各 lvl 同 idx 拼合。
+	// Multi-level categories (e.g. "2025 / Q1"): combine each lvl at the same idx.
 	if multi := el.Descendants("multiLvlStrCache"); len(multi) > 0 {
 		lvls := multi[0].ChildrenOf("lvl")
 		if len(lvls) > 0 {
@@ -125,7 +127,7 @@ func chartPoints(el *ooxml.TreeNode) []string {
 				out := make([]string, maxIdx+1)
 				for idx := 0; idx <= maxIdx; idx++ {
 					var parts []string
-					// OOXML multiLvlStrCache 中 lvl 逆序存放（最细层在前），反序拼出 "大类 / 小类"。
+					// In OOXML multiLvlStrCache, lvl is stored in reverse order (finest level first); iterate in reverse to build "major / minor".
 					for i := len(perLvl) - 1; i >= 0; i-- {
 						if v := perLvl[i][idx]; v != "" {
 							parts = append(parts, v)
@@ -138,7 +140,7 @@ func chartPoints(el *ooxml.TreeNode) []string {
 		}
 	}
 
-	// 单层字符串或数值缓存/字面序列。
+	// Single-level string or numeric cache/literal sequence.
 	var container *ooxml.TreeNode
 	for _, name := range []string{"strCache", "strLit", "numCache", "numLit"} {
 		if found := el.Descendants(name); len(found) > 0 {
@@ -180,7 +182,7 @@ func chartPoints(el *ooxml.TreeNode) []string {
 	return out
 }
 
-// buildChartTable 把系列数据组装为表格：列为 [类别(可选), 系列1, 系列2, ...]。
+// buildChartTable assembles series data into a table with columns [category (optional), series1, series2, ...].
 func buildChartTable(series []chartSeries) *Table {
 	var cats []string
 	maxRows := 0
@@ -239,9 +241,10 @@ func buildChartTable(series []chartSeries) *Table {
 	return t
 }
 
-// readSmartArt 解析 SmartArt 数据模型（如 ppt/diagrams/data1.xml）：
-// 跳过 pres 展示副本（防文本双份重复）与过渡节点，优先沿 cxnLst 的
-// parOf 层次关系深度优先输出带层级的列表段落，再补收孤立数据节点。
+// readSmartArt parses a SmartArt data model (e.g. ppt/diagrams/data1.xml):
+// skips pres presentation copies (to avoid duplicating text) and transition
+// nodes; emits nested bullet paragraphs depth-first along cxnLst parOf
+// hierarchy links first, then collects isolated data nodes.
 func readSmartArt(p *ooxml.Package, target string) []Para {
 	data, err := p.Part(target)
 	if err != nil {
@@ -271,7 +274,7 @@ func readSmartArt(p *ooxml.Package, target string) []Para {
 		if typ == "doc" {
 			docID = id
 		}
-		// pres 为展示层副本（与数据节点重复），sibTrans/parTrans 为连接器占位，均跳过。
+		// pres is a presentation-layer copy (duplicates data nodes); sibTrans/parTrans are connector placeholders; skip all.
 		if typ == "pres" || typ == "sibTrans" || typ == "parTrans" {
 			continue
 		}
@@ -287,7 +290,7 @@ func readSmartArt(p *ooxml.Package, target string) []Para {
 			nodes[id] = &ptInfo{id: id, texts: texts}
 			order = append(order, id)
 		} else if len(texts) > 0 {
-			// 无 modelId 的退化节点直接收集。
+			// Collect degenerate nodes without modelId directly.
 			key := "__anon_" + strings.Join(texts, "\n")
 			nodes[key] = &ptInfo{id: key, texts: texts}
 			order = append(order, key)
@@ -303,7 +306,7 @@ func readSmartArt(p *ooxml.Package, target string) []Para {
 	if cxnLst := root.Child("cxnLst"); cxnLst != nil {
 		for seq, cxn := range cxnLst.ChildrenOf("cxn") {
 			typ := cxn.Attr("type")
-			// ECMA-376 §21.4.3.2：缺省 type 即 parOf（父子层次关系）。
+			// ECMA-376 §21.4.3.2: missing type means parOf (parent-child hierarchy).
 			if typ != "" && typ != "parOf" {
 				continue
 			}
@@ -362,7 +365,7 @@ func readSmartArt(p *ooxml.Package, target string) []Para {
 	if docID != "" && len(children[docID]) > 0 {
 		dfs(docID, 0)
 	}
-	// 兜底：补收未通过 docID 可达的孤立数据节点，保持 ptLst 文档顺序。
+	// Fallback: collect isolated data nodes not reachable from docID, preserving ptLst document order.
 	for _, id := range order {
 		if visited[id] {
 			continue

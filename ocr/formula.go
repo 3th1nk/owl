@@ -1,11 +1,13 @@
-// 公式识别（PP-FormulaNet_plus-M，外部目录 opt-in）。
+// Formula recognition (PP-FormulaNet_plus-M, opt-in external directory).
 //
-// 权重不内嵌（591MB）：owl.WithFormulaModelDir 指定目录，文件名 formula.onnx
-// 与 tokenizer.json（来源与 SHA-256 见 docs/models.md；tokenizer.json 由
-// tools/gen-formula-tokenizer.py 从 inference.yml 派生）。
-// 链路：前处理（pipeline.FormulaPreprocess，MinerU/RapidDoc 同源）→ encoder
-// 一次前向（gomlx 编译，输出 12 组 cross-attention K/V）→ MBart decoder
-// 自回归（Go 手写，KV cache）→ BPE 解码为 LaTeX。
+// Weights are not embedded (591MB): owl.WithFormulaModelDir specifies the
+// directory containing formula.onnx and tokenizer.json (sources and SHA-256 in
+// docs/models.md; tokenizer.json is derived from inference.yml by
+// tools/gen-formula-tokenizer.py).
+// Pipeline: preprocessing (pipeline.FormulaPreprocess, same lineage as
+// MinerU/RapidDoc) -> one encoder forward (gomlx-compiled, outputs 12 groups of
+// cross-attention K/V) -> MBart decoder autoregression (hand-written Go, KV
+// cache) -> BPE decode to LaTeX.
 package ocr
 
 import (
@@ -18,7 +20,7 @@ import (
 	"github.com/gomlx/gomlx/core/tensors"
 )
 
-// formulaInit 惰性加载公式模型（encoder 编译 + decoder 权重 + 词表）。
+// formulaInit lazily loads the formula model (encoder compilation + decoder weights + vocabulary).
 func (e *Engine) formulaInit() (*formulaEngine, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -26,7 +28,7 @@ func (e *Engine) formulaInit() (*formulaEngine, error) {
 		return e.formula, nil
 	}
 	if e.opts.FormulaModelDir == "" {
-		return nil, errInvalid("公式模型未配置: 需 WithFormulaModelDir 指定 formula.onnx 所在目录")
+		return nil, errInvalid("formula model not configured: set WithFormulaModelDir to the directory containing formula.onnx")
 	}
 	data, err := readModel(e.opts.FormulaModelDir, "formula.onnx")
 	if err != nil {
@@ -71,8 +73,8 @@ type formulaEngine struct {
 	names []string
 }
 
-// RecognizeFormula 识别一张公式裁剪图，返回 LaTeX 文本。rgb 为 8 位
-// RGB，行优先 H×W×3。
+// RecognizeFormula recognizes a cropped formula image and returns LaTeX text.
+// rgb is 8-bit RGB in row-major HxWx3.
 func (e *Engine) RecognizeFormula(w, h int, rgb []uint8) (string, error) {
 	im := &imops.Image{W: w, H: h, RGB: rgb}
 	fe, err := e.formulaInit()
@@ -102,7 +104,7 @@ func (e *Engine) RecognizeFormula(w, h int, rgb []uint8) (string, error) {
 		return "", err
 	}
 	defer dec.Reset()
-	// 自回归：BOS 起步，EOS 或步数上限终止（嵌入表 2562 行 − 起始偏移 = 2560 位）
+	// Autoregressive decode: start at BOS, stop at EOS or max steps (embedding table 2562 rows - start offset = 2560 positions)
 	const maxSteps = 2560
 	tok := 0
 	toks := make([]int, 0, 128)
@@ -118,8 +120,9 @@ func (e *Engine) RecognizeFormula(w, h int, rgb []uint8) (string, error) {
 	return fe.tok.Decode(toks), nil
 }
 
-// RecognizeFormulaRegion 识别页面中的一个公式区域（实现 owl.FormulaRecognizer）。
-// rgb 为整页 8 位 RGB（H×W×3），box 为区域像素坐标，裁剪后走 RecognizeFormula。
+// RecognizeFormulaRegion recognizes a formula region on a page (implements
+// owl.FormulaRecognizer). rgb is the full-page 8-bit RGB (HxWx3), box is the
+// region in pixel coordinates; the crop is passed to RecognizeFormula.
 func (e *Engine) RecognizeFormulaRegion(w, h int, rgb []uint8, box [4]float64) (string, error) {
 	x0, y0 := int(box[0]), int(box[1])
 	x1, y1 := int(box[2]), int(box[3])

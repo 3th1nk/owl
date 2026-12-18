@@ -1,8 +1,8 @@
-# pdf.js 全量容错语料清单（test/pdfs 的 1127 个 PDF）
-# 来源：mozilla/pdf.js master 快照（2026-12-11 手动下载的 pdf.js-master.zip，
-# master 当时 head 361b4734bd74b343241a034195da6857265b1e13 一族）。
-# 用途：语料完整性校验（语料按 commit 与 SHA-256 固定）。
-# 校验：cd /tmp/pdf-corpus-full/test/pdfs && shasum -a 256 -c <(grep -v '^#' 该文件)
+# pdf.js full tolerance corpus manifest (1127 PDFs from test/pdfs)
+# Source: mozilla/pdf.js master snapshot (pdf.js-master.zip downloaded manually
+# on 2026-12-11; master head then was in the 361b4734bd74b343241a034195da6857265b1e13 family).
+# Purpose: corpus integrity verification (corpus pinned by commit and SHA-256).
+# Verify: cd /tmp/pdf-corpus-full/test/pdfs && shasum -a 256 -c <(grep -v '^#' tools/pdfjs-corpus.sha256)
 f41f0818365ffd14ca4e55c0556355193bd76632b970d60cc2dec554cac6f379  160F-2019.pdf
 bd0203ede39cfe101c7d1ea6555e1c9fc408247627a47de549ebf2590f1b887b  22060_A1_01_Plans.pdf
 d50ad3b93685e9d6061f5cc9957c49ca232a0dd0771aad71e4a615f87f2674be  90ms_rksj_h_sample.pdf

@@ -1,9 +1,9 @@
-// owl-table 是 OmniDocBench 表格 TEDS 评测的预测生成工具（也可用于调试
-// 表格识别）：读清单 JSON（tools/omnidocbench/table_eval_prepare.py 的
-// 产物），逐条目裁剪 GT 表格区域、OCR 文本行、表格结构识别，输出预测
-// HTML 的 JSON。
+// owl-table generates predictions for OmniDocBench table TEDS evaluation (also
+// useful for debugging table recognition): reads a manifest JSON (produced by
+// tools/omnidocbench/table_eval_prepare.py), crops each GT table region, OCRs
+// text lines and recognizes table structure, and outputs predicted HTML JSON.
 //
-// 用法: go run ./cmd/owl-table -list 清单.json -pages 页图像目录 -out 预测.json [-limit N]
+// Usage: go run ./cmd/owl-table -list manifest.json -pages page-images-dir -out predictions.json [-limit N]
 package main
 
 import (
@@ -35,8 +35,8 @@ type item struct {
 }
 
 type outItem struct {
-	// PDF 为页 PDF 基名;anno_id 是页内编号跨页不唯一,配对与续跑
-	// 去重一律用 (PDF, AnnoID) 复合键。
+	// PDF is the page PDF base name; anno_id is per-page and not unique across
+	// pages, so pairing and resume dedup always use the (PDF, AnnoID) composite key.
 	PDF    string          `json:"pdf"`
 	AnnoID json.RawMessage `json:"anno_id"`
 	HTML   string          `json:"html"`
@@ -90,9 +90,11 @@ func main() {
 		defer jl.Close()
 	}
 
-	// 断点续跑：跳过 jsonl 里已完成的条目（复合键 = 输出 PDF 基名|anno_id，
-	// 与写盘时的键同源）。此前只按 doneIDs 折算进度计数却不真跳过，
-	// 续跑会把已完成项重算一遍并提前收尾——长跑批必踩。
+	// Resumable runs: skip entries already done in the jsonl (composite key =
+	// output PDF base name|anno_id, same key source as when writing). Previously
+	// doneIDs only scaled the progress count without actually skipping, so a
+	// resumed run recomputed finished entries and finished early -- always hit
+	// in long batches.
 	if len(doneIDs) > 0 {
 		todo := make([]item, 0, len(items))
 		for _, it := range items {
@@ -146,7 +148,7 @@ func main() {
 		}
 		close(jobs)
 	}()
-	total := len(items) // items 已按 doneIDs 过滤（见续跑段）
+	total := len(items) // items are already filtered by doneIDs (see resume section)
 	for c := 0; c < total; c++ {
 		<-done
 		if c%10 == 0 || c == total-1 {
@@ -154,7 +156,7 @@ func main() {
 		}
 	}
 	if *jsonlPath != "" {
-		// 全量结果以 JSONL 为准(含续跑历史),重建完整 JSON
+		// JSONL is the source of truth for all results (including resume history); rebuild the full JSON
 		raw, err := os.ReadFile(*jsonlPath)
 		must(err)
 		seen := map[string]int{}
@@ -167,7 +169,7 @@ func main() {
 			if json.Unmarshal([]byte(line), &o) == nil && o.PDF != "" {
 				k := o.PDF + "|" + string(o.AnnoID)
 				if idx, ok := seen[k]; ok {
-					all[idx] = o // 同键重跑取最后一条
+					all[idx] = o // reruns of the same key take the last entry
 				} else {
 					seen[k] = len(all)
 					all = append(all, o)
@@ -211,7 +213,7 @@ func runOne(eng *ocr.Engine, pagesDir string, it item) outItem {
 	}
 	b := img.Bounds()
 	iw, ih := b.Dx(), b.Dy()
-	// 标注系 → 页图像素系（比例 = 图像尺寸/标注尺寸）
+	// Annotation coordinates -> page image pixels (scale = image size / annotation size)
 	sx := float64(iw) / float64(it.AnnoW)
 	sy := float64(ih) / float64(it.AnnoH)
 	if it.AnnoW <= 0 || it.AnnoH <= 0 {
@@ -246,8 +248,9 @@ func runOne(eng *ocr.Engine, pagesDir string, it item) outItem {
 		oi.Error = "OCR: " + err.Error()
 		return oi
 	}
-	// 走共用入口（含方向归正，与生产路径同款——旋转表在单变量口径下
-	// 此前因缺这一步而被系统性低估）
+	// Use the shared entry point (includes orientation normalization, same as
+	// the production path -- rotated tables were previously systematically
+	// underestimated in the single-variable measurement for lack of this step)
 	res, err := eng.RecognizeTableCrop(tim.W, tim.H, tim.RGB, lines)
 	if err != nil {
 		oi.Error = "table: " + err.Error()
@@ -258,9 +261,10 @@ func runOne(eng *ocr.Engine, pagesDir string, it item) outItem {
 	return oi
 }
 
-// buildHTML 从逻辑网格重建平铺 HTML（持有格带跨度，占位格跳过），
-// 形态对齐 OmniDocBench GT（<table><tr><td> 平铺）。Cells 为一维列表，
-// 先按 (Row, Col) 落入二维网格再按行输出。
+// buildHTML rebuilds flat HTML from the logical grid (holder cells carry spans,
+// placeholder cells are skipped), matching OmniDocBench GT shape (<table><tr><td>
+// flat). Cells is a 1-D list; first place them into a 2-D grid by (Row, Col),
+// then emit row by row.
 func buildHTML(res *ocr.TableResult) string {
 	grid := make([][]ocr.TableCell, res.Rows)
 	for r := range grid {
@@ -278,7 +282,7 @@ func buildHTML(res *ocr.TableResult) string {
 		for c := 0; c < res.Cols; c++ {
 			cell := grid[r][c]
 			if cell.RowSpan < 1 || cell.ColSpan < 1 {
-				continue // 占位格
+				continue // placeholder cell
 			}
 			sb.WriteString("<td")
 			if cell.RowSpan > 1 {
@@ -288,7 +292,7 @@ func buildHTML(res *ocr.TableResult) string {
 				fmt.Fprintf(&sb, ` colspan="%d"`, cell.ColSpan)
 			}
 			sb.WriteString(">")
-			// 转义后把格内换行渲染为 <br/>（GT 表格的格内换行即 br 节点）
+			// After escaping, render in-cell newlines as <br/> (GT tables represent in-cell newlines as br nodes)
 			sb.WriteString(strings.ReplaceAll(htmlEscape(cell.Text), "\n", "<br/>"))
 			sb.WriteString("</td>")
 		}

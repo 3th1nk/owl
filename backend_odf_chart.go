@@ -1,9 +1,10 @@
 package owl
 
-// ODF 图表：draw:frame/draw:object 指向的图表子文档（Object N/content.xml）
-// 内含 chart:chart 与 table:table 数据表；按图表单元格引用范围裁剪出
-// 数据网格，投影为 IR 表格节点（对齐 DocVortex odf/chart.py 的精确引用
-// 优先、唯一非空表格回退规则）。
+// ODF charts: the chart subdocument (Object N/content.xml) referenced by
+// draw:frame/draw:object contains chart:chart and table:table data tables; crop
+// a data grid by the chart cell reference range and project it to an IR table
+// node (matching DocVortex odf/chart.py's exact-reference-first, unique
+// non-empty table fallback rules).
 
 import (
 	"net/url"
@@ -14,8 +15,9 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// resolveODFObjectContent 解析 frame/object 内 draw:object 的 xlink:href
-// 指向的对象部件（"<对象目录>/content.xml" 或 href 直指 XML），返回根树。
+// resolveODFObjectContent resolves the object part pointed to by draw:object's
+// xlink:href inside frame/object ("<object dir>/content.xml" or an href pointing
+// directly at XML) and returns its root tree.
 func resolveODFObjectContent(z *zipPackage, node *ooxml.TreeNode) *ooxml.TreeNode {
 	var obj *ooxml.TreeNode
 	if node.Name == "object" {
@@ -57,12 +59,12 @@ func resolveODFObjectContent(z *zipPackage, node *ooxml.TreeNode) *ooxml.TreeNod
 	return nil
 }
 
-// odfCellRange 为 0 基的单元格矩形范围。
+// odfCellRange is a 0-based cell rectangle.
 type odfCellRange struct {
 	r0, c0, r1, c1 int
 }
 
-// odfParseA1 解析 "$A$1" 形式的单元格引用为 0 基行列。
+// odfParseA1 parses a cell reference like "$A$1" into 0-based row/col.
 func odfParseA1(s string) (row, col int, ok bool) {
 	s = strings.TrimSpace(strings.ReplaceAll(s, "$", ""))
 	i := 0
@@ -84,8 +86,9 @@ func odfParseA1(s string) (row, col int, ok bool) {
 	return n - 1, col - 1, true
 }
 
-// odfParseCellRange 解析单元格引用地址（可带表名前缀，末段 "." 之后为
-// "$A$1:$C$5" 或单格），返回 0 基矩形范围。
+// odfParseCellRange parses a cell range address (optionally prefixed with a
+// sheet name; after the last "." is "$A$1:$C$5" or a single cell) and returns a
+// 0-based rectangle.
 func odfParseCellRange(s string) []odfCellRange {
 	if i := strings.LastIndexByte(s, '.'); i >= 0 {
 		s = s[i+1:]
@@ -112,7 +115,7 @@ func odfParseCellRange(s string) []odfCellRange {
 	return []odfCellRange{{r0: r0, c0: c0, r1: r1, c1: c1}}
 }
 
-// odfChartRangeBounds 汇总图表对象内各单元格引用属性的并集范围。
+// odfChartRangeBounds returns the union bounds of all cell-range attributes in the chart object.
 func odfChartRangeBounds(tree *ooxml.TreeNode) (odfCellRange, bool) {
 	var out odfCellRange
 	found := false
@@ -151,7 +154,7 @@ func odfChartRangeBounds(tree *ooxml.TreeNode) (odfCellRange, bool) {
 	return out, found
 }
 
-// odfCropTable 按 0 基范围裁剪表格网格（越界部分截断）。
+// odfCropTable crops the table grid to the 0-based range (out-of-bounds parts are truncated).
 func odfCropTable(td *TableData, b odfCellRange) *TableData {
 	if td == nil || len(td.Cells) == 0 || b.r0 < 0 || b.c0 < 0 || b.r1 < b.r0 || b.c1 < b.c0 {
 		return nil
@@ -185,7 +188,7 @@ func odfCropTable(td *TableData, b odfCellRange) *TableData {
 	return out
 }
 
-// odfChartTable 尝试把 frame/object 指向的图表子文档解析为数据表。
+// odfChartTable tries to parse the chart subdocument referenced by frame/object as a data table.
 func (op *odfParse) odfChartTable(frame *ooxml.TreeNode) *TableData {
 	tree := resolveODFObjectContent(op.z, frame)
 	if tree == nil || findODFElement(tree, "chart") == nil {
@@ -211,7 +214,7 @@ func (op *odfParse) odfChartTable(frame *ooxml.TreeNode) *TableData {
 	return nil
 }
 
-// odfAddChartTable 把图表数据网格投影为表格节点（Attrs 标记来源）。
+// odfAddChartTable projects a chart data grid to a table node (Attrs marks the source).
 func (op *odfParse) odfAddChartTable(parent NodeID, td *TableData) {
 	id := op.doc.NewNode()
 	n := op.doc.Node(id)
@@ -222,8 +225,9 @@ func (op *odfParse) odfAddChartTable(parent NodeID, td *TableData) {
 	op.doc.AddChild(parent, id)
 }
 
-// odsCellCharts 把工作表单元格内 draw:frame/draw:object 图表对象投影为
-// 数据表节点（附在 sheet 容器内，对齐 DocVortex 单元格锚定图表语义）。
+// odsCellCharts projects draw:frame/draw:object chart objects inside worksheet
+// cells to data table nodes (attached inside the sheet container, matching
+// DocVortex cell-anchored chart semantics).
 func (op *odfParse) odsCellCharts(tbl *ooxml.TreeNode, parent NodeID) {
 	for _, frame := range tbl.Descendants("frame") {
 		if td := op.odfChartTable(frame); td != nil {

@@ -2,8 +2,9 @@ package onnx
 
 import "errors"
 
-// protobuf wire format 底层解码。只实现 ONNX 文件用到的形式：
-// varint、fixed32/64、length-delimited；不处理 group（wire type 3/4）。
+// Low-level protobuf wire format decoding. Only the forms used by ONNX files
+// are implemented: varint, fixed32/64, length-delimited; group (wire type 3/4)
+// is not handled.
 
 const (
 	wireVarint  = 0
@@ -14,7 +15,7 @@ const (
 
 var errTruncated = errors.New("onnx: truncated input or field out of range")
 
-// cursor 为只读字节游标，全部解码函数基于它推进。
+// cursor is a read-only byte cursor advanced by all decoding helpers.
 type cursor struct {
 	b   []byte
 	pos int
@@ -22,7 +23,7 @@ type cursor struct {
 
 func (c *cursor) eof() bool { return c.pos >= len(c.b) }
 
-// tag 读一个字段头，返回字段号与 wire type。
+// tag reads a field header and returns its field number and wire type.
 func (c *cursor) tag() (num int, wire int, err error) {
 	v, err := c.varint()
 	if err != nil {
@@ -76,7 +77,7 @@ func (c *cursor) fixed64() (uint64, error) {
 	return v, nil
 }
 
-// bytes 读 length-delimited 字段，返回对底层缓冲的切片（零拷贝）。
+// bytes reads a length-delimited field and returns a subslice of the underlying buffer (zero-copy).
 func (c *cursor) bytes() ([]byte, error) {
 	n, err := c.varint()
 	if err != nil {
@@ -90,7 +91,7 @@ func (c *cursor) bytes() ([]byte, error) {
 	return s, nil
 }
 
-// skip 跳过一个未知字段。
+// skip skips an unknown field.
 func (c *cursor) skip(wire int) error {
 	switch wire {
 	case wireVarint:
@@ -110,7 +111,7 @@ func (c *cursor) skip(wire int) error {
 	}
 }
 
-// sub 游标进入一段 length-delimited 子消息。
+// sub advances the cursor into a length-delimited submessage.
 func (c *cursor) sub() (*cursor, error) {
 	s, err := c.bytes()
 	if err != nil {

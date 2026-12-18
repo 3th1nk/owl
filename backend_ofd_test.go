@@ -12,8 +12,8 @@ func buildTestOFD(t *testing.T) []byte {
 	entries := map[string]string{
 		"OFD.xml":                        `<?xml version="1.0" encoding="UTF-8"?><ofd:OFD xmlns:ofd="http://www.ofdspec.org/2016" Version="1.0" DocType="OFD"><ofd:DocBody><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>`,
 		"Doc_0/Document.xml":             `<?xml version="1.0" encoding="UTF-8"?><ofd:Document xmlns:ofd="http://www.ofdspec.org/2016"><ofd:CommonData><ofd:TemplatePage ID="2" BaseLoc="Tpls/Tpl_0/Content.xml"/><ofd:PageArea><ofd:PhysicalBox>0 0 210 297</ofd:PhysicalBox></ofd:PageArea></ofd:CommonData><ofd:Pages><ofd:Page ID="1" BaseLoc="Pages/Page_0/Content.xml"/></ofd:Pages></ofd:Document>`,
-		"Doc_0/Tpls/Tpl_0/Content.xml":   `<?xml version="1.0" encoding="UTF-8"?><ofd:Page xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Content><ofd:Layer ID="1"><ofd:TextObject ID="2" Boundary="10 10 50 5"><ofd:TextCode X="0" Y="4">表头标签</ofd:TextCode></ofd:TextObject></ofd:Layer></ofd:Content></ofd:Page>`,
-		"Doc_0/Pages/Page_0/Content.xml": `<?xml version="1.0" encoding="UTF-8"?><ofd:Page xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Template TemplateID="2"/><ofd:Content><ofd:Layer ID="3"><ofd:TextObject ID="4" Boundary="70 10 50 5"><ofd:TextCode X="0" Y="4">右上</ofd:TextCode></ofd:TextObject><ofd:TextObject ID="5" Boundary="10 30 60 5"><ofd:TextCode X="0" Y="4">正文一</ofd:TextCode></ofd:TextObject></ofd:Layer></ofd:Content></ofd:Page>`,
+		"Doc_0/Tpls/Tpl_0/Content.xml":   `<?xml version="1.0" encoding="UTF-8"?><ofd:Page xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Content><ofd:Layer ID="1"><ofd:TextObject ID="2" Boundary="10 10 50 5"><ofd:TextCode X="0" Y="4">Header Label</ofd:TextCode></ofd:TextObject></ofd:Layer></ofd:Content></ofd:Page>`,
+		"Doc_0/Pages/Page_0/Content.xml": `<?xml version="1.0" encoding="UTF-8"?><ofd:Page xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Template TemplateID="2"/><ofd:Content><ofd:Layer ID="3"><ofd:TextObject ID="4" Boundary="70 10 50 5"><ofd:TextCode X="0" Y="4">Top Right</ofd:TextCode></ofd:TextObject><ofd:TextObject ID="5" Boundary="10 30 60 5"><ofd:TextCode X="0" Y="4">Body One</ofd:TextCode></ofd:TextObject></ofd:Layer></ofd:Content></ofd:Page>`,
 	}
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -33,16 +33,16 @@ func buildTestOFD(t *testing.T) []byte {
 func TestParseOFD(t *testing.T) {
 	doc := parseSourceBytes(t, "sample.ofd", buildTestOFD(t))
 	if doc.Format != FormatOFD {
-		t.Fatalf("Format = %q, 期望 ofd", doc.Format)
+		t.Fatalf("Format = %q, want ofd", doc.Format)
 	}
 	if doc.Source.MIME != "application/ofd" {
 		t.Errorf("MIME = %q", doc.Source.MIME)
 	}
 	if len(doc.Pages) != 1 {
-		t.Fatalf("Pages = %d, 期望 1", len(doc.Pages))
+		t.Fatalf("Pages = %d, want 1", len(doc.Pages))
 	}
 	if doc.Pages[0].Width < 590 || doc.Pages[0].Width > 600 {
-		t.Errorf("页宽 = %v pt, 期望约 595", doc.Pages[0].Width)
+		t.Errorf("page width = %v pt, want about 595", doc.Pages[0].Width)
 	}
 	nodes := bodyNodes(t, doc)
 	var texts []string
@@ -52,20 +52,21 @@ func TestParseOFD(t *testing.T) {
 		}
 	}
 	if len(texts) != 3 {
-		t.Fatalf("文本行数 = %d, 期望 3: %q", len(texts), texts)
+		t.Fatalf("text lines = %d, want 3: %q", len(texts), texts)
 	}
-	// 同一行内按 x 排序：模板左侧「表头标签」在页面右侧「右上」前；两段
-	// 间隙超过 0.8 倍字高不拼接（多栏保序），各自成行。
-	if texts[0] != "表头标签" || texts[1] != "右上" || texts[2] != "正文一" {
-		t.Errorf("文本行序不符: %q", texts)
+	// Within a line, sort by x: the template's left text precedes the page's
+	// right text; segments with a gap > 0.8x the glyph height are not merged
+	// (multi-column order preserved) and form separate lines.
+	if texts[0] != "Header Label" || texts[1] != "Top Right" || texts[2] != "Body One" {
+		t.Errorf("text line order mismatch: %q", texts)
 	}
 	if len(nodes[0].Prov) == 0 || nodes[0].Prov[0].Page != 1 || nodes[0].Prov[0].BBox == nil {
-		t.Errorf("溯源不符: %+v", nodes[0].Prov)
+		t.Errorf("provenance mismatch: %+v", nodes[0].Prov)
 	}
 }
 
-// TestParseOFDImage 验证 OFD ImageObject + PublicRes MultiMedia 资源解析
-// （媒体字节写入 ResourceStore、picture 节点与 Prov 包围盒）。
+// TestParseOFDImage verifies OFD ImageObject + PublicRes MultiMedia resource
+// parsing (media bytes written to ResourceStore, picture node, and Prov bbox).
 func TestParseOFDImage(t *testing.T) {
 	png := testPNG(t)
 	entries := map[string][]byte{
@@ -73,7 +74,7 @@ func TestParseOFDImage(t *testing.T) {
 		"Doc_0/Document.xml":             []byte(`<?xml version="1.0" encoding="UTF-8"?><ofd:Document xmlns:ofd="http://www.ofdspec.org/2016"><ofd:CommonData><ofd:PublicRes>PublicRes.xml</ofd:PublicRes><ofd:PageArea><ofd:PhysicalBox>0 0 210 297</ofd:PhysicalBox></ofd:PageArea></ofd:CommonData><ofd:Pages><ofd:Page ID="1" BaseLoc="Pages/Page_0/Content.xml"/></ofd:Pages></ofd:Document>`),
 		"Doc_0/PublicRes.xml":            []byte(`<?xml version="1.0" encoding="UTF-8"?><ofd:Res xmlns:ofd="http://www.ofdspec.org/2016" BaseLoc="Res"><ofd:MultiMedia ID="7" Type="Image" Format="PNG"><ofd:MediaFile>img.png</ofd:MediaFile></ofd:MultiMedia></ofd:Res>`),
 		"Doc_0/Res/img.png":              png,
-		"Doc_0/Pages/Page_0/Content.xml": []byte(`<?xml version="1.0" encoding="UTF-8"?><ofd:Page xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Content><ofd:Layer ID="1"><ofd:TextObject ID="2" Boundary="10 10 40 5"><ofd:TextCode X="0" Y="4">页面文字</ofd:TextCode></ofd:TextObject><ofd:ImageObject ID="3" Boundary="20 30 40 20" ResourceID="7"/></ofd:Layer></ofd:Content></ofd:Page>`),
+		"Doc_0/Pages/Page_0/Content.xml": []byte(`<?xml version="1.0" encoding="UTF-8"?><ofd:Page xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Content><ofd:Layer ID="1"><ofd:TextObject ID="2" Boundary="10 10 40 5"><ofd:TextCode X="0" Y="4">Page Text</ofd:TextCode></ofd:TextObject><ofd:ImageObject ID="3" Boundary="20 30 40 20" ResourceID="7"/></ofd:Layer></ofd:Content></ofd:Page>`),
 	}
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -92,18 +93,18 @@ func TestParseOFDImage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	if txt := collectText(doc); !strings.Contains(txt, "页面文字") {
-		t.Errorf("OFD 文本缺失: %q", txt)
+	if txt := collectText(doc); !strings.Contains(txt, "Page Text") {
+		t.Errorf("missing OFD text: %q", txt)
 	}
 	if len(doc.Media) != 1 {
 		t.Fatalf("Media = %+v", doc.Media)
 	}
 	m := doc.Media[0]
 	if m.Ref != "stored/img.png" || m.Name != "img.png" || m.MIMEType != "image/png" || m.SHA256 == "" {
-		t.Errorf("OFD 图片媒体元数据不符: %+v", m)
+		t.Errorf("OFD image media metadata mismatch: %+v", m)
 	}
 	if string(store.written["img.png"]) != string(png) {
-		t.Errorf("OFD 图片字节未写入存储: %d 字节", len(store.written["img.png"]))
+		t.Errorf("OFD image bytes not written to store: %d bytes", len(store.written["img.png"]))
 	}
 	var pic *Node
 	Walk(doc, func(n *Node) bool {
@@ -113,19 +114,19 @@ func TestParseOFDImage(t *testing.T) {
 		return true
 	})
 	if pic == nil || pic.Media == nil || pic.Media.Index != 0 {
-		t.Fatalf("OFD picture 节点不符: %+v", pic)
+		t.Fatalf("OFD picture node mismatch: %+v", pic)
 	}
 	if len(pic.Prov) == 0 || pic.Prov[0].Page != 1 || pic.Prov[0].BBox == nil {
-		t.Fatalf("OFD picture 溯源不符: %+v", pic.Prov)
+		t.Fatalf("OFD picture provenance mismatch: %+v", pic.Prov)
 	}
 	bb := pic.Prov[0].BBox
 	if bb.X0 < 56 || bb.X0 > 58 || bb.Y0 < 84 || bb.Y0 > 86 || bb.X1 < 169 || bb.X1 > 171 || bb.Y1 < 140 || bb.Y1 > 143 {
-		t.Errorf("OFD picture BBox 不符: %+v", bb)
+		t.Errorf("OFD picture BBox mismatch: %+v", bb)
 	}
 }
 
-// buildOFDPageZip 构造单页 OFD 包；pageContent 为 Page Content.xml 的
-// Content XML（含 ofd 命名空间声明前缀）。
+// buildOFDPageZip builds a single-page OFD package; pageContent is the Content
+// XML for Page Content.xml (using the ofd namespace prefix).
 func buildOFDPageZip(t *testing.T, pageContent string) []byte {
 	t.Helper()
 	const ns = `xmlns:ofd="http://www.ofdspec.org/2016"`
@@ -149,8 +150,9 @@ func buildOFDPageZip(t *testing.T, pageContent string) []byte {
 	return buf.Bytes()
 }
 
-// TestParseOFDTable 验证 OFD PathObject 轴线段 + 文本恢复边框表格，
-// 表格内的文字行被单元格消费，并按 XYCut 阅读序投影（标题/表/尾注）。
+// TestParseOFDTable verifies recovery of a bordered table from OFD PathObject
+// axis-aligned segments plus text; text lines inside the table are consumed by
+// cells and projected in XYCut reading order (title/table/footer).
 func TestParseOFDTable(t *testing.T) {
 	page := `
  <ofd:TextObject ID="2" Boundary="10 10 190 8"><ofd:TextCode X="0" Y="6">Report</ofd:TextCode></ofd:TextObject>
@@ -163,39 +165,39 @@ func TestParseOFDTable(t *testing.T) {
 	doc := parseSourceBytes(t, "table.ofd", buildOFDPageZip(t, page))
 	root := doc.Node(doc.Root)
 	if len(root.Children) != 3 {
-		t.Fatalf("顶层节点数 = %d, 期望 3（标题/表/尾注）: %s", len(root.Children), collectText(doc))
+		t.Fatalf("top-level nodes = %d, want 3 (title/table/footer): %s", len(root.Children), collectText(doc))
 	}
 	title := doc.Node(root.Children[0])
 	if title.Type != LabelText || title.Text != "Report" {
-		t.Errorf("首节点应为标题: %+v", title)
+		t.Errorf("first node should be title: %+v", title)
 	}
 	tbl := doc.Node(root.Children[1])
 	if tbl.Type != LabelTable || tbl.Table == nil {
-		t.Fatalf("第二节点应为表格: %+v", tbl)
+		t.Fatalf("second node should be table: %+v", tbl)
 	}
 	td := tbl.Table
 	if td.Rows != 2 || td.Cols != 2 {
-		t.Fatalf("表格规模 = %dx%d, 期望 2x2: %+v", td.Rows, td.Cols, td.Cells)
+		t.Fatalf("table size = %dx%d, want 2x2: %+v", td.Rows, td.Cols, td.Cells)
 	}
 	want := [][]string{{"H1", "H2"}, {"A1", "B1"}}
 	for r := 0; r < 2; r++ {
 		for c := 0; c < 2; c++ {
 			if got := td.Cells[r][c].Text; got != want[r][c] {
-				t.Errorf("表格[%d][%d] = %q, 期望 %q", r, c, got, want[r][c])
+				t.Errorf("table[%d][%d] = %q, want %q", r, c, got, want[r][c])
 			}
 		}
 	}
 	if len(tbl.Prov) == 0 || tbl.Prov[0].BBox == nil || tbl.Prov[0].Page != 1 {
-		t.Errorf("表格溯源不符: %+v", tbl.Prov)
+		t.Errorf("table provenance mismatch: %+v", tbl.Prov)
 	}
 	footer := doc.Node(root.Children[2])
 	if footer.Type != LabelText || footer.Text != "Footer" {
-		t.Errorf("末节点应为尾注: %+v", footer)
+		t.Errorf("last node should be footer: %+v", footer)
 	}
 }
 
-// TestParseOFDMergedCellTable 验证缺失内部边合并的单元格恢复为跨度
-// （下方两格合并为 ColSpan=2）。
+// TestParseOFDMergedCellTable verifies that a cell missing an internal edge is
+// recovered as a span (the bottom two cells merge into ColSpan=2).
 func TestParseOFDMergedCellTable(t *testing.T) {
 	page := `
  <ofd:PathObject ID="2" Boundary="10 30 100 40" LineWidth="0.5" Stroke="true" Fill="false"><ofd:AbbreviatedData>M 0 0 L 100 0 M 0 20 L 100 20 M 0 40 L 100 40 M 0 0 L 0 40 M 100 0 L 100 40 M 50 0 L 50 20</ofd:AbbreviatedData></ofd:PathObject>
@@ -212,25 +214,25 @@ func TestParseOFDMergedCellTable(t *testing.T) {
 		return true
 	})
 	if tbl == nil || tbl.Rows != 2 || tbl.Cols != 2 {
-		t.Fatalf("表格未恢复: %+v", tbl)
+		t.Fatalf("table not recovered: %+v", tbl)
 	}
 	if got := tbl.Cells[0][0].Text; got != "A" {
-		t.Errorf("上左格 = %q, 期望 A", got)
+		t.Errorf("top-left cell = %q, want A", got)
 	}
 	if got := tbl.Cells[0][1].Text; got != "B" {
-		t.Errorf("上右格 = %q, 期望 B", got)
+		t.Errorf("top-right cell = %q, want B", got)
 	}
 	c := tbl.Cells[1][0]
 	if c.Text != "C" || c.ColSpan != 2 {
-		t.Errorf("合并格不符: %+v", c)
+		t.Errorf("merged cell mismatch: %+v", c)
 	}
 	if tbl.Cells[1][1].Text != "" {
-		t.Errorf("合并格占位应为空: %+v", tbl.Cells[1])
+		t.Errorf("merged cell placeholder should be empty: %+v", tbl.Cells[1])
 	}
 }
 
-// TestParseOFDReadOrderColumns 验证多栏页面 XYCut 阅读序：
-// 跨栏标题 → 左栏逐行 → 右栏逐行。
+// TestParseOFDReadOrderColumns verifies multi-column XYCut reading order:
+// spanning title -> left column line by line -> right column line by line.
 func TestParseOFDReadOrderColumns(t *testing.T) {
 	page := `
  <ofd:TextObject ID="2" Boundary="10 10 190 8"><ofd:TextCode X="0" Y="6">Full Title</ofd:TextCode></ofd:TextObject>
@@ -250,6 +252,6 @@ func TestParseOFDReadOrderColumns(t *testing.T) {
 	}
 	want := []string{"Full Title", "L1", "L2", "L3", "R1", "R2", "R3"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Errorf("多栏阅读序 = %v, 期望 %v", got, want)
+		t.Errorf("multi-column reading order = %v, want %v", got, want)
 	}
 }

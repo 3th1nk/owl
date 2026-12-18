@@ -1,5 +1,5 @@
-# 读取 Go 侧落盘的大尺寸 1x1 卷积数据，用 numpy（系统 BLAS）重算并逐元素比对；顺带报 numpy 自己的吞吐。
-# 用法：python bigcheck.py <数据目录>
+# Read large 1x1 convolution data dumped by the Go side, recompute with numpy (system BLAS) and compare elementwise; also reports numpy throughput.
+# Usage: python bigcheck.py <data dir>
 import glob
 import os
 import re
@@ -24,7 +24,7 @@ for p in sorted(glob.glob(os.path.join(d, "out_*.f32"))):
     for _ in range(10):
         inp @ k
     dt = (time.perf_counter() - t) / 10
-    print("%s：%.2f GFLOP | 元素数 %d | max|diff| %.2e（输出量级 %.1f）| %s | numpy 矩阵乘 %.2f ms = %.0f GFLOP/s" % (
+    print("%s: %.2f GFLOP | elements %d | max|diff| %.2e (output magnitude %.1f) | %s | numpy matmul %.2f ms = %.0f GFLOP/s" % (
         tag, gflop, out.size, diff.max(), np.abs(ref).max(),
-        "逐元素一致" if diff.max() < 1e-2 * np.abs(ref).max() and diff.max() < 2e-2 else "超出容差",
+        "elementwise match" if diff.max() < 1e-2 * np.abs(ref).max() and diff.max() < 2e-2 else "out of tolerance",
         dt * 1000, gflop / dt))

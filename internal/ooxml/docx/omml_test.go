@@ -13,7 +13,7 @@ func TestOMMLToLatex(t *testing.T) {
 		want string
 	}{
 		{
-			name: "二次方程求根公式(分数+根号+上下标+正负号)",
+			name: "quadratic formula (fraction+radical+sub/superscript+plus-minus)",
 			xml: `<m:oMath xmlns:m="urn:m">
 				<m:r><m:t>x=</m:t></m:r>
 				<m:f>
@@ -24,7 +24,7 @@ func TestOMMLToLatex(t *testing.T) {
 			want: `x=\frac{-b\pm\sqrt{b^{2}-4ac}}{2a}`,
 		},
 		{
-			name: "N元求和与缺省积分",
+			name: "n-ary sum and default integral",
 			xml: `<m:oMath xmlns:m="urn:m">
 				<m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr><m:sub><m:r><m:t>i=1</m:t></m:r></m:sub><m:sup><m:r><m:t>n</m:t></m:r></m:sup><m:e><m:sSub><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sub><m:r><m:t>i</m:t></m:r></m:sub></m:sSub></m:e></m:nary>
 				<m:r><m:t>=</m:t></m:r>
@@ -33,14 +33,14 @@ func TestOMMLToLatex(t *testing.T) {
 			want: `\sum_{i=1}^{n} x_{i}=\int_{0}^{\infty} f(t)dt`,
 		},
 		{
-			name: "三次根号与上下标",
+			name: "cube root and sub/superscript",
 			xml: `<m:oMath xmlns:m="urn:m">
 				<m:rad><m:deg><m:r><m:t>3</m:t></m:r></m:deg><m:e><m:sSubSup><m:e><m:r><m:t>a</m:t></m:r></m:e><m:sub><m:r><m:t>k</m:t></m:r></m:sub><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSubSup></m:e></m:rad>
 			</m:oMath>`,
 			want: `\sqrt[3]{a_{k}^{2}}`,
 		},
 		{
-			name: "矩阵与定界符括号",
+			name: "matrix and delimiter brackets",
 			xml: `<m:oMath xmlns:m="urn:m">
 				<m:d><m:dPr><m:begChr m:val="["/><m:endChr m:val="]"/></m:dPr><m:e>
 					<m:m><m:mr><m:e><m:r><m:t>1</m:t></m:r></m:e><m:e><m:r><m:t>0</m:t></m:r></m:e></m:mr><m:mr><m:e><m:r><m:t>0</m:t></m:r></m:e><m:e><m:r><m:t>1</m:t></m:r></m:e></m:mr></m:m>
@@ -49,7 +49,7 @@ func TestOMMLToLatex(t *testing.T) {
 			want: `\left[\begin{matrix}1 & 0 \\ 0 & 1\end{matrix}\right]`,
 		},
 		{
-			name: "函数、极限、重音、希腊字母防粘连",
+			name: "functions, limits, accents, Greek letters without gluing",
 			xml: `<m:oMath xmlns:m="urn:m">
 				<m:limLow><m:e><m:r><m:t>lim</m:t></m:r></m:e><m:lim><m:r><m:t>x→0</m:t></m:r></m:lim></m:limLow>
 				<m:func><m:fName><m:r><m:t>sin</m:t></m:r></m:fName><m:e><m:r><m:t>αx</m:t></m:r></m:e></m:func>
@@ -59,7 +59,7 @@ func TestOMMLToLatex(t *testing.T) {
 			want: `\lim_{x\rightarrow0}\sin \alpha x+\vec{v}`,
 		},
 		{
-			name: "方程组与上下划线花括号",
+			name: "equation array and over/under braces",
 			xml: `<m:oMath xmlns:m="urn:m">
 				<m:eqArr><m:e><m:bar><m:e><m:r><m:t>x</m:t></m:r></m:e></m:bar><m:r><m:t>=1</m:t></m:r></m:e><m:e><m:groupChr><m:groupChrPr><m:pos m:val="bot"/></m:groupChrPr><m:e><m:r><m:t>a+b</m:t></m:r></m:e></m:groupChr></m:e></m:eqArr>
 			</m:oMath>`,
@@ -71,7 +71,7 @@ func TestOMMLToLatex(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root, _ := ooxml.ParseTree([]byte(tc.xml))
 			if got := ommlToLatex(root); got != tc.want {
-				t.Errorf("ommlToLatex =\n  %q\n期望:\n  %q", got, tc.want)
+				t.Errorf("ommlToLatex =\n  %q\nwant:\n  %q", got, tc.want)
 			}
 		})
 	}

@@ -1,10 +1,11 @@
 package owl
 
-// 结构树标题锚定夹具：全部 10 号常规字体（零启发式检出），标题只能
-// 来自结构树。覆盖四个机制：RoleMap 自定义角色（/MyHead→/H2）、裸整
-// 数 MCID 的祖先 /Pg 回退（内层元素无 /Pg）、Form XObject 内容（MCR
-// /Stm，独立 MCID 命名空间）、结构树优先于书签锚定（书签给 L1，结构
-// 树给 L2，取结构树）。
+// Structure-tree title-anchoring fixtures: all 10pt regular font (zero
+// heuristic detection), titles can only come from the structure tree. Covers
+// four mechanisms: RoleMap custom role (/MyHead->/H2), ancestor /Pg fallback
+// for bare integer MCIDs (inner element has no /Pg), Form XObject content (MCR
+// /Stm, separate MCID namespace), and structure tree outranking outline
+// anchoring (outline gives L1, structure tree gives L2, structure tree wins).
 
 import (
 	"bytes"
@@ -42,16 +43,18 @@ func buildTaggedPDF(t *testing.T) []byte {
 	writeObj(4, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
 	writeStream(5, `<< /Length %d >>`, []byte(content))
 	writeStream(6, `<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /StructParents 1 /Resources << /Font << /F1 4 0 R >> >> /Length %d >>`, []byte(formContent))
-	// 结构树：H1 包装（有 /Pg）→ MyHead（RoleMap→H2，无 /Pg，裸整数
-	// MCID 0，/Pg 从祖先回退）；正文 P 兄弟；H3 经 MCR 指向 Form 内容。
+	// Structure tree: H1 wrapper (has /Pg) -> MyHead (RoleMap->H2, no /Pg, bare
+	// integer MCID 0, /Pg falls back to ancestor); body P sibling; H3 points to
+	// Form content via MCR.
 	writeObj(11, `<< /Type /StructTreeRoot /K [12 0 R 14 0 R 16 0 R] /RoleMap 13 0 R >>`)
 	writeObj(12, `<< /Type /StructElem /S /H1 /P 11 0 R /Pg 3 0 R /K [15 0 R] >>`)
 	writeObj(13, `<< /MyHead /H2 >>`)
 	writeObj(15, `<< /Type /StructElem /S /MyHead /P 12 0 R /K 0 >>`)
 	writeObj(14, `<< /Type /StructElem /S /P /P 11 0 R /Pg 3 0 R /K 1 >>`)
 	writeObj(16, `<< /Type /StructElem /S /H3 /P 11 0 R /Pg 3 0 R /K << /Type /MCR /Pg 3 0 R /MCID 0 /Stm 6 0 R >> >>`)
-	// 书签给同一标题 L1：书签来自 outline 层级，强匹配时校正标签层级
-	//（LO 类"标签按样式名数字映射"缺陷的按对改写）→ 取书签的 L1。
+	// Bookmark gives the same title L1: bookmark comes from outline level; on
+	// strong match it corrects the label level (a per-pair override for LO-like
+	// "label mapped numerically by style name" bugs) -> take bookmark's L1.
 	writeObj(20, `<< /Type /Outlines /First 21 0 R /Count 1 >>`)
 	writeObj(21, `<< /Title (Tagged Section H2) /Parent 20 0 R /Dest [3 0 R /Fit] >>`)
 
@@ -65,8 +68,8 @@ func buildTaggedPDF(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// TestPDFStructTreeAnchoring 结构树锚定：RoleMap、/Pg 继承、Form MCR
-// 与书签校正标签层级四个机制各验一行。
+// TestPDFStructTreeAnchoring checks structure-tree anchoring: one line each for
+// RoleMap, /Pg inheritance, Form MCR, and bookmark-corrected label level.
 func TestPDFStructTreeAnchoring(t *testing.T) {
 	doc := parseSourceBytes(t, "tagged.pdf", buildTaggedPDF(t))
 	levels := map[string]int{}
@@ -82,34 +85,35 @@ func TestPDFStructTreeAnchoring(t *testing.T) {
 		level int
 		kind  Label
 	}{
-		// 结构树 H2 + 书签 L1 → 书签校正为 L1（DocTitle 在锚定重算时
-		// 落在首个最小层级标题上，此后书签只改层级不改标志）。
+		// Structure tree H2 + bookmark L1 -> bookmark corrects to L1 (DocTitle
+		// falls on the first minimum-level title during anchor recomputation;
+		// afterwards bookmarks only change level, not the flag).
 		"Tagged Section H2":         {1, LabelTitle},
-		"Form Heading Line":         {3, LabelSectionHeader}, // 无书签 → 结构树层级
+		"Form Heading Line":         {3, LabelSectionHeader}, // no bookmark -> structure tree level
 		"Plain body paragraph line": {0, LabelText},
 		"Untagged plain text line":  {0, LabelText},
 	}
 	for text, w := range want {
 		if _, ok := levels[text]; !ok {
-			t.Errorf("缺失节点 %q, 检出集: %v", text, levels)
+			t.Errorf("missing node %q; detected set: %v", text, levels)
 			continue
 		}
 		if levels[text] != w.level || kinds[text] != w.kind {
-			t.Errorf("%q level=%d kind=%v, 期望 level=%d kind=%v", text, levels[text], kinds[text], w.level, w.kind)
+			t.Errorf("%q level=%d kind=%v, want level=%d kind=%v", text, levels[text], kinds[text], w.level, w.kind)
 		}
 	}
 	if len(levels) != len(want) {
-		t.Errorf("节点数 = %d, 期望 %d, 检出集: %v", len(levels), len(want), levels)
+		t.Errorf("node count = %d, want %d; detected set: %v", len(levels), len(want), levels)
 	}
 }
 
-// TestPDFStructTreeSamples 入库 tagged 样本的回归断言：LibreOffice
-// docx 导出（Heading 1–3）、Edge 打印 PDF（H1–H6）、typst 编译
-// （H1–H6）、pdf.js Form XObject MCR（两个 H1）。
+// TestPDFStructTreeSamples regression assertions for checked-in tagged samples:
+// LibreOffice docx export (Heading 1-3), Edge-printed PDF (H1-H6), typst
+// compile (H1-H6), pdf.js Form XObject MCR (two H1s).
 func TestPDFStructTreeSamples(t *testing.T) {
 	cases := []struct {
 		file string
-		want map[string]int // 行文本 → 层级
+		want map[string]int // line text -> level
 	}{
 		{"testdata/pdf/tagged-lo-heading123.pdf", map[string]int{
 			"First paragraph":  1,
@@ -154,18 +158,20 @@ func TestPDFStructTreeSamples(t *testing.T) {
 		})
 		for text, want := range tc.want {
 			if lvl, ok := got[text]; !ok {
-				t.Errorf("%s: 标题 %q 未检出, 检出集 %v", tc.file, text, got)
+				t.Errorf("%s: heading %q not detected; detected set %v", tc.file, text, got)
 			} else if lvl != want {
-				t.Errorf("%s: %q 层级 = %d, 期望 %d", tc.file, text, lvl, want)
+				t.Errorf("%s: %q level = %d, want %d", tc.file, text, lvl, want)
 			}
 		}
 	}
 }
 
-// buildTaggedListTablePDF 构造列表 + 表格夹具（单页，StructParents 0）：
-// 外层无序列表两项（第二项折行两行，验条目合并）、内层嵌套有序列表
-// 一项（层级 1）、结构树表格三行（表头行 / 无边框跨列行 / 普通行，
-// 验 ColSpan 网格放置）。全部 10 号常规字体，零启发式检出。
+// buildTaggedListTablePDF builds a list + table fixture (one page,
+// StructParents 0): outer unordered list with two items (second item wraps to
+// two lines, checking item merging), inner nested ordered list with one item
+// (level 1), structure-tree table with three rows (header row / borderless
+// colspan row / normal row, checking ColSpan grid placement). All 10pt regular
+// font, zero heuristic detection.
 func buildTaggedListTablePDF(t *testing.T) []byte {
 	t.Helper()
 
@@ -202,7 +208,7 @@ func buildTaggedListTablePDF(t *testing.T) []byte {
 	writeObj(4, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
 	writeStream(5, []byte(content))
 	writeObj(6, `<< /Type /StructTreeRoot /K [7 0 R 17 0 R] >>`)
-	// 列表：L > LI1[Lbl0, LBody1, LI2[LBody2,3], LIn > LI3[Lbl4, LBody5]。
+	// List: L > LI1[Lbl0, LBody1, LI2[LBody2,3], LIn > LI3[Lbl4, LBody5].
 	writeObj(7, `<< /Type /StructElem /S /L /P 6 0 R /K [8 0 R] >>`)
 	writeObj(8, `<< /Type /StructElem /S /LI /P 7 0 R /K [9 0 R 10 0 R 11 0 R 13 0 R] >>`)
 	writeObj(9, `<< /Type /StructElem /S /Lbl /P 8 0 R /Pg 3 0 R /K 0 >>`)
@@ -213,7 +219,7 @@ func buildTaggedListTablePDF(t *testing.T) []byte {
 	writeObj(14, `<< /Type /StructElem /S /LI /P 13 0 R /K [15 0 R 16 0 R] >>`)
 	writeObj(15, `<< /Type /StructElem /S /Lbl /P 14 0 R /Pg 3 0 R /K 4 >>`)
 	writeObj(16, `<< /Type /StructElem /S /LBody /P 14 0 R /Pg 3 0 R /K 5 >>`)
-	// 表格：TR1[TH,TH] / TR2[TD ColSpan2] / TR3[TD,TD]。
+	// Table: TR1[TH,TH] / TR2[TD ColSpan2] / TR3[TD,TD].
 	writeObj(17, `<< /Type /StructElem /S /Table /P 6 0 R /K [18 0 R 21 0 R 23 0 R 26 0 R] >>`)
 	writeObj(18, `<< /Type /StructElem /S /TR /P 17 0 R /K [19 0 R 20 0 R] >>`)
 	writeObj(19, `<< /Type /StructElem /S /TH /P 18 0 R /Pg 3 0 R /K 6 >>`)
@@ -223,8 +229,10 @@ func buildTaggedListTablePDF(t *testing.T) []byte {
 	writeObj(23, `<< /Type /StructElem /S /TR /P 17 0 R /K [24 0 R 25 0 R] >>`)
 	writeObj(24, `<< /Type /StructElem /S /TD /P 23 0 R /Pg 3 0 R /K 9 >>`)
 	writeObj(25, `<< /Type /StructElem /S /TD /P 23 0 R /Pg 3 0 R /K 10 >>`)
-	// TD 内嵌 H3（Word 语义：单元格里的标题段落）：H 标记只升标题
-	// 不进格，同行 P 仍进格；标题行不被表格认领。
+	// H3 nested in TD (Word semantics: a heading paragraph inside a cell): H
+	// marked content only promotes to a title and does not enter the cell;
+	// sibling P still enters the cell; the title line is not claimed by the
+	// table.
 	writeObj(26, `<< /Type /StructElem /S /TR /P 17 0 R /K [27 0 R] >>`)
 	writeObj(27, `<< /Type /StructElem /S /TD /P 26 0 R /Pg 3 0 R /K [28 0 R 29 0 R] >>`)
 	writeObj(28, `<< /Type /StructElem /S /P /P 27 0 R /Pg 3 0 R /K 11 >>`)
@@ -240,9 +248,10 @@ func buildTaggedListTablePDF(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// TestPDFStructListTable 结构树列表与表格语义：条目合并（折行两行
-// 归一条）、嵌套层级（内层 1）、Lbl 符号剥离、表格网格与 ColSpan
-// 放置、表头标记、表格行从文本流排除。
+// TestPDFStructListTable checks structure-tree list and table semantics: item
+// merging (two wrapped lines into one item), nesting level (inner 1), Lbl
+// symbol stripping, table grid and ColSpan placement, header marking, and
+// table rows excluded from text flow.
 func TestPDFStructListTable(t *testing.T) {
 	doc := parseSourceBytes(t, "tagged-list-table.pdf", buildTaggedListTablePDF(t))
 	var items []string
@@ -258,7 +267,7 @@ func TestPDFStructListTable(t *testing.T) {
 			tables = append(tables, n.Table)
 		case LabelText:
 			if n.Text != "Cell note" {
-				t.Errorf("表格/列表内容泄漏为正文: %q", n.Text)
+				t.Errorf("table/list content leaked into body: %q", n.Text)
 			}
 		}
 		return true
@@ -271,37 +280,38 @@ func TestPDFStructListTable(t *testing.T) {
 		{"wrapped line one wrapped line two", 0},
 		{"Inner first", 1},
 	}
-	// TD 内嵌 H3:标题节点在 IR 中升为标题（本夹具唯一最小层级 →
-	// DocTitle → LabelTitle；同类多标题时为 LabelSectionHeader）。
+	// TD-embedded H3: the title node is promoted to a title in IR (the only
+	// minimum-level title in this fixture -> DocTitle -> LabelTitle; with
+	// multiple titles of the same kind it is LabelSectionHeader).
 	found := false
 	Walk(doc, func(n *Node) bool {
 		if (n.Type == LabelSectionHeader || n.Type == LabelTitle) && n.Text == "Heading In Cell" {
 			found = true
 			if n.Level != 3 {
-				t.Errorf("格内标题 %q 层级 = %d, 期望 3", n.Text, n.Level)
+				t.Errorf("in-cell heading %q level = %d, want 3", n.Text, n.Level)
 			}
 		}
 		return true
 	})
 	if !found {
-		t.Errorf("TD 内嵌 H3 应升为标题节点 %q", "Heading In Cell")
+		t.Errorf("H3 nested in TD should be promoted to a heading node %q", "Heading In Cell")
 	}
 	if len(items) != len(wantItems) {
-		t.Fatalf("列表项 = %v, 期望 %d 条", items, len(wantItems))
+		t.Fatalf("list items = %v, want %d", items, len(wantItems))
 	}
 	for i, w := range wantItems {
 		if items[i] != w.text {
-			t.Errorf("列表项[%d] = %q, 期望 %q", i, items[i], w.text)
+			t.Errorf("list item[%d] = %q, want %q", i, items[i], w.text)
 		} else if levels[items[i]] != w.level {
-			t.Errorf("%q 层级 = %d, 期望 %d", items[i], levels[items[i]], w.level)
+			t.Errorf("%q level = %d, want %d", items[i], levels[items[i]], w.level)
 		}
 	}
 	if len(tables) != 1 {
-		t.Fatalf("表格数 = %d, 期望 1", len(tables))
+		t.Fatalf("table count = %d, want 1", len(tables))
 	}
 	td := tables[0]
 	if td.Rows != 4 || td.Cols != 2 {
-		t.Fatalf("网格 = %dx%d, 期望 4x2", td.Rows, td.Cols)
+		t.Fatalf("grid = %dx%d, want 4x2", td.Rows, td.Cols)
 	}
 	checks := []struct {
 		r, c   int
@@ -321,7 +331,7 @@ func TestPDFStructListTable(t *testing.T) {
 	for _, ck := range checks {
 		c := td.Cells[ck.r][ck.c]
 		if c.Text != ck.text || c.Header != ck.header || c.RowSpan != ck.rs || c.ColSpan != ck.cs {
-			t.Errorf("Cell[%d][%d] = {%q header=%v rs=%d cs=%d}, 期望 {%q header=%v rs=%d cs=%d}",
+			t.Errorf("Cell[%d][%d] = {%q header=%v rs=%d cs=%d}, want {%q header=%v rs=%d cs=%d}",
 				ck.r, ck.c, c.Text, c.Header, c.RowSpan, c.ColSpan, ck.text, ck.header, ck.rs, ck.cs)
 		}
 	}

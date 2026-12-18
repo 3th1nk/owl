@@ -25,26 +25,26 @@ const (
 	csPattern
 )
 
-// colorSpace 为图像/颜色算子解析后的色彩空间。
+// colorSpace is the color space parsed for image/color operators.
 type colorSpace struct {
 	kind    csKind
-	base    csKind // Indexed 的基色空间
-	comps   int    // 每像素组件数（Indexed 为 1）
+	base    csKind // base color space of Indexed
+	comps   int    // components per pixel (1 for Indexed)
 	hival   int
 	palette []byte
 	palStep int
-	sub     *colorSpace // Pattern 的基色空间
+	sub     *colorSpace // base color space of Pattern
 }
 
-// decodedImage 为解码后的图像像素（直通 RGBA）或模板蒙版。
+// decodedImage is decoded image pixels (straight RGBA) or a stencil mask.
 type decodedImage struct {
 	w, h    int
-	pix     []uint8 // 直通 RGBA，长度 w*h*4（stencil 为 nil）
-	mask    []uint8 // stencil：255 表示按当前填充色绘制（已含 ImageMask 语义）
+	pix     []uint8 // straight RGBA, length w*h*4 (nil for stencil)
+	mask    []uint8 // stencil: 255 means paint with current fill color (ImageMask semantics applied)
 	stencil bool
 }
 
-// resolve 解引用。
+// resolve dereferences.
 func (r *renderer) resolve(v syntax.Object) syntax.Object { return r.pdf.Resolve(v) }
 
 func numOf(v syntax.Object) (float64, bool) {
@@ -64,8 +64,8 @@ func nameOf(v syntax.Object) string {
 	return ""
 }
 
-// parseColorSpace 解析色彩空间：名字经资源字典 /ColorSpace 解析；数组
-// 支持 ICCBased/CalGray/CalRGB/Lab/Indexed/Separation/DeviceN/Pattern。
+// parseColorSpace parses a color space: names resolve via the resource
+// dictionary /ColorSpace; arrays support ICCBased/CalGray/CalRGB/Lab/Indexed/Separation/DeviceN/Pattern.
 func (r *renderer) parseColorSpace(obj syntax.Object) colorSpace {
 	return r.parseColorSpaceDepth(obj, 0)
 }
@@ -182,7 +182,7 @@ func intOf(v syntax.Object) int64 {
 	return 0
 }
 
-// filterHasDCT 判断字典滤镜链是否含 DCTDecode。
+// filterHasDCT reports whether the dictionary's filter chain contains DCTDecode.
 func (r *renderer) filterHasDCT(dict *syntax.Dict) bool {
 	switch f := r.resolve(dict.Get("Filter")).(type) {
 	case syntax.Name:
@@ -197,7 +197,7 @@ func (r *renderer) filterHasDCT(dict *syntax.Dict) bool {
 	return false
 }
 
-// filterHasJPX 判断滤镜链是否含 JPXDecode（JPEG 2000 数据透传到本层）。
+// filterHasJPX reports whether the filter chain contains JPXDecode (JPEG 2000 data passes through to this layer).
 func (r *renderer) filterHasJPX(dict *syntax.Dict) bool {
 	switch f := r.resolve(dict.Get("Filter")).(type) {
 	case syntax.Name:
@@ -212,9 +212,10 @@ func (r *renderer) filterHasJPX(dict *syntax.Dict) bool {
 	return false
 }
 
-// decodeJPXImage 解码 JPEG 2000 数据：主用 mrjoshuak/go-jpeg2000
-// （覆盖色彩空间/子采样/JP2 与裸码流），其不支持的多分量组合退回
-// d-fuji/jpeg2000。解码前按 maxPixels 拦截病态尺寸。
+// decodeJPXImage decodes JPEG 2000 data: mrjoshuak/go-jpeg2000 is primary
+// (covers color spaces/sub-sampling/JP2 and raw codestreams); multi-component
+// combinations it does not support fall back to d-fuji/jpeg2000. Pathological
+// dimensions are rejected against maxPixels before decoding.
 func decodeJPXImage(data []byte, maxPixels int) (img image.Image, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -226,8 +227,9 @@ func decodeJPXImage(data []byte, maxPixels int) (img image.Image, err error) {
 			return nil, errors.New("image: invalid JPX dimensions")
 		}
 		if int64(md.Width)*int64(md.Height) > int64(maxPixels) {
-			// 超大 JPX：优先降分辨率解码（跳过若干小波层）到像素上限内，
-			// OCR 级消费侧放大绘制即可，避免整幅拒绝或内存爆炸。
+			// Oversized JPX: prefer reduced-resolution decoding (skipping some
+			// wavelet levels) to fit the pixel cap; the OCR consumer can scale it
+			// up when drawing, avoiding rejecting the whole image or blowing up memory.
 			w, h := md.Width, md.Height
 			reduce := 0
 			for int64(w)*int64(h) > int64(maxPixels) && reduce < 16 {
@@ -266,7 +268,7 @@ func decodeJPXImage(data []byte, maxPixels int) (img image.Image, err error) {
 	return nil, err
 }
 
-// decodeJPEG 解码 DCT 数据；缺失 EOI（ffd9）被截断的 JPEG 容错补上再试。
+// decodeJPEG decodes DCT data; truncated JPEGs missing EOI (ffd9) are tolerated by appending it and retrying.
 func decodeJPEG(data []byte) (image.Image, error) {
 	img, err := jpeg.Decode(bytes.NewReader(data))
 	if err == nil {
@@ -284,8 +286,9 @@ func decodeJPEG(data []byte) (image.Image, error) {
 	return nil, err
 }
 
-// applyJPXAlpha 处理 /SMaskInData（0/缺省忽略 alpha；1 直通 alpha；
-// 2 颜色与 /Matte（缺省黑）预乘，需反预乘还原直通颜色）。
+// applyJPXAlpha handles /SMaskInData (0/default ignores alpha; 1 straight
+// alpha; 2 premultiplied color with /Matte (default black), requiring
+// un-premultiplication to restore straight color).
 func applyJPXAlpha(pix []uint8, smaskInData int, matte []float64) {
 	if smaskInData != 1 && smaskInData != 2 {
 		for i := 3; i < len(pix); i += 4 {
@@ -324,8 +327,9 @@ func applyJPXAlpha(pix []uint8, smaskInData int, matte []float64) {
 	}
 }
 
-// jpxDeviceNTint 识别 /ColorSpace 为 DeviceN / Separation 数组，解析
-// 名称数与色调变换函数（返回 fn/交替色彩空间/期望输入分量数）。
+// jpxDeviceNTint detects when /ColorSpace is a DeviceN / Separation array,
+// parsing the name count and tint transform function (returns fn/alternate
+// color space/expected input component count).
 func (r *renderer) jpxDeviceNTint(dict *syntax.Dict) (shadeFunc, colorSpace, int, bool) {
 	arr, ok := r.resolve(dict.Get("ColorSpace")).(syntax.Array)
 	if !ok || len(arr) < 4 {
@@ -353,8 +357,9 @@ func (r *renderer) jpxDeviceNTint(dict *syntax.Dict) (shadeFunc, colorSpace, int
 	return fn, alt, comps, true
 }
 
-// decodeJPXDeviceN 用 JPX 库的浮点分量接口（支持任意分量数）解码
-// DeviceN/Separation 图像，按色调变换函数逐像素转换为交替色彩空间。
+// decodeJPXDeviceN decodes DeviceN/Separation images via the JPX library's
+// float component interface (supports arbitrary component counts), converting
+// each pixel to the alternate color space via the tint transform function.
 func (r *renderer) decodeJPXDeviceN(data []byte, fn shadeFunc, alt colorSpace, expected int) (img *decodedImage, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -408,8 +413,9 @@ func (r *renderer) decodeJPXDeviceN(data []byte, fn shadeFunc, alt colorSpace, e
 	return &decodedImage{w: w, h: h, pix: pix}, nil
 }
 
-// decodeImage 解码图像字典 + 已解滤镜数据（或原始编码数据）为像素。
-// encoded 为真时材料尚未过滤镜链（内联图像）。
+// decodeImage decodes an image dictionary + filter-decoded data (or raw
+// encoded data) into pixels. When encoded is true the data has not gone
+// through the filter chain yet (inline images).
 func (r *renderer) decodeImage(dict *syntax.Dict, data []byte, encoded bool) (*decodedImage, error) {
 	if dict == nil {
 		return nil, errors.New("image: empty dictionary")
@@ -419,7 +425,7 @@ func (r *renderer) decodeImage(dict *syntax.Dict, data []byte, encoded bool) (*d
 	if w <= 0 || h <= 0 || w > 1<<20 || h > 1<<20 {
 		return nil, errors.New("image: invalid dimensions")
 	}
-	// JPX 超限由解码器降分辨率处理；其余位图仍按像素上限拦截。
+	// JPX over-limit is handled by decoder resolution reduction; other bitmaps are still rejected by the pixel cap.
 	if int64(w)*int64(h) > int64(r.maxPixels) && !r.filterHasJPX(dict) {
 		return nil, errors.New("image: pixel count exceeds cap")
 	}
@@ -472,7 +478,7 @@ func (r *renderer) decodeImage(dict *syntax.Dict, data []byte, encoded bool) (*d
 		}
 		out = &decodedImage{w: w, h: h, pix: pix}
 	}
-	// /SMask 软蒙版（灰度 alpha）与 /Mask（模板蒙版或色键）覆盖到像素 alpha。
+	// /SMask soft mask (grayscale alpha) and /Mask (stencil mask or color key) overlay pixel alpha.
 	if sm, ok := r.resolve(dict.Get("SMask")).(*syntax.Stream); ok {
 		if alpha, err := r.decodeAlphaStream(sm, out.w, out.h); err == nil && alpha != nil {
 			for i := 0; i < out.w*out.h; i++ {
@@ -494,12 +500,12 @@ func (r *renderer) decodeImage(dict *syntax.Dict, data []byte, encoded bool) (*d
 	return out, nil
 }
 
-// decodeMaskData 解码 1bpp 模板图像（ImageMask 或 Mask 流）：返回 mask
-// 中 255 表示需要绘制/不透明。默认 Decode [0 1]：样本 0 绘制、1 透明。
+// decodeMaskData decodes a 1bpp stencil image (ImageMask or Mask stream): 255
+// in mask means paint/opaque. Default Decode [0 1]: sample 0 paints, 1 is transparent.
 func (r *renderer) decodeMaskData(dict *syntax.Dict, data []byte, w, h int, paintSemantics bool) (*decodedImage, error) {
 	isMask := truthy(r.resolve(dict.Get("ImageMask")))
 	if !isMask {
-		// 非 ImageMask 的 Mask 流按灰度图（bpc 可 >1）处理
+		// Mask streams that are not ImageMask are treated as grayscale images (bpc may be >1)
 		bpc := int(intOf(r.resolve(dict.Get("BitsPerComponent"))))
 		if bpc == 0 {
 			bpc = 8
@@ -539,10 +545,10 @@ func (r *renderer) decodeMaskData(dict *syntax.Dict, data []byte, w, h int, pain
 	return &decodedImage{w: w, h: h, mask: mask, stencil: true}, nil
 }
 
-// decodeMaskStream 解码 /Mask 流为 alpha（255 不透明）：模板蒙版按
-// ImageMask 语义（样本 0 不透明），灰度蒙版取亮度。
+// decodeMaskStream decodes a /Mask stream as alpha (255 opaque): stencil masks
+// follow ImageMask semantics (sample 0 opaque), grayscale masks take luminance.
 func (r *renderer) decodeMaskStream(stm *syntax.Stream, w, h int) ([]uint8, error) {
-	// 蒙版尺寸可小于图像：按图像尺寸采样展开。
+	// Mask dimensions may be smaller than the image: scale by sampling to the image size.
 	mw := int(intOf(r.resolve(stm.Dict.Get("Width"))))
 	mh := int(intOf(r.resolve(stm.Dict.Get("Height"))))
 	if mw <= 0 || mh <= 0 {
@@ -594,7 +600,7 @@ func (r *renderer) decodeMaskStream(stm *syntax.Stream, w, h int) ([]uint8, erro
 	if mw == w && mh == h {
 		return src, nil
 	}
-	// 最近邻缩放到图像尺寸
+	// Nearest-neighbor scale to image dimensions
 	out := make([]uint8, w*h)
 	for y := 0; y < h; y++ {
 		sy := y * mh / h
@@ -606,12 +612,12 @@ func (r *renderer) decodeMaskStream(stm *syntax.Stream, w, h int) ([]uint8, erro
 	return out, nil
 }
 
-// decodeAlphaStream 解码 /SMask 流（灰度）到目标尺寸。
+// decodeAlphaStream decodes an /SMask stream (grayscale) to the target dimensions.
 func (r *renderer) decodeAlphaStream(stm *syntax.Stream, w, h int) ([]uint8, error) {
 	return r.decodeMaskStream(stm, w, h)
 }
 
-// decodeRawPixels 解码非 DCT 位图为直通 RGBA。
+// decodeRawPixels decodes non-DCT bitmaps into straight RGBA.
 func decodeRawPixels(dict *syntax.Dict, resolve func(syntax.Object) syntax.Object, w, h, bpc int, cs colorSpace, data []byte) ([]uint8, error) {
 	if bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 16 {
 		return nil, errors.New("image: unsupported bit depth")
@@ -694,8 +700,8 @@ func decodeRawPixels(dict *syntax.Dict, resolve func(syntax.Object) syntax.Objec
 			o := (y*w + x) * 4
 			switch cs.kind {
 			case csIndexed:
-				// Indexed：样本经 Decode（缺省 [0, 2^bpc-1]）直接给索引，
-				// 越界钳到 hival（对齐 pdf.js decodeBuffer 的 isIndexed 口径）。
+				// Indexed: samples via Decode (default [0, 2^bpc-1]) directly give the index;
+				// out-of-range clamps to hival (aligned with pdf.js decodeBuffer's isIndexed convention).
 				dmin, dmax := 0.0, maxSample
 				if len(decodeArr) >= 2 {
 					dmin, dmax = decodeArr[0], decodeArr[1]
@@ -745,7 +751,7 @@ func decodeRawPixels(dict *syntax.Dict, resolve func(syntax.Object) syntax.Objec
 	return pix, nil
 }
 
-// csValsToRGB 按色彩空间把颜色分量（0..1 或 Lab/Indexed 自然量纲）换算为 RGB。
+// csValsToRGB converts color components (0..1 or Lab/Indexed natural units) to RGB per the color space.
 func csValsToRGB(cs colorSpace, vals []float64) rgbColor {
 	get := func(i int) float64 {
 		if i < len(vals) {
@@ -802,7 +808,7 @@ func csValsToRGB(cs colorSpace, vals []float64) rgbColor {
 	return rgbColor{}
 }
 
-// labToRGB 将 CIELAB（D65，L 0–100、a/b -100–100）近似换算为 sRGB。
+// labToRGB approximately converts CIELAB (D65, L 0-100, a/b -100..100) to sRGB.
 func labToRGB(L, a, b float64) rgbColor {
 	if L < 0 {
 		L = 0
@@ -848,25 +854,25 @@ func cmykToRGB(c, m, y, k uint8) (uint8, uint8, uint8) {
 	return uint8(r), uint8(g), uint8(b)
 }
 
-// applyColorKeyMask 色键蒙版：任一组件样本落在 [min,max] 区间内则透明。
+// applyColorKeyMask applies a color key mask: transparent if any component sample falls within [min,max].
 func applyColorKeyMask(img *decodedImage, mask syntax.Array, resolve func(syntax.Object) syntax.Object, bpc int, dict *syntax.Dict) {
 	if len(mask) == 0 || len(mask)%2 != 0 {
 		return
 	}
-	// 重新按原始样本判定：这里用像素归一化值近似（常见色键为全 0/全 1 或 0..2^bpc-1）。
+	// Re-evaluate against raw samples: here pixel normalized values are approximated (common color keys are all 0/all 1 or 0..2^bpc-1).
 	ranges := make([]float64, len(mask))
 	for i, v := range mask {
 		if f, ok := numOf(resolve(v)); ok {
 			ranges[i] = f
 		}
 	}
-	// 灰度/颜色键按 8 位归一化到 0..255 比较（画面解码已折算为 0..255）。
+	// Grayscale/color keys compare after 8-bit normalization to 0..255 (image decode already converted to 0..255).
 	keyComps := len(mask) / 2
 	if keyComps == 0 {
 		return
 	}
 	for i := 0; i < img.w*img.h; i++ {
-		// 仅支持灰度图像上的简单色键；其他情况不裁剪（保守）。
+		// Only simple color keys on grayscale images are supported; otherwise do not clip (conservative).
 		if keyComps != 1 {
 			return
 		}
@@ -877,7 +883,7 @@ func applyColorKeyMask(img *decodedImage, mask syntax.Array, resolve func(syntax
 	}
 }
 
-// toStraightRGBA 将标准库解码图像转为直通 RGBA（w*h*4）。
+// toStraightRGBA converts a standard-library decoded image to straight RGBA (w*h*4).
 func toStraightRGBA(img image.Image) ([]uint8, int, int) {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -939,13 +945,13 @@ func toStraightRGBA(img image.Image) ([]uint8, int, int) {
 	return out, w, h
 }
 
-// drawImage 把解码图像绘制到当前 CTM 定义的单位方上。
+// drawImage draws a decoded image onto the unit square defined by the current CTM.
 func (r *renderer) drawImage(img *decodedImage, ctm matrix, fill rgbColor, alpha float64, clip *clipMask, mode blendMode) {
 	if img == nil || alpha <= 0 || img.w == 0 || img.h == 0 {
 		return
 	}
 	unitToDev := mul(matrix{1, 0, 0, 1, 0, 0}, ctm)
-	// 单位方四角在设备空间的包围盒
+	// Bounding box of the unit-square corners in device space
 	corners := [4]point{}
 	cs := [4][2]float64{{0, 0}, {1, 0}, {1, 1}, {0, 1}}
 	minX, minY := math.Inf(1), math.Inf(1)
@@ -968,7 +974,7 @@ func (r *renderer) drawImage(img *decodedImage, ctm matrix, fill rgbColor, alpha
 		return
 	}
 	iw, ih := img.w, img.h
-	// 1:1 轴对齐快速路径（整数平移/缩放）时用最近邻；其余双线性。
+	// Nearest-neighbor for the 1:1 axis-aligned fast path (integer translation/scaling); bilinear otherwise.
 	axisAligned := math.Abs(unitToDev[1]) < 1e-9 && math.Abs(unitToDev[2]) < 1e-9
 	for y := y0; y < y1; y++ {
 		py := float64(y) + 0.5
@@ -982,7 +988,7 @@ func (r *renderer) drawImage(img *decodedImage, ctm matrix, fill rgbColor, alpha
 				u = math.Min(math.Max(u, 0), 1-1e-9)
 				v = math.Min(math.Max(v, 0), 1-1e-9)
 			}
-			// 图像像素 (0,0) 在单位方左上（v=1）
+			// Image pixel (0,0) is at the unit square's top-left (v=1)
 			sx := u * float64(iw)
 			sy := (1 - v) * float64(ih)
 			if img.stencil {
@@ -1037,7 +1043,7 @@ func sampleMask(mask []uint8, w, h int, sx, sy float64, bilinear bool) uint8 {
 }
 
 func sampleChannelBilinear(data []uint8, w, h int, sx, sy float64) uint8 {
-	// 像素中心采样：sx 为连续坐标（0..w）
+	// Sample at pixel center: sx is a continuous coordinate (0..w)
 	fx := sx - 0.5
 	fy := sy - 0.5
 	x0 := int(math.Floor(fx))

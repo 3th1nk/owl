@@ -5,23 +5,23 @@ import (
 	"strings"
 )
 
-// CMap 为 ToUnicode CMap 的解析结果：编码值 → Unicode 字符串。
+// CMap is the parsed ToUnicode CMap: encoded value -> Unicode string.
 type CMap struct {
-	single map[byte]string   // 单字节码点（bfchar 1 字节源）
-	double map[uint16]string // 双字节码点（CID）
-	ranges []cmapRange       // bfrange 区间
+	single map[byte]string   // single-byte code points (1-byte bfchar sources)
+	double map[uint16]string // double-byte code points (CIDs)
+	ranges []cmapRange       // bfrange intervals
 }
 
 type cmapRange struct {
 	lo, hi   uint16
-	dst      []rune // 逐项列表；为空时按 dstStr/dstBytes 递增
+	dst      []rune // item list; when empty, increments from dstStr/dstBytes
 	dstStr   string
-	dstBytes []byte // 递增型 dst 的原始字节（按宽重编码，代理对友好）
+	dstBytes []byte // raw bytes of an incrementing dst (re-encoded at original width, surrogate-pair safe)
 	step     bool
 }
 
-// ParseCMap 解析 ToUnicode CMap 文本（PostScript 语法子集）：
-// 只提取 beginbfchar/endbfchar 与 beginbfrange/endbfrange 段。
+// ParseCMap parses ToUnicode CMap text (a PostScript syntax subset):
+// extracts only beginbfchar/endbfchar and beginbfrange/endbfrange blocks.
 func ParseCMap(data string) *CMap {
 	m := &CMap{
 		single: map[byte]string{},
@@ -39,7 +39,7 @@ func ParseCMap(data string) *CMap {
 	return m
 }
 
-// tokenize 把 CMap 文本切成词元：十六进制串 <...>、名字/数字、标点。
+// tokenize splits CMap text into tokens: hex strings <...>, names/numbers, punctuation.
 func tokenize(data string) []string {
 	var out []string
 	i := 0
@@ -72,15 +72,17 @@ func tokenize(data string) []string {
 	return out
 }
 
-// isDelim 判断 PostScript 定界符。
+// isDelim reports PostScript delimiters.
 func isDelim(c byte) bool {
 	return c == '(' || c == ')' || c == '<' || c == '>' || c == '[' ||
 		c == ']' || c == '{' || c == '}' || c == '/'
 }
 
-// parseBFChar 处理 bfchar 段，返回段结束后的词元下标。同 src 键的
-// 重复条目后写覆盖——生成器损坏的表（issue6286，src 乱序、dst 全局
-// 递增）中正确条目多在后方，覆盖恰得正确值，与 poppler 实测一致。
+// parseBFChar handles a bfchar block and returns the token index after the
+// block. Duplicate src keys overwrite with the later entry -- in tables from
+// broken generators (issue6286, src out of order, dst globally incrementing)
+// the correct entries tend to come later, so overwriting yields the right
+// value, matching poppler in measurements.
 func parseBFChar(toks []string, i int, m *CMap) int {
 	for i+2 < len(toks) {
 		if toks[i] == "endbfchar" {
@@ -96,16 +98,16 @@ func parseBFChar(toks []string, i int, m *CMap) int {
 		switch {
 		case strings.HasPrefix(dst, "<"):
 			val = utf16Decode(hexValue(dst))
-		case strings.HasPrefix(dst, "/"): // 字形名 dst：经 AGL 映射
+		case strings.HasPrefix(dst, "/"): // glyph-name dst: mapped via AGL
 			if r := GlyphNameRune(strings.TrimPrefix(dst, "/")); r > 0 {
 				val = string(r)
 			}
 		}
-		if len(src) == 4 { // <XX> 单字节
+		if len(src) == 4 { // <XX> single byte
 			if len(code) >= 1 {
 				m.single[byte(code[0])] = val
 			}
-		} else if len(code) >= 2 { // <XXXX> 双字节
+		} else if len(code) >= 2 { // <XXXX> double byte
 			if cid := uint16(code[0])<<8 | uint16(code[1]); len(dst) > 0 {
 				m.double[cid] = val
 			}
@@ -115,7 +117,7 @@ func parseBFChar(toks []string, i int, m *CMap) int {
 	return i
 }
 
-// parseBFRange 处理 bfrange 段。
+// parseBFRange handles a bfrange block.
 func parseBFRange(toks []string, i int, m *CMap) int {
 	for i+3 < len(toks) {
 		if toks[i] == "endbfrange" {
@@ -134,7 +136,7 @@ func parseBFRange(toks []string, i int, m *CMap) int {
 		r := cmapRange{lo: uint16(loV), hi: uint16(hiV)}
 		switch {
 		case strings.HasPrefix(dst, "["):
-			// 逐项列表：[<XXXX> <XXXX> ...]（dst 串可含 UTF-16BE 代理对）
+			// Item list: [<XXXX> <XXXX> ...] (dst strings may contain UTF-16BE surrogate pairs)
 			i += 3
 			var runes []rune
 			for i < len(toks) && toks[i] != "]" {
@@ -162,22 +164,25 @@ func parseBFRange(toks []string, i int, m *CMap) int {
 	return i
 }
 
-// MapDouble 按双字节码点映射（CID → Unicode）。表未覆盖的 CID 不产
-// 出——poppler 对 ToUnicode miss 同样跳过（issue5874：owl 的 FFFD
-// 是纯噪声字符，poppler 侧不存在）。
+// MapDouble maps double-byte code points (CID -> Unicode). Uncovered CIDs
+// produce nothing -- poppler also skips ToUnicode misses (issue5874: owl's
+// FFFD was pure noise absent on the poppler side).
 func (m *CMap) MapDouble(data []byte) string {
 	s, _ := m.DecodeDouble(data, false)
 	return s
 }
 
-// DecodeDouble 同 MapDouble 并报告逻辑序标记。**定性（2026-12-11，
-// 暂不启用）**：单 CID 多字符 dst（lam-alef 连字等）规范上为逻辑
-// 序（ISO 32000 9.10.3），直出不再反转可修复 poppler 系的连字颠
-// 倒（构造 PDF 实测 poppler 输出 0623 0644、规范序 0644 0623；
-// PDFBox/Docling 直出正确）；但视觉序 dst 的生成器真实存在
-// （basmala 类呈现形连写，poppler 反转后才与参照一致），直出会
-// 掉 4 个样本分。dst 序无法静态判定，跟随 poppler 口径（恒
-// false），双模式判定留待后续。
+// DecodeDouble is like MapDouble and reports the logical-order flag.
+// Finding (2026-12-11, not enabled yet): multi-character dst for a single
+// CID (lam-alef ligatures etc.) is logical order per ISO 32000 9.10.3, and
+// emitting it directly without reversal fixes poppler-family ligature
+// inversions (synthetic PDF measured: poppler outputs 0623 0644 while spec
+// order is 0644 0623; PDFBox/Docling emit directly and are correct); but
+// generators with visual-order dst really exist (basmala-like presentation
+// ligatures, where poppler matches the reference only after reversal), and
+// direct emission loses 4 sample points. dst order cannot be decided
+// statically, so follow poppler's convention (always false); dual-mode
+// detection is left for later.
 func (m *CMap) DecodeDouble(data []byte, logicalEnabled bool) (string, bool) {
 	var b strings.Builder
 	logical := false
@@ -185,7 +190,7 @@ func (m *CMap) DecodeDouble(data []byte, logicalEnabled bool) (string, bool) {
 		cid := uint16(data[i])<<8 | uint16(data[i+1])
 		if s, ok := m.lookup(cid); ok {
 			if logicalEnabled && len([]rune(s)) > 1 {
-				logical = true // 单码位 dst 多字符（连字）：dst 逻辑序直出
+				logical = true // multi-character dst for one code (ligature): emit dst in logical order
 			}
 			b.WriteString(s)
 		}
@@ -193,8 +198,9 @@ func (m *CMap) DecodeDouble(data []byte, logicalEnabled bool) (string, bool) {
 	return b.String(), logical
 }
 
-// OverrideSingle 用单字节 CMap 覆盖内置编码的解码结果：
-// bfchar 精确表与单字节 bfrange 区间均参与。
+// OverrideSingle overrides the built-in encoding's decoded result with a
+// single-byte CMap; both the bfchar exact table and single-byte bfrange
+// intervals participate.
 func (m *CMap) OverrideSingle(data []byte, fallback string) string {
 	var b strings.Builder
 	fallbackRunes := []rune(fallback)
@@ -216,7 +222,7 @@ func (m *CMap) OverrideSingle(data []byte, fallback string) string {
 	return b.String()
 }
 
-// lookup 查单码点：精确表 → 区间。第二个返回值表示是否命中。
+// lookup finds a single code point: exact table, then ranges. The second result is whether it hit.
 func (m *CMap) lookup(cid uint16) (string, bool) {
 	if s, ok := m.double[cid]; ok {
 		return s, true
@@ -227,8 +233,9 @@ func (m *CMap) lookup(cid uint16) (string, bool) {
 		}
 		if r.step {
 			if len(r.dstBytes) > 2 {
-				// 递增型 dst 按原始字节宽重编码（UTF-16BE 代理对/多
-				// rune 步进均正确）：dst 十六进制整数 + 偏移。
+				// Incrementing dst re-encoded at its original byte width
+				// (correct for UTF-16BE surrogate pairs and multi-rune steps):
+				// dst hex integer + offset.
 				v := int64(0)
 				for _, x := range r.dstBytes {
 					v = v<<8 | int64(x)
@@ -256,13 +263,14 @@ func (m *CMap) lookup(cid uint16) (string, bool) {
 	return "", false
 }
 
-// Empty 判定 CMap 是否不含任何可用映射——空 CMap（损坏或 filter
-// 缺失导致解析全空）不参与覆盖，保住调用方的恒等回退。
+// Empty reports whether the CMap has no usable mappings -- an empty CMap
+// (corrupt or missing filter causing an all-empty parse) must not
+// participate in overrides, preserving the caller's identity fallback.
 func (m *CMap) Empty() bool {
 	return len(m.single) == 0 && len(m.double) == 0 && len(m.ranges) == 0
 }
 
-// hexValue 把 <XXXX> 词元转为字节序列。
+// hexValue converts a <XXXX> token to bytes.
 func hexValue(tok string) []byte {
 	if !strings.HasPrefix(tok, "<") || !strings.HasSuffix(tok, ">") {
 		return nil
@@ -282,7 +290,7 @@ func hexValue(tok string) []byte {
 	return out
 }
 
-// hexPair 取 <XXXX> 的首个双字节值，失败返回 -1。
+// hexPair returns the first 2-byte value of <XXXX>, or -1 on failure.
 func hexPair(tok string) int {
 	b := hexValue(tok)
 	if len(b) < 2 {
@@ -294,9 +302,10 @@ func hexPair(tok string) int {
 	return int(b[0])<<8 | int(b[1])
 }
 
-// utf16Decode 把 UTF-16BE 字节解码为文本：代理对合并（星光面字符
-// 经 bfrange 数组 dst 大量出现，issue7426）；单个尾字节按 Latin-1
-// 直映（hexValue 尾半字节补 0 的产物；<20>→空格场景）。
+// utf16Decode decodes UTF-16BE bytes to text: surrogate pairs are combined
+// (supplementary-plane characters appear a lot in bfrange array dsts,
+// issue7426); a single trailing byte maps directly as Latin-1 (produced by
+// hexValue padding an odd trailing nibble with 0; the <20> -> space case).
 func utf16Decode(data []byte) string {
 	var b strings.Builder
 	for i := 0; i < len(data); i += 2 {

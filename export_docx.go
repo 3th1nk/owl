@@ -1,12 +1,15 @@
 package owl
 
-// DOCX 导出：IR → WordprocessingML（OOXML）包。内容保真——标题
-// （pStyle HeadingN + outlineLvl 双路，读方向两种都认）、段落、列表
-// （numbering.xml 真编号，每容器独立 numId，嵌套组 ilvl+1）、表格
-// （gridSpan/vMerge/tblHeader，跨度占用与 tableHTML 同口径）、图片
-// （inline drawing，宽高取 Prov 包围盒换 EMU）、分页格式页边界插分页符、
-// 公式内嵌 OMML（解析失败降级为文本段落）。输出字节确定（固定时间戳、
-// 稳定 rId 分配）。验证靠往返：owl 自身的 DOCX 读取器解析导出产物对拍。
+// DOCX export: IR -> WordprocessingML (OOXML) package. Content fidelity:
+// headings (both pStyle HeadingN + outlineLvl, the reader accepts either),
+// paragraphs, lists (real numbering in numbering.xml, one numId per container,
+// nested groups ilvl+1), tables (gridSpan/vMerge/tblHeader, span occupancy same
+// convention as tableHTML), images (inline drawing, width/height from Prov
+// bbox converted to EMU), page break at paginated-format page boundaries,
+// formulas embedded as OMML (parse failure falls back to a text paragraph).
+// Output is byte-deterministic (fixed timestamp, stable rId allocation).
+// Verified by round-trip: owl's own DOCX reader parses the exported output and
+// cross-checks.
 
 import (
 	"archive/zip"
@@ -19,18 +22,19 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml/docx"
 )
 
-// docxEpoch 为固定时间戳（导出字节确定性，同 EPUB 口径）。
+// docxEpoch is the fixed timestamp (byte-deterministic export, same convention as EPUB).
 var docxEpoch = epubEpoch
 
-// docxRel 为 document.xml.rels 的关系条目。
+// docxRel is a relationship entry in document.xml.rels.
 type docxRel struct {
 	id     string // rIdN
-	typ    string // 关系类型尾段（styles/numbering/image）
+	typ    string // relationship type tail (styles/numbering/image)
 	target string
 }
 
-// DOCX 把文档投影为 DOCX 包写入 w。媒体经 WithMediaSource 读取
-// （缺省磁盘路径），读取失败的图片降级为替代文本段落。
+// DOCX projects the document to a DOCX package written to w. Media is read via
+// WithMediaSource (defaulting to disk paths); images that fail to read fall
+// back to alt-text paragraphs.
 func DOCX(doc *Document, w io.Writer, opts ...Option) error {
 	if doc == nil {
 		return ErrEmptySource
@@ -49,10 +53,10 @@ func DOCX(doc *Document, w io.Writer, opts ...Option) error {
 	c := &docxCtx{
 		doc:       doc,
 		readMedia: readMedia,
-		imgRel:    map[int]int{}, // doc.Media 下标 → 图片序号（1 起）
+		imgRel:    map[int]int{}, // doc.Media index -> image sequence number (1-based)
 		degraded:  map[int]bool{},
 	}
-	// 媒体预收集：读取并分配 rId（读失败不内嵌，标记降级）。
+	// Pre-collect media: read and assign rIds (failed reads are not embedded and marked degraded).
 	var used []int
 	seen := map[int]bool{}
 	Walk(doc, func(n *Node) bool {
@@ -84,7 +88,7 @@ func DOCX(doc *Document, w io.Writer, opts ...Option) error {
 		c.media = append(c.media, docxMedia{mi: mi, data: data, mime: mime})
 	}
 
-	// 正文 document.xml。
+	// Body document.xml.
 	var b strings.Builder
 	b.WriteString(xmlDecl)
 	b.WriteString(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ` +
@@ -99,7 +103,7 @@ func DOCX(doc *Document, w io.Writer, opts ...Option) error {
 `)
 	document := b.String()
 
-	// 图片关系条目（rId3 起，styles/numbering 占 1/2）。
+	// Image relationship entries (start at rId3; rId1/2 are styles/numbering).
 	rels := []docxRel{
 		{"rId1", "styles", "styles.xml"},
 		{"rId2", "numbering", "numbering.xml"},
@@ -150,7 +154,7 @@ func zipWrite(zw *zip.Writer, name, data string) error {
 const xmlDecl = `<?xml version="1.0" encoding="utf-8" standalone="yes"?>
 `
 
-// docxExt 由 MIME 推断媒体扩展名。
+// docxExt infers the media extension from MIME.
 func docxExt(mime string) string {
 	switch mime {
 	case "image/jpeg":
@@ -167,7 +171,7 @@ func docxExt(mime string) string {
 	return "bin"
 }
 
-// docxContentTypes 构造 [Content_Types].xml（图片扩展名按需登记）。
+// docxContentTypes builds [Content_Types].xml (image extensions registered as needed).
 func docxContentTypes(images []docxRel) string {
 	exts := map[string]bool{}
 	for _, r := range images {
@@ -199,14 +203,14 @@ func docxContentTypes(images []docxRel) string {
 	return b.String()
 }
 
-// docxPackageRels 构造包根关系（officeDocument 主部件）。
+// docxPackageRels builds the package root relationships (officeDocument main part).
 func docxPackageRels() string {
 	return xmlDecl + `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` + "\n" +
 		`<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>` + "\n" +
 		`</Relationships>` + "\n"
 }
 
-// docxDocumentRels 构造 word/_rels/document.xml.rels。
+// docxDocumentRels builds word/_rels/document.xml.rels.
 func docxDocumentRels(rels []docxRel) string {
 	var b strings.Builder
 	b.WriteString(xmlDecl)
@@ -218,14 +222,14 @@ func docxDocumentRels(rels []docxRel) string {
 	return b.String()
 }
 
-// docxStyles 构造最小样式表：Normal + Heading1–6（styleId 与内置名
-// 双路，outlineLvl 与读者判定对齐）+ TableGrid 边框。
+// docxStyles builds a minimal style sheet: Normal + Heading1-6 (both styleId
+// and built-in name, outlineLvl matching reader detection) + TableGrid borders.
 func docxStyles() string {
 	var b strings.Builder
 	b.WriteString(xmlDecl)
 	b.WriteString(`<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">` + "\n")
 	fmt.Fprintf(&b, `<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>`+"\n")
-	sizes := []string{"32", "28", "26", "24", "22", "22"} // 半磅（16/14/13/12/11/11pt）
+	sizes := []string{"32", "28", "26", "24", "22", "22"} // half-points (16/14/13/12/11/11pt)
 	for i := 1; i <= 6; i++ {
 		fmt.Fprintf(&b, `<w:style w:type="paragraph" w:styleId="Heading%d"><w:name w:val="heading %d"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:outlineLvl w:val="%d"/></w:pPr><w:rPr><w:b/><w:sz w:val="%s"/></w:rPr></w:style>`+"\n",
 			i, i, i-1, sizes[i-1])
@@ -239,8 +243,9 @@ func docxStyles() string {
 	return b.String()
 }
 
-// docxNumbering 构造编号定义：abstract 0 = 项目符号（• ），abstract 1 =
-// 十进制（%1.），各 9 层；num 实例由正文按容器分配（写阶段生成）。
+// docxNumbering builds numbering definitions: abstract 0 = bullet (•),
+// abstract 1 = decimal (%1.), 9 levels each; num instances are allocated per
+// container by the body writer.
 func docxNumbering(nums []docxNum) string {
 	var b strings.Builder
 	b.WriteString(xmlDecl)
@@ -260,37 +265,37 @@ func docxNumbering(nums []docxNum) string {
 	return b.String()
 }
 
-// docxNum 为一个列表容器的编号实例。
+// docxNum is the numbering instance for one list container.
 type docxNum struct {
 	numID    int
-	abstract int // 0 = bullet，1 = decimal
+	abstract int // 0 = bullet, 1 = decimal
 }
 
-// docxMedia 为内嵌媒体条目。
+// docxMedia is an embedded media entry.
 type docxMedia struct {
 	mi   int
 	data []byte
 	mime string
 }
 
-// docxCtx 为导出过程状态。
+// docxCtx is the export state.
 type docxCtx struct {
 	doc       *Document
 	readMedia func(string) ([]byte, error)
-	imgRel    map[int]int // doc.Media 下标 → 图片序号（1 起，0 = 未内嵌）
+	imgRel    map[int]int // doc.Media index -> image sequence number (1-based, 0 = not embedded)
 	media     []docxMedia
 	degraded  map[int]bool
 	nums      []docxNum
-	numID     int // 已分配 numId 计数（numId 从 1 起）
-	curPage   int // 分页符跟踪（上一块所属页）
+	numID     int // allocated numId count (numId starts at 1)
+	curPage   int // page break tracking (page of previous block)
 }
 
-// docxRun 输出一个 w:r/w:t（保留空白）。
+// docxRun emits one w:r/w:t (preserving whitespace).
 func docxRun(b *strings.Builder, text string) {
 	b.WriteString(`<w:r><w:t xml:space="preserve">` + escapeHTML(text) + `</w:t></w:r>`)
 }
 
-// docxParagraph 输出普通段落（可选样式与字体）。
+// docxParagraph emits a normal paragraph (optional style and font).
 func docxParagraph(b *strings.Builder, style, font, text string) {
 	ppr := ""
 	if style != "" {
@@ -303,12 +308,12 @@ func docxParagraph(b *strings.Builder, style, font, text string) {
 	b.WriteString("<w:p>" + ppr + "<w:r>" + rpr + `<w:t xml:space="preserve">` + escapeHTML(text) + `</w:t></w:r></w:p>` + "\n")
 }
 
-// docxBody 递归生成正文块。
+// docxBody recursively generates body blocks.
 func docxBody(c *docxCtx, id NodeID, b *strings.Builder) {
 	c.body(c.doc.Node(id), b)
 }
 
-// body 为 docxBody 的方法形态（便于递归传状态）。
+// body is the method form of docxBody (passes state through recursion).
 func (c *docxCtx) body(n *Node, b *strings.Builder) {
 	if n == nil {
 		return
@@ -318,7 +323,7 @@ func (c *docxCtx) body(n *Node, b *strings.Builder) {
 		return
 	}
 
-	// 分页格式：块所属页变化时插入分页符（ Prov 首项页码）。
+	// Paginated formats: insert a page break when the block's page changes (page number from the first Prov entry).
 	if len(c.doc.Pages) > 0 && len(n.Prov) > 0 && n.Prov[0].Page > 0 {
 		if c.curPage > 0 && n.Prov[0].Page != c.curPage {
 			b.WriteString(`<w:p><w:r><w:br w:type="page"/></w:r></w:p>` + "\n")
@@ -349,7 +354,7 @@ func (c *docxCtx) body(n *Node, b *strings.Builder) {
 			}
 		}
 	case LabelCode:
-		// 代码块：等宽字体段落，行间 w:br。
+		// Code block: monospace paragraph with w:br between lines.
 		b.WriteString("<w:p><w:r><w:rPr><w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\"/></w:rPr>")
 		lines := strings.Split(strings.TrimRight(n.Text, "\n"), "\n")
 		for i, line := range lines {
@@ -366,12 +371,12 @@ func (c *docxCtx) body(n *Node, b *strings.Builder) {
 	case LabelPicture:
 		c.picture(n, b)
 	case LabelFormula:
-		// 公式：latex→OMML 内嵌（读方向 omml.go 镜像）；解析失败降级
-		// 为 latex 文本段落。
+		// Formula: embedded latex->OMML (mirrors the read-direction omml.go);
+		// parse failure falls back to a latex text paragraph.
 		if omml := docx.LatexToOMML(n.Text); omml != "" {
-			// m:oMathPara 是与 w:p 平级的 body 块级元素（ECMA-376 §22.1.1.1，
-			// Word 显示公式即此形态），不得嵌进 w:p——读方向只扫 body
-			// 直接子级。
+			// m:oMathPara is a body-level element sibling to w:p (ECMA-376 §22.1.1.1;
+			// this is how Word displays formulas) and must not be nested inside w:p --
+			// the read direction only scans direct children of body.
 			b.WriteString(`<m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:oMath>` +
 				omml + `</m:oMath></m:oMathPara>` + "\n")
 		} else if n.Text != "" {
@@ -389,7 +394,7 @@ func (c *docxCtx) body(n *Node, b *strings.Builder) {
 			for _, item := range n.Children {
 				c.listItem(c.doc.Node(item), n, c.numID, 0, b)
 			}
-			return // 列表项已消费
+			return // list items already consumed
 		}
 	}
 
@@ -398,7 +403,7 @@ func (c *docxCtx) body(n *Node, b *strings.Builder) {
 	}
 }
 
-// listItem 输出列表项段落（numPr），嵌套子列表沿用深度+1。
+// listItem emits a list item paragraph (numPr); nested sublists use depth+1.
 func (c *docxCtx) listItem(n *Node, parent *Node, numID, ilvl int, b *strings.Builder) {
 	if n == nil {
 		return
@@ -412,7 +417,7 @@ func (c *docxCtx) listItem(n *Node, parent *Node, numID, ilvl int, b *strings.Bu
 		}
 	}
 	b.WriteString("</w:p>\n")
-	// 嵌套列表组：子级编号，深度 +1（封顶 8）。
+	// Nested list groups: child numbering, depth +1 (capped at 8).
 	for _, ch := range n.Children {
 		cn := c.doc.Node(ch)
 		if cn == nil || cn.Type != LabelGroup || cn.Group == nil || cn.Group.Kind != GroupList {
@@ -435,9 +440,9 @@ func (c *docxCtx) listItem(n *Node, parent *Node, numID, ilvl int, b *strings.Bu
 	}
 }
 
-// table 输出表格：w:tblGrid + 行；跨度占用与 tableHTML 同口径
-// （holder 放左上、覆盖格零值；colspan 跳过覆盖格，rowspan 覆盖格
-// 发 vMerge continue 的空格）。
+// table emits a table: w:tblGrid + rows; span occupancy uses the same convention
+// as tableHTML (holder at top-left, covered cells zeroed; colspan skips covered
+// cells, rowspan covered cells emit empty vMerge continue cells).
 func (c *docxCtx) table(n *Node, b *strings.Builder) {
 	td := n.Table
 	if td == nil || len(td.Cells) == 0 {
@@ -480,7 +485,7 @@ func (c *docxCtx) table(n *Node, b *strings.Builder) {
 					cell = row[ci]
 				}
 				if occupied[[2]int{rowIdx, ci}] {
-					// vMerge 覆盖格：补占位格（Word 要求行内每格位置都有 tc）。
+					// vMerge covered cell: emit a placeholder cell (Word requires a tc for every cell position in a row).
 					b.WriteString(`<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>`)
 					continue
 				}
@@ -521,7 +526,7 @@ func (c *docxCtx) table(n *Node, b *strings.Builder) {
 					}
 				}
 				b.WriteString("</w:p>")
-				for _, nt := range cell.NestedTables { // 真嵌套：格内子表（Word 原生形态）
+				for _, nt := range cell.NestedTables { // real nesting: nested table inside a cell (Word native form)
 					b.WriteString(docxNestedTableXML(nt))
 				}
 				b.WriteString("</w:tc>")
@@ -534,11 +539,11 @@ func (c *docxCtx) table(n *Node, b *strings.Builder) {
 		emitRow(td.Cells[head:], head, false)
 	}
 	b.WriteString("</w:tbl>\n")
-	// 表后补空段（Word 相邻表格会粘连）。
+	// Add an empty paragraph after the table (adjacent Word tables merge).
 	b.WriteString("<w:p/>\n")
 }
 
-// docxNestedTableXML 把嵌套 TableData 渲染为格内 w:tbl（递归含更深嵌套）。
+// docxNestedTableXML renders a nested TableData as a cell-level w:tbl (recursively including deeper nesting).
 func docxNestedTableXML(td *TableData) string {
 	cols := td.Cols
 	if cols <= 0 {
@@ -605,8 +610,8 @@ func docxNestedTableXML(td *TableData) string {
 	return b.String()
 }
 
-// picture 输出内联图片（宽高取 Prov 包围盒 pt→EMU，缺省 320×240pt）；
-// 未内嵌成功的降级为替代文本段落。
+// picture emits an inline image (width/height from Prov bbox pt->EMU, default
+// 320x240pt); images not embedded fall back to alt-text paragraphs.
 func (c *docxCtx) picture(n *Node, b *strings.Builder) {
 	if n.Media == nil {
 		return
@@ -632,7 +637,7 @@ func (c *docxCtx) picture(n *Node, b *strings.Builder) {
 		}
 	}
 	cx, cy := int(wPt*12700), int(hPt*12700)
-	rid := "rId" + strconv.Itoa(2+seq) // rId1/2 为 styles/numbering
+	rid := "rId" + strconv.Itoa(2+seq) // rId1/2 are styles/numbering
 	fmt.Fprintf(b, `<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">`+
 		`<wp:extent cx="%d" cy="%d"/><wp:docPr id="%d" name="image %d"/>`+
 		`<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">`+

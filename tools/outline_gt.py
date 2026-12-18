@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""从 PDF 书签树(/Outlines)抽取标题层级真值,供标题评测( tools/outline_eval.py )使用。
+"""Extract heading-level ground truth from PDF bookmark trees (/Outlines) for
+heading evaluation (tools/outline_eval.py).
 
-用法: outline_gt.py <语料目录> <输出目录>
-每份带非空书签的 PDF 在输出目录写同名 .json,结构:
-  {"file": 名, "items": [{"title": str, "level": 1 基深度, "page": 1 基页码}]}
-书签目标不可解析时 page 记 0。依赖 pypdf。
+Usage: outline_gt.py <corpus dir> <output dir>
+Each PDF with a non-empty bookmark tree gets a same-named .json in the output
+dir with structure:
+  {"file": name, "items": [{"title": str, "level": 1-based depth, "page": 1-based page}]}
+page is 0 when the bookmark destination is unparseable. Requires pypdf.
 
-书签树是近似真值:可能有漏标/非标题条目,评测口径见 outline_eval.py 头注。
+The bookmark tree is approximate ground truth: may have missing marks or
+non-heading entries; evaluation conventions in outline_eval.py header.
 """
 import json
 import sys
@@ -26,7 +29,7 @@ def collect(reader, outline, depth, items):
         try:
             page = reader.get_destination_page_number(it) + 1
         except Exception:
-            pass  # 命名目标失效/目标对象损坏:记 0,评测时跳过
+            pass  # named destination invalid/destination object corrupt: record 0, skipped during evaluation
         items.append({"title": title, "level": depth, "page": page})
 
 
@@ -40,7 +43,7 @@ def main():
             reader = PdfReader(str(f))
             outline = reader.outline
         except Exception:
-            continue  # 打不开/加密失败:无真值,评测侧自然缺席
+            continue  # cannot open/encryption failed: no ground truth, naturally absent on evaluation side
         items = []
         collect(reader, outline, 1, items)
         if not items:

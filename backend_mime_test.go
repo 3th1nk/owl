@@ -23,7 +23,7 @@ func TestParseMHTML(t *testing.T) {
 		"--boundary42--\r\n"
 	doc := parseSource(t, "page.mht", data)
 	if doc.Format != FormatMHTML {
-		t.Fatalf("Format = %q, 期望 mhtml", doc.Format)
+		t.Fatalf("Format = %q, want mhtml", doc.Format)
 	}
 	if doc.Source.MIME != "multipart/related" {
 		t.Errorf("MIME = %q", doc.Source.MIME)
@@ -41,18 +41,19 @@ func TestParseMHTML(t *testing.T) {
 	})
 	text := sb.String()
 	if !hasTitle {
-		t.Errorf("缺少 HTML 原标题: %q", text)
+		t.Errorf("missing HTML title: %q", text)
 	}
 	if !strings.Contains(text, "Hello MHTML") || !strings.Contains(text, "你好") {
-		t.Errorf("正文缺失: %q", text)
+		t.Errorf("missing body text: %q", text)
 	}
 	if doc.Node(doc.Root).Attrs["mhtml.mode"] != "html" {
 		t.Errorf("mhtml.mode = %v", doc.Node(doc.Root).Attrs["mhtml.mode"])
 	}
 }
 
-// TestParseMHTMLArchiveImages 验证 MHTML 归档图片按相对 Content-Location
-// 与 cid:Content-ID 解析，经 HTML 媒体链路写入 ResourceStore。
+// TestParseMHTMLArchiveImages verifies that MHTML archive images are resolved by
+// relative Content-Location and cid:Content-ID and written to ResourceStore
+// through the HTML media path.
 func TestParseMHTMLArchiveImages(t *testing.T) {
 	data := "MIME-Version: 1.0\r\n" +
 		"Content-Type: multipart/related; boundary=\"b1\"\r\n" +
@@ -60,7 +61,7 @@ func TestParseMHTMLArchiveImages(t *testing.T) {
 		"--b1\r\n" +
 		"Content-Type: text/html; charset=utf-8\r\n" +
 		"Content-Location: http://example.com/dir/page.html\r\n\r\n" +
-		`<html><body><p>正文<img src="a.png"/><img src="cid:img1@example"/><img src="missing.png"/></p></body></html>` + "\r\n" +
+		`<html><body><p>Body<img src="a.png"/><img src="cid:img1@example"/><img src="missing.png"/></p></body></html>` + "\r\n" +
 		"--b1\r\n" +
 		"Content-Type: image/png\r\n" +
 		"Content-Transfer-Encoding: base64\r\n" +
@@ -77,37 +78,37 @@ func TestParseMHTMLArchiveImages(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 	if len(doc.Media) != 3 {
-		t.Fatalf("Media 数 = %d, 期望 3: %+v", len(doc.Media), doc.Media)
+		t.Fatalf("Media count = %d, want 3: %+v", len(doc.Media), doc.Media)
 	}
-	// 相对 URL 解析匹配 Content-Location。
+	// Relative URL resolution matches Content-Location.
 	m0 := doc.Media[0]
 	if m0.Ref != "stored/a.png" || m0.MIMEType != "image/png" {
-		t.Errorf("相对 URL 图片媒体不符: %+v", m0)
+		t.Errorf("relative URL image media mismatch: %+v", m0)
 	}
 	if got := store.written["a.png"]; !bytes.Equal(got, []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}) {
-		t.Errorf("a.png 写入字节不符: %x", got)
+		t.Errorf("a.png written bytes mismatch: %x", got)
 	}
-	// cid: 匹配 Content-ID（尖括号剥离）。
+	// cid: matches Content-ID (angle brackets stripped).
 	m1 := doc.Media[1]
 	if m1.Ref != "stored/img1@example" || !bytes.Equal(store.written["img1@example"], []byte("CIDBYTES")) {
-		t.Errorf("cid 图片媒体不符: %+v: %q", m1, store.written["img1@example"])
+		t.Errorf("cid image media mismatch: %+v: %q", m1, store.written["img1@example"])
 	}
-	// 未命中的图片保持原始 src。
+	// Unmatched images keep the original src.
 	if doc.Media[2].Ref != "missing.png" {
-		t.Errorf("未命中图片 Ref = %q", doc.Media[2].Ref)
+		t.Errorf("unmatched image Ref = %q", doc.Media[2].Ref)
 	}
 }
 
 func TestParseMHTMLPlainFallback(t *testing.T) {
 	data := "MIME-Version: 1.0\r\n" +
 		"Content-Type: text/plain; charset=utf-8\r\n\r\n" +
-		"纯文本 MHTML 正文\r\n"
+		"Plain MHTML text body\r\n"
 	doc := parseSource(t, "plain.mhtml", data)
 	if doc.Node(doc.Root).Attrs["mhtml.mode"] != "text" {
 		t.Errorf("mhtml.mode = %v", doc.Node(doc.Root).Attrs["mhtml.mode"])
 	}
-	if !strings.Contains(Text(doc), "纯文本 MHTML 正文") {
-		t.Errorf("正文缺失: %q", Text(doc))
+	if !strings.Contains(Text(doc), "Plain MHTML text body") {
+		t.Errorf("missing body text: %q", Text(doc))
 	}
 }
 
@@ -118,13 +119,13 @@ func TestParseEML(t *testing.T) {
 		"Date: Wed, 17 Dec 2025 10:00:00 +0800\r\n" +
 		"MIME-Version: 1.0\r\n" +
 		"Content-Type: multipart/alternative; boundary=\"alt\"\r\n\r\n" +
-		"--alt\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n纯文本正文\r\n" +
+		"--alt\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nPlain text body\r\n" +
 		"--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" +
-		"<html><body><h2>章节标题</h2><p>HTML 正文</p></body></html>\r\n" +
+		"<html><body><h2>Section Title</h2><p>HTML Body</p></body></html>\r\n" +
 		"--alt--\r\n"
 	doc := parseSource(t, "mail.eml", data)
 	if doc.Format != FormatEML {
-		t.Fatalf("Format = %q, 期望 eml", doc.Format)
+		t.Fatalf("Format = %q, want eml", doc.Format)
 	}
 	if doc.Source.MIME != "message/rfc822" {
 		t.Errorf("MIME = %q", doc.Source.MIME)
@@ -155,30 +156,31 @@ func TestParseEML(t *testing.T) {
 	})
 	text := sb.String()
 	if !hasTitle {
-		t.Errorf("Subject 未产出标题节点: %q", text)
+		t.Errorf("Subject did not produce title node: %q", text)
 	}
-	if !strings.Contains(text, "章节标题") || !strings.Contains(text, "HTML 正文") {
-		t.Errorf("HTML 正文缺失: %q", text)
+	if !strings.Contains(text, "Section Title") || !strings.Contains(text, "HTML Body") {
+		t.Errorf("missing HTML body: %q", text)
 	}
-	if strings.Contains(text, "纯文本正文") {
-		t.Errorf("应优先 HTML 正文而非纯文本: %q", text)
+	if strings.Contains(text, "Plain text body") {
+		t.Errorf("should prefer HTML body over plain text: %q", text)
 	}
 }
 
 func TestParseEMLPlain(t *testing.T) {
-	data := "From: a@example.com\r\nSubject: Plain Mail\r\n\r\n第一段\r\n\r\n第二段\r\n"
+	data := "From: a@example.com\r\nSubject: Plain Mail\r\n\r\nParagraph 1\r\n\r\nParagraph 2\r\n"
 	doc := parseSource(t, "plain.eml", data)
 	if got := doc.Node(doc.Root).Attrs["eml.mode"]; got != "text" {
 		t.Errorf("eml.mode = %v", got)
 	}
 	txt := Text(doc)
-	if !strings.Contains(txt, "第一段") || !strings.Contains(txt, "第二段") {
-		t.Errorf("正文缺失: %q", txt)
+	if !strings.Contains(txt, "Paragraph 1") || !strings.Contains(txt, "Paragraph 2") {
+		t.Errorf("missing body text: %q", txt)
 	}
 }
 
-// TestParseMHTMLRootBaseSrcset 验证 MHTML multipart/related start 根部件
-// 选择、HTML <base href> 相对解析与 img srcset 归档回退（对齐 DocVortex）。
+// TestParseMHTMLRootBaseSrcset verifies MHTML multipart/related start root-part
+// selection, HTML <base href> relative resolution, and img srcset archive
+// fallback (matching DocVortex).
 func TestParseMHTMLRootBaseSrcset(t *testing.T) {
 	data := "MIME-Version: 1.0\r\n" +
 		"Content-Type: multipart/related; boundary=\"b2\"; start=\"main@id\"\r\n\r\n" +
@@ -186,12 +188,12 @@ func TestParseMHTMLRootBaseSrcset(t *testing.T) {
 		"Content-Type: text/html; charset=utf-8\r\n" +
 		"Content-ID: <wrong@id>\r\n" +
 		"Content-Location: http://example.com/wrong.html\r\n\r\n" +
-		"<html><body><p>错误根文本</p></body></html>\r\n" +
+		"<html><body><p>Wrong root text</p></body></html>\r\n" +
 		"--b2\r\n" +
 		"Content-Type: text/html; charset=utf-8\r\n" +
 		"Content-ID: <main@id>\r\n" +
 		"Content-Location: http://example.com/dir/page.html\r\n\r\n" +
-		`<html><head><base href="http://example.com/sub/"/></head><body><p>主体文本<img src="pic.png"/><img src="fallback.png" srcset="fallback.png 1x, real.png 2x"/></p></body></html>` + "\r\n" +
+		`<html><head><base href="http://example.com/sub/"/></head><body><p>Main body text<img src="pic.png"/><img src="fallback.png" srcset="fallback.png 1x, real.png 2x"/></p></body></html>` + "\r\n" +
 		"--b2\r\n" +
 		"Content-Type: image/png\r\n" +
 		"Content-Location: http://example.com/sub/pic.png\r\n\r\n" +
@@ -207,16 +209,16 @@ func TestParseMHTMLRootBaseSrcset(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 	txt := collectText(doc)
-	if !strings.Contains(txt, "主体文本") || strings.Contains(txt, "错误根文本") {
-		t.Errorf("start 根部件选择不符: %q", txt)
+	if !strings.Contains(txt, "Main body text") || strings.Contains(txt, "Wrong root text") {
+		t.Errorf("start root part selection mismatch: %q", txt)
 	}
 	if len(doc.Media) != 2 {
-		t.Fatalf("Media 数 = %d, 期望 2: %+v", len(doc.Media), doc.Media)
+		t.Fatalf("Media count = %d, want 2: %+v", len(doc.Media), doc.Media)
 	}
 	if doc.Media[0].Ref != "stored/pic.png" || string(store.written["pic.png"]) != "PIC" {
-		t.Errorf("base href 图片解析不符: %+v %q", doc.Media[0], store.written["pic.png"])
+		t.Errorf("base href image resolution mismatch: %+v %q", doc.Media[0], store.written["pic.png"])
 	}
 	if doc.Media[1].Ref != "stored/real.png" || string(store.written["real.png"]) != "REAL" {
-		t.Errorf("srcset 回退图片解析不符: %+v %q", doc.Media[1], store.written["real.png"])
+		t.Errorf("srcset fallback image resolution mismatch: %+v %q", doc.Media[1], store.written["real.png"])
 	}
 }

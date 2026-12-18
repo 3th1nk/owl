@@ -8,16 +8,16 @@ import (
 
 func TestSortTwoColumnsWithFullWidthTitle(t *testing.T) {
 	entries := []Entry{
-		{BBox: [4]float64{0, 40, 80, 60}},     // 左栏 1
-		{BBox: [4]float64{0, 80, 80, 100}},    // 左栏 2
-		{BBox: [4]float64{120, 40, 200, 60}},  // 右栏 1
-		{BBox: [4]float64{120, 80, 200, 100}}, // 右栏 2
-		{BBox: [4]float64{0, 0, 200, 20}},     // 跨栏标题
+		{BBox: [4]float64{0, 40, 80, 60}},     // left column 1
+		{BBox: [4]float64{0, 80, 80, 100}},    // left column 2
+		{BBox: [4]float64{120, 40, 200, 60}},  // right column 1
+		{BBox: [4]float64{120, 80, 200, 100}}, // right column 2
+		{BBox: [4]float64{0, 0, 200, 20}},     // spanning title
 	}
 	got := Sort(entries)
 	want := []int{4, 0, 1, 2, 3}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("两栏排序 = %v, 期望 %v", got, want)
+		t.Errorf("two-column order = %v, want %v", got, want)
 	}
 }
 
@@ -30,7 +30,7 @@ func TestSortSingleColumnRows(t *testing.T) {
 	got := Sort(entries)
 	want := []int{1, 2, 0}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("单栏排序 = %v, 期望 %v", got, want)
+		t.Errorf("single-column order = %v, want %v", got, want)
 	}
 }
 
@@ -39,17 +39,18 @@ func TestSortInvalidEntriesTrailing(t *testing.T) {
 		{BBox: [4]float64{0, math.NaN(), 10, 10}},
 		{BBox: [4]float64{10, 20, 50, 30}},
 		{BBox: [4]float64{10, 0, 50, 10}},
-		{BBox: [4]float64{10, 0, 10, 10}}, // 退化宽度
+		{BBox: [4]float64{10, 0, 10, 10}}, // degenerate width
 	}
 	got := Sort(entries)
 	want := []int{2, 1, 0, 3}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("无效条目排序 = %v, 期望 %v", got, want)
+		t.Errorf("invalid entry order = %v, want %v", got, want)
 	}
 }
 
 func TestSortRowWiseWithinColumn(t *testing.T) {
-	// 两栏多行：左栏两行、右栏两行，同栏内从上到下。
+	// Two columns with multiple rows: two rows on the left, two on the right,
+	// top to bottom within each column.
 	entries := []Entry{
 		{BBox: [4]float64{110, 60, 200, 80}},
 		{BBox: [4]float64{0, 60, 90, 80}},
@@ -59,6 +60,6 @@ func TestSortRowWiseWithinColumn(t *testing.T) {
 	got := Sort(entries)
 	want := []int{3, 1, 2, 0}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("两栏多行排序 = %v, 期望 %v", got, want)
+		t.Errorf("multi-row two-column order = %v, want %v", got, want)
 	}
 }

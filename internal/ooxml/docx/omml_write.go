@@ -1,18 +1,20 @@
 package docx
 
-// MathNode → OMML（Office Math Markup Language）XML 写出（DOCX 导出
-// 用）。结构命名与 omml.go 读方向严格互为镜像：\frac↔m:f、^↔sSup、
-// _↔sSub、上下标↔sSubSup、\sqrt↔m:rad、\left..\right↔m:d、
-// \begin{matrix}↔m:m、函数↔m:func、N 元算符↔m:nary、\lim_↔limLow、
-// 符号宏 ↔ Unicode rune（ommlRuneMap 正向）。
+// MathNode -> OMML (Office Math Markup Language) XML writer (for DOCX
+// export). Structure names mirror the read direction in omml.go exactly:
+// \frac<->m:f, ^<->sSup, _<->sSub, sub+sup<->sSubSup, \sqrt<->m:rad,
+// \left..\right<->m:d, \begin{matrix}<->m:m, function<->m:func,
+// N-ary<->m:nary, \lim_<->limLow, symbol macro<->Unicode rune (forward
+// ommlRuneMap).
 
 import (
 	"fmt"
 	"strings"
 )
 
-// LatexToOMML 把 LaTeX 数学子集转换为 m:oMath 内层 XML（不含命名
-// 空间声明，由 w:document 根元素统一声明）。解析失败返回空串。
+// LatexToOMML converts the LaTeX math subset to m:oMath inner XML (without
+// the namespace declaration, which the w:document root declares). Returns an
+// empty string on parse failure.
 func LatexToOMML(latex string) string {
 	root, err := ParseLatex(latex)
 	if err != nil || root == nil {
@@ -41,7 +43,7 @@ func stripTags(s string) string {
 	return b.String()
 }
 
-// ommlChildren 渲染子节点序列。
+// ommlChildren renders a sequence of child nodes.
 func ommlChildren(nodes []*MathNode) string {
 	var b strings.Builder
 	for _, n := range nodes {
@@ -50,7 +52,7 @@ func ommlChildren(nodes []*MathNode) string {
 	return b.String()
 }
 
-// ommlNode 渲染单个节点。
+// ommlNode renders a single node.
 func ommlNode(n *MathNode) string {
 	if n == nil {
 		return ""
@@ -74,7 +76,7 @@ func ommlNode(n *MathNode) string {
 			ommlChild(n, 1) + "</m:sub><m:sup>" +
 			ommlChild(n, 2) + "</m:sup></m:sSubSup>"
 	case "sqrt":
-		if len(n.Children) == 2 { // [deg, body]：带次数（去掉 degHide 并发 <m:deg>）
+		if len(n.Children) == 2 { // [deg, body]: with degree (clear degHide and emit <m:deg>)
 			return "<m:rad><m:deg>" + ommlNode(n.Children[0]) + "</m:deg><m:e>" +
 				ommlNode(n.Children[1]) + "</m:e></m:rad>"
 		}
@@ -88,7 +90,7 @@ func ommlNode(n *MathNode) string {
 		}
 		return "<m:d>" + pr + "<m:e>" + ommlChildren(n.Children) + "</m:e></m:d>"
 	case "matrix":
-		// 行子节点为 row，其子节点为格：每格一个 <m:e>。
+		// Row children are row nodes whose children are cells: one <m:e> per cell.
 		var rows strings.Builder
 		for _, row := range n.Children {
 			rows.WriteString("<m:mr>")
@@ -109,7 +111,7 @@ func ommlNode(n *MathNode) string {
 		}
 		return "<m:func><m:fName>" + fName + "</m:fName><m:e>" + e + "</m:e></m:func>"
 	case "nary":
-		// Children 布局：[chr?] 不含——Chr 字段承载算符；[sub?, sup?, e?]
+		// Children layout: chr is not included (the Chr field holds the operator); [sub?, sup?, e?]
 		chr := n.Chr
 		if chr == "" {
 			chr = "∫"
@@ -151,7 +153,7 @@ func ommlNode(n *MathNode) string {
 	return ""
 }
 
-// ommlChild 渲染第 i 个子节点（越界返回空）。
+// ommlChild renders child i (empty if out of bounds).
 func ommlChild(n *MathNode, i int) string {
 	if i < len(n.Children) {
 		return ommlNode(n.Children[i])
@@ -159,7 +161,7 @@ func ommlChild(n *MathNode, i int) string {
 	return ""
 }
 
-// accChar 由命令名取重音符。
+// accChar returns the accent char for a command name.
 func accChar(cmd string) string {
 	switch cmd {
 	case "\\hat":
@@ -178,7 +180,7 @@ func accChar(cmd string) string {
 	return "^"
 }
 
-// xmlEscapeMath 转义 XML 敏感字符（属性与文本通用）。
+// xmlEscapeMath escapes XML-sensitive chars (for both attributes and text).
 func xmlEscapeMath(s string) string {
 	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
 	return r.Replace(s)

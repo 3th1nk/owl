@@ -3,22 +3,22 @@ package font
 import "testing"
 
 func TestSimpleEncodings(t *testing.T) {
-	// WinAnsi：欧元符号 0x80 与 ASCII。
+	// WinAnsi: euro sign at 0x80 and ASCII.
 	f := &Font{Kind: KindSimple, Encoding: "WinAnsiEncoding"}
 	if got := f.Decode([]byte{0x80}); got != "€" {
-		t.Errorf("WinAnsi 0x80 = %q, 期望 €", got)
+		t.Errorf("WinAnsi 0x80 = %q, want €", got)
 	}
 	if got := f.Decode([]byte("Hi!")); got != "Hi!" {
 		t.Errorf("ASCII = %q", got)
 	}
-	// Standard：0xA0 为空格（Latin-1 的 NBSP 在标准编码中是空格）。
+	// Standard: 0xA0 is a space (Latin-1 NBSP maps to a space in StandardEncoding).
 	std := &Font{Kind: KindSimple, Encoding: "StandardEncoding"}
 	if got := std.Decode([]byte{0x41, 0xA0, 0x42}); got != "A B" {
-		t.Errorf("Standard 0xA0 = %q, 期望 A B", got)
+		t.Errorf("Standard 0xA0 = %q, want A B", got)
 	}
-	// 控制字符（无 ToUnicode）：对齐 poppler 不产出。
+	// Control code (no ToUnicode): match poppler and emit nothing.
 	if got := std.Decode([]byte{0x01}); got != "" {
-		t.Errorf("控制字符 = %q, 期望空串", got)
+		t.Errorf("control char = %q, want empty string", got)
 	}
 }
 
@@ -35,22 +35,22 @@ endbfchar
 end
 end`)
 	if cmap == nil || len(cmap.single) != 2 {
-		t.Fatalf("bfchar 条目数 = %d", len(cmap.single))
+		t.Fatalf("bfchar entry count = %d", len(cmap.single))
 	}
 	if cmap.single[0x41] != "中" || cmap.single[0x42] != "文" {
-		t.Errorf("bfchar 映射不符: %q %q", cmap.single[0x41], cmap.single[0x42])
+		t.Errorf("bfchar mapping = %q %q", cmap.single[0x41], cmap.single[0x42])
 	}
 }
 
 func TestToUnicodeBFRange(t *testing.T) {
-	// 区间 <10>-<13> → U+3041 递增；列表形式逐项。
+	// Range <10>-<13> increments from U+3041; list form maps item by item.
 	cmap := ParseCMap(`beginbfrange
 <0010> <0013> <3041>
 <0020> <0021> [<4E00> <4E8C>]
 endbfrange`)
 	got := cmap.MapDouble([]byte{0x00, 0x10, 0x00, 0x12, 0x00, 0x20, 0x00, 0x21})
 	if got != "ぁぃ一二" {
-		t.Errorf("区间映射 = %q, 期望 ぁぃ一二", got)
+		t.Errorf("range mapping = %q, want U+3041 U+3043 U+4E00 U+4E8C", got)
 	}
 }
 
@@ -61,36 +61,36 @@ func TestType0Decode(t *testing.T) {
 endbfchar`)
 	f := &Font{Kind: KindType0, ToUnicode: cmap}
 	if got := f.Decode([]byte{0x4E, 0x2D, 0x65, 0x87}); got != "中文" {
-		t.Errorf("Type0 解码 = %q, 期望 中文", got)
+		t.Errorf("Type0 decode = %q, want U+4E2D U+6587", got)
 	}
-	// 无 ToUnicode：CID 恒等直通（含低码点，对齐 poppler——
-	// ThuluthFeatures 的控制字节原样输出）。
+	// No ToUnicode: CIDs pass through identically (including low code points,
+	// matching poppler -- ThuluthFeatures' control bytes are emitted verbatim).
 	f2 := &Font{Kind: KindType0}
 	if got := f2.Decode([]byte{0, 1, 0, 2}); got != "\u0001\u0002" {
-		t.Errorf("无 CMap = %q", got)
+		t.Errorf("no CMap = %q", got)
 	}
 }
 
 func TestDifferencesEncoding(t *testing.T) {
-	// /Differences：字节 65 映射到 α（uni03B1 形式）与 β（内置名 beta 不存在时占位）。
+	// /Differences: byte 65 maps to alpha (uni03B1 form) and beta (placeholder when built-in name beta is absent).
 	diffs := map[byte]rune{
 		65: GlyphNameRune("uni03B1"),
 		66: GlyphNameRune("beta"),
 	}
 	f := &Font{Kind: KindSimple, Encoding: "WinAnsiEncoding", Differences: diffs}
 	if got := f.Decode([]byte{65, 66}); got != "α\uFFFD" {
-		t.Errorf("Differences 解码 = %q, 期望 α+占位（beta 不在内置表）", got)
+		t.Errorf("Differences decode = %q, want α plus placeholder (beta not in built-in table)", got)
 	}
-	// 内置名：b 是 ASCII 字母映射。
+	// Built-in names: ASCII letter mapping.
 	diffs2 := map[byte]rune{80: GlyphNameRune("P"), 81: GlyphNameRune("Q")}
 	f2 := &Font{Kind: KindSimple, Encoding: "WinAnsiEncoding", Differences: diffs2}
 	if got := f2.Decode([]byte{80, 81}); got != "PQ" {
-		t.Errorf("内置名差异 = %q, 期望 PQ", got)
+		t.Errorf("built-in name Differences = %q, want PQ", got)
 	}
 }
 
 func TestOverrideSingleWithRange(t *testing.T) {
-	// Symbol 场景：单字节 bfrange（<01>-<06> → 希腊字母）参与覆盖。
+	// Symbol case: single-byte bfrange (<01>-<06> -> Greek letters) participates in overrides.
 	cmap := ParseCMap(`1 begincodespacerange <01> <06> end
 6 beginbfrange
 <01> <01> <03A3>
@@ -103,63 +103,63 @@ endbfrange`)
 	f := &Font{Kind: KindSimple, Encoding: "StandardEncoding", ToUnicode: cmap}
 	got := f.Decode([]byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06})
 	if got != "Σεχονδ" {
-		t.Errorf("bfrange 覆盖 = %q, 期望 Σεχονδ", got)
+		t.Errorf("bfrange override = %q, want Σεχονδ", got)
 	}
 }
 
 func TestCIDFallbackIdentity(t *testing.T) {
-	// Type0 无 ToUnicode：CID 码点恒等直通（对齐 poppler，控制字
-	// 节也原样输出）。
+	// Type0 without ToUnicode: CID code points pass through identically
+	// (match poppler; control bytes are emitted verbatim too).
 	f := &Font{Kind: KindType0}
 	got := f.Decode([]byte{0x03, 0x3D, 0x00, 0x03})
 	if got != "\u033D\u0003" {
-		t.Errorf("CID 回退 = %q, 期望 U+033D + U+0003", got)
+		t.Errorf("CID fallback = %q, want U+033D + U+0003", got)
 	}
 }
 
 func TestWidthsSimple(t *testing.T) {
-	// /Widths 从 FirstChar=65 起三个宽度；MissingWidth=300。
+	// /Widths has three widths from FirstChar=65; MissingWidth=300.
 	w := ParseSimpleWidths(65, []float64{500, 600, 700}, 300)
 	if got := w.GlyphWidth(65); got != 500 {
-		t.Errorf("A 宽 = %v", got)
+		t.Errorf("width of A = %v", got)
 	}
 	if got := w.GlyphWidth(67); got != 700 {
-		t.Errorf("C 宽 = %v", got)
+		t.Errorf("width of C = %v", got)
 	}
 	if got := w.GlyphWidth(90); got != 300 {
-		t.Errorf("范围外应走 MissingWidth = %v", got)
+		t.Errorf("out-of-range should use MissingWidth = %v", got)
 	}
-	// nil 兜底估值。
+	// Fallback estimate for nil.
 	if got := (*Widths)(nil).GlyphWidth(65); got != 500 {
-		t.Errorf("nil 兜底 = %v", got)
+		t.Errorf("nil fallback = %v", got)
 	}
 }
 
 func TestWidthsCIDFormats(t *testing.T) {
-	// 两种 /W 格式：列表 [c [w…]] 与区间 [c1 c2 w]。
+	// Two /W formats: list [c [w...]] and range [c1 c2 w].
 	w := ParseCIDWidths(1000, []WidthEntry{
 		ListWidthEntry(10, []float64{500, 600}),
 		RangeWidthEntry(20, 30, 750),
 	})
 	if got := w.GlyphWidth(10); got != 500 || w.GlyphWidth(11) != 600 {
-		t.Errorf("列表格式不符: %v %v", w.GlyphWidth(10), w.GlyphWidth(11))
+		t.Errorf("list format widths = %v %v", w.GlyphWidth(10), w.GlyphWidth(11))
 	}
 	if got := w.GlyphWidth(25); got != 750 {
-		t.Errorf("区间格式不符: %v", got)
+		t.Errorf("range format width = %v", got)
 	}
 	if got := w.GlyphWidth(99); got != 1000 {
-		t.Errorf("缺省 /DW = %v", got)
+		t.Errorf("default /DW = %v", got)
 	}
 }
 
-// cffIndex 组装一个 CFF INDEX 结构（offSize=1，条目须 ≤255 字节）。
+// cffIndex assembles a CFF INDEX structure (offSize=1, entries must be <= 255 bytes).
 func cffIndex(entries [][]byte) []byte {
 	if len(entries) == 0 {
 		return []byte{0, 0}
 	}
 	out := []byte{byte(len(entries) >> 8), byte(len(entries)), 1}
 	pos := 1
-	out = append(out, 1) // 首偏移恒为 1（INDEX 有 count+1 个偏移）
+	out = append(out, 1) // First offset is always 1 (INDEX has count+1 offsets)
 	for _, e := range entries {
 		pos += len(e)
 		out = append(out, byte(pos))
@@ -170,10 +170,10 @@ func cffIndex(entries [][]byte) []byte {
 	return out
 }
 
-// buildCFF 组装最小 CFF 字体数据：头部 + Name/Top DICT/String/GSubr/
-// CharStrings 五段 + 可选 charset 与 Encoding 数据。Top DICT 偏移用
-// 32 位操作数（29 + 4 字节）写入；charsetData/encodingData 为 nil 时
-// 对应偏移写 0（预定义）。
+// buildCFF assembles minimal CFF font data: header + five sections
+// (Name/Top DICT/String/GSubr/CharStrings) + optional charset and Encoding
+// data. Top DICT offsets use 32-bit operands (29 + 4 bytes); when
+// charsetData/encodingData is nil the corresponding offset is 0 (predefined).
 func buildCFF(charsetData, encodingData []byte, nGlyphs int, strs []string) []byte {
 	name := cffIndex([][]byte{[]byte("Test")})
 	stringEntries := make([][]byte, len(strs))
@@ -187,7 +187,7 @@ func buildCFF(charsetData, encodingData []byte, nGlyphs int, strs []string) []by
 	}
 	charstrings := cffIndex(charEntries)
 
-	// 布局偏移：header(4) + name + topDICT(23) + stringIndex + gsubr(2)。
+	// Layout offsets: header(4) + name + topDICT(23) + stringIndex + gsubr(2).
 	csOff := 4 + len(name) + 23 + len(stringIndex) + 2
 	charsetOff := csOff + len(charstrings)
 	encOff := charsetOff + len(charsetData)
@@ -210,7 +210,7 @@ func buildCFF(charsetData, encodingData []byte, nGlyphs int, strs []string) []by
 	out = append(out, name...)
 	out = append(out, topIndex...)
 	out = append(out, stringIndex...)
-	out = append(out, 0, 0) // GSubr INDEX：空
+	out = append(out, 0, 0) // GSubr INDEX: empty
 	out = append(out, charstrings...)
 	out = append(out, charsetData...)
 	out = append(out, encodingData...)
@@ -218,76 +218,76 @@ func buildCFF(charsetData, encodingData []byte, nGlyphs int, strs []string) []by
 }
 
 func TestCFFBuiltinEncodingFormat0(t *testing.T) {
-	// charset format 0（无 count 字节，SID 数 = nGlyphs-1）：
-	// GID1..3 → SID 391（String INDEX）/34（'A'）/1（空格）；
-	// Encoding format 0：码位表项按 GID 顺序。
+	// charset format 0 (no count byte, SID count = nGlyphs-1):
+	// GID1..3 -> SID 391 (String INDEX) / 34 ('A') / 1 (space);
+	// Encoding format 0: code table entries follow GID order.
 	charset := []byte{0, 0x01, 0x87, 0, 34, 0, 1}
 	encoding := []byte{0, 3, 0xf1, 0x41, 0x20}
 	f := FromDict("Type1", "", nil, nil, nil, buildCFF(charset, encoding, 3, []string{"uni0123"}))
 	if f.Builtin == nil {
-		t.Fatal("内建编码表未生成")
+		t.Fatal("built-in encoding table not generated")
 	}
 	if got := f.Decode([]byte{0xf1, 0x41, 0x20}); got != "\u0123A " {
-		t.Errorf("CFF 内建编码解码 = %q, 期望 %q", got, "\u0123A ")
+		t.Errorf("CFF built-in encoding decode = %q, want %q", got, "\u0123A ")
 	}
 }
 
 func TestCFFEncodingFormat1Supplement(t *testing.T) {
-	// charset format 1：(34,3) → GID1..4 = 'A'.. 'D'；
-	// Encoding format 1（0x80 位带 supplemental）：range 65-68 → GID1..4，
-	// supplemental 直接给 SID：0xF1→34（'A'）、0xF2→35（'B'）。
+	// charset format 1: (34,3) -> GID1..4 = 'A'..'D';
+	// Encoding format 1 (0x80 bit has supplemental): range 65-68 -> GID1..4,
+	// supplemental gives SIDs directly: 0xF1 -> 34 ('A'), 0xF2 -> 35 ('B').
 	charset := []byte{1, 1, 0, 34, 3}
 	encoding := []byte{0x81, 1, 65, 3, 2, 0xf1, 0, 34, 0xf2, 0, 35}
 	f := FromDict("Type1", "", nil, nil, nil, buildCFF(charset, encoding, 4, nil))
 	if got := f.Decode([]byte{65, 66, 67, 68, 0xf1, 0xf2}); got != "ABCDAB" {
-		t.Errorf("format 1 + supplemental 解码 = %q, 期望 ABCDAB", got)
+		t.Errorf("format 1 + supplemental decode = %q, want ABCDAB", got)
 	}
 }
 
 func TestCFFCharsetFormat2(t *testing.T) {
-	// charset format 2：(1, 0x0001)(34, 0) → GID1..3 = 空格/!/A。
+	// charset format 2: (1, 0x0001)(34, 0) -> GID1..3 = space/!/A.
 	charset := []byte{2, 2, 0, 1, 0, 1, 0, 34, 0, 0}
 	encoding := []byte{0, 3, 0xf1, 0xf2, 0xf3}
 	f := FromDict("Type1", "", nil, nil, nil, buildCFF(charset, encoding, 4, nil))
 	if got := f.Decode([]byte{0xf1, 0xf2, 0xf3}); got != " !A" {
-		t.Errorf("charset format 2 解码 = %q, 期望 \" !A\"", got)
+		t.Errorf("charset format 2 decode = %q, want \" !A\"", got)
 	}
 }
 
 func TestCFFFallbacks(t *testing.T) {
-	// 预定义编码回退：Encoding 偏移 0（Standard，与内置表一致）。
+	// Predefined encoding fallback: Encoding offset 0 (Standard, matching built-in table).
 	if got := cffBuiltinEncoding(buildCFF(nil, nil, 1, nil)); got != nil {
-		t.Errorf("Encoding 偏移 0 应回退 nil")
+		t.Errorf("Encoding offset 0 should fall back to nil")
 	}
-	// Expert Encoding 与预定义 Expert charset 未实现，放弃。
+	// Expert Encoding and predefined Expert charsets are unimplemented; give up.
 	data := buildCFF([]byte{0, 1, 0, 34}, []byte{0, 1, 0x41}, 1, nil)
 	if composeCFFEncoding(data, 1, []int{0, 34}, nil) != nil {
-		t.Errorf("Expert Encoding 应返回 nil")
+		t.Errorf("Expert Encoding should return nil")
 	}
 	if _, ok := parseCFFCharset(data, 1, 4); ok {
-		t.Errorf("预定义 Expert charset 应失败")
+		t.Errorf("predefined Expert charset should fail")
 	}
 	if _, ok := parseCFFCharset(data, 2, 4); ok {
-		t.Errorf("预定义 ExpertSubset charset 应失败")
+		t.Errorf("predefined ExpertSubset charset should fail")
 	}
-	// 坏数据容错：非 CFF 与截断输入。
+	// Bad data tolerance: non-CFF and truncated input.
 	if got := cffBuiltinEncoding([]byte("not a cff at all")); got != nil {
-		t.Errorf("垃圾输入应返回 nil")
+		t.Errorf("garbage input should return nil")
 	}
 	if got := cffBuiltinEncoding(data[:8]); got != nil {
-		t.Errorf("截断输入应返回 nil")
+		t.Errorf("truncated input should return nil")
 	}
-	// 接线条件：Type0 与已声明 BaseEncoding 不启用内建表。
+	// Wiring conditions: Type0 and declared BaseEncoding do not enable built-in tables.
 	if f := FromDict("Type0", "", nil, nil, nil, data); f.Builtin != nil {
-		t.Errorf("Type0 不应启用内建表")
+		t.Errorf("Type0 should not enable built-in table")
 	}
 	if f := FromDict("Type1", "WinAnsiEncoding", nil, nil, nil, data); f.Builtin != nil {
-		t.Errorf("已声明 BaseEncoding 不应启用内建表")
+		t.Errorf("declared BaseEncoding should not enable built-in table")
 	}
 }
 
 func TestDecodeWithBuiltinPriority(t *testing.T) {
-	// 优先级链：Differences > 内建编码，ToUnicode 覆盖仍最末。
+	// Precedence chain: Differences > built-in encoding, with ToUnicode override last.
 	charset := []byte{0, 0, 34, 0, 35}
 	encoding := []byte{0, 2, 0x41, 0x42}
 	diffs := map[byte]rune{0x42: 'X'}
@@ -301,90 +301,91 @@ end
 end`)
 	f := FromDict("Type1", "", diffs, nil, cmapData, buildCFF(charset, encoding, 2, nil))
 	if got := f.Decode([]byte{0x41, 0x42}); got != "ZX" {
-		t.Errorf("优先级链解码 = %q, 期望 ZX（ToUnicode 覆盖 /Differences）", got)
+		t.Errorf("precedence chain decode = %q, want ZX (ToUnicode overrides /Differences)", got)
 	}
 }
 
 func TestBase14Widths(t *testing.T) {
-	// 别名与官方名匹配、rune 桥（含 WinAnsi 高位段）、未覆盖码位
-	// 500 兜底、Differences 按 rune 直查、子集前缀与空格归一。
+	// Alias and official name matching, rune bridge (including WinAnsi high
+	// range), 500 fallback for uncovered codes, direct rune lookup for
+	// Differences, subset prefix and space normalization.
 	w := Base14Widths("Helvetica-Bold", "WinAnsiEncoding", nil)
 	if w == nil {
-		t.Fatal("Helvetica-Bold 未匹配")
+		t.Fatal("Helvetica-Bold not matched")
 	}
 	for code, want := range map[byte]float64{
 		32:  278,  // space
 		68:  722,  // 'D'
 		97:  556,  // 'a'
-		146: 238,  // WinAnsi quoteright：owl WinAnsi 表把弯引号归一为 U+0027（quotesingle），与 quoteright 差 40/1000，远低于词界阈值
-		151: 1000, // WinAnsi emdash（0x97 → U+2014 保真）
-		0:   500,  // 未覆盖码位
+		146: 238,  // WinAnsi quoteright: owl's WinAnsi table normalizes curly quotes to U+0027 (quotesingle), differing from quoteright by 40/1000, well below the word-boundary threshold
+		151: 1000, // WinAnsi emdash (0x97 -> U+2014, preserved)
+		0:   500,  // uncovered code
 	} {
 		if got := w.GlyphWidth(int(code)); got != want {
-			t.Errorf("Helvetica-Bold code %d = %v, 期望 %v", code, got, want)
+			t.Errorf("Helvetica-Bold code %d = %v, want %v", code, got, want)
 		}
 	}
 	if got := Base14Widths("ABCDEF+Times New Roman,Bold", "", nil); got == nil {
-		t.Error("子集前缀 + 空格归一未命中 Times-Bold")
+		t.Error("subset prefix + space normalization missed Times-Bold")
 	} else if got.GlyphWidth(68) != 722 {
-		t.Errorf("Times-Bold 'D' = %v, 期望 722", got.GlyphWidth(68))
+		t.Errorf("Times-Bold 'D' = %v, want 722", got.GlyphWidth(68))
 	}
 	if got := Base14Widths("CourierNew,Italic", "", nil); got == nil || got.GlyphWidth(65) != 600 {
-		t.Errorf("CourierNew,Italic 未命中恒宽 600: %v", got)
+		t.Errorf("CourierNew,Italic missed constant width 600: %v", got)
 	}
 	if got := Base14Widths("FooBar", "", nil); got != nil {
-		t.Errorf("非 base14 名应返回 nil, got %v", got)
+		t.Errorf("non-base14 name should return nil, got %v", got)
 	}
-	diffs := map[byte]rune{68: '\u2014'} // 'D' 槽位换成 emdash
+	diffs := map[byte]rune{68: '\u2014'} // 'D' slot replaced with emdash
 	if got := Base14Widths("Helvetica", "", diffs); got == nil || got.GlyphWidth(68) != 1000 {
-		t.Errorf("Differences rune 直查失败: %v", got)
+		t.Errorf("Differences rune direct lookup failed: %v", got)
 	}
-	// uniform 表（Courier）全 600，含未覆盖码位。
+	// Uniform table (Courier) is 600 everywhere, including uncovered codes.
 	if got := Base14Widths("Courier", "", nil); got == nil || got.GlyphWidth(0) != 600 {
-		t.Errorf("Courier 未覆盖码位应恒宽 600")
+		t.Errorf("uncovered Courier code should have constant width 600")
 	}
 }
 
 func TestBase14SymbolDingbats(t *testing.T) {
-	// 编码表：Symbol 码位 0x41→Alpha(U+0391)、0xB7→bullet(U+2022)；
-	// ZapfDingbats 0x21→a1(U+2701)、0x6E→a83(U+25A0)。宽度码位直查。
+	// Encoding tables: Symbol 0x41 -> Alpha (U+0391), 0xB7 -> bullet (U+2022);
+	// ZapfDingbats 0x21 -> a1 (U+2701), 0x6E -> a83 (U+25A0). Widths look up codes directly.
 	enc := Base14BuiltinEncoding("Symbol", "")
 	if enc == nil {
-		t.Fatal("Symbol 未命中编码表")
+		t.Fatal("Symbol encoding table not matched")
 	}
 	if enc[0x41] != 0x0391 || enc[0xB7] != 0x2022 {
-		t.Errorf("Symbol 编码错: enc[0x41]=%q enc[0xB7]=%q", string(enc[0x41]), string(enc[0xB7]))
+		t.Errorf("Symbol encoding wrong: enc[0x41]=%q enc[0xB7]=%q", string(enc[0x41]), string(enc[0xB7]))
 	}
 	d := Base14BuiltinEncoding("ZapfDingbats", "")
 	if d == nil || d[0x21] != 0x2701 || d[0x6E] != 0x25A0 {
-		t.Errorf("ZapfDingbats 编码错")
+		t.Errorf("ZapfDingbats encoding wrong")
 	}
 	if Base14BuiltinEncoding("Symbol", "WinAnsiEncoding") != nil {
-		t.Error("有 /Encoding 声明时不应兜底内建编码")
+		t.Error("declared /Encoding should not fall back to built-in encoding")
 	}
 	if Base14BuiltinEncoding("Helvetica", "") != nil {
-		t.Error("拉丁 base14 不应有符号编码表")
+		t.Error("Latin base14 should have no symbol encoding table")
 	}
 	w := Base14Widths("ZapfDingbats", "", nil)
 	if w == nil {
-		t.Fatal("ZapfDingbats 宽度表未命中")
+		t.Fatal("ZapfDingbats width table not matched")
 	}
-	if got := w.GlyphWidth(0x21); got != 793 { // a1 官方 AFM 宽度
-		t.Errorf("ZapfDingbats width(0x21) = %v, 期望 793", got)
+	if got := w.GlyphWidth(0x21); got != 793 { // a1 official AFM width
+		t.Errorf("ZapfDingbats width(0x21) = %v, want 793", got)
 	}
-	if got := w.GlyphWidth(0x6E); got != 694 { // a83 官方 AFM 宽度
-		t.Errorf("ZapfDingbats width(0x6E) = %v, 期望 694", got)
+	if got := w.GlyphWidth(0x6E); got != 694 { // a83 official AFM width
+		t.Errorf("ZapfDingbats width(0x6E) = %v, want 694", got)
 	}
 	if got := Base14Widths("Symbol", "", nil); got == nil || got.GlyphWidth(0x41) != 722 {
-		t.Errorf("Symbol width(0x41) = %v, 期望 722", got)
+		t.Errorf("Symbol width(0x41) = %v, want 722", got)
 	}
-	// 显式 /Encoding /Symbol 或 /ZapfDingbats 非规范预定义名解码。
+	// Decoding with explicit /Encoding /Symbol or /ZapfDingbats non-standard predefined names.
 	fs := &Font{Kind: KindSimple, Encoding: "Symbol"}
 	if got := fs.Decode([]byte{0x41, 0x61}); got != "Αα" {
-		t.Errorf("/Encoding /Symbol 解码 = %q, 期望 %q", got, "Αα")
+		t.Errorf("/Encoding /Symbol decode = %q, want %q", got, "Αα")
 	}
 	fd := &Font{Kind: KindSimple, Encoding: "ZapfDingbats"}
 	if got := fd.Decode([]byte{0x21, 0x6E}); got != "✁■" {
-		t.Errorf("/Encoding /ZapfDingbats 解码 = %q, 期望 %q", got, "✁■")
+		t.Errorf("/Encoding /ZapfDingbats decode = %q, want %q", got, "✁■")
 	}
 }

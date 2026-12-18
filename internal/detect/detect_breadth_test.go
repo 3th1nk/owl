@@ -24,7 +24,7 @@ func zipEntries(t *testing.T, entries [][2]string) []byte {
 }
 
 func TestSniffBreadthExtensions(t *testing.T) {
-	body := []byte("普通文本内容")
+	body := []byte("plain text content")
 	cases := []struct {
 		name string
 		want Format
@@ -45,7 +45,7 @@ func TestSniffBreadthExtensions(t *testing.T) {
 	}
 	for _, c := range cases {
 		if got := Sniff(c.name, body); got != c.want {
-			t.Errorf("Sniff(%q) = %q, 期望 %q", c.name, got, c.want)
+			t.Errorf("Sniff(%q) = %q, want %q", c.name, got, c.want)
 		}
 	}
 }
@@ -67,16 +67,16 @@ func TestSniffBreadthMagic(t *testing.T) {
 		{"odt mimetype", zipEntries(t, [][2]string{{"mimetype", "application/vnd.oasis.opendocument.text"}, {"content.xml", "x"}}), ODT},
 		{"ods mimetype", zipEntries(t, [][2]string{{"mimetype", "application/vnd.oasis.opendocument.spreadsheet"}, {"content.xml", "x"}}), ODS},
 		{"odp mimetype", zipEntries(t, [][2]string{{"mimetype", "application/vnd.oasis.opendocument.presentation"}, {"content.xml", "x"}}), ODP},
-		{"ofd 部件", mk("OFD.xml", "Doc_0/Document.xml"), OFD},
-		{"epub container 兜底", mk("META-INF/container.xml", "OEBPS/content.opf"), EPUB},
-		{"rtf 魔数", []byte("{\\rtf1\\ansi hello"), RTF},
-		{"rtf 带 BOM 与空白", []byte("\xef\xbb\xbf  {\\rtf1"), RTF},
-		{"mime 无扩展 mhtml", []byte("MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=x\r\n\r\nbody"), MHTML},
-		{"mime 无扩展 eml", []byte("From: a@b.c\r\nSubject: hi\r\nMIME-Version: 1.0\r\n\r\nbody"), EML},
+		{"ofd parts", mk("OFD.xml", "Doc_0/Document.xml"), OFD},
+		{"epub container fallback", mk("META-INF/container.xml", "OEBPS/content.opf"), EPUB},
+		{"rtf magic", []byte("{\\rtf1\\ansi hello"), RTF},
+		{"rtf with BOM and whitespace", []byte("\xef\xbb\xbf  {\\rtf1"), RTF},
+		{"extensionless mhtml mime", []byte("MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=x\r\n\r\nbody"), MHTML},
+		{"extensionless eml mime", []byte("From: a@b.c\r\nSubject: hi\r\nMIME-Version: 1.0\r\n\r\nbody"), EML},
 	}
 	for _, c := range cases {
 		if got := Sniff("", c.data); got != c.want {
-			t.Errorf("%s: Sniff = %q, 期望 %q", c.name, got, c.want)
+			t.Errorf("%s: Sniff = %q, want %q", c.name, got, c.want)
 		}
 	}
 }

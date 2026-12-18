@@ -9,8 +9,8 @@ import (
 	"github.com/3th1nk/owl/internal/xls"
 )
 
-// parseXLS 解析 Excel 97-2003 二进制工作簿：每表一个 sheet 容器加表格
-// 节点与嵌入图片节点。
+// parseXLS parses Excel 97-2003 binary workbooks: one sheet container per
+// worksheet plus table and embedded picture nodes.
 func parseXLS(ctx context.Context, doc *Document, data []byte, store ResourceStore) error {
 	if err := ctxErr(ctx); err != nil {
 		return err

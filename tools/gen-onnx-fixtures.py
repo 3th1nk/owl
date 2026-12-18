@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""生成 internal/ocr/onnx/testdata 下的合成 ONNX 夹具。
+"""Generate synthetic ONNX fixtures under internal/ocr/onnx/testdata.
 
-用 onnx.helper 构造覆盖解码路径的小模型：节点属性各形态（int/float/ints/
-floats/string/tensor）、initializer 的 raw_data 与 packed 数据两种存储、
-输入输出与中间张量的固定维/符号维。真实模型不入库（体积），解码器的
-规模化验证用本地真实模型跑（见 decode_test.go 的 env 门控测试）。
+Use onnx.helper to build small models covering decode paths: node attribute
+variants (int/float/ints/floats/string/tensor), initializer storage via raw_data
+and packed data, fixed/symbolic dims for inputs/outputs/intermediate tensors.
+Real models are not checked in (size); large-scale decoder verification runs
+against local real models (see env-gated tests in decode_test.go).
 
-依赖：pip 包 onnx（验证环境：Python 3.12 + onnx 1.23.2）。
-用法：python3 tools/gen-onnx-fixtures.py internal/ocr/onnx/testdata
+Dependencies: pip package onnx (verified environment: Python 3.12 + onnx 1.23.2).
+Usage: python3 tools/gen-onnx-fixtures.py internal/ocr/onnx/testdata
 """
 import sys
 from pathlib import Path
@@ -17,7 +18,7 @@ from onnx import StringStringEntryProto, TensorProto, helper, numpy_helper
 
 
 def make_conv_graph() -> bytes:
-    # 图：输入(x, 符号批维) → Conv → Add(bias) → MaxPool → ReduceMean → 输出
+    # Graph: input(x, symbolic batch dim) -> Conv -> Add(bias) -> MaxPool -> ReduceMean -> output
     nodes = [
         helper.make_node(
             "Conv", ["x", "w", "b"], ["conv_out"], name="conv1",
@@ -34,20 +35,20 @@ def make_conv_graph() -> bytes:
         ),
     ]
     inits = [
-        # raw_data 存储
+        # raw_data storage
         numpy_helper.from_array(np.arange(18, dtype=np.float32).reshape(1, 2, 3, 3), "w"),
-        # packed float_data 存储（raw=False 走字段列表而非 raw_data）
+        # packed float_data storage (raw=False uses field list instead of raw_data)
         helper.make_tensor("b", TensorProto.FLOAT, dims=[3], vals=[0.5, -1.0, 2.0], raw=False),
-        # packed int64_data 存储
+        # packed int64_data storage
         helper.make_tensor("bias", TensorProto.INT64, dims=[3], vals=[1, 2, 3], raw=False),
     ]
     graph = helper.make_graph(
         nodes, "fixture",
-        # x 带符号批维：dynamic_batch×2×8×8；y 固定维
+        # x has symbolic batch dim: dynamic_batch x 2 x 8 x 8; y has fixed dims
         inputs=[helper.make_tensor_value_info("x", TensorProto.FLOAT, ["dynamic_batch", 2, 8, 8])],
         outputs=[helper.make_tensor_value_info("out", TensorProto.FLOAT, [1, 2])],
         initializer=inits,
-        # 中间张量声明（value_info）
+        # intermediate tensor declaration (value_info)
         value_info=[
             helper.make_tensor_value_info("pool_out", TensorProto.FLOAT, [1, 2, 4, 4]),
         ],
@@ -60,7 +61,7 @@ def make_conv_graph() -> bytes:
 
 
 def make_attr_graph() -> bytes:
-    # 覆盖 float/string/tensor 属性与外部数据声明、常量张量
+    # cover float/string/tensor attributes, external data declaration, constant tensor
     const_t = numpy_helper.from_array(np.array([1.25, 2.5], dtype=np.float32), "const_w")
     nodes = [
         helper.make_node("Constant", [], ["c"], name="const1", value=const_t),

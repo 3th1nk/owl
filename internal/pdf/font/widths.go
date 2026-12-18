@@ -1,14 +1,15 @@
 package font
 
-// Widths 为字体的宽度度量：宽度以 1/1000 字号单位表示（ISO 32000
-// 9.2.1）。语义按 ISO 32000 9.7.4.3（简单字体 /Widths）与 9.7.6.2
-// （Type0 的 /DW 与 /W），容错参照 hayro-font（Apache-2.0，见 NOTICE）。
+// Widths holds font width metrics in 1/1000 text space units (ISO 32000
+// 9.2.1). Semantics follow ISO 32000 9.7.4.3 (simple font /Widths) and
+// 9.7.6.2 (Type0 /DW and /W); fault tolerance follows hayro-font
+// (Apache-2.0, see NOTICE).
 type Widths struct {
 	kind     Kind
-	defaultW float64         // 缺省宽度：简单字体 MissingWidth，Type0 为 /DW
-	table    map[int]float64 // 简单字体：码位 → 宽度；Type0：CID → 宽度
-	ranges   []widthRange    // Type0 /W 的区间格式
-	first    int             // 简单字体 /FirstChar
+	defaultW float64         // default width: MissingWidth for simple fonts, /DW for Type0
+	table    map[int]float64 // simple font: code -> width; Type0: CID -> width
+	ranges   []widthRange    // Type0 /W range format
+	first    int             // simple font /FirstChar
 }
 
 type widthRange struct {
@@ -16,8 +17,9 @@ type widthRange struct {
 	single float64
 }
 
-// WidthEntry 为 Type0 /W 数组的单条目：List 非空为逐项格式
-// （First 起逐项），否则为区间格式（First–Last 同宽 Single）。
+// WidthEntry is one entry of a Type0 /W array: a non-nil List is the item
+// format (starting at First), otherwise the range format (First..Last share
+// width Single).
 type WidthEntry struct {
 	First  int
 	Last   int
@@ -25,8 +27,8 @@ type WidthEntry struct {
 	List   []float64
 }
 
-// ParseSimpleWidths 解析简单字体宽度：/Widths 数组（/FirstChar 起）
-// 与 /FontDescriptor 的 /MissingWidth。缺省估值 500。
+// ParseSimpleWidths parses simple font widths: the /Widths array (from
+// /FirstChar) and /MissingWidth from /FontDescriptor. Default estimate is 500.
 func ParseSimpleWidths(first int, widths []float64, missingWidth float64) *Widths {
 	w := &Widths{kind: KindSimple, defaultW: missingWidth, first: first}
 	if len(widths) > 0 && first >= 0 {
@@ -41,17 +43,17 @@ func ParseSimpleWidths(first int, widths []float64, missingWidth float64) *Width
 	return w
 }
 
-// WidthEntry 构造辅助：逐项列表格式。
+// ListWidthEntry builds the item-list format.
 func ListWidthEntry(first int, list []float64) WidthEntry {
 	return WidthEntry{First: first, List: list}
 }
 
-// RangeWidthEntry 构造辅助：区间同宽格式。
+// RangeWidthEntry builds the range uniform-width format.
 func RangeWidthEntry(first, last int, single float64) WidthEntry {
 	return WidthEntry{First: first, Last: last, Single: single}
 }
 
-// ParseCIDWidths 解析 Type0 宽度：/DW 缺省与 /W 各条目。
+// ParseCIDWidths parses Type0 widths: the /DW default and /W entries.
 func ParseCIDWidths(dw float64, entries []WidthEntry) *Widths {
 	w := &Widths{kind: KindType0, defaultW: dw, table: map[int]float64{}}
 	if w.defaultW == 0 {
@@ -70,7 +72,7 @@ func ParseCIDWidths(dw float64, entries []WidthEntry) *Widths {
 	return w
 }
 
-// GlyphWidth 返回码位（简单字体）或 CID（Type0）的宽度。
+// GlyphWidth returns the width of a code (simple font) or CID (Type0).
 func (w *Widths) GlyphWidth(code int) float64 {
 	if w == nil {
 		return 500

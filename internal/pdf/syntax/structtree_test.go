@@ -1,7 +1,7 @@
 package syntax
 
-// 结构树遍历的鲁棒性：/K 环引用须终止（seen 剪枝），环内整数 MCID
-// 子项正常入表。
+// Structure-tree traversal robustness: /K cycles must terminate (seen pruning),
+// and integer MCID children inside the cycle still enter the maps.
 
 import (
 	"bytes"
@@ -9,8 +9,9 @@ import (
 	"testing"
 )
 
-// 夹具：El6(H1, 有 /Pg) → El7(Span, 无 /Pg, K=[int 0, 回指 El6])——
-// 环引用 + /Pg 祖先回退 + 环内整数 MCID 一次覆盖。
+// Fixture: El6(H1, has /Pg) -> El7(Span, no /Pg, K=[int 0, back-ref to El6])
+// -- covers cycle reference + /Pg ancestor fallback + integer MCID inside the
+// cycle in one case.
 func buildTaggedCyclePDF(t *testing.T) []byte {
 	t.Helper()
 	content := "/H1<</MCID 0>>BDC BT /F1 10 Tf 72 700 Td (Head) Tj ET EMC\n"
@@ -51,15 +52,15 @@ func TestStructTreeCycle(t *testing.T) {
 	}
 	data := d.StructTree()
 	if data == nil || len(data.Headings) != 1 {
-		t.Fatalf("Headings = %v, 期望恰 1 项（MCID 0 → H1）", data)
+		t.Fatalf("Headings = %v, want exactly 1 entry (MCID 0 -> H1)", data)
 	}
 	for k, lvl := range data.Headings {
 		if int(uint32(k)) != 0 || int(uint64(k)>>32) != 0 || lvl != 1 {
-			t.Errorf("键值不符: key=%d (sp=%d mcid=%d) lvl=%d, 期望 sp=0 mcid=0 lvl=1",
+			t.Errorf("key mismatch: key=%d (sp=%d mcid=%d) lvl=%d, want sp=0 mcid=0 lvl=1",
 				k, int(uint64(k)>>32), int(uint32(k)), lvl)
 		}
 	}
 	if len(data.Lists) != 0 || len(data.Tables) != 0 {
-		t.Errorf("该夹具无列表/表格语义, Lists=%v Tables=%v", data.Lists, data.Tables)
+		t.Errorf("fixture should have no list/table semantics, Lists=%v Tables=%v", data.Lists, data.Tables)
 	}
 }

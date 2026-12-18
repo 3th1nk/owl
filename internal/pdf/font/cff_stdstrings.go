@@ -1,8 +1,8 @@
 package font
 
-// cffStandardStrings 为 CFF 标准字符串表（SID 0–390），数据来自
-// CFF 规范附录 D。移植自 pdf.js src/core/cff_parser.js 的
-// CFFStandardStrings（Apache-2.0，© Mozilla Foundation，见 NOTICE）。
+// cffStandardStrings is the CFF standard string table (SID 0-390), from
+// CFF spec Appendix D. Ported from CFFStandardStrings in pdf.js
+// src/core/cff_parser.js (Apache-2.0, (c) Mozilla Foundation, see NOTICE).
 var cffStandardStrings = [...]string{
 	".notdef", "space", "exclam", "quotedbl", "numbersign", "dollar", "percent", "ampersand",
 	"quoteright", "parenleft", "parenright", "asterisk", "plus", "comma", "hyphen", "period",
@@ -55,7 +55,7 @@ var cffStandardStrings = [...]string{
 	"Bold", "Book", "Light", "Medium", "Regular", "Roman", "Semibold",
 }
 
-// CFFStandardString 返回 CFF 标准字符串表（SID 0–390）中的名字；越界返回空串。
+// CFFStandardString returns the name in the CFF standard string table (SID 0-390); returns "" if out of range.
 func CFFStandardString(sid int) string {
 	if sid >= 0 && sid < len(cffStandardStrings) {
 		return cffStandardStrings[sid]

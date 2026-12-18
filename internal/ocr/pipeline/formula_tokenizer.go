@@ -1,10 +1,11 @@
-// UniMERNet 系 BPE 词表解码（PP-FormulaNet 系列）。
+// UniMERNet-style BPE vocabulary decoding (PP-FormulaNet series).
 //
-// 词表数据从模型目录的 tokenizer.json 读取（由 tools/gen-formula-tokenizer.py
-// 从 inference.yml 的 character_dict.fast_tokenizer_file 提取）：vocab 为
-// token→id 映射（ByteLevel 编码形态，'Ġ' 表示空格），added_tokens 为特殊
-// token 清单。解码口径对齐 MinerU 的 UniMERNetDecode.token2str：首个 EOS(2)
-// 截断、skip_special_tokens、ByteLevel 反向还原为 UTF-8。
+// Vocabulary data is read from tokenizer.json in the model directory (extracted by
+// tools/gen-formula-tokenizer.py from inference.yml's character_dict.fast_tokenizer_file):
+// vocab is the token->id map (ByteLevel encoded form, 'Ġ' represents space),
+// added_tokens is the special token list. Decoding follows MinerU's
+// UniMERNetDecode.token2str: truncate at the first EOS (2), skip_special_tokens,
+// ByteLevel reverse decode to UTF-8.
 package pipeline
 
 import (
@@ -14,10 +15,10 @@ import (
 	"strings"
 )
 
-// FormulaTokenizer 为 BPE 词表与特殊 token 表。
+// FormulaTokenizer is the BPE vocabulary and special token table.
 type FormulaTokenizer struct {
-	id2tok  []string     // id → token 字符串
-	special map[int]bool // added_tokens 中 special=true 的 id
+	id2tok  []string     // id -> token string
+	special map[int]bool // ids with special=true in added_tokens
 }
 
 type formulaTokenizerFile struct {
@@ -29,7 +30,7 @@ type formulaTokenizerFile struct {
 	} `json:"added_tokens"`
 }
 
-// LoadFormulaTokenizer 从模型目录读取 tokenizer.json。
+// LoadFormulaTokenizer reads tokenizer.json from the model directory.
 func LoadFormulaTokenizer(dir string) (*FormulaTokenizer, error) {
 	raw, err := os.ReadFile(dir + "/tokenizer.json")
 	if err != nil {
@@ -59,14 +60,14 @@ func LoadFormulaTokenizer(dir string) (*FormulaTokenizer, error) {
 	return t, nil
 }
 
-// bosTokenID/eosTokenID：UniMERNet 固定（<s>=0、</s>=2）。
+// bosTokenID/eosTokenID are fixed for UniMERNet (<s>=0, </s>=2).
 const (
 	FormulaBOSID = 0
 	FormulaEOSID = 2
 )
 
-// Decode 把 token id 序列还原为 LaTeX 文本：首个 EOS 截断（含 EOS）、跳过
-// 特殊 token、ByteLevel 反向还原为 UTF-8。
+// Decode converts a token id sequence back to LaTeX text: truncate at the first
+// EOS (inclusive), skip special tokens, ByteLevel reverse decode to UTF-8.
 func (t *FormulaTokenizer) Decode(ids []int) string {
 	end := len(ids)
 	for i, id := range ids {
@@ -85,11 +86,12 @@ func (t *FormulaTokenizer) Decode(ids []int) string {
 	return byteLevelDecode(sb.String())
 }
 
-// byteLevelTable 构造 GPT-2 bytes_to_unicode 的反向表：ByteLevel 字符 → 原字节。
+// byteLevelTable builds the reverse table of GPT-2 bytes_to_unicode:
+// ByteLevel character -> original byte.
 func byteLevelTable() map[rune]byte {
 	m := make(map[rune]byte, 256)
 	add := func(b int, r rune) { m[r] = byte(b) }
-	// byte 型循环变量在 0xFF 处 ++ 溢出回 0（死循环），一律用 int
+	// byte-typed loop variables overflow at 0xFF and wrap to 0 (infinite loop); always use int
 	for b := int('!'); b <= int('~'); b++ {
 		add(b, rune(b))
 	}
@@ -103,7 +105,7 @@ func byteLevelTable() map[rune]byte {
 	for b := 0; b < 256; b++ {
 		switch {
 		case b >= '!' && b <= '~', b >= 0xA1 && b <= 0xAC, b >= 0xAE && b <= 0xFF:
-			// 已直映射
+			// already mapped directly
 		default:
 			add(b, 256+n)
 			n++
@@ -114,8 +116,8 @@ func byteLevelTable() map[rune]byte {
 
 var byteLevelReverse = byteLevelTable()
 
-// byteLevelDecode 把 ByteLevel 编码字符串还原为 UTF-8 文本；无法映射的字符
-// 按 UTF-8 原样保留（防御词表外的字面内容）。
+// byteLevelDecode restores a ByteLevel-encoded string to UTF-8 text; unmappable
+// characters are kept as-is (defensive against literal content outside the vocab).
 func byteLevelDecode(s string) string {
 	out := make([]byte, 0, len(s))
 	direct := false
@@ -123,7 +125,7 @@ func byteLevelDecode(s string) string {
 		if b, ok := byteLevelReverse[r]; ok {
 			out = append(out, b)
 		} else {
-			// 词表中出现非 ByteLevel 字符（特殊注入等）：整体走直通路径
+			// non-ByteLevel characters appear in vocab (special injection etc.): take the pass-through path for the whole string
 			direct = true
 			break
 		}

@@ -10,7 +10,7 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// odfParse 持有单次 ODF 解析的上下文：容器、样式与媒体登记。
+// odfParse holds the state of a single ODF parse: container, styles and media registry.
 type odfParse struct {
 	ctx         context.Context
 	doc         *Document
@@ -19,18 +19,18 @@ type odfParse struct {
 	styles      *odfStyles
 	listStyles  map[string]bool
 	styleLevels map[string]int
-	media       map[string]int // 包内路径 → Media 下标（同图多处引用共享条目）
+	media       map[string]int // package path -> Media index (shared entry when the same image is referenced multiple times)
 }
 
-// odfTextProps 为可继承的段落/文本样式属性（三态：Set 标记显式声明）。
+// odfTextProps are inheritable paragraph/text style properties (tri-state: Set flags explicit declaration).
 type odfTextProps struct {
 	bold, italic       bool
 	boldSet, italicSet bool
 	fontName           string
-	fontSize           float64 // 单位 pt
+	fontSize           float64 // unit: pt
 }
 
-// mergeFrom 用后应用者 q 的显式属性覆盖当前值。
+// mergeFrom overrides current values with the explicit properties of the later-applied q.
 func (p odfTextProps) mergeFrom(q odfTextProps) odfTextProps {
 	if q.boldSet {
 		p.bold, p.boldSet = q.bold, true
@@ -47,7 +47,7 @@ func (p odfTextProps) mergeFrom(q odfTextProps) odfTextProps {
 	return p
 }
 
-// toStyle 转成 IR 的 Style；无任何属性时返回 nil。
+// toStyle converts to the IR Style; returns nil when no properties are set.
 func (p odfTextProps) toStyle() *Style {
 	if !p.boldSet && !p.italicSet && p.fontName == "" && p.fontSize == 0 {
 		return nil
@@ -62,15 +62,15 @@ func (p odfTextProps) toStyle() *Style {
 	return st
 }
 
-// odfStyleDef 为单个 ODF 样式定义（按 family 区分）。
+// odfStyleDef is a single ODF style definition (distinguished by family).
 type odfStyleDef struct {
 	parent       string
 	text         odfTextProps
-	tableDisplay *bool // table 样式 display 开关，nil 未声明
-	pageVisible  *bool // drawing-page 样式 visibility 开关，nil 未声明
+	tableDisplay *bool // table style display switch; nil when undeclared
+	pageVisible  *bool // drawing-page style visibility switch; nil when undeclared
 }
 
-// odfStyles 汇总 content.xml/styles.xml 的样式定义并解析继承链。
+// odfStyles collects style definitions from content.xml/styles.xml and resolves inheritance chains.
 type odfStyles struct {
 	defs     map[[2]string]*odfStyleDef
 	defaults map[string]odfTextProps
@@ -85,8 +85,8 @@ func newODFStyles() *odfStyles {
 	}
 }
 
-// collectODFStyles 收集 style:style（含文本属性与表格 display）与
-// style:default-style。
+// collectODFStyles collects style:style (text properties and table display) and
+// style:default-style.
 func collectODFStyles(root *ooxml.TreeNode, s *odfStyles) {
 	if root == nil || s == nil {
 		return
@@ -130,7 +130,7 @@ func collectODFStyles(root *ooxml.TreeNode, s *odfStyles) {
 	}
 }
 
-// parseODFTextProps 解析 style:text-properties。
+// parseODFTextProps parses style:text-properties.
 func parseODFTextProps(tp *ooxml.TreeNode) odfTextProps {
 	var p odfTextProps
 	if w := strings.TrimSpace(tp.Attr("font-weight")); w != "" {
@@ -156,7 +156,7 @@ func parseODFTextProps(tp *ooxml.TreeNode) odfTextProps {
 	return p
 }
 
-// parseODFSizePt 把 ODF 长度转为 pt（支持 pt/px/cm/mm/in/pc）。
+// parseODFSizePt converts an ODF length to pt (supports pt/px/cm/mm/in/pc).
 func parseODFSizePt(s string) float64 {
 	s = strings.ToLower(strings.TrimSpace(s))
 	factors := []struct {
@@ -175,12 +175,12 @@ func parseODFSizePt(s string) float64 {
 		}
 	}
 	if v, err := strconv.ParseFloat(s, 64); err == nil && v > 0 {
-		return v // 无单位按 pt 处理
+		return v // unitless values are treated as pt
 	}
 	return 0
 }
 
-// textProps 沿 parent-style-name 链解析指定 family/name 的文本属性。
+// textProps resolves text properties for the given family/name along the parent-style-name chain.
 func (s *odfStyles) textProps(family, name string) odfTextProps {
 	if s == nil || name == "" {
 		return odfTextProps{}
@@ -209,8 +209,9 @@ func (s *odfStyles) textProps(family, name string) odfTextProps {
 	return p
 }
 
-// paraStyle 计算 ODT 段落的节点级样式：段落样式属性叠加首个带样式
-// 且含文本的行内 span 样式（IR 的 Style 是节点级，无法表达 run 级）。
+// paraStyle computes the node-level style of an ODT paragraph: paragraph style
+// properties merged with the first styled inline span that has text (IR Style is
+// node-level and cannot express run-level styles).
 func (s *odfStyles) paraStyle(p *ooxml.TreeNode) *Style {
 	if s == nil || p == nil {
 		return nil
@@ -222,7 +223,7 @@ func (s *odfStyles) paraStyle(p *ooxml.TreeNode) *Style {
 	return props.toStyle()
 }
 
-// firstODFTextSpanStyle 按文档序返回首个带样式且有文本的 text:span 样式名。
+// firstODFTextSpanStyle returns, in document order, the style name of the first styled text:span that has text.
 func firstODFTextSpanStyle(p *ooxml.TreeNode) string {
 	found := ""
 	var walk func(*ooxml.TreeNode)
@@ -248,7 +249,7 @@ func firstODFTextSpanStyle(p *ooxml.TreeNode) string {
 	return found
 }
 
-// cellStyle 计算 ODF 表格单元格的字体样式（取首个段落）。
+// cellStyle computes the font style of an ODF table cell (takes the first paragraph).
 func (s *odfStyles) cellStyle(cellNode *ooxml.TreeNode) *Style {
 	if s == nil || cellNode == nil {
 		return nil
@@ -263,8 +264,9 @@ func (s *odfStyles) cellStyle(cellNode *ooxml.TreeNode) *Style {
 	return nil
 }
 
-// tableVisible 判断表格是否可见：表格元素自身 table:display="false"
-// 或 table family 样式链声明 display=false 视为隐藏。
+// tableVisible reports whether a table is visible: table:display="false" on the
+// table element itself or display=false in the table family style chain is
+// treated as hidden.
 func (op *odfParse) tableVisible(tbl *ooxml.TreeNode) bool {
 	if tbl == nil {
 		return false
@@ -275,7 +277,7 @@ func (op *odfParse) tableVisible(tbl *ooxml.TreeNode) bool {
 	return op.styles.tableVisible(tbl.Attr("style-name"))
 }
 
-// tableVisible 沿 table 样式继承链解析 display 开关（缺省可见）。
+// tableVisible resolves the display switch along the table style inheritance chain (visible by default).
 func (s *odfStyles) tableVisible(name string) bool {
 	if s == nil || name == "" {
 		return true
@@ -296,8 +298,9 @@ func (s *odfStyles) tableVisible(name string) bool {
 	return true
 }
 
-// pageVisible 判断 ODP 页是否可见：页元素自身 presentation:visibility
-// 或 drawing-page 样式链声明 hidden 视为隐藏页（对齐 DocVortex）。
+// pageVisible reports whether an ODP page is visible: presentation:visibility
+// hidden on the page element or hidden in the drawing-page style chain is
+// treated as hidden (matching DocVortex).
 func (op *odfParse) pageVisible(page *ooxml.TreeNode) bool {
 	if page == nil {
 		return false
@@ -325,7 +328,7 @@ func (op *odfParse) pageVisible(page *ooxml.TreeNode) bool {
 	return true
 }
 
-// odfLinks 收集元素内 text:a 的 xlink:href（按文档序，去重）。
+// odfLinks collects xlink:href of text:a inside the element in document order, deduplicated.
 func odfLinks(n *ooxml.TreeNode) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -349,7 +352,7 @@ func odfLinks(n *ooxml.TreeNode) []string {
 	return out
 }
 
-// addODFLinks 把 text:a 链接目标追加到节点的 Links（按出现序去重）。
+// addODFLinks appends text:a link targets to the node's Links (deduplicated in appearance order).
 func addODFLinks(doc *Document, id NodeID, links []string) {
 	links = dedupeStrings(links)
 	if len(links) == 0 {
@@ -362,7 +365,7 @@ func addODFLinks(doc *Document, id NodeID, links []string) {
 	n.Links = dedupeStrings(append(append([]string(nil), n.Links...), links...))
 }
 
-// dedupeStrings 按首次出现顺序去重并剔除空串。
+// dedupeStrings deduplicates by first appearance and drops empty strings.
 func dedupeStrings(in []string) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -376,8 +379,9 @@ func dedupeStrings(in []string) []string {
 	return out
 }
 
-// collectODFMasterAux 从 styles.xml 的 master-page 提取页眉/页脚段落，
-// 投影为家具层节点（对齐 DocVortex master-page 辅助块）。
+// collectODFMasterAux extracts header/footer paragraphs from styles.xml's
+// master-page and projects them as furniture-layer nodes (matching DocVortex
+// master-page auxiliary blocks).
 func collectODFMasterAux(doc *Document, stylesTree *ooxml.TreeNode) {
 	if stylesTree == nil {
 		return
@@ -429,8 +433,8 @@ func collectODFMasterAux(doc *Document, stylesTree *ooxml.TreeNode) {
 	}
 }
 
-// collectODFImages 递归收集元素内 draw:image 的 xlink:href（跳过脚注/
-// 批注与缩略图）。
+// collectODFImages recursively collects xlink:href of draw:image inside the
+// element (skipping footnotes/comments and thumbnails).
 func (op *odfParse) collectODFImages(n *ooxml.TreeNode) []string {
 	var out []string
 	var walk func(*ooxml.TreeNode)
@@ -442,7 +446,7 @@ func (op *odfParse) collectODFImages(n *ooxml.TreeNode) []string {
 					out = append(out, href)
 				}
 			case "note", "annotation", "page-thumbnail":
-				// 跳过脚注/批注与缩略图中的图片
+				// skip images inside footnotes/comments and thumbnails
 			default:
 				walk(c)
 			}
@@ -452,8 +456,9 @@ func (op *odfParse) collectODFImages(n *ooxml.TreeNode) []string {
 	return out
 }
 
-// addPicture 把 draw:image 的引用登记为媒体资源并建图片节点：包内路径
-// 读取字节写 ResourceStore（未注入存储时 Media.Ref 保持包内路径）。
+// addPicture registers a draw:image reference as a media resource and creates a
+// picture node: reads bytes from the package path into ResourceStore (when no
+// store is injected, Media.Ref keeps the package path).
 func (op *odfParse) addPicture(parent NodeID, rawHref string) {
 	href := strings.TrimSpace(rawHref)
 	if href == "" {
@@ -487,9 +492,9 @@ func (op *odfParse) addPicture(parent NodeID, rawHref string) {
 	op.doc.AddChild(parent, id)
 }
 
-// appendODFNotes 按文档序提取 ODT 的 text:note 脚注/尾注与
-// office:annotation 批注到备注层（正文行内文本已跳过 note/annotation；
-// 对齐 DOCX 的脚注/批注投影口径）。
+// appendODFNotes extracts ODT text:note footnotes/endnotes and office:annotation
+// comments in document order into the notes layer (inline body text already
+// skips note/annotation; matching the DOCX footnote/comment projection convention).
 func appendODFNotes(doc *Document, root *ooxml.TreeNode) {
 	if root == nil {
 		return
@@ -511,8 +516,8 @@ func appendODFNotes(doc *Document, root *ooxml.TreeNode) {
 	walk(root)
 }
 
-// appendODFAnnotation 把一个 office:annotation 的段落文本追加为备注层节点
-// （dc:creator/dc:date 等元数据元素不产出）。
+// appendODFAnnotation appends the paragraph text of an office:annotation as a
+// notes-layer node (metadata elements like dc:creator/dc:date produce nothing).
 func appendODFAnnotation(doc *Document, ann *ooxml.TreeNode) {
 	var parts []string
 	var walk func(*ooxml.TreeNode)
@@ -542,9 +547,10 @@ func appendODFAnnotation(doc *Document, ann *ooxml.TreeNode) {
 	doc.AddChild(doc.Root, id)
 }
 
-// inlineODFEmbeddedMath 递归预处理：把 draw:frame/draw:object 指向的公式
-// 子文档（Object N/content.xml，含 math:math）内联替换为 math 节点，使
-// odfInlineText/odfOnlyMath 统一产出 LaTeX。
+// inlineODFEmbeddedMath recursively preprocesses the tree: replaces a formula
+// subdocument (Object N/content.xml, containing math:math) referenced by
+// draw:frame/draw:object inline with a math node so odfInlineText/odfOnlyMath
+// uniformly produce LaTeX.
 func inlineODFEmbeddedMath(z *zipPackage, n *ooxml.TreeNode) {
 	if n == nil {
 		return
@@ -566,8 +572,8 @@ func inlineODFEmbeddedMath(z *zipPackage, n *ooxml.TreeNode) {
 	}
 }
 
-// resolveODFObjectMath 解析 frame/object 内的 draw:object xlink:href，读取
-// 目标对象部件（"<对象目录>/content.xml"）并返回其中的 math:math 子树。
+// resolveODFObjectMath resolves draw:object xlink:href inside frame/object, reads
+// the target object part ("<object dir>/content.xml"), and returns its math:math subtree.
 func resolveODFObjectMath(z *zipPackage, node *ooxml.TreeNode) *ooxml.TreeNode {
 	tree := resolveODFObjectContent(z, node)
 	if tree == nil {
@@ -579,7 +585,7 @@ func resolveODFObjectMath(z *zipPackage, node *ooxml.TreeNode) *ooxml.TreeNode {
 	return findDescendantByName(tree, "math")
 }
 
-// findDescendantByName 深度优先查找指定 Local 名后代（不含自身）。
+// findDescendantByName finds a descendant with the given Local name depth-first (excluding self).
 func findDescendantByName(n *ooxml.TreeNode, name string) *ooxml.TreeNode {
 	for _, c := range n.Children {
 		if c.Name == name {
@@ -592,8 +598,9 @@ func findDescendantByName(n *ooxml.TreeNode, name string) *ooxml.TreeNode {
 	return nil
 }
 
-// odfOnlyMath 报告段落是否仅含一个 math 子元素（无其它文本/元素），
-// 是则返回其 LaTeX（对齐 DocVortex 纯公式段落 → 公式块）。
+// odfOnlyMath reports whether the paragraph contains only a single math child
+// element (no other text/elements), returning its LaTeX if so (matching
+// DocVortex pure-formula paragraph -> formula block).
 func odfOnlyMath(n *ooxml.TreeNode) string {
 	var mathNode *ooxml.TreeNode
 	for _, seg := range n.Content {
@@ -623,7 +630,7 @@ func (op *odfParse) odtAddFormulaNode(parent NodeID, latex string) {
 	op.doc.AddChild(parent, id)
 }
 
-// appendODFNote 把一个 text:note 的 note-body 段落文本追加为 notes 层节点。
+// appendODFNote appends the note-body paragraph text of a text:note as a notes-layer node.
 func appendODFNote(doc *Document, note *ooxml.TreeNode) {
 	kind := strings.ToLower(strings.TrimSpace(note.Attr("note-class")))
 	if kind == "" {

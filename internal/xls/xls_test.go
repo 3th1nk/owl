@@ -8,17 +8,17 @@ import (
 
 func TestParseFont(t *testing.T) {
 	data := make([]byte, 16+5)
-	binary.LittleEndian.PutUint16(data[0:], 280)    // 高度 14pt（twips/20）
+	binary.LittleEndian.PutUint16(data[0:], 280)    // height 14pt (twips/20)
 	binary.LittleEndian.PutUint16(data[2:], 0x0002) // grbit italic
-	binary.LittleEndian.PutUint16(data[6:], 700)    // 字重 bold
+	binary.LittleEndian.PutUint16(data[6:], 700)    // weight bold
 	data[14] = 5
-	data[15] = 0 // 压缩单字节名字
+	data[15] = 0 // compressed single-byte name
 	copy(data[16:], "Arial")
 	f := parseFont(data, true, 1252)
 	if f.Name != "Arial" || f.Size != 14 || !f.Bold || !f.Italic {
 		t.Errorf("parseFont = %+v", f)
 	}
-	// BIFF5：14 字节头 + cch u8 + 代码页单字节名。
+	// BIFF5: 14-byte header + cch u8 + codepage single-byte name.
 	legacy := make([]byte, 15+5)
 	binary.LittleEndian.PutUint16(legacy[0:], 220)
 	binary.LittleEndian.PutUint16(legacy[6:], 700)
@@ -41,6 +41,6 @@ func TestReadHyperlinkTarget(t *testing.T) {
 		binary.LittleEndian.PutUint16(payload[36+i*2:], c)
 	}
 	if got := readHyperlinkTarget(payload); got != url {
-		t.Errorf("readHyperlinkTarget = %q, 期望 %q", got, url)
+		t.Errorf("readHyperlinkTarget = %q, want %q", got, url)
 	}
 }

@@ -5,14 +5,14 @@ import (
 	"strings"
 )
 
-// 内置编码表的差异项：0x20–0x7E 与 0xA0–0xFF 同 Latin-1 直映，
-// 表只记录差异位。数据取自 ISO 32000 附录 D（StandardEncoding）
-// 与 Microsoft CP1252（WinAnsiEncoding）。
+// Diffs of the built-in encoding tables: 0x20-0x7E and 0xA0-0xFF map directly
+// like Latin-1, so the tables record only differing positions. Data from
+// ISO 32000 Annex D (StandardEncoding) and Microsoft CP1252 (WinAnsiEncoding).
 
-// standardDiff 为 StandardEncoding 相对 Latin-1 的差异。
+// standardDiff holds StandardEncoding's differences from Latin-1.
 var standardDiff = map[byte]rune{
 	0xA0: ' ', 0xA8: '¨', 0xAF: '¯', 0xAD: '-',
-	// 0x80–0x9F 区（Latin-1 未定义）：对齐 CP1252 惯用位。
+	// 0x80-0x9F range (undefined in Latin-1): aligned to the usual CP1252 positions.
 	0x82: '‚', 0x83: 'ƒ', 0x84: '„', 0x85: '…', 0x86: '†', 0x87: '‡',
 	0x88: 'ˆ', 0x89: '‰', 0x8A: 'Š', 0x8B: '‹', 0x8C: 'Œ', 0x8E: 'Ž',
 	0x91: '\'', 0x92: '\'', 0x93: '"', 0x94: '"', 0x95: '•', 0x96: '–',
@@ -20,9 +20,9 @@ var standardDiff = map[byte]rune{
 	0x9E: 'ž', 0x9F: 'Ÿ',
 }
 
-// winAnsiDiff 为 WinAnsiEncoding 相对 Latin-1 的差异。0xAD 按规范
-// 附录 D 为 hyphen（U+002D），与 CP1252 的 soft hyphen（U+00AD）
-// 不同——曾按 CP1252 直通，poppler 输出 '-'。
+// winAnsiDiff holds WinAnsiEncoding's differences from Latin-1. Per spec
+// Annex D, 0xAD is hyphen (U+002D), unlike CP1252's soft hyphen (U+00AD) --
+// previously passed through per CP1252; poppler outputs '-'.
 var winAnsiDiff = map[byte]rune{
 	0x80: '€', 0x82: '‚', 0x83: 'ƒ', 0x84: '„', 0x85: '…', 0x86: '†',
 	0x87: '‡', 0x88: 'ˆ', 0x89: '‰', 0x8A: 'Š', 0x8B: '‹', 0x8C: 'Œ',
@@ -31,9 +31,10 @@ var winAnsiDiff = map[byte]rune{
 	0x9C: 'œ', 0x9E: 'ž', 0x9F: 'Ÿ', 0xAD: '-',
 }
 
-// macRomanDiff 为 MacRomanEncoding（ISO 32000 附录 D.3）0x80-0xFF 段的
-// 字节→Rune 映射（0x20-0x7E 与 ASCII 一致走默认路径）。数据源 Adobe
-// AGL，经 pdf.js glyphlist.js 载体核对（NOTICE 登记第 7 项）。
+// macRomanDiff is the byte->Rune mapping for MacRomanEncoding (ISO 32000
+// Annex D.3) in the 0x80-0xFF range (0x20-0x7E matches ASCII and uses the
+// default path). Data source: Adobe AGL, checked against pdf.js glyphlist.js
+// (NOTICE item 7).
 var macRomanDiff = map[byte]rune{
 	0x80: 0x00C4, // Adieresis
 	0x81: 0x00C5, // Aring
@@ -165,7 +166,7 @@ var macRomanDiff = map[byte]rune{
 	0xFF: 0x02C7, // caron
 }
 
-// latin1Rune 直接映射；控制区映射为替换符。
+// latin1Rune maps directly; control characters map to the replacement character.
 func latin1Rune(c byte) rune {
 	if c < 0x20 || c == 0x7F {
 		return '\uFFFD'
@@ -173,7 +174,7 @@ func latin1Rune(c byte) rune {
 	return rune(c)
 }
 
-// standardRune 按标准编码映射。
+// standardRune maps via StandardEncoding.
 func standardRune(c byte) rune {
 	if r, ok := standardDiff[c]; ok {
 		return r
@@ -184,7 +185,7 @@ func standardRune(c byte) rune {
 	return latin1Rune(c)
 }
 
-// winAnsiRune 按 WinAnsi 编码映射。
+// winAnsiRune maps via WinAnsiEncoding.
 func winAnsiRune(c byte) rune {
 	if r, ok := winAnsiDiff[c]; ok {
 		return r
@@ -192,7 +193,7 @@ func winAnsiRune(c byte) rune {
 	return latin1Rune(c)
 }
 
-// macRomanRune 按 MacRoman 编码映射（0x20-0x7E 与 ASCII 一致走默认）。
+// macRomanRune maps via MacRomanEncoding (0x20-0x7E matches ASCII and uses the default).
 func macRomanRune(c byte) rune {
 	if r, ok := macRomanDiff[c]; ok {
 		return r
@@ -203,9 +204,10 @@ func macRomanRune(c byte) rune {
 	return latin1Rune(c)
 }
 
-// glyphNames 为 PDF glyph 名到 Rune 的映射：覆盖 /Differences 数组
-// 里常见的名字集（ISO 32000 附录 D 的 WinAnsi 名与 Agl 常用名）。
-// 数据按名与码位的规范对照整理（2026-12-11 核对）。
+// glyphNames maps PDF glyph names to Runes: covers the common name set in
+// /Differences arrays (WinAnsi names from ISO 32000 Annex D and common AGL
+// names). Compiled by checking names against spec code positions (verified
+// 2026-12-11).
 var glyphNames = map[string]rune{
 	"space": 0x20, "exclam": '!', "quotedbl": '"', "numbersign": '#',
 	"dollar": '$', "percent": '%', "ampersand": '&', "quotesingle": '\'',
@@ -263,8 +265,9 @@ var glyphNames = map[string]rune{
 	"florin": 0x83, "Gold": 0x80,
 }
 
-// glyphNameRune 把 glyph 名解析为 Rune：uniXXXX/uXXXX 变体直接取码点，
-// 其余查内置名表；未知名返回 -1。
+// GlyphNameRune resolves a glyph name to a Rune: uniXXXX/uXXXX variants take
+// the code point directly, others look up the built-in name table; unknown
+// names return -1.
 func GlyphNameRune(name string) rune {
 	if strings.HasPrefix(name, "uni") && len(name) >= 7 && len(name)%2 == 1 {
 		if v, err := strconv.ParseUint(name[3:], 16, 32); err == nil && v <= 0x10FFFF && !(v >= 0xD800 && v <= 0xDFFF) {
@@ -282,9 +285,10 @@ func GlyphNameRune(name string) rune {
 	return -1
 }
 
-// DingbatsNameRune 把 ZapfDingbats 专属字形名（aNN，AGL 不含）解析为
-// Rune；查不到返回 0。仅限 ZapfDingbats 字体上下文调用——aNN 也是
-// Type 3 等字体的码位命名约定，全局映射会张冠李戴。
+// DingbatsNameRune resolves ZapfDingbats-specific glyph names (aNN, not in
+// AGL) to a Rune; returns 0 if not found. Call only in the ZapfDingbats font
+// context -- aNN is also a code-position naming convention in Type 3 and other
+// fonts, so a global mapping would mismatch.
 func DingbatsNameRune(name string) rune {
 	if r, ok := dingbatsNames[name]; ok {
 		return r
@@ -292,9 +296,10 @@ func DingbatsNameRune(name string) rune {
 	return 0
 }
 
-// WinAnsiRunes 返回 WinAnsiEncoding（CP1252）的 0–255 码位 → rune
-// 表（写出方向用：rune 反查码位再取字宽/写内容流）。表与解码路径
-// 同源（winAnsiDiff + Latin-1 缺省），0 号位为 0。
+// WinAnsiRunes returns the code -> rune table for WinAnsiEncoding (CP1252)
+// over 0-255 (for the write path: reverse-lookup a rune to a code, then take
+// its width/write the content stream). The table shares its source with the
+// decode path (winAnsiDiff + Latin-1 default); position 0 is 0.
 func WinAnsiRunes() *[256]rune {
 	var arr [256]rune
 	for c := 0; c < 256; c++ {

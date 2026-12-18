@@ -13,25 +13,27 @@ import (
 	htmlextract "github.com/3th1nk/owl/internal/html"
 )
 
-// htmlMedia 为 HTML 后端的归档媒体解析上下文：resolve 按 img src 返回
-// 归档内引用名、字节与 MIME（EPUB/MHTML 归档图片）；字节经 store 写入
-// ResourceStore 并回填 Media 元数据（未注入存储时 Ref 保持归档内路径）。
+// htmlMedia is the archive media resolution context for the HTML backend:
+// resolve returns the in-archive ref name, bytes, and MIME for an img src
+// (EPUB/MHTML archive images); bytes are written via store into ResourceStore
+// and Media metadata is backfilled (without a store, Ref keeps the archive path).
 type htmlMedia struct {
 	ctx     context.Context
 	store   ResourceStore
 	resolve func(src string) (ref string, data []byte, mime string, ok bool)
 }
 
-// parseHTML 把 HTML 解析为 IR：优先用 Readability 算法抽取正文，
-// 失败时回退到全文档转换（剥除明显非正文的元素）。
-// 抽取是否生效记录在根节点的 "html.mode" 属性。
+// parseHTML parses HTML into IR: Readability extraction first, falling back to
+// full-document conversion (stripping obvious non-body elements) on failure.
+// Whether extraction took effect is recorded in root attr "html.mode".
 func parseHTML(ctx context.Context, doc *Document, data []byte) error {
 	return parseHTMLWith(ctx, doc, data, doc.Root, true)
 }
 
-// parseHTMLWith 把 HTML 字节投影为 IR 节点挂到 parent。withTitle 控制
-// 是否从文档元数据产出标题节点（EPUB 多章与 EML 正文不重复取 <title>）；
-// media 非空时 img 的 src 由归档解析器取字节（EPUB/MHTML 归档图片）。
+// parseHTMLWith projects HTML bytes as IR nodes under parent. withTitle controls
+// whether a title node is emitted from document metadata (EPUB chapters and EML
+// bodies do not re-take <title>); when media is non-nil, img src bytes come from
+// the archive resolver (EPUB/MHTML archive images).
 func parseHTMLWith(ctx context.Context, doc *Document, data []byte, parent NodeID, withTitle bool, media ...*htmlMedia) error {
 	if err := ctxErr(ctx); err != nil {
 		return err
@@ -40,8 +42,9 @@ func parseHTMLWith(ctx context.Context, doc *Document, data []byte, parent NodeI
 	if err != nil {
 		return err
 	}
-	// 先收集脚注/尾注元素并从正文树移除（DocVortex 脚注语义：不进正文
-	// 流，单独成备注节点）；随后正文抽取不再看到这些子树。
+	// Collect footnote/endnote elements and remove them from the body tree first
+	// (DocVortex footnote semantics: not in the body flow, separate notes nodes);
+	// body extraction then no longer sees these subtrees.
 	notes := collectHTMLNotes(parsed)
 
 	h := &htmlParser{doc: doc, ctx: ctx}
@@ -54,7 +57,7 @@ func parseHTMLWith(ctx context.Context, doc *Document, data []byte, parent NodeI
 		h.mode = "readability"
 		h.originPaths = paths
 	} else {
-		// full 模式先记录未剪枝原树路径，与 readability 保持同一原树溯源口径。
+		// full mode records unpruned original-tree paths first, matching readability's original-tree provenance criterion.
 		h.originPaths = htmlextract.BuildDOMPaths(parsed)
 		content = fullDocumentContent(parsed)
 		h.mode = "full"
@@ -69,10 +72,11 @@ func parseHTMLWith(ctx context.Context, doc *Document, data []byte, parent NodeI
 		}
 	}
 
-	// 文档标题：按 readability.js 的 metadata title 优先级链选择
-	//（jsonld → dc:title → dcterm:title → og:title → weibo 系 →
-	// meta title → twitter:title → parsely-title → <title> 元素带
-	// 分隔符截断）。此前只输出 <title> 原文，同源基准对照仅 17.1%。
+	// Document title: chosen via readability.js's metadata title priority chain
+	// (jsonld -> dc:title -> dcterm:title -> og:title -> weibo family ->
+	// meta title -> twitter:title -> parsely-title -> <title> element with
+	// separator truncation). Previously only raw <title> was emitted; same-source
+	// baseline comparison was only 17.1%.
 	if withTitle {
 		if s := htmlTitle(parsed); s != "" {
 			id := doc.NewNode()
@@ -93,20 +97,20 @@ func parseHTMLWith(ctx context.Context, doc *Document, data []byte, parent NodeI
 	return nil
 }
 
-// htmlNote 为 HTML/EPUB 中的单条脚注/尾注。
+// htmlNote is a single footnote/endnote in HTML/EPUB.
 type htmlNote struct {
 	kind string // footnote | endnote
 	text string
 }
 
-// htmlFootnoteTokens 为 DocVortex 识别的脚注 class/id 语义 token。
+// htmlFootnoteTokens are the footnote class/id semantic tokens recognized by DocVortex.
 var htmlFootnoteTokens = map[string]bool{
 	"footnote": true, "figure-footnote": true, "image-footnote": true,
 	"table-footnote": true, "chart-footnote": true, "code-footnote": true,
 	"docvortex-footnote": true,
 }
 
-// htmlNoteBlockTags 为可承载脚注语义的块级标签（blockTags + li/aside）。
+// htmlNoteBlockTags are block tags that can carry footnote semantics (blockTags + li/aside).
 var htmlNoteBlockTags = map[string]bool{
 	"p": true, "div": true, "section": true, "article": true, "main": true,
 	"header": true, "blockquote": true, "figure": true, "figcaption": true,
@@ -114,8 +118,8 @@ var htmlNoteBlockTags = map[string]bool{
 	"address": true, "details": true, "summary": true, "li": true, "aside": true,
 }
 
-// htmlAttrByPrefixed 取带前缀属性（如 epub:type）；兼容 x/net/html 的
-// 命名空间属性与字面量键两种形态。
+// htmlAttrByPrefixed returns a prefixed attribute (e.g. epub:type); supports
+// both x/net/html namespaced attrs and literal keys.
 func htmlAttrByPrefixed(n *xhtml.Node, prefix, local string) string {
 	for _, a := range n.Attr {
 		if a.Namespace == prefix && strings.EqualFold(a.Key, local) {
@@ -137,7 +141,7 @@ func htmlHasToken(s, token string) bool {
 	return false
 }
 
-// htmlNoteKind 判断元素是否为单条 EPUB/HTML 脚注或尾注。
+// htmlNoteKind reports whether an element is a single EPUB/HTML footnote or endnote.
 func htmlNoteKind(n *xhtml.Node) string {
 	if n == nil || n.Type != xhtml.ElementNode || !htmlNoteBlockTags[n.Data] {
 		return ""
@@ -162,7 +166,8 @@ func htmlNoteKind(n *xhtml.Node) string {
 	return ""
 }
 
-// htmlNoteText 提取脚注元素的纯文本（块边界换行，去空行）。
+// htmlNoteText extracts plain text from a footnote element (newlines at block
+// boundaries, blank lines removed).
 func htmlNoteText(n *xhtml.Node) string {
 	var b strings.Builder
 	var walk func(*xhtml.Node)
@@ -176,7 +181,7 @@ func htmlNoteText(n *xhtml.Node) string {
 				case "br":
 					b.WriteByte('\n')
 				case "script", "style":
-					// 跳过
+					// skip
 				default:
 					if blockTags[c.Data] {
 						b.WriteByte('\n')
@@ -199,8 +204,9 @@ func htmlNoteText(n *xhtml.Node) string {
 	return strings.Join(lines, "\n")
 }
 
-// collectHTMLNotes 从原 DOM 中摘出脚注/尾注元素（返回文本并从树上移除），
-// 避免 Readability/full 两条路径重复产出或丢失。
+// collectHTMLNotes removes footnote/endnote elements from the original DOM
+// (returns text and removes from tree) so the Readability/full paths neither
+// duplicate nor lose them.
 func collectHTMLNotes(root *xhtml.Node) []htmlNote {
 	var notes []htmlNote
 	var walk func(*xhtml.Node)
@@ -225,7 +231,7 @@ func collectHTMLNotes(root *xhtml.Node) []htmlNote {
 	return notes
 }
 
-// appendHTMLNotes 把脚注/尾注文本追加为备注层节点。
+// appendHTMLNotes appends footnote/endnote text as notes-layer nodes.
 func appendHTMLNotes(doc *Document, notes []htmlNote) {
 	for _, nt := range notes {
 		id := doc.NewNode()
@@ -238,13 +244,14 @@ func appendHTMLNotes(doc *Document, notes []htmlNote) {
 	}
 }
 
-// htmlTitle 按 readability.js 的 metadata title 优先级链选标题。
-// meta 的 name/property 归一化（lowercase、去空格、点转冒号）并按
-// 空格拆多值匹配；<title> 元素 fallback 时应用层级分隔符截断
-// （_getArticleTitle 的主截断段）。
+// htmlTitle picks the title via readability.js's metadata title priority chain.
+// meta name/property is normalized (lowercase, spaces removed, dots to colons)
+// and split on spaces for multi-value matching; the <title> element fallback
+// applies heading separator truncation (_getArticleTitle's main truncation).
 func htmlTitle(root *xhtml.Node) string {
-	// readability.js 的两条匹配规则（原文照搬语义）：
-	// property 形态正则全局匹配取首命中；name 形态全串锚定。
+	// readability.js's two matching rules (semantics copied verbatim):
+	// property form uses a global regex taking the first hit; name form is
+	// full-string anchored.
 	var propertyRe = regexp.MustCompile(
 		`(?i)\s*(article|dc|dcterm|og|twitter)\s*:\s*(author|creator|description|published_time|title|site_name)\s*`)
 	var nameRe = regexp.MustCompile(
@@ -263,7 +270,7 @@ func htmlTitle(root *xhtml.Node) string {
 				if content == "" {
 					return
 				}
-				// property 形态：正则匹配取首个命中 token。
+				// property form: regex match takes the first hit token.
 				if prop != "" {
 					if m := propertyRe.FindString(prop); m != "" {
 						key := strings.ReplaceAll(strings.ToLower(m), " ", "")
@@ -271,7 +278,7 @@ func htmlTitle(root *xhtml.Node) string {
 						return
 					}
 				}
-				// name 形态：全串锚定匹配（不命中跳过，如 004 的 author="FAIL"）。
+				// name form: full-string anchored match (skip on miss, e.g. 004's author="FAIL").
 				if nm != "" && nameRe.MatchString(nm) {
 					key := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(nm, " ", ""), ".", ":"))
 					values[key] = strings.TrimSpace(content)
@@ -290,7 +297,7 @@ func htmlTitle(root *xhtml.Node) string {
 				collect(n)
 				titleElem = strings.TrimSpace(txt.String())
 			case "script":
-				// JSON-LD 的 title 字段（宽松解析顶层对象）。
+				// JSON-LD title field (lenient parse of the top-level object).
 				if attrOf(n, "type") == "application/ld+json" {
 					var data strings.Builder
 					var collectJS func(*xhtml.Node)
@@ -318,7 +325,7 @@ func htmlTitle(root *xhtml.Node) string {
 	}
 	walkHead(root)
 
-	// readability 的 title 优先级链（源码 metadata.title 赋值序）。
+	// readability title priority chain (source order of metadata.title assignments).
 	pick := func(keys ...string) string {
 		for _, k := range keys {
 			if v, ok := values[k]; ok && v != "" {
@@ -335,7 +342,7 @@ func htmlTitle(root *xhtml.Node) string {
 	return truncateArticleTitle(titleElem)
 }
 
-// attrOf 取元素属性值。
+// attrOf returns an element attribute value.
 func attrOf(n *xhtml.Node, key string) string {
 	for _, a := range n.Attr {
 		if a.Key == key {
@@ -345,9 +352,9 @@ func attrOf(n *xhtml.Node, key string) string {
 	return ""
 }
 
-// truncateArticleTitle 应用 readability.js _getArticleTitle 的层级
-// 分隔符截断：标题含 " | " / " - " 等分隔时截到最后一个分隔符前的
-// 部分（站点名在分隔符之后的常见形态）。
+// truncateArticleTitle applies readability.js _getArticleTitle's heading
+// separator truncation: when the title contains separators like " | " / " - ",
+// cut before the last separator (the common shape where the site name follows the separator).
 func truncateArticleTitle(s string) string {
 	sepRe := regexp.MustCompile(`\s[|\-–—/>»]\s`)
 	locs := sepRe.FindAllStringIndex(s, -1)
@@ -357,19 +364,21 @@ func truncateArticleTitle(s string) string {
 	return s[:locs[len(locs)-1][0]]
 }
 
-// htmlParser 持有单次 HTML 解析的上下文。originPaths 仅 readability
-// 模式使用：把抽取副本中的节点映射回原文档 DOM 路径，使两种模式的
-// 溯源口径一致（均指向原文档树；映射不到的副本生成节点回落副本内路径）。
+// htmlParser holds the state for one HTML parse. originPaths is only used in
+// readability mode: it maps nodes in the extracted copy back to original
+// document DOM paths so both modes share one provenance criterion (both point to
+// the original document tree; unmapped copy-generated nodes fall back to copy paths).
 type htmlParser struct {
 	doc         *Document
 	mode        string
 	originPaths map[*xhtml.Node]string
 	media       *htmlMedia
 	ctx         context.Context
-	err         error // 取消错误（首个）
+	err         error // cancellation error (first)
 }
 
-// stripTags 为全文档模式需要整体剥除的元素：脚本样式与典型页面家具。
+// stripTags are elements removed entirely in full-document mode: scripts, styles,
+// and typical page furniture.
 var stripTags = map[string]bool{
 	"script": true, "style": true, "noscript": true, "template": true,
 	"svg": true, "iframe": true, "canvas": true, "object": true, "embed": true,
@@ -378,7 +387,7 @@ var stripTags = map[string]bool{
 	"meta": true, "link": true,
 }
 
-// fullDocumentContent 就地剥除垃圾元素后返回 body（缺失时返回根）。
+// fullDocumentContent strips junk elements in place and returns body (or root if missing).
 func fullDocumentContent(root *xhtml.Node) *xhtml.Node {
 	var strip func(*xhtml.Node)
 	strip = func(n *xhtml.Node) {
@@ -401,7 +410,7 @@ func fullDocumentContent(root *xhtml.Node) *xhtml.Node {
 	return root
 }
 
-// htmlHeadingLevel 返回 h1–h6 的层级，非标题返回 0。
+// htmlHeadingLevel returns the h1-h6 level, or 0 for non-headings.
 func htmlHeadingLevel(name string) int {
 	switch name {
 	case "h1":
@@ -420,7 +429,7 @@ func htmlHeadingLevel(name string) int {
 	return 0
 }
 
-// blockTags 为需要按块处理的标签。
+// blockTags are tags handled as blocks.
 var blockTags = map[string]bool{
 	"p": true, "div": true, "section": true, "article": true, "main": true,
 	"header": true, "blockquote": true, "figure": true, "figcaption": true,
@@ -428,7 +437,7 @@ var blockTags = map[string]bool{
 	"hr": true, "address": true, "details": true, "summary": true,
 }
 
-// block 把 HTML 元素子树转换为 IR 节点并挂到 parent 下。
+// block converts an HTML element subtree into IR nodes under parent.
 func (h *htmlParser) block(n *xhtml.Node, parent NodeID) {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		if c.Type != xhtml.ElementNode {
@@ -438,7 +447,7 @@ func (h *htmlParser) block(n *xhtml.Node, parent NodeID) {
 	}
 }
 
-// blockNode 转换单个块级元素。
+// blockNode converts a single block element.
 func (h *htmlParser) blockNode(n *xhtml.Node, parent NodeID) {
 	if h.err == nil {
 		h.err = ctxErr(h.ctx)
@@ -474,8 +483,9 @@ func (h *htmlParser) blockNode(n *xhtml.Node, parent NodeID) {
 	case "li":
 		node := h.newBlockNode(parent, n)
 		node.Type = LabelListItem
-		// 首段短语内容作为列表项正文；仅递归块级子节点（嵌套列表等），
-		// 行内内容已在正文中，不再重复转换。
+		// Leading phrasing content becomes the list item text; recurse only block
+		// children (nested lists etc.) -- inline content is already in the text
+		// and is not converted again.
 		node.Text = strings.TrimSpace(h.listItemText(n, node.ID))
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			if c.Type == xhtml.ElementNode && (blockTags[c.Data] || htmlHeadingLevel(c.Data) > 0) {
@@ -486,7 +496,7 @@ func (h *htmlParser) blockNode(n *xhtml.Node, parent NodeID) {
 	case "pre":
 		node := h.newBlockNode(parent, n)
 		node.Type = LabelCode
-		// pre 保留原始空白；若内部只有单个 code 元素则取其文本。
+		// pre preserves raw whitespace; if it holds a single code element, take its text.
 		if codes := htmlextract.CollectByTag(n, "code"); len(codes) == 1 &&
 			len(htmlextract.ElementChildren(n)) == 1 {
 			code := codes[0]
@@ -502,14 +512,14 @@ func (h *htmlParser) blockNode(n *xhtml.Node, parent NodeID) {
 		h.table(n, parent)
 
 	case "blockquote", "figure":
-		// 引用与图片容器无独立语义，内部块提升到上一层。
+		// blockquote and figure have no standalone semantics; lift inner blocks to the parent.
 		h.block(n, parent)
 
 	case "hr":
-		// 分隔线无内容语义。
+		// Horizontal rules carry no content semantics.
 
 	default:
-		// 容器或未识别元素：含块级子则递归子块；否则作为文本块。
+		// Container or unrecognized element: recurse if it has block children; otherwise treat as a text block.
 		if hasHTMLBlockChild(n) {
 			h.block(n, parent)
 			return
@@ -524,7 +534,7 @@ func (h *htmlParser) blockNode(n *xhtml.Node, parent NodeID) {
 	}
 }
 
-// hasHTMLBlockChild 判断元素是否含有块级子元素。
+// hasHTMLBlockChild reports whether an element has block-level children.
 func hasHTMLBlockChild(n *xhtml.Node) bool {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		if c.Type == xhtml.ElementNode && (blockTags[c.Data] || htmlHeadingLevel(c.Data) > 0) {
@@ -537,16 +547,17 @@ func hasHTMLBlockChild(n *xhtml.Node) bool {
 	return false
 }
 
-// table 把 HTML 表格转换为 IR 表格节点：th 与 rowspan/colspan 精确保留
-// 为 Cell.Header/RowSpan/ColSpan，被跨度覆盖的格以零值 Cell 占位补齐
-// 行宽——格下标即列下标（tableHTML 的跨度占用与 DOCX vMerge 写出均按
-// 逻辑网格口径；HTML 实测 rowspan 短行曾致导出丢格）。
+// table converts an HTML table into an IR table node: th and rowspan/colspan are
+// preserved exactly as Cell.Header/RowSpan/ColSpan, and cells covered by spans
+// are padded with zero-value Cells to complete row width -- cell index equals
+// column index (tableHTML span occupancy and DOCX vMerge output both follow the
+// logical grid criterion; measured HTML rowspan short rows once dropped cells on export).
 func (h *htmlParser) table(n *xhtml.Node, parent NodeID) {
 	node := h.newBlockNode(parent, n)
 	node.Type = LabelTable
 
 	td := &TableData{}
-	spanLeft := map[int]int{} // 列 → 上方 rowspan 尚未走完的剩余行数
+	spanLeft := map[int]int{} // column -> remaining rows of an active rowspan from above
 	for _, tr := range htmlextract.CollectByTag(n, "tr") {
 		row := []Cell{}
 		col := 0
@@ -554,7 +565,7 @@ func (h *htmlParser) table(n *xhtml.Node, parent NodeID) {
 			if cell.Data != "td" && cell.Data != "th" {
 				continue
 			}
-			for spanLeft[col] > 0 { // 先落被上方跨度覆盖的占位格
+			for spanLeft[col] > 0 { // emit placeholder cells covered by spans from above first
 				row = append(row, Cell{})
 				spanLeft[col]--
 				col++
@@ -579,7 +590,7 @@ func (h *htmlParser) table(n *xhtml.Node, parent NodeID) {
 			}
 			col += maxInt(c.ColSpan, 1)
 		}
-		// 行尾被上方跨度覆盖的剩余列补占位格（短行 + 活跃跨行的场景）。
+		// Pad trailing columns covered by spans from above (short row + active spans).
 		for c := col; spanLeft[c] > 0; c++ {
 			row = append(row, Cell{})
 			spanLeft[c]--
@@ -601,7 +612,7 @@ func (h *htmlParser) table(n *xhtml.Node, parent NodeID) {
 	node.Table = td
 }
 
-// newBlockNode 创建块级 IR 节点，填内容层与 DOM 路径溯源。
+// newBlockNode creates a block IR node with content layer and DOM-path provenance.
 func (h *htmlParser) newBlockNode(parent NodeID, n *xhtml.Node) *Node {
 	id := h.doc.NewNode()
 	node := h.doc.Node(id)
@@ -611,9 +622,10 @@ func (h *htmlParser) newBlockNode(parent NodeID, n *xhtml.Node) *Node {
 	return node
 }
 
-// domPathOf 返回节点的原树 DOM 路径：优先查原文档映射（缺失时向上找
-// 最近带映射的祖先），兜底副本内路径，保证 readability 与 full 两种模式
-// 的溯源口径统一为原 HTML 文档树。
+// domPathOf returns the node's original-tree DOM path: checks the original
+// document map first (walking up to the nearest mapped ancestor on miss), then
+// falls back to the copy path, so readability and full modes share one
+// provenance criterion: the original HTML document tree.
 func (h *htmlParser) domPathOf(n *xhtml.Node) string {
 	if h.originPaths != nil {
 		for cur := n; cur != nil; cur = cur.Parent {
@@ -625,21 +637,22 @@ func (h *htmlParser) domPathOf(n *xhtml.Node) string {
 	return htmlextract.DOMPath(n)
 }
 
-// inlineText 提取行内内容的纯文本；图片节点另建 picture 挂到 owner 下。
+// inlineText extracts plain text of inline content; image nodes create picture
+// nodes under owner.
 func (h *htmlParser) inlineText(n *xhtml.Node, owner NodeID) string {
 	var b strings.Builder
 	h.writeInline(&b, n, owner)
 	return b.String()
 }
 
-// writeInline 递归拼接行内节点的文本。
+// writeInline recursively concatenates text of inline nodes.
 func (h *htmlParser) writeInline(b *strings.Builder, n *xhtml.Node, owner NodeID) {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		switch {
 		case c.Type == xhtml.TextNode:
 			b.WriteString(c.Data)
 		case c.Type != xhtml.ElementNode:
-			// 注释与 doctype 跳过。
+			// Skip comments and doctype.
 		case c.Data == "br":
 			b.WriteString("\n")
 		case c.Data == "img":
@@ -650,15 +663,15 @@ func (h *htmlParser) writeInline(b *strings.Builder, n *xhtml.Node, owner NodeID
 			h.recordLink(c, owner)
 			h.writeInline(b, c, owner)
 		case stripTags[c.Data]:
-			// 跳过脚本样式等。
+			// Skip scripts, styles, etc.
 		default:
 			h.writeInline(b, c, owner)
 		}
 	}
 }
 
-// listItemText 提取列表项的首段短语内容作为正文；块级子节点由调用方
-// 单独递归，不在正文中重复。
+// listItemText extracts the leading phrasing content of a list item as text;
+// block children are recursed separately by the caller and not duplicated here.
 func (h *htmlParser) listItemText(n *xhtml.Node, owner NodeID) string {
 	var b strings.Builder
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
@@ -678,8 +691,8 @@ func (h *htmlParser) listItemText(n *xhtml.Node, owner NodeID) string {
 	return b.String()
 }
 
-// htmlImageCandidates 返回 img 的候选图片地址：src 优先，其次自身
-// srcset 与父 picture 的 source srcset（对齐 DocVortex 归档回退）。
+// htmlImageCandidates returns candidate image URLs for img: src first, then its
+// own srcset and the parent picture's source srcset (matches DocVortex archive fallback).
 func htmlImageCandidates(img *xhtml.Node) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -711,9 +724,10 @@ func htmlImageCandidates(img *xhtml.Node) []string {
 	return out
 }
 
-// addPicture 把 img 登记为媒体引用并建 picture 子节点；归档上下文可解析
-// 到图片字节时写入 ResourceStore 并回填元数据（EPUB/MHTML 归档图片），
-// src 未命中时按 srcset / picture source 候选回退。
+// addPicture registers img as a media reference and creates a picture child
+// node; when archive context resolves image bytes, they are written to
+// ResourceStore and metadata backfilled (EPUB/MHTML archive images); on src
+// miss it falls back to srcset / picture source candidates.
 func (h *htmlParser) addPicture(img *xhtml.Node, parent NodeID) {
 	idx := len(h.doc.Media)
 	alt := htmlextract.Attr(img, "alt")
@@ -743,7 +757,7 @@ func (h *htmlParser) addPicture(img *xhtml.Node, parent NodeID) {
 	h.doc.AddChild(parent, id)
 }
 
-// recordLink 把链接地址追加到所在节点的 Links。
+// recordLink appends the link URL to the owning node's Links.
 func (h *htmlParser) recordLink(a *xhtml.Node, owner NodeID) {
 	href := htmlextract.Attr(a, "href")
 	if href == "" || owner < 0 {

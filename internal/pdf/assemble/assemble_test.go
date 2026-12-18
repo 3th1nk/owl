@@ -7,7 +7,7 @@ func lineAt(y, size float64, pageH float64, text string, page int) Line {
 }
 
 func TestEdgeZoneAndRepeat(t *testing.T) {
-	// 3 页：页 1/2 顶部重复 "Company Report"，页 3 顶部独立文本。
+	// 3 pages: pages 1/2 repeat "Company Report" at top, page 3 has unique top text.
 	pages := [][]Line{
 		{lineAt(760, 8, 792, "Company Report", 1), lineAt(650, 12, 792, "Body text one here", 1), lineAt(40, 10, 792, "1", 1)},
 		{lineAt(760, 8, 792, "Company Report", 2), lineAt(650, 12, 792, "Body text two here", 2), lineAt(40, 10, 792, "2", 2)},
@@ -16,21 +16,21 @@ func TestEdgeZoneAndRepeat(t *testing.T) {
 	out := Classify(pages)
 
 	if out[0][0].Kind != KindHeader {
-		t.Errorf("重复页眉应判 header, 得到 %v", out[0][0].Kind)
+		t.Errorf("repeated header kind = %v, want header", out[0][0].Kind)
 	}
 	if out[2][0].Kind != KindBody {
-		t.Errorf("非重复顶区行应保持 body, 得到 %v", out[2][0].Kind)
+		t.Errorf("non-repeated top line kind = %v, want body", out[2][0].Kind)
 	}
 	if out[0][2].Kind != KindFooter || out[1][2].Kind != KindFooter {
-		t.Errorf("页码行应判 footer: %v %v", out[0][2].Kind, out[1][2].Kind)
+		t.Errorf("page number lines kind = %v %v, want footer", out[0][2].Kind, out[1][2].Kind)
 	}
 	if out[0][1].Kind != KindBody {
-		t.Errorf("正文字应保持 body, 得到 %v", out[0][1].Kind)
+		t.Errorf("body line kind = %v, want body", out[0][1].Kind)
 	}
 }
 
 func TestTitleLevels(t *testing.T) {
-	// 基准 12：标题 24（一档）与 16（二档），正文 12。
+	// Base size 12: titles at 24 (level 1) and 16 (level 2), body at 12.
 	pages := [][]Line{
 		{
 			lineAt(700, 24, 792, "Annual Report", 1),
@@ -43,13 +43,13 @@ func TestTitleLevels(t *testing.T) {
 	}
 	out := Classify(pages)
 	if out[0][0].Kind != KindTitle || !out[0][0].DocTitle || out[0][0].Level != 1 {
-		t.Errorf("最高档应为文档标题: %+v", out[0][0])
+		t.Errorf("top tier = %+v, want document title", out[0][0])
 	}
 	if out[1][0].Kind != KindTitle || out[1][0].DocTitle || out[1][0].Level != 2 {
-		t.Errorf("次档应为二级标题: %+v", out[1][0])
+		t.Errorf("second tier = %+v, want level 2 title", out[1][0])
 	}
 	if out[0][1].Kind != KindBody {
-		t.Errorf("基准字号行应为正文: %+v", out[0][1])
+		t.Errorf("base size line = %+v, want body", out[0][1])
 	}
 }
 
@@ -66,17 +66,17 @@ func TestListDetection(t *testing.T) {
 	want := []bool{true, true, true, false}
 	for i, w := range want {
 		if out[0][i].List != w {
-			t.Errorf("行 %d List = %v, 期望 %v", i, out[0][i].List, w)
+			t.Errorf("line %d List = %v, want %v", i, out[0][i].List, w)
 		}
 	}
 	if out[0][0].ListText != "Bullet item text here" {
-		t.Errorf("符号剥离 = %q", out[0][0].ListText)
+		t.Errorf("bullet prefix stripped = %q", out[0][0].ListText)
 	}
 	if out[0][1].ListText != "Numbered item text" {
-		t.Errorf("编号剥离 = %q", out[0][1].ListText)
+		t.Errorf("number prefix stripped = %q", out[0][1].ListText)
 	}
 	if out[0][2].ListText != "中文序号项目" {
-		t.Errorf("中文序号剥离 = %q", out[0][2].ListText)
+		t.Errorf("Chinese number prefix stripped = %q", out[0][2].ListText)
 	}
 }
 
@@ -86,12 +86,12 @@ func TestBaseFontSizeMode(t *testing.T) {
 		{lineAt(650, 12, 792, "Body line number three", 2), lineAt(620, 24, 792, "Big Title Here", 2)},
 	}
 	if got := BaseFontSize(pages); got != 12 {
-		t.Errorf("基准字号 = %v, 期望 12（众数）", got)
+		t.Errorf("base font size = %v, want 12 (mode)", got)
 	}
 }
 
 func TestOrderColumns(t *testing.T) {
-	// 两栏：左栏 x 100–250、右栏 x 350–500，各 3 行（y 交错）。
+	// Two columns: left x 100-250, right x 350-500, 3 lines each (interleaved y).
 	mk := func(x0, y float64, text string) Line {
 		return Line{Text: text, X0: x0, X1: x0 + 120, Y: y, Size: 12, Page: 1, PageWidth: 612, PageHeight: 792}
 	}
@@ -104,19 +104,19 @@ func TestOrderColumns(t *testing.T) {
 		mk(350, 610, "right-c"),
 	}
 	out := OrderColumns(lines, 612)
-	// 栏序重排后：左栏三行在前，右栏三行在后。
+	// After column reorder: left column's 3 lines first, right column's 3 lines after.
 	if len(out) != 6 {
-		t.Fatalf("行数 = %d", len(out))
+		t.Fatalf("line count = %d", len(out))
 	}
 	for i, want := range []string{"left-a", "left-b", "left-c", "right-a", "right-b", "right-c"} {
 		if out[i].Text != want {
-			t.Errorf("行 %d = %q, 期望 %q", i, out[i].Text, want)
+			t.Errorf("line %d = %q, want %q", i, out[i].Text, want)
 		}
 	}
 }
 
 func TestOrderColumnsSingleColumn(t *testing.T) {
-	// 无空白带的单栏布局：应原样返回（不重排）。
+	// Single-column layout with no whitespace bands: returned unchanged (no reorder).
 	mk := func(x0, y float64, text string) Line {
 		return Line{Text: text, X0: x0, X1: x0 + 200, Y: y, Size: 12, Page: 1, PageWidth: 612, PageHeight: 792}
 	}
@@ -127,19 +127,19 @@ func TestOrderColumnsSingleColumn(t *testing.T) {
 	}
 	out := OrderColumns(lines, 612)
 	if len(out) != 3 || out[0].Text != "full-width-a" {
-		t.Errorf("单栏布局不应重排")
+		t.Errorf("single-column layout should not be reordered")
 	}
 }
 
 func TestDisplayMathExcludedFromTitles(t *testing.T) {
 	pages := [][]Line{
 		{
-			lineAt(695, 20, 792, "—————", 1),                          // 纯装饰符号，不得抢占 DocTitle
-			lineAt(680, 18, 792, "f(x) = ∑ a_i x^i (1.2)", 1),         // display math 带公式尾号
-			lineAt(665, 18, 792, "∀x ∈ R, g(x) ≥ 0", 1),               // 纯公式行
-			lineAt(650, 18, 792, "On α-Convex Functions", 1),          // 含希腊字母的真实标题
-			lineAt(630, 14, 792, "2.1 Properties of L_p = Spaces", 1), // 显式编号标题豁免
-			lineAt(610, 14, 792, "C++ 内存模型", 1),                       // 普通中英文标题
+			lineAt(695, 20, 792, "—————", 1),                          // pure decorative symbols must not claim DocTitle
+			lineAt(680, 18, 792, "f(x) = ∑ a_i x^i (1.2)", 1),         // display math with equation number
+			lineAt(665, 18, 792, "∀x ∈ R, g(x) ≥ 0", 1),               // pure formula line
+			lineAt(650, 18, 792, "On α-Convex Functions", 1),          // real title with Greek letters
+			lineAt(630, 14, 792, "2.1 Properties of L_p = Spaces", 1), // explicitly numbered title is exempt
+			lineAt(610, 14, 792, "C++ Memory Model", 1),               // ordinary Chinese/English title
 			lineAt(580, 10, 792, "Body text establishing base font size here.", 1),
 			lineAt(560, 10, 792, "Second body line establishing base font size.", 1),
 			lineAt(540, 10, 792, "Third body line establishing base font size.", 1),
@@ -148,27 +148,27 @@ func TestDisplayMathExcludedFromTitles(t *testing.T) {
 	}
 	out := Classify(pages)
 	if out[0][0].Kind == KindTitle {
-		t.Errorf("纯符号行不应判为标题: %+v", out[0][0])
+		t.Errorf("symbol-only line = %+v, want not title", out[0][0])
 	}
 	if out[0][1].Kind == KindTitle {
-		t.Errorf("带公式尾号的等式行不应判为标题: %+v", out[0][1])
+		t.Errorf("equation line with trailing number = %+v, want not title", out[0][1])
 	}
 	if out[0][2].Kind == KindTitle {
-		t.Errorf("纯公式行不应判为标题: %+v", out[0][2])
+		t.Errorf("formula-only line = %+v, want not title", out[0][2])
 	}
 	if out[0][3].Kind != KindTitle || !out[0][3].DocTitle {
-		t.Errorf("真实标题应获判 DocTitle: %+v", out[0][3])
+		t.Errorf("real title should be DocTitle: %+v", out[0][3])
 	}
 	if out[0][4].Kind != KindTitle || out[0][4].Level != 2 {
-		t.Errorf("显式编号标题应保留为 2 级标题: %+v", out[0][4])
+		t.Errorf("explicitly numbered title should stay level 2: %+v", out[0][4])
 	}
 	if out[0][5].Kind != KindTitle {
-		t.Errorf("含 C++ 的常规标题应保留: %+v", out[0][5])
+		t.Errorf("ordinary title containing C++ should be kept: %+v", out[0][5])
 	}
 }
 
 func TestOrderColumnsFourColsAndNested(t *testing.T) {
-	// 4 栏布局：页宽 1000，栏间隔 ≥ 80（8%），每栏 3 行（y 交错）。
+	// 4-column layout: page width 1000, column gaps >= 80 (8%), 3 lines per column (interleaved y).
 	mk := func(x0, x1, y float64, text string) Line {
 		return Line{Text: text, X0: x0, X1: x1, Y: y, Size: 10, Page: 1, PageWidth: 1000, PageHeight: 800}
 	}
@@ -189,11 +189,11 @@ func TestOrderColumnsFourColsAndNested(t *testing.T) {
 		"c4-a", "c4-b", "c4-c",
 	}
 	if len(out) != len(want) {
-		t.Fatalf("行数 = %d, 期望 %d", len(out), len(want))
+		t.Fatalf("line count = %d, want %d", len(out), len(want))
 	}
 	for i, w := range want {
 		if out[i].Text != w {
-			t.Errorf("4 栏重排[%d] = %q, 期望 %q", i, out[i].Text, w)
+			t.Errorf("4-column reorder[%d] = %q, want %q", i, out[i].Text, w)
 		}
 	}
 }

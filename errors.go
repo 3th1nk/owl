@@ -3,10 +3,10 @@ package owl
 import "errors"
 
 var (
-	// ErrUnsupported 表示格式已识别但尚无对应后端。
+	// ErrUnsupported means the format is recognized but has no backend yet.
 	ErrUnsupported = errors.New("owl: format not supported yet")
-	// ErrUnknownFormat 表示无法识别输入格式。
+	// ErrUnknownFormat means the input format cannot be recognized.
 	ErrUnknownFormat = errors.New("owl: unrecognized format")
-	// ErrEmptySource 表示输入为空。
+	// ErrEmptySource means the input is empty.
 	ErrEmptySource = errors.New("owl: empty input")
 )

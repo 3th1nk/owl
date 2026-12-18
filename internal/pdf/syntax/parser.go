@@ -1,6 +1,7 @@
-// Package syntax 提供 PDF 对象层：词法、对象解析、交叉引用与滤镜。
-// 格式语义按 ISO 32000 实现，容错语义参照 hayro-syntax
-// （Apache-2.0，见 NOTICE），不复制代码。
+// Package syntax provides the PDF object layer: lexing, object parsing,
+// cross-reference resolution and filters. Format semantics follow ISO 32000;
+// tolerant parsing semantics reference hayro-syntax (Apache-2.0, see NOTICE)
+// without copying code.
 package syntax
 
 import (
@@ -9,20 +10,20 @@ import (
 	"strings"
 )
 
-// Object 为 PDF 对象的运行时表示，具体类型见各构造函数。
-// nil 即 Null 对象。
+// Object is the runtime representation of a PDF object; see the constructors
+// for concrete types. nil is the Null object.
 type Object = any
 
-// Ref 为间接引用 "N G R"。
+// Ref is an indirect reference "N G R".
 type Ref struct {
 	Num int
 	Gen int
 }
 
-// TextString 把 PDF 文本字符串解码为 Go 字符串：FE FF 前缀按
-// UTF-16BE（含代理对），其余按原始字节（PDFDocEncoding 近似）。
-// 注释 /Contents、表单 /V 等文本值使用（freetext_no_appearance 的
-// 阿拉伯文 /Contents 即 UTF-16BE）。
+// TextString decodes a PDF text string to a Go string: an FE FF prefix is
+// decoded as UTF-16BE (including surrogate pairs); otherwise raw bytes are
+// kept (PDFDocEncoding approximation). Used for text values such as annotation
+// /Contents and form /V (freetext_no_appearance's Arabic /Contents is UTF-16BE).
 func TextString(s String) string {
 	if len(s) >= 2 && s[0] == 0xFE && s[1] == 0xFF {
 		var b strings.Builder
@@ -43,21 +44,21 @@ func TextString(s String) string {
 	return string(s)
 }
 
-// Dict 为字典：名字 → 对象。
+// Dict is a dictionary: name -> object.
 type Dict struct {
 	entries map[string]Object
 }
 
-// NewDict 建空字典。
+// NewDict creates an empty dictionary.
 func NewDict() *Dict { return &Dict{entries: map[string]Object{}} }
 
-// Set 写入键值。
+// Set writes a key-value pair.
 func (d *Dict) Set(name string, v Object) { d.entries[name] = v }
 
-// Get 取键值，缺失返回 nil。
+// Get returns the value for a key, or nil if missing.
 func (d *Dict) Get(name string) Object { return d.entries[name] }
 
-// Keys 返回全部键名（无序）。
+// Keys returns all key names (unordered).
 func (d *Dict) Keys() []string {
 	out := make([]string, 0, len(d.entries))
 	for k := range d.entries {
@@ -66,30 +67,30 @@ func (d *Dict) Keys() []string {
 	return out
 }
 
-// Has 判断键是否存在。
+// Has reports whether a key exists.
 func (d *Dict) Has(name string) bool {
 	_, ok := d.entries[name]
 	return ok
 }
 
-// Len 返回键数。
+// Len returns the number of keys.
 func (d *Dict) Len() int { return len(d.entries) }
 
-// Stream 为流对象。Data 为滤镜解码后的内容；dataOffset 记录解析期
-// 原始数据起点，供延迟读取。
+// Stream is a stream object. Data is the filter-decoded content; dataOffset
+// records the start of raw data at parse time for lazy reads.
 type Stream struct {
 	Dict       *Dict
 	Data       []byte
 	dataOffset int64
 }
 
-// Type 返回字典 /Type 的名字值。
+// Type returns the dictionary's /Type name value.
 func (s *Stream) Type() string { return nameOf(s.Dict.Get("Type")) }
 
-// Subtype 返回字典 /Subtype 的名字值。
+// Subtype returns the dictionary's /Subtype name value.
 func (s *Stream) Subtype() string { return nameOf(s.Dict.Get("Subtype")) }
 
-// nameOf 取对象的 Name 值，其他类型返回空串。
+// nameOf returns the Name value of an object, or "" for other types.
 func nameOf(v Object) string {
 	if n, ok := v.(Name); ok {
 		return string(n)
@@ -97,29 +98,29 @@ func nameOf(v Object) string {
 	return ""
 }
 
-// Name 为名字对象（#xx 转义已解码）。
+// Name is a name object (#xx escapes already decoded).
 type Name string
 
-// Array 为数组对象。
+// Array is an array object.
 type Array []Object
 
-// String 为字符串对象（原始字节，解码由消费方决定）。
+// String is a string object (raw bytes; decoding is up to the consumer).
 type String []byte
 
-// Int 为整数对象。
+// Int is an integer object.
 type Int int64
 
-// Real 为实数对象。
+// Real is a real number object.
 type Real float64
 
-// Keyword 为词法保留字（obj/endobj/R/stream 等，供 xref 层识别）。
+// Keyword is a lexical reserved word (obj/endobj/R/stream, etc.) for the xref layer.
 type Keyword string
 
 func errf(format string, args ...any) error {
 	return fmt.Errorf("pdf: "+format, args...)
 }
 
-// contextOf 取偏移附近的字节片段供错误定位。
+// contextOf returns a byte snippet around an offset for error messages.
 func contextOf(data []byte, pos int) string {
 	start := pos - 24
 	if start < 0 {
@@ -132,25 +133,26 @@ func contextOf(data []byte, pos int) string {
 	return string(data[start:end])
 }
 
-// parser 为字节级扫描器。
+// parser is a byte-level scanner.
 type parser struct {
 	data  []byte
 	pos   int
-	depth int // parseObject 嵌套深度（数组/字典递归）
+	depth int // parseObject nesting depth (array/dict recursion)
 }
 
-// maxParseDepth 限制对象嵌套（`[[[[…`/`<<<<…`），超限报错——栈溢出
-// 是 crash 不是挂起，ctx 无用，须独立上限。
+// maxParseDepth caps object nesting (`[[[[...`/`<<<<...`); exceeding it
+// returns an error -- stack overflow is a crash, not a hang, so ctx is
+// useless and a dedicated limit is required.
 const maxParseDepth = 128
 
-// skipSpace 跳过空白与注释。
+// skipSpace skips whitespace and comments.
 func (p *parser) skipSpace() {
 	for p.pos < len(p.data) {
 		c := p.data[p.pos]
 		switch {
 		case c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0 || c == 0xC:
 			p.pos++
-		case c == '%': // 注释到行尾
+		case c == '%': // comment to end of line
 			for p.pos < len(p.data) && p.data[p.pos] != '\r' && p.data[p.pos] != '\n' {
 				p.pos++
 			}
@@ -160,30 +162,30 @@ func (p *parser) skipSpace() {
 	}
 }
 
-// isDelimiter 判断 PDF 定界符。
+// isDelimiter reports whether c is a PDF delimiter.
 func isDelimiter(c byte) bool {
 	return c == '(' || c == ')' || c == '<' || c == '>' || c == '[' || c == ']' ||
 		c == '{' || c == '}' || c == '/' || c == '%'
 }
 
-// isRegular 判断常规字符（非空白非定界符）。
+// isRegular reports whether c is a regular character (neither whitespace nor delimiter).
 func isRegular(c byte) bool {
 	return !isDelimiter(c) && c != ' ' && c != '\t' && c != '\r' && c != '\n' &&
 		c != 0 && c != 0xC
 }
 
-// parseObject 解析当前位置的对象；skipSpace 后调用。
-// keyword 为 true 时把裸关键词解析为 Keyword（xref 层需要识别 obj/R 等），
-// 否则裸关键词按 Name 之外的容错处理。
+// parseObject parses the object at the current position; call after skipSpace.
+// When allowKeyword is true, bare keywords parse as Keyword (the xref layer
+// needs to recognize obj/R etc.); otherwise they take the non-Name fallback path.
 func (p *parser) parseObject(allowKeyword bool) (Object, error) {
 	p.depth++
 	defer func() { p.depth-- }()
 	if p.depth > maxParseDepth {
-		return nil, errf("对象嵌套超过 %d 层", maxParseDepth)
+		return nil, errf("object nesting exceeds %d levels", maxParseDepth)
 	}
 	p.skipSpace()
 	if p.pos >= len(p.data) {
-		return nil, errf("意外到达输入末尾")
+		return nil, errf("unexpected end of input")
 	}
 	c := p.data[p.pos]
 	switch {
@@ -200,7 +202,7 @@ func (p *parser) parseObject(allowKeyword bool) (Object, error) {
 		for {
 			p.skipSpace()
 			if p.pos >= len(p.data) {
-				return nil, errf("数组未闭合")
+				return nil, errf("unclosed array")
 			}
 			if p.data[p.pos] == ']' {
 				p.pos++
@@ -219,7 +221,7 @@ func (p *parser) parseObject(allowKeyword bool) (Object, error) {
 		if err != nil {
 			return nil, err
 		}
-		// 间接引用前视："N G R" 三段构成 Ref。
+		// Indirect-reference lookahead: three tokens "N G R" form a Ref.
 		if n1, ok := v.(Int); ok {
 			save := p.pos
 			p.skipSpace()
@@ -247,7 +249,7 @@ func (p *parser) parseObject(allowKeyword bool) (Object, error) {
 		if allowKeyword {
 			return Keyword(kw), nil
 		}
-		return nil, errf("意外关键词 %q", kw)
+		return nil, errf("unexpected keyword %q", kw)
 	default:
 		kw := p.parseKeyword()
 		switch kw {
@@ -257,15 +259,15 @@ func (p *parser) parseObject(allowKeyword bool) (Object, error) {
 		if allowKeyword {
 			return Keyword(kw), nil
 		}
-		return nil, errf("无法解析的对象起始字符 %q", c)
+		return nil, errf("unexpected object start character %q", c)
 	}
 }
 
-// parseNumber 解析整数或实数（容忍前导空白）。
+// parseNumber parses an integer or real (tolerates leading whitespace).
 func (p *parser) parseNumber() (Object, error) {
 	p.skipSpace()
 	if p.pos >= len(p.data) {
-		return nil, errf("意外到达输入末尾")
+		return nil, errf("unexpected end of input")
 	}
 	start := p.pos
 	if p.data[p.pos] == '+' || p.data[p.pos] == '-' {
@@ -285,24 +287,24 @@ func (p *parser) parseNumber() (Object, error) {
 		}
 	}
 	if digits == 0 {
-		return nil, errf("无效数字")
+		return nil, errf("invalid number")
 	}
 	s := string(p.data[start:p.pos])
 	if dot {
 		f, err := strconv.ParseFloat(s, 64)
 		if err != nil {
-			return nil, errf("实数解析失败: %w", err)
+			return nil, errf("failed to parse real: %w", err)
 		}
 		return Real(f), nil
 	}
 	n, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {
-		return nil, errf("整数解析失败: %w", err)
+		return nil, errf("failed to parse integer: %w", err)
 	}
 	return Int(n), nil
 }
 
-// parseKeyword 消费一串常规字符作为关键词（容忍前导空白）。
+// parseKeyword consumes a run of regular characters as a keyword (tolerates leading whitespace).
 func (p *parser) parseKeyword() string {
 	p.skipSpace()
 	start := p.pos
@@ -312,9 +314,9 @@ func (p *parser) parseKeyword() string {
 	return string(p.data[start:p.pos])
 }
 
-// parseName 解析名字对象，#xx 转义解码。
+// parseName parses a name object, decoding #xx escapes.
 func (p *parser) parseName() (Object, error) {
-	p.pos++ // 跳过 '/'
+	p.pos++
 	var b strings.Builder
 	for p.pos < len(p.data) && isRegular(p.data[p.pos]) {
 		c := p.data[p.pos]
@@ -344,9 +346,9 @@ func hexVal(c byte) int {
 	return -1
 }
 
-// parseLiteralString 解析字面字符串：括号嵌套与反斜杠转义。
+// parseLiteralString parses a literal string with nested parens and backslash escapes.
 func (p *parser) parseLiteralString() (Object, error) {
-	p.pos++ // 跳过 '('
+	p.pos++
 	var b strings.Builder
 	depth := 1
 	for p.pos < len(p.data) {
@@ -355,7 +357,7 @@ func (p *parser) parseLiteralString() (Object, error) {
 		case '\\':
 			p.pos++
 			if p.pos >= len(p.data) {
-				return nil, errf("字符串转义截断")
+				return nil, errf("truncated string escape")
 			}
 			e := p.data[p.pos]
 			switch e {
@@ -371,15 +373,15 @@ func (p *parser) parseLiteralString() (Object, error) {
 				b.WriteByte(0xC)
 			case '(', ')', '\\':
 				b.WriteByte(e)
-			case '\r': // 行续接
+			case '\r': // line continuation
 				if p.pos+1 < len(p.data) && p.data[p.pos+1] == '\n' {
 					p.pos++
 				}
 			case '\n':
-				// 行续接
+				// line continuation
 			default:
 				if e >= '0' && e <= '7' {
-					// 八进制转义，最多 3 位。
+					// Octal escape, up to 3 digits.
 					v := int(e - '0')
 					n := 1
 					for n < 3 && p.pos+1 < len(p.data) && p.data[p.pos+1] >= '0' && p.data[p.pos+1] <= '7' {
@@ -389,7 +391,7 @@ func (p *parser) parseLiteralString() (Object, error) {
 					}
 					b.WriteByte(byte(v & 0xFF))
 				} else {
-					// 未知转义按字面。
+					// Unknown escape is literal.
 					b.WriteByte(e)
 				}
 			}
@@ -411,12 +413,12 @@ func (p *parser) parseLiteralString() (Object, error) {
 			p.pos++
 		}
 	}
-	return String(b.String()), nil // 截断容错：返回已读部分
+	return String(b.String()), nil // tolerant of truncation: return what was read
 }
 
-// parseHexString 解析十六进制字符串。
+// parseHexString parses a hex string.
 func (p *parser) parseHexString() (Object, error) {
-	p.pos++ // 跳过 '<'
+	p.pos++
 	var hi = -1
 	var out []byte
 	for p.pos < len(p.data) {
@@ -436,19 +438,18 @@ func (p *parser) parseHexString() (Object, error) {
 				hi = -1
 			}
 		} else if !isDelimiter(c) && c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != 0 && c != 0xC {
-			return nil, errf("十六进制串含非法字符 %q", c)
+			return nil, errf("invalid character %q in hex string", c)
 		}
 		p.pos++
 	}
-	return nil, errf("十六进制串未闭合")
+	return nil, errf("unclosed hex string")
 }
 
-// parseDict 解析字典与 << 之后的键值对，返回是否遇到 "stream"。
-// 返回 stream=true 时 pos 停在 stream 关键词之后（含 EOL）。
+// parseDict parses a dictionary and its key-value pairs after <<.
 func (p *parser) parseDict() (Object, error) {
 	p.skipSpace()
 	if p.pos+1 >= len(p.data) || p.data[p.pos] != '<' || p.data[p.pos+1] != '<' {
-		return nil, errf("字典应以 << 开始（偏移 %d，上下文 %q）", p.pos, contextOf(p.data, p.pos))
+		return nil, errf("dictionary must start with << (offset %d, context %q)", p.pos, contextOf(p.data, p.pos))
 	}
 	p.pos += 2
 	d := NewDict()
@@ -459,22 +460,22 @@ func (p *parser) parseDict() (Object, error) {
 			return d, nil
 		}
 		if p.pos >= len(p.data) {
-			return nil, errf("字典未闭合")
+			return nil, errf("unclosed dictionary")
 		}
 		if p.data[p.pos] != '/' {
-			// 容错：裸关键词（如损坏文件的 stream 残留）跳过。
+			// Tolerance: skip bare keywords (e.g. stray stream from corrupt files).
 			if isRegular(p.data[p.pos]) {
 				p.parseKeyword()
 				continue
 			}
-			return nil, errf("字典键应为名字，得到 %q（偏移 %d，上下文 %q）", p.data[p.pos], p.pos, contextOf(p.data, p.pos))
+			return nil, errf("dictionary key must be a name, got %q (offset %d, context %q)", p.data[p.pos], p.pos, contextOf(p.data, p.pos))
 		}
 		key, err := p.parseName()
 		if err != nil {
 			return nil, err
 		}
 		p.skipSpace()
-		// 值缺失容错：键后紧跟 '>>' 视为 null。
+		// Tolerance for missing values: '>>' right after a key means null.
 		if p.pos+1 < len(p.data) && p.data[p.pos] == '>' && p.data[p.pos+1] == '>' {
 			d.Set(nameOf(key), nil)
 			continue

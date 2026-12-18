@@ -10,11 +10,13 @@ import (
 	"strings"
 )
 
-// parseMHTML 把 MHTML（multipart/related 打包的 HTML）解析为 IR：
-// 按 multipart/related 的 start/首部件与 multipart/alternative 末选
-// 规则选主 HTML 部件走 HTML 后端（含 Readability 正文抽取）；无 HTML 时
-// 回退首个 text/plain 部件。归档内图片按 Content-Location / Content-ID
-// 解析（含 base href 与 srcset 回退），经 HTML 媒体链路写入 ResourceStore。
+// parseMHTML parses MHTML (multipart/related-packaged HTML) into the IR:
+// selects the main HTML part using multipart/related start/first-part and
+// multipart/alternative last-part rules, then runs the HTML backend (including
+// Readability main-content extraction); falls back to the first text/plain part
+// when there is no HTML. Archive images are resolved by Content-Location /
+// Content-ID (including base href and srcset fallback) and stored in
+// ResourceStore through the HTML media path.
 func parseMHTML(ctx context.Context, doc *Document, data []byte, opts parseOptions) error {
 	if err := ctxErr(ctx); err != nil {
 		return err
@@ -41,7 +43,7 @@ func parseMHTML(ctx context.Context, doc *Document, data []byte, opts parseOptio
 	}
 	if pick == nil && len(htmlParts) > 0 {
 		pick = htmlParts[0]
-		// 顶层 Content-Location 指向主文档时优先匹配该部件，否则取首 HTML。
+		// Prefer the part matching the top-level Content-Location when it points at the main document; otherwise take the first HTML part.
 		if loc := strings.TrimSpace(ent.Header.Get("Content-Location")); loc != "" {
 			for _, e := range htmlParts {
 				if strings.EqualFold(strings.TrimSpace(e.Header.Get("Content-Location")), loc) {
@@ -70,9 +72,10 @@ func parseMHTML(ctx context.Context, doc *Document, data []byte, opts parseOptio
 	return fmt.Errorf("mhtml: no HTML or plain-text body part found")
 }
 
-// selectMHTMLRoot 按 DocVortex MhtmlArchive._select_root 规则选根文档：
-// multipart/related 用 start 参数按 Content-ID 定位根部件（缺省首部件），
-// multipart/alternative 取最后一个可用的 HTML/related/alternative 子件。
+// selectMHTMLRoot picks the root document using DocVortex MhtmlArchive._select_root rules:
+// multipart/related uses the start parameter to locate the root part by
+// Content-ID (default: first part); multipart/alternative takes the last usable
+// HTML/related/alternative child.
 func selectMHTMLRoot(e *mimeEntity) *mimeEntity {
 	if e == nil {
 		return nil
@@ -107,7 +110,7 @@ func selectMHTMLRoot(e *mimeEntity) *mimeEntity {
 	return nil
 }
 
-// htmlBaseHref 从 HTML 头部的首个 <base href> 取基址（用于相对 URL 解析）。
+// htmlBaseHrefRe matches the first <base href> in the HTML head (base URL for relative URL resolution).
 var htmlBaseHrefRe = regexp.MustCompile(`(?is)<base\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
 
 func htmlBaseHref(data []byte) string {
@@ -123,14 +126,15 @@ func htmlBaseHref(data []byte) string {
 	return ""
 }
 
-// mhtmlMedia 构造 MHTML 归档图片的解析上下文：按 cid:/Content-Location
-// （含 base href、相对 URL 解析与文件名兜底）定位部件并返回字节。
+// mhtmlMedia builds the resolution context for MHTML archive images: locates
+// parts by cid:/Content-Location (including base href, relative URL resolution,
+// and filename fallback) and returns their bytes.
 func mhtmlMedia(ctx context.Context, store ResourceStore, ent, pick *mimeEntity, htmlBytes []byte) *htmlMedia {
 	byLoc := map[string]*mimeEntity{}
 	byCID := map[string]*mimeEntity{}
 	byName := map[string]*mimeEntity{}
-	// 文档基址：主部件 Content-Location → Snapshot-Content-Location →
-	// 顶层 Content-Location/Content-Base，再叠加 HTML <base href>。
+	// Document base: main part Content-Location -> Snapshot-Content-Location ->
+	// top-level Content-Location/Content-Base, then overlaid with the HTML <base href>.
 	base := strings.TrimSpace(pick.Header.Get("Content-Location"))
 	if base == "" {
 		base = strings.TrimSpace(ent.Header.Get("Snapshot-Content-Location"))
@@ -209,7 +213,7 @@ func mhtmlMedia(ctx context.Context, store ResourceStore, ent, pick *mimeEntity,
 				part = byCID[strings.ToLower(cid)]
 			}
 			if part == nil {
-				// Blink 用 Content-Location: cid:... 保存内联资源，标准 Content-ID 优先。
+				// Blink saves inline resources with Content-Location: cid:...; standard Content-ID takes precedence.
 				part = byLoc[raw]
 			}
 		}
@@ -241,14 +245,14 @@ func mhtmlMedia(ctx context.Context, store ResourceStore, ent, pick *mimeEntity,
 		if ref == "" {
 			ref = raw
 			if cid != "" {
-				ref = cid // cid 引用无 Content-Location 时以 Content-ID 为引用名（避免冒号文件名）
+				ref = cid // when a cid: reference has no Content-Location, use Content-ID as the reference name (avoids colons in filenames)
 			}
 		}
 		return ref, part.Body, part.MediaType, true
 	}}
 }
 
-// stripURLFragment 去掉 URL/路径的 #fragment 部分。
+// stripURLFragment strips the #fragment part of a URL/path.
 func stripURLFragment(s string) string {
 	if i := strings.Index(s, "#"); i >= 0 {
 		return s[:i]

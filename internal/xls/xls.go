@@ -1,6 +1,7 @@
-// Package xls 解析 Excel 97-2003 二进制工作簿（[MS-XLS]，BIFF8）与
-// Excel 5.0/95 工作簿（BIFF5）的 Workbook 流：BOUNDSHEET/SST/XF/FORMAT
-// 与工作表单元格记录，输出逻辑网格表格（含合并跨度与日期/数值格式化）。
+// Package xls parses Workbook streams of Excel 97-2003 binary workbooks
+// ([MS-XLS], BIFF8) and Excel 5.0/95 workbooks (BIFF5): BOUNDSHEET/SST/XF/FORMAT
+// and worksheet cell records, producing logical grid tables (including merged
+// spans and date/number formatting).
 package xls
 
 import (
@@ -18,27 +19,28 @@ import (
 	xlsx "github.com/3th1nk/owl/internal/ooxml/xlsx"
 )
 
-// Font 为单元格 XF 引用字体的排版属性（对齐 IR Style 字段）。
+// Font is the typography of a font referenced by a cell XF (aligned with IR
+// Style fields).
 type Font struct {
 	Name   string
-	Size   float64 // 单位 pt
+	Size   float64 // unit pt
 	Bold   bool
 	Italic bool
 }
 
-// Cell 为表格单元格。
+// Cell is a table cell.
 type Cell struct {
 	Text          string
 	RowSpan       int
 	ColSpan       int
 	Header        bool
 	Style         *Font
-	Link          string // 超链接 URL（HLINK 记录）
-	Comment       string // 单元格批注（NOTE + OBJ/TXO）
+	Link          string // hyperlink URL (HLINK record)
+	Comment       string // cell comment (NOTE + OBJ/TXO)
 	CommentAuthor string
 }
 
-// Sheet 为一个工作表（含图表工作表）。
+// Sheet is a worksheet (including chart sheets).
 type Sheet struct {
 	Name   string
 	Hidden bool
@@ -114,12 +116,12 @@ type sheetBuilder struct {
 	notes  []xlsCellNote
 }
 
-// Parse 解析 Workbook 流（BIFF8 或 BIFF5）。
+// Parse parses a Workbook stream (BIFF8 or BIFF5).
 func Parse(workbook []byte) ([]Sheet, error) {
 	if len(workbook) < 8 {
 		return nil, errors.New("xls: stream too short")
 	}
-	// 全局子流。
+	// Globals substream.
 	off := 0
 	var (
 		sheets          []boundSheet
@@ -133,7 +135,7 @@ func Parse(workbook []byte) ([]Sheet, error) {
 		fonts           []Font
 		date1904        bool
 		reachedEOF      bool
-		biff8           = true // BOF 版本 0x0600；0x0500 为 BIFF5（Excel 5.0/95）
+		biff8           = true // BOF version 0x0600; 0x0500 is BIFF5 (Excel 5.0/95)
 		codepage        = 1252
 		seenBOF         bool
 		internalSupbook []bool
@@ -190,7 +192,7 @@ func Parse(workbook []byte) ([]Sheet, error) {
 		if off == 0 {
 			break
 		}
-		// 非 SST 的其它记录。
+		// Other non-SST records.
 		switch typ {
 		case recFormat:
 			if len(data) >= 4 {
@@ -245,8 +247,8 @@ func Parse(workbook []byte) ([]Sheet, error) {
 	var pendingChartSheets []pendingChartSheet
 	for idx, bs := range sheets {
 		if bs.sheetType == 0x02 {
-			// 独立图表工作表：解析其 chart substream 的 BRAI 源范围，数据表
-			// 在全部工作表构建完成后回填。
+			// Standalone chart sheet: parse the BRAI source range of its chart
+			// substream; the data table is filled in after all sheets are built.
 			outIdx := len(out)
 			out = append(out, Sheet{Name: bs.name, Hidden: bs.hidden})
 			records := readChartStreamFrom(workbook, bs.offset)
@@ -262,7 +264,7 @@ func Parse(workbook []byte) ([]Sheet, error) {
 		}
 		sb := &sheetBuilder{cells: map[int]map[int]rawCell{}, links: map[[2]int]string{}}
 		if err := parseSheet(workbook, bs.offset, sb, sst, xfFmts, formats, date1904, biff8, codepage, bstore, idx, externSheets); err != nil {
-			continue // 单表失败不拖垮整簿
+			continue // one failed sheet must not fail the whole workbook
 		}
 		sh := sb.build(bs.name, bs.hidden, xfFonts, fonts)
 		outIdx := len(out)
@@ -348,7 +350,7 @@ func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFm
 	if typ != recBOF {
 		return errors.New("xls: sheet does not start with BOF")
 	}
-	var pending *[3]int // 公式字符串结果的 (row,col,xf)
+	var pending *[3]int // (row,col,xf) of a pending formula string result
 	var drawingChunks [][]byte
 	var objects []xlsObject
 	var notes []xlsNote
@@ -475,7 +477,7 @@ func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFm
 				res := data[6:14]
 				if res[6] == 0xFF && res[7] == 0xFF {
 					switch res[0] {
-					case 0: // 字符串结果在后续 STRING 记录
+					case 0: // string result is in a following STRING record
 						pending = &[3]int{row, col, xf}
 					case 1:
 						t := "FALSE"
@@ -551,7 +553,8 @@ func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFm
 				notes = append(notes, n)
 			}
 		case recMSODrawing:
-			// MSODRAWING 可跟 CONTINUE 延续段：收集后统一提取形状。
+			// MSODRAWING may be followed by CONTINUE segments: collect them all
+			// and extract shapes afterward.
 			segs := [][]byte{data}
 			for off+4 <= len(workbook) {
 				t2 := binary.LittleEndian.Uint16(workbook[off:])
@@ -606,8 +609,9 @@ func (sb *sheetBuilder) set(row, col int, c rawCell) {
 	m[col] = c
 }
 
-// build 生成逻辑网格 TableData 等价的 Sheet：补齐空行/列、应用合并跨度
-// （覆盖格零值占位）、XF 字体样式、超链接与表头启发式。
+// build produces a Sheet equivalent to a logical grid TableData: pads empty
+// rows/columns, applies merged spans (covered cells hold zero values), XF font
+// styles, hyperlinks and the header heuristic.
 func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, fonts []Font) Sheet {
 	maxRow, maxCol := -1, -1
 	for r, m := range sb.cells {
@@ -647,7 +651,8 @@ func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, fonts []F
 	if maxCol > 255 {
 		maxCol = 255
 	}
-	// 网格内存守卫：极端稀疏坐标（如末尾单格）不按满幅分配。
+	// Grid memory guard: extremely sparse coordinates (e.g. a single cell at the
+	// end) must not allocate the full rectangle.
 	const maxCells = 4_000_000
 	if int64(maxRow+1)*int64(maxCol+1) > maxCells {
 		cols := maxCells / int64(maxRow+1)
@@ -684,7 +689,8 @@ func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, fonts []F
 		}
 		rows[r] = row
 	}
-	// 超链接（HLINK 记录常在工作表末尾，故单元格建好后回填）。
+	// Hyperlinks (HLINK records often appear at the end of the sheet, so fill
+	// them in after cells are built).
 	for key, link := range sb.links {
 		r, c := key[0], key[1]
 		if r < 0 || c < 0 || r > maxRow || c > maxCol {
@@ -692,7 +698,7 @@ func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, fonts []F
 		}
 		rows[r][c].Link = link
 	}
-	// 单元格批注（NOTE 绑定 TXO 文本）。
+	// Cell comments (NOTE bound to TXO text).
 	for _, note := range sb.notes {
 		if note.row < 0 || note.col < 0 || note.row > maxRow || note.col > maxCol {
 			continue
@@ -700,7 +706,8 @@ func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, fonts []F
 		rows[note.row][note.col].Comment = note.text
 		rows[note.row][note.col].CommentAuthor = note.author
 	}
-	// 合并单元格：左上格记跨度，其余格零值占位。
+	// Merged cells: the top-left cell records spans; other cells hold zero
+	// values.
 	for _, mg := range sb.merges {
 		r1, r2, c1, c2 := mg[0], mg[1], mg[2], mg[3]
 		if r1 < 0 || c1 < 0 || r2 > maxRow || c2 > maxCol || r2 < r1 || c2 < c1 {
@@ -717,7 +724,8 @@ func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, fonts []F
 			}
 		}
 	}
-	// 表头启发式：首行有文本且不含数值单元格 → 标表头。
+	// Header heuristic: if the first row has text and no numeric cells, mark it
+	// as a header.
 	if len(rows) > 1 {
 		hasText, hasValue := false, false
 		if m := sb.cells[0]; m != nil {
@@ -745,9 +753,10 @@ func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, fonts []F
 	return sh
 }
 
-// parseFont 解析 FONT 记录：高度（twips/20 → pt）、grbit 斜体位、
-// bls 字重（≥700 粗体）与字体名；BIFF8 为 XLUnicodeStringNoCch（cch u8 +
-// flags + 数据），BIFF5 为单字节码页字符串（cch u8 + 代码页字节）。
+// parseFont parses a FONT record: height (twips/20 -> pt), grbit italic bit,
+// bls weight (>=700 bold) and font name; BIFF8 uses XLUnicodeStringNoCch
+// (cch u8 + flags + data), BIFF5 uses a single-byte codepage string (cch u8 +
+// codepage bytes).
 func parseFont(data []byte, biff8 bool, codepage int) Font {
 	var f Font
 	if len(data) < 14 {
@@ -796,7 +805,7 @@ func parseFont(data []byte, biff8 bool, codepage int) Font {
 	return f
 }
 
-// xlsCodepageLabel 把 BIFF CODEPAGE 值映射为 x/text 编码标签。
+// xlsCodepageLabel maps a BIFF CODEPAGE value to an x/text encoding label.
 func xlsCodepageLabel(cp int) string {
 	switch cp {
 	case 874:
@@ -831,7 +840,8 @@ func xlsCodepageLabel(cp int) string {
 	return "windows-1252"
 }
 
-// decodeXLSBytes 按 BIFF5 代码页解码单字节串（去尾部 NUL）。
+// decodeXLSBytes decodes a single-byte string using a BIFF5 codepage (trims
+// trailing NULs).
 func decodeXLSBytes(b []byte, cp int) string {
 	if enc, err := htmlindex.Get(xlsCodepageLabel(cp)); err == nil {
 		if out, _, err := transform.Bytes(enc.NewDecoder(), b); err == nil {
@@ -845,8 +855,9 @@ func decodeXLSBytes(b []byte, cp int) string {
 	return strings.TrimRight(sb.String(), "\x00")
 }
 
-// readXLSByteString 读取 BIFF5 单字节字符串：short 为 u8 字符数，否则
-// u16 字符数，随后按当前代码页解码。
+// readXLSByteString reads a BIFF5 single-byte string: short means a u8
+// character count, otherwise a u16 count, followed by decoding with the current
+// codepage.
 func readXLSByteString(data []byte, short bool, cp int) (string, bool) {
 	var cch, start int
 	if short {
@@ -866,8 +877,8 @@ func readXLSByteString(data []byte, short bool, cp int) (string, bool) {
 	return decodeXLSBytes(data[start:start+cch], cp), true
 }
 
-// applyHLink 解析 HLINK 记录：Ref8 行列范围 + Hyperlink 对象目标
-// （对齐 DocVortex _apply_hlink / _read_hyperlink_target）。
+// applyHLink parses an HLINK record: Ref8 row/column range + Hyperlink object
+// target (aligned with DocVortex _apply_hlink / _read_hyperlink_target).
 func applyHLink(sb *sheetBuilder, payload []byte) {
 	if len(payload) < 8 {
 		return
@@ -896,8 +907,8 @@ func applyHLink(sb *sheetBuilder, payload []byte) {
 	}
 }
 
-// readHyperlinkUnicode 读取 Hyperlink Object 中以 u32 字符数开头的
-// UTF-16 字符串（去掉末尾 NUL）。
+// readHyperlinkUnicode reads a UTF-16 string prefixed with a u32 character
+// count in a Hyperlink Object (trims trailing NULs).
 func readHyperlinkUnicode(payload []byte, cursor int) (string, int) {
 	if cursor+4 > len(payload) {
 		return "", len(payload)
@@ -912,7 +923,8 @@ func readHyperlinkUnicode(payload []byte, cursor int) (string, int) {
 	return strings.TrimRight(decodeUTF16LE(raw), "\x00"), cursor
 }
 
-// readURLMoniker 读取 URL Moniker 中 u32 字节数开头的 UTF-16 URL。
+// readURLMoniker reads a UTF-16 URL prefixed with a u32 byte count in a URL
+// Moniker.
 func readURLMoniker(payload []byte, cursor int) (string, int) {
 	if cursor+4 > len(payload) {
 		return "", len(payload)
@@ -934,7 +946,8 @@ func readURLMoniker(payload []byte, cursor int) (string, int) {
 	return text, cursor
 }
 
-// readHyperlinkTarget 解析 HLINK 记录的 Hyperlink 对象（cursor 24 起）。
+// readHyperlinkTarget parses the Hyperlink object of an HLINK record (cursor
+// starts at 24).
 func readHyperlinkTarget(payload []byte) string {
 	if len(payload) < 32 {
 		return ""
@@ -985,7 +998,7 @@ func readHyperlinkTarget(payload []byte) string {
 	return strings.TrimSpace(target)
 }
 
-// URL/File Moniker GUID（小端字节序）。
+// URL/File Moniker GUIDs (little-endian byte order).
 var (
 	urlMonikerGUID  = []byte{0xE0, 0xC9, 0xEA, 0x79, 0xF9, 0xBA, 0xCE, 0x11, 0x8C, 0x82, 0x00, 0xAA, 0x00, 0x4B, 0xA9, 0x0B}
 	fileMonikerGUID = []byte{0x03, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}
@@ -1003,7 +1016,8 @@ func bytesEqual(a, b []byte) bool {
 	return true
 }
 
-// readXLUnicodeString 读取记录内 XLUnicodeString（cch u16 + flags u8 + chars）。
+// readXLUnicodeString reads an in-record XLUnicodeString (cch u16 + flags u8 +
+// chars).
 func readXLUnicodeString(data []byte) (string, bool) {
 	if len(data) < 3 {
 		return "", false
@@ -1041,7 +1055,7 @@ func decodeUTF16LE(b []byte) string {
 	return string(utf16.Decode(u))
 }
 
-// sstCursor 支持跨 CONTINUE 记录读取 SST。
+// sstCursor reads the SST across CONTINUE records.
 type sstCursor struct {
 	segs [][]byte
 	si   int
@@ -1089,7 +1103,8 @@ func (c *sstCursor) readU32() (int, bool) {
 	return int(binary.LittleEndian.Uint32(b)), true
 }
 
-// readString 解析 XLUnicodeRichExtendedString，处理跨记录续接的编码标志。
+// readString parses an XLUnicodeRichExtendedString, handling the encoding flags
+// on record continuations.
 func (c *sstCursor) readString() (string, bool) {
 	cch, ok := c.readU16()
 	if !ok {
@@ -1124,7 +1139,7 @@ func (c *sstCursor) readString() (string, bool) {
 			if c.si >= len(c.segs) {
 				break
 			}
-			// 续接字符数据前有一个新的编码标志字节。
+			// A new encoding flag byte precedes continued character data.
 			fb := c.readN(1)
 			if len(fb) < 1 {
 				break
@@ -1134,7 +1149,8 @@ func (c *sstCursor) readString() (string, bool) {
 		seg := c.segs[c.si]
 		if high {
 			if c.pos+2 > len(seg) {
-				// 单码元跨记录：按字节跨记录拼接（不带标志）。
+				// One code unit split across records: stitch the bytes across
+				// records (without a flag byte).
 				raw := c.readN(2)
 				if len(raw) < 2 {
 					break
@@ -1227,8 +1243,9 @@ func errText(code byte) string {
 	return "#ERR"
 }
 
-// formatNumber 按单元格格式索引渲染数值：复用 XLSX 数字格式引擎
-// （日期时间 ISO、百分比/货币显示变换生效），普通数字格式按最短浮点表示。
+// formatNumber renders a number using the cell's format index: it reuses the
+// XLSX number format engine (so ISO dates/times and percent/currency display
+// transforms apply); plain numbers use the shortest float representation.
 func formatNumber(v float64, xf int, xfFmts []int, formats map[int]string, date1904 bool) string {
 	fmtIdx := 0
 	if xf >= 0 && xf < len(xfFmts) {

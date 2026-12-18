@@ -1,37 +1,38 @@
 #!/bin/sh
-# 拉取 HTML 正文抽取基准：mozilla/readability 的 test/test-pages
-# （130 个页面目录：source.html 输入 + expected-metadata.json 期望），
-# 存放到 ${RD_PAGES:-/tmp/readability-pages}/test-pages/<页名>/。
-# owl 的 HTML 后端为 readability 移植（NOTICE 第 1 项），此测试页集
-# 即移植同源基准。许可 Apache-2.0。
-# 语料不入库（.gitignore 已忽略），完整性以 tools/readability-pages.sha256
-# 校验：sh tools/fetch-readability-pages.sh --verify（清单路径相对语料
-# 根目录）。testdata/html 下入库 3 个小页（断言 html_test 同批），
-# 全量用本脚本。
-# 语料基点：mozilla/readability@test-pages@main（2026-12-11）。
+# Fetch HTML main-content extraction benchmark: mozilla/readability
+# test/test-pages (130 page dirs: source.html input + expected-metadata.json
+# expectation), stored in ${RD_PAGES:-/tmp/readability-pages}/test-pages/<page>/.
+# owl's HTML backend is a readability port (NOTICE item 1); this test page
+# set is the same-origin benchmark for the port. License Apache-2.0.
+# Corpus is not committed (.gitignore ignores it), integrity verified with
+# tools/readability-pages.sha256: sh tools/fetch-readability-pages.sh --verify
+# (manifest paths relative to corpus root). testdata/html commits 3 small
+# pages (assertions in html_test); use this script for the full set.
+# Corpus base: mozilla/readability@test-pages@main (2026-12-11).
 #
-# 用法：sh tools/fetch-readability-pages.sh [--verify]
-#   缺省：全量 130 页（trees 枚举 + 12 路并行，每页拉 source.html
-#   与 expected-metadata.json）；--verify 按清单校验，失败列出并返回非零。
+# Usage: sh tools/fetch-readability-pages.sh [--verify]
+#   default: all 130 pages (trees enumeration + 12-way parallel, each page
+#   fetches source.html and expected-metadata.json); --verify checks against
+#   the manifest, lists failures and returns non-zero.
 set -e
 DEST="${RD_PAGES:-/tmp/readability-pages}/test-pages"
-# 清单路径解析为绝对路径：校验时要切到语料根目录，相对路径会失效。
+# manifest path resolved to absolute: verification cds to the corpus root, relative paths break.
 SHA_LIST="$(cd "$(dirname "$0")" && pwd)/readability-pages.sha256"
 BRANCH=main
 
 if [ "${1:-}" = "--verify" ]; then
   status=0
   out="$(cd "$DEST" && shasum -a 256 -c "$SHA_LIST")" || status=$?
-  # 全部通过时 grep -v 选不出行返回 1，不能让 set -e 误判为失败。
+  # grep -v selects nothing when all pass (returns 1); don't let set -e misjudge it as failure.
   printf '%s\n' "$out" | grep -v ': OK$' || true
-  echo "校验通过 $(printf '%s\n' "$out" | grep -c ': OK$') 个文件，目录 $DEST"
+  echo "Verified $(printf '%s\n' "$out" | grep -c ': OK$') files in $DEST"
   exit "$status"
 fi
 
 tp_tree=$(gh api "repos/mozilla/readability/git/trees/$BRANCH" --jq '.tree[] | select(.path == "test") | .sha')
 pages_tree=$(gh api "repos/mozilla/readability/git/trees/$tp_tree" --jq '.tree[] | select(.path == "test-pages") | .sha')
 pages=$(gh api "repos/mozilla/readability/git/trees/$pages_tree" --jq '.tree[] | select(.type == "tree") | .path')
-echo "页面数 $(printf '%s\n' "$pages" | wc -l | tr -d ' ')"
+echo "Pages: $(printf '%s\n' "$pages" | wc -l | tr -d ' ')"
 
 printf '%s\n' "$pages" | xargs -P 12 -n 1 sh -c '
   d="$0/$1"
@@ -43,6 +44,6 @@ printf '%s\n' "$pages" | xargs -P 12 -n 1 sh -c '
     -H "Accept: application/vnd.github.raw" > "$d/expected-metadata.json" 2>/dev/null || true
 ' "$DEST"
 
-echo "完成：落盘 $(ls "$DEST" | wc -l | tr -d ' ') 页，目录 $DEST"
-echo "重生成清单正文：cd $DEST && find . -type f | sed 's|^\./||' | sort | xargs shasum -a 256（写入 $SHA_LIST 时保留头部注释）"
-echo "语料基点：mozilla/readability@test-pages@$BRANCH"
+echo "Done: $(ls "$DEST" | wc -l | tr -d ' ') pages on disk, dir $DEST"
+echo "Regenerate manifest body: cd $DEST && find . -type f | sed 's|^\./||' | sort | xargs shasum -a 256 (keep the header comment when writing $SHA_LIST)"
+echo "Corpus base: mozilla/readability@test-pages@$BRANCH"

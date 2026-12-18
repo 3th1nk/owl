@@ -11,16 +11,16 @@ func TestRenderNumber(t *testing.T) {
 		want   string
 		ok     bool
 	}{
-		{9, "", 0.5, false, "50%", true},              // 内置百分比
-		{7, "", 1234.5, false, "$1,234.50", true},     // 内置货币（两位小数）
-		{0, "", 12.5, false, "", false},               // General 交回调用方
-		{14, "", 36526, false, "2000-01-01", true},    // 日期
-		{164, `0.00%`, 0.1234, false, "12.34%", true}, // 自定义格式码
+		{9, "", 0.5, false, "50%", true},              // built-in percent
+		{7, "", 1234.5, false, "$1,234.50", true},     // built-in currency (two decimals)
+		{0, "", 12.5, false, "", false},               // General returned to caller
+		{14, "", 36526, false, "2000-01-01", true},    // date
+		{164, `0.00%`, 0.1234, false, "12.34%", true}, // custom format code
 	}
 	for _, c := range cases {
 		got, ok := RenderNumber(c.id, c.code, c.v, c.date04)
 		if ok != c.ok || got != c.want {
-			t.Errorf("RenderNumber(%d,%q,%v) = (%q,%v), 期望 (%q,%v)", c.id, c.code, c.v, got, ok, c.want, c.ok)
+			t.Errorf("RenderNumber(%d,%q,%v) = (%q,%v), want (%q,%v)", c.id, c.code, c.v, got, ok, c.want, c.ok)
 		}
 	}
 }

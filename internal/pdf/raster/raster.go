@@ -5,7 +5,7 @@ import (
 	"sort"
 )
 
-// rgbColor 为 8 位 RGB 颜色（PDF 颜色空间归一化后）。
+// rgbColor is an 8-bit RGB color (after PDF color space normalization).
 type rgbColor struct{ r, g, b uint8 }
 
 var (
@@ -13,7 +13,7 @@ var (
 	white = rgbColor{255, 255, 255}
 )
 
-// fillRule 为路径填充规则。
+// fillRule is the path fill rule.
 type fillRule int
 
 const (
@@ -21,13 +21,15 @@ const (
 	fillEvenOdd
 )
 
-// canvas 为页面位图：不透明 RGBA（白底）或透明背景（图案单元瓦片/透明组）。
+// canvas is the page bitmap: opaque RGBA (white background) or transparent
+// background (pattern cell tiles/transparency groups).
 type canvas struct {
 	w, h   int
 	pix    []uint8
 	opaque bool
-	// knock 非空表示敲除组（/K true）：每次混合以该初始背景像素为
-	// 背景计算并覆盖目标，使后绘制元素敲除先前元素。
+	// Non-nil knock indicates a knockout group (/K true): each blend uses that
+	// initial backdrop pixel as the backdrop and overwrites the target, so later
+	// elements knock out earlier ones.
 	knock []uint8
 }
 
@@ -43,7 +45,7 @@ func newTransparentCanvas(w, h int) *canvas {
 	return &canvas{w: w, h: h, pix: make([]uint8, w*h*4)}
 }
 
-// blendMode 为 PDF 混合模式（ISO 32000 11.3.5；全部 16 种）。
+// blendMode is a PDF blend mode (ISO 32000 11.3.5; all 16 modes).
 type blendMode int
 
 const (
@@ -187,7 +189,7 @@ func satRGB(r, g, b float64) float64 {
 }
 
 func setSat(r, g, b, s float64) (float64, float64, float64) {
-	// 归一化到 [0,1] 的三元组按饱和度缩放（PDF 11.3.5.2）
+	// Scale a normalized [0,1] triple by saturation (PDF 11.3.5.2)
 	arr := [3]float64{r, g, b}
 	order := [3]int{0, 1, 2}
 	for i := 0; i < len(order); i++ {
@@ -234,7 +236,8 @@ func blendRGB(mode blendMode, br, bg, bb, sr, sg, sb float64) (float64, float64,
 	return sr, sg, sb
 }
 
-// blend 将一个像素按 alpha（0..1）与混合模式混合到画布（支持透明画布直通 RGBA）。
+// blend blends one pixel into the canvas with alpha (0..1) and a blend mode
+// (transparent canvas writes RGBA directly).
 func (c *canvas) blend(x, y int, col rgbColor, alpha float64, mode blendMode) {
 	if alpha <= 0 || x < 0 || y < 0 || x >= c.w || y >= c.h {
 		return
@@ -256,7 +259,7 @@ func (c *canvas) blend(x, y int, col rgbColor, alpha float64, mode blendMode) {
 			c.pix[i+2] = uint8((uint32(col.b)*a + uint32(c.pix[i+2])*inv + 32767) / 65535)
 			return
 		}
-		// 透明画布：已完全不透明的像素与空像素可直接走整数快路径。
+		// Transparent canvas: fully opaque and empty pixels take integer fast paths.
 		switch c.pix[i+3] {
 		case 255:
 			if alpha >= 1 {
@@ -301,7 +304,7 @@ func (c *canvas) blend(x, y int, col rgbColor, alpha float64, mode blendMode) {
 		c.pix[i], c.pix[i+1], c.pix[i+2], c.pix[i+3] = 0, 0, 0, 0
 		return
 	}
-	// PDF 11.3.6 合成公式（背景不透明时退化为 Cb + αs(B-Cb)）
+	// PDF 11.3.6 compositing formula (degenerates to Cb + alpha_s*(B-Cb) when the backdrop is opaque)
 	premulR := (1-da)*alpha*sr + da*alpha*r + (1-alpha)*da*br
 	premulG := (1-da)*alpha*sg + da*alpha*g + (1-alpha)*da*bg
 	premulB := (1-da)*alpha*sb + da*alpha*b + (1-alpha)*da*bb
@@ -322,8 +325,9 @@ func (c *canvas) blend(x, y int, col rgbColor, alpha float64, mode blendMode) {
 	}
 }
 
-// clipMask 为设备空间裁剪蒙版：全页 uint8 覆盖率，255 为完全可见。
-// x0/y0/x1/y1 为可见区包围盒（半开区间），供渐变着色等按需遍历。
+// clipMask is a device-space clip mask: full-page uint8 coverage, 255 means
+// fully visible. x0/y0/x1/y1 is the visible bounding box (half-open interval),
+// used by gradient shading and similar on-demand iteration.
 type clipMask struct {
 	w, h           int
 	x0, y0, x1, y1 int
@@ -338,23 +342,23 @@ func fullClip(w, h int) *clipMask {
 	return m
 }
 
-// coverage 为某个路径栅格化后的覆盖率蒙版（仅包围盒范围）。
+// coverage is the coverage mask after rasterizing a path (bounding-box range only).
 type coverage struct {
 	x0, y0, w, h int
 	a            []uint8
 }
 
-// crossing 为扫描线与边的交点。
+// crossing is a scanline-edge intersection.
 type crossing struct {
 	x   float64
-	dir int8 // 边向下（y2>y1）为 +1，向上为 -1
+	dir int8 // edge downward (y2>y1) is +1, upward is -1
 }
 
-const subSamples = 4 // 每像素行纵向子采样数
+const subSamples = 4 // vertical subsamples per pixel row
 
-// rasterize 将设备空间路径按填充规则栅格化为覆盖率蒙版。
-// 扫描线在纵向取 subSamples 个子采样、横向按区间重叠长度做解析
-// 覆盖，抗锯齿质量对 OCR 足够。
+// rasterize rasterizes a device-space path into a coverage mask per fill rule.
+// Scanlines take subSamples vertical subsamples and analytic interval-overlap
+// coverage horizontally; the antialiasing quality is sufficient for OCR.
 func rasterize(p path, rule fillRule, pageW, pageH int) *coverage {
 	minX, minY, maxX, maxY, ok := p.bounds()
 	if !ok {
@@ -369,7 +373,7 @@ func rasterize(p path, rule fillRule, pageW, pageH int) *coverage {
 		return nil
 	}
 	rows := make([][]crossing, bh*subSamples)
-	// 每条边按覆盖的子扫描线填交点。
+	// Add intersections for each edge to the sub-scanlines it covers.
 	for _, sp := range p {
 		n := len(sp.pts)
 		if n < 2 {
@@ -507,7 +511,8 @@ func clampInt(v, lo, hi int) int {
 	return v
 }
 
-// drawCoverage 将覆盖率蒙版按颜色与 alpha 混合到画布（考虑裁剪蒙版）。
+// drawCoverage blends a coverage mask into the canvas with color and alpha
+// (accounting for the clip mask).
 func (c *canvas) drawCoverage(cov *coverage, col rgbColor, alpha float64, clip *clipMask, mode blendMode) {
 	if cov == nil || alpha <= 0 {
 		return
@@ -536,12 +541,12 @@ func (c *canvas) drawCoverage(cov *coverage, col rgbColor, alpha float64, clip *
 	}
 }
 
-// fillPath 按填充规则绘制路径。
+// fillPath draws a path per fill rule.
 func (c *canvas) fillPath(p path, rule fillRule, col rgbColor, alpha float64, clip *clipMask, mode blendMode) {
 	if len(p) == 0 || alpha <= 0 {
 		return
 	}
-	// 对非闭合子路径，填充时隐式闭合（PDF 填充语义）。
+	// Non-closed subpaths are implicitly closed for filling (PDF fill semantics).
 	closedPath := closeForFill(p)
 	cov := rasterize(closedPath, rule, c.w, c.h)
 	c.drawCoverage(cov, col, alpha, clip, mode)
@@ -556,7 +561,7 @@ func closeForFill(p path) path {
 	return out
 }
 
-// intersectClip 以路径更新裁剪蒙版（旧蒙版可空，表示全页可见）。
+// intersectClip updates the clip mask with a path (old may be nil, meaning the full page is visible).
 func intersectClip(old *clipMask, p path, rule fillRule, w, h int) *clipMask {
 	closed := closeForFill(p)
 	cov := rasterize(closed, rule, w, h)

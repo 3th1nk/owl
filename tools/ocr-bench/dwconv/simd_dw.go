@@ -9,27 +9,30 @@ import (
 	"sync"
 )
 
-// simdAvailable 与 simdDesc 由构建标签决定：带 GOEXPERIMENT=simd 编译时为可移植 simd 实现。
+// simdAvailable and simdDesc depend on build tags: when compiled with
+// GOEXPERIMENT=simd the portable simd implementation is used.
 const simdAvailable = true
 
 func simdDesc() string {
 	if simd.Emulated() {
-		return "（simd 为纯 Go 模拟，非硬件）"
+		return "(simd is pure Go emulation, not hardware)"
 	}
-	return fmt.Sprintf("（硬件 simd，%d 位向量）", simd.VectorBitSize())
+	return fmt.Sprintf("(hardware simd, %d-bit vectors)", simd.VectorBitSize())
 }
 
-// dwSIMD 为 NHWC 深度卷积的可移植 simd 实现。边界补零（ONNX 卷积语义）：输入拷进
-// 带零填充的缓冲区，内层循环无分支；每个向量通道做 乘加。C 须为向量宽度的整数倍。
+// dwSIMD is a portable simd implementation of NHWC depthwise convolution.
+// Boundary zero padding (ONNX convolution semantics): input is copied into a
+// zero-padded buffer so the inner loop is branchless; each vector lane does
+// multiply-add. C must be a multiple of the vector width.
 func dwSIMD(in, w, out []float32, h, wdt, c, k int) {
 	p := k / 2
 	lanes := simd.Float32s{}.Len()
 	if c%lanes != 0 {
-		panic("C 不是向量宽度的整数倍")
+		panic("C is not a multiple of the vector width")
 	}
 	nv := c / lanes
 	wp := wdt + 2*p
-	inP := make([]float32, (h+2*p)*wp*c) // 测试原型：每次分配；正式实现复用缓冲区。make 已置零
+	inP := make([]float32, (h+2*p)*wp*c) // test prototype: allocated each call; a production implementation reuses buffers. make zero-fills
 	for y := 0; y < h; y++ {
 		copy(inP[((y+p)*wp+p)*c:((y+p)*wp+p)*c+wdt*c], in[y*wdt*c:(y+1)*wdt*c])
 	}

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// testPNG 为一个合法的最小 1×1 PNG 字节（测试归档图片用）。
+// testPNG is a valid minimal 1x1 PNG byte stream (used for archive image tests).
 func testPNG(t *testing.T) []byte {
 	t.Helper()
 	b, err := hex.DecodeString("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f8cfc0000003010100c9fe92ef0000000049454e44ae426082")
@@ -26,11 +26,11 @@ func buildTestEPUB(t *testing.T) []byte {
 	}{
 		{"mimetype", "application/epub+zip", true},
 		{"META-INF/container.xml", `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`, false},
-		{"OEBPS/content.opf", `<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>测试书</dc:title></metadata><manifest><item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/><item id="ch2" href="text/ch2.xhtml" media-type="application/xhtml+xml"/><item id="aux" href="text/aux.xhtml" media-type="application/xhtml+xml"/><item id="img1" href="images/a.png" media-type="image/png"/></manifest><spine><itemref idref="ch1"/><itemref idref="ch2"/><itemref idref="aux" linear="no"/></spine></package>`, false},
+		{"OEBPS/content.opf", `<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Test Book</dc:title></metadata><manifest><item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/><item id="ch2" href="text/ch2.xhtml" media-type="application/xhtml+xml"/><item id="aux" href="text/aux.xhtml" media-type="application/xhtml+xml"/><item id="img1" href="images/a.png" media-type="image/png"/></manifest><spine><itemref idref="ch1"/><itemref idref="ch2"/><itemref idref="aux" linear="no"/></spine></package>`, false},
 		{"OEBPS/images/a.png", string(testPNG(t)), false},
-		{"OEBPS/text/ch1.xhtml", `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>第一章标题</title></head><body><h1>第一章</h1><p>第一章正文<img src="../images/a.png" alt="插图"/></p></body></html>`, false},
-		{"OEBPS/text/ch2.xhtml", `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>第二章标题</title></head><body><h2>第二章</h2><p>第二章正文<a epub:type="noteref" href="#fn1">[1]</a></p><aside epub:type="footnote" id="fn1"><p>第二章脚注</p></aside></body></html>`, false},
-		{"OEBPS/text/aux.xhtml", `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>辅助内容</p></body></html>`, false},
+		{"OEBPS/text/ch1.xhtml", `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter One Title</title></head><body><h1>Chapter One</h1><p>Chapter one body<img src="../images/a.png" alt="illustration"/></p></body></html>`, false},
+		{"OEBPS/text/ch2.xhtml", `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Chapter Two Title</title></head><body><h2>Chapter Two</h2><p>Chapter two body<a epub:type="noteref" href="#fn1">[1]</a></p><aside epub:type="footnote" id="fn1"><p>Chapter two footnote</p></aside></body></html>`, false},
+		{"OEBPS/text/aux.xhtml", `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Auxiliary content</p></body></html>`, false},
 	}
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -56,12 +56,12 @@ func buildTestEPUB(t *testing.T) []byte {
 func TestParseEPUB(t *testing.T) {
 	doc := parseSourceBytes(t, "book.epub", buildTestEPUB(t))
 	if doc.Format != FormatEPUB {
-		t.Fatalf("Format = %q, 期望 epub", doc.Format)
+		t.Fatalf("format = %q, want epub", doc.Format)
 	}
 	if doc.Source.MIME != "application/epub+zip" {
 		t.Errorf("MIME = %q", doc.Source.MIME)
 	}
-	if got := doc.Node(doc.Root).Attrs["epub.title"]; got != "测试书" {
+	if got := doc.Node(doc.Root).Attrs["epub.title"]; got != "Test Book" {
 		t.Errorf("epub.title = %v", got)
 	}
 	var texts []string
@@ -72,100 +72,101 @@ func TestParseEPUB(t *testing.T) {
 		return true
 	})
 	joined := strings.Join(texts, "|")
-	if !strings.Contains(joined, "title:测试书") {
-		t.Errorf("缺少书籍标题: %q", joined)
+	if !strings.Contains(joined, "title:Test Book") {
+		t.Errorf("missing book title: %q", joined)
 	}
-	i1 := strings.Index(joined, "第一章")
-	i2 := strings.Index(joined, "第二章")
+	i1 := strings.Index(joined, "Chapter One")
+	i2 := strings.Index(joined, "Chapter Two")
 	if i1 < 0 || i2 < 0 || i1 > i2 {
-		t.Errorf("章节顺序/内容不符: %q", joined)
+		t.Errorf("chapter order/content = %q", joined)
 	}
-	if !strings.Contains(joined, "第一章正文") || !strings.Contains(joined, "第二章正文") {
-		t.Errorf("章节正文缺失: %q", joined)
+	if !strings.Contains(joined, "Chapter one body") || !strings.Contains(joined, "Chapter two body") {
+		t.Errorf("missing chapter body: %q", joined)
 	}
-	if strings.Contains(joined, "辅助内容") {
-		t.Errorf("linear=no 章节不应进入阅读序: %q", joined)
+	if strings.Contains(joined, "Auxiliary content") {
+		t.Errorf("linear=no chapter should not enter reading order: %q", joined)
 	}
-	if strings.Contains(joined, "第一章标题") || strings.Contains(joined, "第二章标题") {
-		t.Errorf("章节 <title> 不应重复产出: %q", joined)
+	if strings.Contains(joined, "Chapter One Title") || strings.Contains(joined, "Chapter Two Title") {
+		t.Errorf("chapter <title> should not be emitted twice: %q", joined)
 	}
-	// 标题节点：书籍标题 L1 + 章节 h1（HTML 后端口径 title）/h2（section_header）。
-	if !strings.Contains(joined, ":第一章|") || !strings.Contains(joined, "section_header:第二章") {
-		t.Errorf("章节标题类型不符: %q", joined)
+	// Heading nodes: book title L1 + chapter h1 (HTML backend convention: title) / h2 (section_header).
+	if !strings.Contains(joined, ":Chapter One|") || !strings.Contains(joined, "section_header:Chapter Two") {
+		t.Errorf("chapter heading types = %q", joined)
 	}
-	// EPUB 脚注（epub:type=footnote）进入 notes 层而非正文流。
+	// EPUB footnotes (epub:type=footnote) go to the notes layer, not the body flow.
 	var noteOK, bodyLeak bool
 	Walk(doc, func(n *Node) bool {
-		if n.Layer == LayerNotes && n.Text == "第二章脚注" && n.Attrs["html.part"] == "footnote" {
+		if n.Layer == LayerNotes && n.Text == "Chapter two footnote" && n.Attrs["html.part"] == "footnote" {
 			noteOK = true
 		}
-		if n.Layer != LayerNotes && strings.Contains(n.Text, "第二章脚注") {
+		if n.Layer != LayerNotes && strings.Contains(n.Text, "Chapter two footnote") {
 			bodyLeak = true
 		}
 		return true
 	})
 	if !noteOK {
-		t.Error("EPUB 脚注未进入 notes 层（html.part=footnote）")
+		t.Error("EPUB footnote not routed to notes layer (html.part=footnote)")
 	}
 	if bodyLeak {
-		t.Error("脚注文本不应留在正文节点")
+		t.Error("footnote text should not remain in body nodes")
 	}
 }
 
-// TestParseEPUBArchiveImages 验证 EPUB 章节图片按相对路径解析并写入
-// ResourceStore（Media.Ref/元数据回填 + picture 节点；无存储时保留包内路径）。
+// TestParseEPUBArchiveImages verifies EPUB chapter images resolve relative paths
+// and are written to ResourceStore (Media.Ref/metadata backfill + picture nodes;
+// without a store, the in-package path is kept).
 func TestParseEPUBArchiveImages(t *testing.T) {
 	data := buildTestEPUB(t)
 
-	// 无存储：Ref 保留包内归一化路径。
+	// No store: Ref keeps the normalized in-package path.
 	doc := parseSourceBytes(t, "book.epub", data)
 	if len(doc.Media) != 1 || doc.Media[0].Ref != "OEBPS/images/a.png" {
-		t.Fatalf("无存储时 Media = %+v", doc.Media)
+		t.Fatalf("without store, Media = %+v", doc.Media)
 	}
 	var pics int
 	Walk(doc, func(n *Node) bool {
 		if n.Type == LabelPicture {
 			pics++
 			if n.Media == nil || n.Media.Index != 0 {
-				t.Errorf("picture 引用不符: %+v", n.Media)
+				t.Errorf("picture ref = %+v", n.Media)
 			}
 		}
 		return true
 	})
 	if pics != 1 {
-		t.Errorf("picture 节点数 = %d, 期望 1", pics)
+		t.Errorf("picture node count = %d, want 1", pics)
 	}
 
-	// 注入存储：字节写入、元数据回填。
+	// With store: bytes written, metadata backfilled.
 	store := newMemStore()
 	doc2, err := Parse(t.Context(), NewSource("book.epub", bytes.NewReader(data)), WithResourceStore(store))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
 	if len(doc2.Media) != 1 {
-		t.Fatalf("Media 数 = %d", len(doc2.Media))
+		t.Fatalf("Media count = %d", len(doc2.Media))
 	}
 	m := doc2.Media[0]
 	if m.Ref != "stored/a.png" || m.Name != "a.png" || m.MIMEType != "image/png" {
-		t.Errorf("Media 元数据不符: %+v", m)
+		t.Errorf("Media metadata = %+v", m)
 	}
 	if got := store.written["a.png"]; !bytes.Equal(got, testPNG(t)) {
-		t.Errorf("写入字节不符: %d 字节", len(got))
+		t.Errorf("written bytes mismatch: %d bytes", len(got))
 	}
 	if m.Size != int64(len(testPNG(t))) || m.SHA256 == "" {
-		t.Errorf("Size/SHA256 未回填: %+v", m)
+		t.Errorf("Size/SHA256 not backfilled: %+v", m)
 	}
 }
 
-// TestParseEPUBSVGSpine 验证独立 SVG spine 项（image/svg+xml）的文本与
-// 图片投影（对齐 DocVortex convert_svg_spine 的最小对应）。
+// TestParseEPUBSVGSpine verifies text and image projection for a standalone SVG
+// spine item (image/svg+xml) (minimal counterpart of DocVortex convert_svg_spine).
 func TestParseEPUBSVGSpine(t *testing.T) {
 	entries := map[string]string{
 		"mimetype":               "application/epub+zip",
 		"META-INF/container.xml": `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`,
-		"OEBPS/content.opf":      `<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>SVG 书</dc:title></metadata><manifest><item id="svg1" href="text/page.svg" media-type="image/svg+xml"/><item id="img1" href="images/a.png" media-type="image/png"/></manifest><spine><itemref idref="svg1"/></spine></package>`,
+		"OEBPS/content.opf":      `<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>SVG Book</dc:title></metadata><manifest><item id="svg1" href="text/page.svg" media-type="image/svg+xml"/><item id="img1" href="images/a.png" media-type="image/png"/></manifest><spine><itemref idref="svg1"/></spine></package>`,
 		"OEBPS/images/a.png":     string(testPNG(t)),
-		"OEBPS/text/page.svg":    `<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><title>图表标题</title><text x="10" y="20">标签 <tspan>A</tspan></text><image xlink:href="../images/a.png"/></svg>`,
+		"OEBPS/text/page.svg":    `<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><title>Figure Title</title><text x="10" y="20">Label <tspan>A</tspan></text><image xlink:href="../images/a.png"/></svg>`,
 	}
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -189,11 +190,11 @@ func TestParseEPUBSVGSpine(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 	txt := collectText(doc)
-	if !strings.Contains(txt, "图表标题") || !strings.Contains(txt, "标签 A") {
-		t.Errorf("SVG 文本缺失: %q", txt)
+	if !strings.Contains(txt, "Figure Title") || !strings.Contains(txt, "Label A") {
+		t.Errorf("missing SVG text: %q", txt)
 	}
 	if len(doc.Media) != 1 || doc.Media[0].Ref != "stored/a.png" || !bytes.Equal(store.written["a.png"], testPNG(t)) {
-		t.Errorf("SVG 图片媒体不符: %+v", doc.Media)
+		t.Errorf("SVG image media = %+v", doc.Media)
 	}
 	pics := 0
 	Walk(doc, func(n *Node) bool {
@@ -203,14 +204,14 @@ func TestParseEPUBSVGSpine(t *testing.T) {
 		return true
 	})
 	if pics != 1 {
-		t.Errorf("SVG picture 节点数 = %d, 期望 1", pics)
+		t.Errorf("SVG picture node count = %d, want 1", pics)
 	}
 }
 
-// TestParseHTMLFootnotes 验证通用 HTML 的脚注语义（epub:type / class token）
-// 进入 notes 层。
+// TestParseHTMLFootnotes verifies generic HTML footnote semantics (epub:type /
+// class token) go to the notes layer.
 func TestParseHTMLFootnotes(t *testing.T) {
-	data := `<html><head><title>脚注页</title></head><body><p>正文段落</p><div class="footnote"><p>类名脚注</p></div><aside epub:type="endnote"><p>尾注内容</p></aside></body></html>`
+	data := `<html><head><title>Notes Page</title></head><body><p>Body paragraph</p><div class="footnote"><p>Class footnote</p></div><aside epub:type="endnote"><p>Endnote content</p></aside></body></html>`
 	doc := parseSource(t, "notes.html", data)
 	notes := map[string]string{}
 	var bodyHasNote bool
@@ -219,15 +220,15 @@ func TestParseHTMLFootnotes(t *testing.T) {
 			if part, _ := n.Attrs["html.part"].(string); part != "" {
 				notes[n.Text] = part
 			}
-		} else if strings.Contains(n.Text, "类名脚注") || strings.Contains(n.Text, "尾注内容") {
+		} else if strings.Contains(n.Text, "Class footnote") || strings.Contains(n.Text, "Endnote content") {
 			bodyHasNote = true
 		}
 		return true
 	})
-	if notes["类名脚注"] != "footnote" || notes["尾注内容"] != "endnote" {
-		t.Errorf("HTML 脚注 notes 层不符: %+v", notes)
+	if notes["Class footnote"] != "footnote" || notes["Endnote content"] != "endnote" {
+		t.Errorf("HTML footnote notes layer = %+v", notes)
 	}
 	if bodyHasNote {
-		t.Error("脚注文本不应留在正文")
+		t.Error("footnote text should not remain in body")
 	}
 }

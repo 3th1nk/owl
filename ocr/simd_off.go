@@ -2,5 +2,5 @@
 
 package ocr
 
-// simdEnabled 为 false 表示未启用 GOEXPERIMENT=simd，gomlx 走通用标量核。
+// simdEnabled is false when GOEXPERIMENT=simd is not enabled; gomlx uses generic scalar kernels.
 const simdEnabled = false

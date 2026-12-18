@@ -5,9 +5,10 @@ import (
 	"strings"
 )
 
-// HTML 把文档投影为语义 HTML：标题 h1–h6、段落 p、列表 ul/ol、代码
-// pre/code、表格 table（thead 收表头行、跨行跨列）、图片 img、公式
-// $$…$$ 原文保留。页面家具、背景、隐藏文本与备注层不输出。
+// HTML projects the document into semantic HTML: headings h1-h6, paragraphs
+// p, lists ul/ol, code pre/code, tables table (thead for header rows,
+// rowspan/colspan), images img, formulas kept as raw $$...$$. Page
+// furniture, background, hidden text, and notes layer are not emitted.
 func HTML(doc *Document) string {
 	var b strings.Builder
 	b.WriteString("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n")
@@ -20,7 +21,8 @@ func HTML(doc *Document) string {
 	return b.String()
 }
 
-// firstTitle 取文档首个标题节点的文本（<title> 用），无则回退源文件名。
+// firstTitle returns the text of the document's first title node (for
+// <title>), falling back to the source file name if absent.
 func firstTitle(doc *Document) string {
 	var title string
 	Walk(doc, func(n *Node) bool {
@@ -40,8 +42,8 @@ func firstTitle(doc *Document) string {
 	return title
 }
 
-// htmlNode 递归输出节点。列表容器整体输出 <ul>/<ol>（列表项的子树随
-// li 内递归，承接嵌套列表）。
+// htmlNode recursively emits nodes. List containers are emitted as a whole
+// as <ul>/<ol> (list item subtrees recurse inside li to preserve nested lists).
 func htmlNode(doc *Document, id NodeID, b *strings.Builder) {
 	n := doc.Node(id)
 	if n == nil {
@@ -68,7 +70,7 @@ func htmlNode(doc *Document, id NodeID, b *strings.Builder) {
 			b.WriteString("<p>" + escapeHTML(n.Text) + "</p>\n")
 		}
 	case LabelListItem:
-		// 列表容器内的项由容器统一输出；游离项按段落兜底。
+		// Items inside a list container are emitted by the container; stray items fall back to paragraphs.
 		if parent := doc.Node(n.Parent); parent == nil || parent.Group == nil || parent.Group.Kind != GroupList {
 			if n.Text != "" {
 				b.WriteString("<p>" + escapeHTML(n.Text) + "</p>\n")
@@ -90,8 +92,8 @@ func htmlNode(doc *Document, id NodeID, b *strings.Builder) {
 		}
 		b.WriteString(`<p><img src="` + escapeHTML(mediaRefURL(doc, n.Media)) + `" alt="` + escapeHTML(alt) + `"/></p>` + "\n")
 	case LabelFormula:
-		// 公式：MathML 显示（解析失败降级 latex 原文——转义会破坏对
-		// 齐符等语义）。
+		// Formula: MathML display (on parse failure fall back to raw latex --
+		// escaping would break semantics such as alignment characters).
 		if mml := latexToMathML(n.Text); mml != "" {
 			b.WriteString(`<p class="formula">` + mml + `</p>` + "\n")
 		} else {
@@ -110,18 +112,18 @@ func htmlNode(doc *Document, id NodeID, b *strings.Builder) {
 					continue
 				}
 				text := cn.Text
-				// 有真实编号标签的项（DOCX 编号还原）并入内容。
+				// Items with a real numbering marker (DOCX numbering restored) merge it into the content.
 				if marker, _ := cn.Attrs["docx.marker"].(string); marker != "" {
 					text = marker + " " + text
 				}
 				b.WriteString("<li>" + escapeHTML(text))
 				for _, gc := range cn.Children {
-					htmlNode(doc, gc, b) // 嵌套列表等子结构随 li 内递归
+					htmlNode(doc, gc, b) // nested lists and other child structures recurse inside li
 				}
 				b.WriteString("</li>\n")
 			}
 			b.WriteString("</" + tag + ">\n")
-			return // 列表项已消费
+			return // list items already consumed
 		}
 	}
 
@@ -130,10 +132,11 @@ func htmlNode(doc *Document, id NodeID, b *strings.Builder) {
 	}
 }
 
-// tableHTML 把表格数据渲染为语义 HTML：带 Header 标记的行为 thead/th，
-// 其余 tbody/td；跨度属性按持有格展开（网格中被跨度覆盖的零值格跳过，
-// 与合并单元格口径一致）；格内换行以 <br/> 表达。content_list 的
-// table_body 复用同一实现。
+// tableHTML renders table data as semantic HTML: rows marked Header become
+// thead/th, others tbody/td; span attributes expand at the owning cell
+// (zero-value cells covered by spans in the grid are skipped, consistent
+// with the merged-cell convention); in-cell newlines render as <br/>.
+// content_list's table_body reuses this implementation.
 func tableHTML(td *TableData) string {
 	if td == nil {
 		return ""
@@ -147,11 +150,11 @@ func tableHTML(td *TableData) string {
 	occupied := map[[2]int]bool{}
 	writeRows := func(rows [][]Cell, firstRow int, header bool) {
 		for r, row := range rows {
-			rowIdx := firstRow + r // 全局行号，供跨度占用记录
+			rowIdx := firstRow + r // global row index for span occupancy tracking
 			b.WriteString("<tr>")
 			for c, cell := range row {
 				if occupied[[2]int{rowIdx, c}] {
-					continue // 被上方/左侧跨度覆盖
+					continue // covered by a span from above/left
 				}
 				rs, cs := cell.RowSpan, cell.ColSpan
 				if rs < 1 {
@@ -179,7 +182,7 @@ func tableHTML(td *TableData) string {
 					attrs += fmt.Sprintf(` colspan="%d"`, cs)
 				}
 				b.WriteString("<" + tag + attrs + ">" + cellHTMLText(cell.Text))
-				for _, nt := range cell.NestedTables { // 真嵌套：格内子表（docling 同款形态）
+				for _, nt := range cell.NestedTables { // true nesting: child table inside a cell (same shape as docling)
 					b.WriteString("\n" + tableHTML(nt))
 				}
 				b.WriteString("</" + tag + ">")
@@ -201,7 +204,7 @@ func tableHTML(td *TableData) string {
 	return b.String()
 }
 
-// rowHasHeader 判断一行是否含表头单元格。
+// rowHasHeader reports whether a row contains a header cell.
 func rowHasHeader(row []Cell) bool {
 	for _, c := range row {
 		if c.Header {
@@ -211,7 +214,7 @@ func rowHasHeader(row []Cell) bool {
 	return false
 }
 
-// cellHTMLText 转义单元格文本并以 <br/> 表达格内换行。
+// cellHTMLText escapes cell text and renders in-cell newlines as <br/>.
 func cellHTMLText(s string) string {
 	return strings.ReplaceAll(escapeHTML(s), "\n", "<br/>")
 }
@@ -224,7 +227,7 @@ var htmlEscaper = strings.NewReplacer(
 	"'", "&#39;",
 )
 
-// escapeHTML 转义文本中的 HTML 敏感字符。
+// escapeHTML escapes HTML-sensitive characters in text.
 func escapeHTML(s string) string {
 	return htmlEscaper.Replace(s)
 }

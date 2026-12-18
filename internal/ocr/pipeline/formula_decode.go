@@ -1,17 +1,20 @@
-// PP-FormulaNet（MBart decoder）的 Go 手写自回归解码。
+// Hand-written Go autoregressive decoding for PP-FormulaNet (MBart decoder).
 //
-// ONNX 图的 decoder 是单个 Loop 子图（KV cache 内建，cache 长度每步 +1，
-// 静态图不可表达），按 SLANet GRU 解码先例从子图提取权重、宿主端手写单步
-// 前向与循环。结构与子图逐段对齐：
+// The ONNX graph's decoder is a single Loop subgraph (KV cache is internal and the
+// cache length grows by 1 per step, not expressible as a static graph); following
+// the SLANet GRU decoding precedent, weights are extracted from the subgraph and
+// the single-step forward and loop are hand-written on the host. The structure
+// aligns with the subgraph segment by segment:
 //
-//	hidden = LN_emb(tok_emb[token]×√512 + pos_emb[pos])   （MBart 嵌入缩放）
-//	每层：LN→QKV→self-attn（KV cache 追加）→残差→LN→Q→cross-attn（encoder
-//	     预计算 K/V）→残差→fc1→GELU→fc2→残差
-//	尾部：LN→lm_head→argmax→EOS/active 处理
+//	hidden = LN_emb(tok_emb[token]*sqrt(512) + pos_emb[pos])   (MBart embedding scale)
+//	per layer: LN->QKV->self-attn (KV cache append)->residual->LN->Q->cross-attn
+//	           (encoder precomputed K/V)->residual->fc1->GELU->fc2->residual
+//	tail: LN->lm_head->argmax->EOS/active handling
 //
-// 权重谱系（torch 导出）：带语义名的 bias/LayerNorm 与无语义名的 MatMul_N
-// 权重并存，全部在顶层 initializer（子图捕获引用）；MatMul 权重按子图节点
-// 连线解析（节点 Inputs[1] 指向图级 initializer）。
+// Weight lineage (torch export): semantically named bias/LayerNorm coexist with
+// unnamed MatMul_N weights, all in top-level initializers (captured by reference
+// in the subgraph); MatMul weights are resolved from subgraph node wiring (node
+// Inputs[1] points to a graph-level initializer).
 package pipeline
 
 import (
@@ -23,7 +26,7 @@ import (
 	"github.com/3th1nk/owl/internal/ocr/onnx"
 )
 
-// 维度（plus-M：hidden 512、16 头×32 维、6 层、词表 50k）。
+// Dimensions (plus-M: hidden 512, 16 heads x 32 dim, 6 layers, vocab 50k).
 const (
 	formulaHidden  = 512
 	formulaHeads   = 16
@@ -31,16 +34,16 @@ const (
 	formulaLayers  = 6
 )
 
-// FormulaDecoderWeights 为提取好的 decoder 权重（矩阵 [in][out] 行主）。
+// FormulaDecoderWeights holds extracted decoder weights (matrices [in][out] row-major).
 type FormulaDecoderWeights struct {
-	embTokens []float32 // [50000×512]
-	embPos    []float32 // [2562×512]
-	embScale  float32   // √512（MBart 嵌入缩放，子图常量实测 22.627417）
-	posOffset int       // 位置嵌入起始偏移（子图常量实测 2）
+	embTokens []float32 // [50000x512]
+	embPos    []float32 // [2562x512]
+	embScale  float32   // sqrt(512) (MBart embedding scale, subgraph constant measured 22.627417)
+	posOffset int       // position embedding start offset (subgraph constant measured 2)
 
 	lnEmbW, lnEmbB     []float32 // layernorm_embedding
 	lnFinalW, lnFinalB []float32 // decoder.layer_norm
-	lmHead             []float32 // [512×50000]
+	lmHead             []float32 // [512x50000]
 
 	layers []formulaLayerWeights
 }
@@ -52,7 +55,7 @@ type formulaLayerWeights struct {
 	selfOW, selfOB   []float32
 	selfLNW, selfLNB []float32
 
-	encQW, encQB   []float32 // cross-attention（K/V 由 encoder 预计算，无权重）
+	encQW, encQB   []float32 // cross-attention (K/V precomputed by encoder, no weights)
 	encOW, encOB   []float32
 	encLNW, encLNB []float32
 
@@ -62,13 +65,13 @@ type formulaLayerWeights struct {
 	finalLNW, finalLNB []float32
 }
 
-// ExtractFormulaDecoderWeights 从模型顶层提取 decoder 权重。
-// body 为 Loop 子图（onnx.Attribute 的 G）。
+// ExtractFormulaDecoderWeights extracts decoder weights from the model top level.
+// body is the Loop subgraph (onnx.Attribute G).
 func ExtractFormulaDecoderWeights(m *onnx.Model, body *onnx.Graph) (*FormulaDecoderWeights, error) {
-	body.CollectConstants() // 子图的 Constant 节点拉平（embed scale 等常量链）
+	body.CollectConstants() // flatten subgraph Constant nodes (constant chains such as embed scale)
 	g := m.Graph
 	w := &FormulaDecoderWeights{embScale: 1, posOffset: 2}
-	// 常量在两级：顶层捕获 initializer 与子图拉平后的 body initializer
+	// constants live at two levels: top-level captured initializers and flattened subgraph body initializers
 	init := func(name string) *onnx.Tensor {
 		if t := g.Initializer(name); t != nil {
 			return t
@@ -76,15 +79,16 @@ func ExtractFormulaDecoderWeights(m *onnx.Model, body *onnx.Graph) (*FormulaDeco
 		return body.Initializer(name)
 	}
 	mat := func(t *onnx.Tensor) ([]float32, error) {
-		// torch 导出的 MatMul 权重已是 [in,out] 行主（实测 q_proj (512,512)，
-		// ln_out@W 直匹配参照），原样取用
+		// torch-exported MatMul weights are already [in,out] row-major (measured
+		// q_proj (512,512), ln_out@W matches reference directly); take as-is
 		if t == nil || len(t.Dims) != 2 {
 			return nil, fmt.Errorf("ocr: decoder weight missing or not 2D")
 		}
 		return t.Floats(), nil
 	}
-	// 子图节点名形如 decoder//decoder/decoder/layers.N/<module>/<Op>，
-	// 按子串分派：MatMul 的 Inputs[1] 为图级权重，Add 的标量 init 输入为 bias。
+	// subgraph node names look like decoder//decoder/decoder/layers.N/<module>/<Op>;
+	// dispatch by substring: MatMul Inputs[1] is the graph-level weight, Add scalar
+	// initializer inputs are bias.
 	grab := func(key string) (matW []float32, bias []float32) {
 		for _, n := range body.Nodes {
 			if !containsStr(n.Name, key) {
@@ -119,7 +123,7 @@ func ExtractFormulaDecoderWeights(m *onnx.Model, body *onnx.Graph) (*FormulaDeco
 		}
 		return nil, nil, fmt.Errorf("ocr: LayerNormalization %s missing", key)
 	}
-	// 嵌入与常量（从子图连线取图级 initializer）
+	// embeddings and constants (graph-level initializers taken from subgraph wiring)
 	for _, n := range body.Nodes {
 		switch {
 		case n.OpType == "Gather" && containsStr(n.Name, "embed_tokens/Gather"):
@@ -196,42 +200,42 @@ func containsStr(s, sub string) bool {
 	return false
 }
 
-// formulaLayerCache 为一层 self-attention 的 KV cache（[head][pos][headDim] 摊平）。
+// formulaLayerCache is one layer's self-attention KV cache (flattened [head][pos][headDim]).
 type formulaLayerCache struct {
 	k, v []float32
 	pos  int
 }
 
-// formulaCrossKV 为一层 cross-attention 的预计算 K/V（encoder 编译输出摊平）。
+// formulaCrossKV is one layer's precomputed cross-attention K/V (flattened encoder compile output).
 type formulaCrossKV struct {
-	k, v []float32 // [heads×encT×headDim]
+	k, v []float32 // [heads x encT x headDim]
 }
 
-// FormulaDecoder 为单公式（batch=1）的自回归解码器。
+// FormulaDecoder is the autoregressive decoder for a single formula (batch=1).
 type FormulaDecoder struct {
 	w     *FormulaDecoderWeights
 	cross []formulaCrossKV
 	encT  int
 	cache []formulaLayerCache
-	// 复用缓冲
+	// reused buffers
 	hid, tmp1, tmp2 []float32
 	logits          []float32
-	q               []float32 // [heads×headDim]
-	attn            []float32 // [heads×encT 或 cache pos]
+	q               []float32 // [heads x headDim]
+	attn            []float32 // [heads x encT or cache pos]
 	attOut          []float32
 	ffn             []float32
-	// 单步内的临时缓冲：残差快照 / 投影输出 / 本步 K/V（避免每步堆分配）
+	// per-step temporary buffers: residual snapshot / projection output / this step's K/V (avoid per-step heap allocation)
 	resid []float32 // [hidden]
 	proj  []float32 // [hidden]
-	kNew  []float32 // [heads×headDim]
-	vNew  []float32 // [heads×headDim]
-	// 对拍快照（Step 内留痕，测试用）
+	kNew  []float32 // [heads x headDim]
+	vNew  []float32 // [heads x headDim]
+	// cross-check snapshots (traced inside Step, for tests)
 	snapSelfLN, snapQ []float32
 }
 
-// NewFormulaDecoder 以 encoder 编译输出的 cross K/V 初始化。cross 按捕获序
-// （cross_0_0..cross_5_1），每个 [1,16,encT,32] 摊平 float32，encT 为 encoder
-// token 数。
+// NewFormulaDecoder initializes with encoder compile output cross K/V. cross is
+// in capture order (cross_0_0..cross_5_1), each [1,16,encT,32] flattened float32,
+// encT is the encoder token count.
 func NewFormulaDecoder(w *FormulaDecoderWeights, encT int, cross []float32) (*FormulaDecoder, error) {
 	if len(cross) != formulaLayers*2*formulaHeads*encT*formulaHeadDim {
 		return nil, fmt.Errorf("ocr: cross K/V data size %d != 6 layers × 2 × 16 × %d × 32", len(cross), encT)
@@ -252,8 +256,8 @@ func NewFormulaDecoder(w *FormulaDecoderWeights, encT int, cross []float32) (*Fo
 		vNew:   make([]float32, formulaHeads*formulaHeadDim),
 	}
 	per := formulaHeads * encT * formulaHeadDim
-	// 输入布局 [head][token][dim](head 主序)重排为 [token][head][dim](token 主序,
-	// 逐 token 取 K/V 向量)
+	// reorder input layout [head][token][dim] (head-major) to [token][head][dim]
+	// (token-major, taking K/V vectors per token)
 	reorder := func(seg []float32) []float32 {
 		out := make([]float32, len(seg))
 		for h := 0; h < formulaHeads; h++ {
@@ -273,7 +277,7 @@ func NewFormulaDecoder(w *FormulaDecoderWeights, encT int, cross []float32) (*Fo
 	return d, nil
 }
 
-// Reset 清空 cache（下一公式）。
+// Reset clears the cache (for the next formula).
 func (d *FormulaDecoder) Reset() {
 	for l := range d.cache {
 		d.cache[l].k = d.cache[l].k[:0]
@@ -282,8 +286,9 @@ func (d *FormulaDecoder) Reset() {
 	}
 }
 
-// vecMat 计算 [in]×W[in][out] + bias → out。输出按 8 列分块驻留寄存器，
-// 内层连续内存访问（朴素逐行累加对大 outN 的 cache 命中差，实测约 2 倍差）。
+// vecMat computes [in] x W[in][out] + bias -> out. The output is blocked by 8
+// columns held in registers with contiguous inner memory access (naive row-wise
+// accumulation has poor cache hits for large outN, measured about 2x difference).
 func vecMat(x, w, bias, out []float32) {
 	in := len(x)
 	outN := len(out)
@@ -321,8 +326,9 @@ func vecMat(x, w, bias, out []float32) {
 	}
 }
 
-// vecMatRange 计算 [in]×W[in][outN] 的输出列区间 [lo,hi) + bias 区间 → out 区间。
-// 与 vecMat 数学等价（列子块），供多核分片：各 worker 独占输出区间互不竞争。
+// vecMatRange computes the output column range [lo,hi) + bias range of
+// [in] x W[in][outN] -> out range. Mathematically equivalent to vecMat (column
+// sub-block), for multi-core sharding: each worker owns its output range without contention.
 func vecMatRange(x, w []float32, outN, lo, hi int, bias, out []float32) {
 	for o := lo; o < hi; o++ {
 		out[o] = 0
@@ -344,16 +350,19 @@ func vecMatRange(x, w []float32, outN, lo, hi int, bias, out []float32) {
 	}
 }
 
-// vecMatWorkers 为大输出矩阵乘的多核分片阈值（输出元素数）。
-// lm_head 输出 50000 元素——阈值须 ≤50000 才分片（旧阈值 1<<16=65536 使
-// 分片路径永不触发，实测 lm_head 串行占单步耗时的绝大部分）。实测阈值降到
-// 1024 让 FFN 的 fc1/fc2（输出 2048）也分片并无收益（分片开销抵消），故
-// 只让 lm_head 分片。
+// vecMatWorkersThreshold is the multi-core sharding threshold (output element
+// count) for large-output matmuls.
+// lm_head outputs 50000 elements -- the threshold must be <=50000 to shard (the
+// old threshold 1<<16=65536 never triggered the sharded path; measured lm_head
+// serial takes most of single-step time). Measured: lowering the threshold to 1024
+// also shards FFN fc1/fc2 (output 2048) with no gain (sharding overhead cancels),
+// so only lm_head is sharded.
 const vecMatWorkersThreshold = 1 << 13
 
-// vecMatParallel 输出 ≥阈值元素时按列分片多 goroutine（lm_head 级）。
-// 各 worker 独占输出列区间，每个输出元素的累加顺序与串行一致（逐输入维
-// 递增），结果与 vecMat 逐位相同。
+// vecMatParallel shards by columns across goroutines when output has >= threshold
+// elements (lm_head scale). Each worker owns its output column range; the
+// accumulation order of each output element matches serial (increasing input
+// dimension), so results are bit-identical to vecMat.
 func vecMatParallel(x, w, bias, out []float32) {
 	n := runtime.GOMAXPROCS(0)
 	if n > 8 {
@@ -382,7 +391,7 @@ func vecMatParallel(x, w, bias, out []float32) {
 	wg.Wait()
 }
 
-// layerNorm 在末轴归一化。
+// layerNorm normalizes along the last axis.
 func layerNorm(x, w, b []float32) {
 	var mean, varr float64
 	for _, v := range x {
@@ -400,11 +409,12 @@ func layerNorm(x, w, b []float32) {
 	}
 }
 
-// Step 执行单步：token（上一 token id）与位置 pos → logits（写 d.logits），
-// hidden 更新为层后值。返回 logits 供 argmax。
+// Step performs one step: token (previous token id) and position pos -> logits
+// (written to d.logits), hidden is updated to the post-layer value.
+// Returns logits for argmax.
 func (d *FormulaDecoder) Step(token, pos int) []float32 {
 	w := d.w
-	// 嵌入：tok_emb×scale + pos_emb（位置偏移 posOffset）
+	// embedding: tok_emb*scale + pos_emb (position offset posOffset)
 	emb := d.hid
 	tokRow := w.embTokens[token*formulaHidden : (token+1)*formulaHidden]
 	posRow := w.embPos[(pos+w.posOffset)*formulaHidden : (pos+w.posOffset+1)*formulaHidden]
@@ -437,7 +447,7 @@ func (d *FormulaDecoder) Step(token, pos int) []float32 {
 		c.v = append(c.v, vnew...)
 		c.pos++
 		kk, vv = c.k, c.v
-		// attention：Q[16,32]×K^T per head（单 token 无 causal mask）
+		// attention: Q[16,32] x K^T per head (single token, no causal mask)
 		att := d.attOut[:0]
 		for hd := 0; hd < formulaHeads; hd++ {
 			qo := d.q[hd*formulaHeadDim : (hd+1)*formulaHeadDim]
@@ -450,7 +460,7 @@ func (d *FormulaDecoder) Step(token, pos int) []float32 {
 				att = append(att, s)
 			}
 		}
-		// scale + softmax（逐头）
+		// scale + softmax (per head)
 		scale := float32(1 / math.Sqrt(formulaHeadDim))
 		for hd := 0; hd < formulaHeads; hd++ {
 			seg := att[hd*c.pos : (hd+1)*c.pos]
@@ -470,7 +480,7 @@ func (d *FormulaDecoder) Step(token, pos int) []float32 {
 				seg[i] *= inv
 			}
 		}
-		// attn×V → 合并头
+		// attn x V -> merge heads
 		ctx := d.tmp2
 		for o := range ctx {
 			ctx[o] = 0
@@ -558,7 +568,7 @@ func (d *FormulaDecoder) Step(token, pos int) []float32 {
 		f := d.tmp1[:2048]
 		vecMat(h, lw.fc1W, lw.fc1B, f)
 		for i := range f {
-			// GELU（erf 形，torch 缺省）
+			// GELU (erf form, torch default)
 			f[i] = 0.5 * f[i] * (1 + float32(math.Erf(float64(f[i])/math.Sqrt2)))
 		}
 		o = d.tmp2
@@ -567,19 +577,19 @@ func (d *FormulaDecoder) Step(token, pos int) []float32 {
 			h[i] = x[i] + o[i]
 		}
 	}
-	// 尾部 LN + lm_head（[512]×[512,50000]，多核分片）
+	// tail LN + lm_head ([512] x [512,50000], multi-core sharded)
 	layerNorm(h, w.lnFinalW, w.lnFinalB)
 	vecMatParallel(h, w.lmHead, nil, d.logits)
 	return d.logits
 }
 
-// layers0LN 返回第 0 层 self-attn LN 后的快照（对拍用）。
+// layers0LN returns the layer-0 self-attn LN snapshot (for cross-check).
 func (d *FormulaDecoder) layers0LN() []float32 { return d.snapSelfLN }
 
-// debugQ 返回第 0 层 q_proj+bias 的快照（对拍用）。
+// debugQ returns the layer-0 q_proj+bias snapshot (for cross-check).
 func (d *FormulaDecoder) debugQ() []float32 { return d.snapQ }
 
-// ArgMax 返回 logits 的最大值下标。
+// ArgMax returns the index of the maximum logits value.
 func ArgMax(logits []float32) int {
 	best, bi := float32(-1e30), 0
 	for i, v := range logits {

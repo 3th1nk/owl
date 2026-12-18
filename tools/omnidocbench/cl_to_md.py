@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""owl content_list JSON → Markdown（omnidocbench-eval 只吃每页 .md）。
+"""owl content_list JSON -> Markdown (omnidocbench-eval only accepts per-page .md).
 
-按 MinerU content_list v1 渲染语义（owl 导出批逐分支核实的同源口径）：
-text(带 text_level → 标题)/table(caption+table_body+footnote)/
-image(alt+caption)/equation($$..$$)/list(项前缀)/code(围栏)。
-用法：cl_to_md.py <pred-cl 目录> <输出 md 目录>。
+Renders per MinerU content_list v1 semantics (same criterion verified branch-by-branch for owl exports):
+text (text_level -> heading)/table (caption+table_body+footnote)/
+image (alt+caption)/equation ($$..$$)/list (item prefix)/code (fence).
+Usage: cl_to_md.py <pred-cl dir> <output md dir>.
 """
 import json
 import pathlib

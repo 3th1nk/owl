@@ -1,6 +1,7 @@
 package owl
 
-// 标题信号夹具：同字号粗体小节、显式编号分层、旋转水印戳排除。
+// Heading-signal fixture: same-size bold subsections, explicit numbering levels,
+// and exclusion of a rotated watermark stamp.
 
 import (
 	"bytes"
@@ -9,10 +10,11 @@ import (
 	"testing"
 )
 
-// buildHeadingSignalsPDF 构造单页：18 号大标题（字号路径）、粗体同
-// 字号的 "1 Overview"（编号 1 级）与 "2.1 Details"（编号 2 级）、
-// 10 号常规正文两行、页缘旋转水印戳一行（须排除在标题候选外）。
-// /F2 带 Bold 字体名驱动粗体信号。
+// buildHeadingSignalsPDF builds a single page with an 18pt big title (font-size
+// path), bold same-size "1 Overview" (numbering level 1) and "2.1 Details"
+// (numbering level 2), two 10pt regular body lines, and a rotated watermark
+// stamp line at the page edge (must be excluded from heading candidates).
+// The /F2 font name containing Bold drives the bold signal.
 func buildHeadingSignalsPDF(t *testing.T) []byte {
 	t.Helper()
 
@@ -54,7 +56,8 @@ func buildHeadingSignalsPDF(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// TestPDFHeadingSignals 同字号粗体小节检出、编号分层、旋转戳排除。
+// TestPDFHeadingSignals verifies detection of same-size bold subsections,
+// numbering levels, and exclusion of the rotated stamp.
 func TestPDFHeadingSignals(t *testing.T) {
 	doc := parseSourceBytes(t, "signals.pdf", buildHeadingSignalsPDF(t))
 	levels := map[string]int{}
@@ -69,7 +72,7 @@ func TestPDFHeadingSignals(t *testing.T) {
 		return true
 	})
 	if stampAsHeading {
-		t.Error("旋转水印戳不应成为标题")
+		t.Error("rotated watermark stamp should not be a heading")
 	}
 	for text, want := range map[string]int{
 		"Big Title":   1,
@@ -77,9 +80,9 @@ func TestPDFHeadingSignals(t *testing.T) {
 		"2.1 Details": 2,
 	} {
 		if got, ok := levels[text]; !ok {
-			t.Errorf("缺少标题 %q,检出集: %v", text, levels)
+			t.Errorf("missing heading %q; detected set: %v", text, levels)
 		} else if got != want {
-			t.Errorf("%q 层级 = %d, 期望 %d", text, got, want)
+			t.Errorf("%q level = %d, want %d", text, got, want)
 		}
 	}
 	var titleNode *Node
@@ -90,6 +93,6 @@ func TestPDFHeadingSignals(t *testing.T) {
 		return true
 	})
 	if titleNode == nil || titleNode.Text != "Big Title" {
-		t.Errorf("文档标题应为 Big Title, 实际: %+v", titleNode)
+		t.Errorf("document title should be Big Title; got: %+v", titleNode)
 	}
 }

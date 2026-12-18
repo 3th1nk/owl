@@ -2,5 +2,5 @@
 
 package ocr
 
-// simdEnabled 为 true 表示以 GOEXPERIMENT=simd 构建。
+// simdEnabled is true when built with GOEXPERIMENT=simd.
 const simdEnabled = true

@@ -1,8 +1,11 @@
-// 区域文字识别：对页面中的一个矩形区域单独再跑一次文字识别（PP-OCR rec）。
+// Region text recognition: re-run text recognition (PP-OCR rec) on one
+// rectangular region of a page.
 //
-// 用途：版面模型圈定 inline_formula 区域后，行文本里公式那一段仍是 OCR 的
-// 字符（识别质量差且非 LaTeX）。对该区域再识别一次拿到公式的字符后，可在
-// 行文本中定位该段并替换为公式模型的 LaTeX。
+// Purpose: after the layout model marks an inline_formula region, that formula
+// segment inside the line text is still OCR characters (poor quality and not
+// LaTeX). Recognizing the region again yields those formula characters, which
+// can then be located in the line text and replaced with the formula model's
+// LaTeX.
 package ocr
 
 import (
@@ -11,9 +14,10 @@ import (
 	"github.com/gomlx/gomlx/core/tensors"
 )
 
-// RecognizeTextRegion 识别页面中的一个矩形区域内的文字（实现
-// owl.TextRegionRecognizer）。rgb 为整页 8 位 RGB（H×W×3），box 为区域像素
-// 坐标（左上原点）。区域过小返回空串。
+// RecognizeTextRegion recognizes text inside a rectangular region of a page
+// (implements owl.TextRegionRecognizer). rgb is the full-page 8-bit RGB
+// (HxWx3), box is the region in pixel coordinates (top-left origin). Returns
+// an empty string if the region is too small.
 func (e *Engine) RecognizeTextRegion(w, h int, rgb []uint8, box [4]float64) (string, error) {
 	crop := cropRGB(rgb, w, h, box)
 	if crop == nil {
@@ -29,7 +33,7 @@ func (e *Engine) RecognizeTextRegion(w, h int, rgb []uint8, box [4]float64) (str
 	return texts[0], nil
 }
 
-// recognizeCrops 对若干裁剪图跑文字识别（rec），返回每图文本。
+// recognizeCrops runs text recognition (rec) on several crops and returns the text per image.
 func (e *Engine) recognizeCrops(crops []*imops.Image) ([]string, error) {
 	texts := make([]string, len(crops))
 	if len(crops) == 0 {
@@ -60,7 +64,8 @@ func (e *Engine) recognizeCrops(crops []*imops.Image) ([]string, error) {
 	return texts, nil
 }
 
-// cropRGB 按 box 从整页 RGB 裁出一块，box 越界处夹紧；裁出区域过小返回 nil。
+// cropRGB crops a block from the full-page RGB by box, clamping out-of-bounds
+// edges; returns nil if the crop is too small.
 func cropRGB(rgb []uint8, w, h int, box [4]float64) *imops.Image {
 	x0, y0 := int(box[0]), int(box[1])
 	x1, y1 := int(box[2]), int(box[3])

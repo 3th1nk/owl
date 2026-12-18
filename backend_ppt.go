@@ -9,8 +9,9 @@ import (
 	"github.com/3th1nk/owl/internal/ppt"
 )
 
-// parsePPT 解析 PowerPoint 97-2003 二进制演示文稿：每页一个幻灯片容器，
-// 形状级元素（表格/文本/图片）优先，无形状文本时回退文本原子路径。
+// parsePPT parses PowerPoint 97-2003 binary presentations: one slide container
+// per page; shape-level elements (table/text/picture) take priority, falling
+// back to the text atom path when there is no shape text.
 func parsePPT(ctx context.Context, doc *Document, data []byte, store ResourceStore) error {
 	if err := ctxErr(ctx); err != nil {
 		return err
@@ -45,8 +46,9 @@ func parsePPT(ctx context.Context, doc *Document, data []byte, store ResourceSto
 			n.Links = append([]string(nil), b.Links...)
 		}
 	}
-	// slideWriter 维护一页内的列表层级栈（与 DocVortex 列表投影对齐，
-	// 嵌套列表挂在上一层列表项下，符合 IR/导出器约定）。
+	// slideWriter maintains the per-page list level stack (aligned with
+	// DocVortex list projection: nested lists hang under the previous list item,
+	// following IR/exporter conventions).
 	type listFrame struct {
 		id       NodeID
 		ordered  bool

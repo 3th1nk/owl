@@ -9,9 +9,10 @@ import (
 	docbin "github.com/3th1nk/owl/internal/doc"
 )
 
-// parseDOC 解析 Word 97-2003 二进制文档：FIB 选表流，片段表还原正文，
-// 段落投影为文本/标题/列表/表格节点，内联/浮动图片经 Data 流解出并
-// 投影为 picture 节点，页眉页脚进家具层、脚注进备注层。
+// parseDOC parses a Word 97-2003 binary document: FIB selects the table stream,
+// the piece table reconstructs the body, paragraphs project as text/heading/list/table
+// nodes, inline/floating images are decoded from the Data stream and projected as
+// picture nodes, headers/footers go to the furniture layer and footnotes to the notes layer.
 func parseDOC(ctx context.Context, doc *Document, data []byte, store ResourceStore) error {
 	if err := ctxErr(ctx); err != nil {
 		return err
@@ -41,7 +42,7 @@ func parseDOC(ctx context.Context, doc *Document, data []byte, store ResourceSto
 		if tb, err2 := f.Stream(other); err2 == nil {
 			table = tb
 		} else if len(wd) >= 2 && binary.LittleEndian.Uint16(wd) == 0xA5DC {
-			// Word 6/95 无表流：正文直接存于 WordDocument 的 fcMin..fcMac。
+			// Word 6/95 has no table stream: the body lives directly at fcMin..fcMac in WordDocument.
 			res, err = docbin.ParseSimple(wd)
 			if err != nil {
 				return err
@@ -64,7 +65,7 @@ func parseDOC(ctx context.Context, doc *Document, data []byte, store ResourceSto
 	return projectDOCResult(ctx, doc, res, store)
 }
 
-// projectDOCResult 把内部解析结果投影为 IR 节点。
+// projectDOCResult projects internal parse results as IR nodes.
 func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result, store ResourceStore) error {
 	var curList NodeID
 	resetList := func() { curList = 0 }
@@ -179,7 +180,7 @@ func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result, st
 	return nil
 }
 
-// docTableToData 把 DOC 内部表格（含格内嵌套表）转为 IR 表格网格。
+// docTableToData converts a DOC internal table (including nested tables) into an IR table grid.
 func docTableToData(t *docbin.Table) *TableData {
 	td := &TableData{Cells: make([][]Cell, len(t.Rows)), Rows: len(t.Rows)}
 	for i, row := range t.Rows {
@@ -199,8 +200,8 @@ func docTableToData(t *docbin.Table) *TableData {
 	return td
 }
 
-// docProjectImages 把 DOC 内联/浮动图片投影为 Media + picture 节点
-// （挂到 parent 下；媒体经 ResourceStore 落盘）。
+// docProjectImages projects DOC inline/floating images as Media + picture nodes
+// (attached under parent; media is stored via ResourceStore).
 func docProjectImages(ctx context.Context, doc *Document, store ResourceStore, parent NodeID, imgs []docbin.Image) error {
 	for _, img := range imgs {
 		if err := ctxErr(ctx); err != nil {
@@ -231,7 +232,7 @@ func docProjectImages(ctx context.Context, doc *Document, store ResourceStore, p
 	return nil
 }
 
-// docFurniture 投影页眉/页脚文本到页面家具层。
+// docFurniture projects header/footer text into the page furniture layer.
 func docFurniture(doc *Document, text, kind string) {
 	id := doc.NewNode()
 	n := doc.Node(id)

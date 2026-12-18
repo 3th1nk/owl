@@ -1,5 +1,8 @@
-// 核身份探针：channels-last 卷积实际调用的 SIMD 核（profile 写入当前工作目录；run_go.sh 在临时目录里运行它）。
-// （用于判断 Apple M4 上的数字是否包含 SME 加成，能否外推到仅 NEON 的 Linux 服务器）。
+// Kernel identity probe: the SIMD kernel actually invoked by channels-last
+// convolution (profile written to the current working directory; run_go.sh runs
+// it in a temporary directory).
+// (Used to determine whether Apple M4 numbers include SME gains and can be
+// extrapolated to NEON-only Linux servers.)
 package main
 
 import (
@@ -41,7 +44,7 @@ func run(backend compute.Backend, tag string, n, c, m, h, w, kh, sh, grp int) {
 	pprof.StopCPUProfile()
 	f.Close()
 	exec.Finalize()
-	fmt.Println("已采集", tag)
+	fmt.Println("profile collected", tag)
 }
 
 func main() {
@@ -49,6 +52,6 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	run(backend, "conv3x3", 1, 96, 24, 312, 440, 3, 1, 1) // det 最大的一层 3x3
-	run(backend, "conv1x1", 1, 384, 768, 39, 55, 1, 1, 1) // 1x1 等价 GEMM
+	run(backend, "conv3x3", 1, 96, 24, 312, 440, 3, 1, 1) // largest det 3x3 layer
+	run(backend, "conv1x1", 1, 384, 768, 39, 55, 1, 1, 1) // 1x1 equivalent GEMM
 }

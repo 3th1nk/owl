@@ -12,8 +12,8 @@ import (
 	"image/color"
 )
 
-// buildPDF 由对象表构造最小 PDF 字节流：objs 的键为对象号，值为对象体
-// （含 stream ... endstream 的完整文本）。
+// buildPDF constructs a minimal PDF byte stream from an object table: objs
+// maps object number -> object body (full text including stream ... endstream).
 func buildPDF(objs map[int][]byte, root int) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.7\n")
@@ -57,18 +57,18 @@ func streamBody(dict string, data []byte) []byte {
 	return b.Bytes()
 }
 
-// renderTestPDF 打开 PDF 并渲染第 1 页。
+// renderTestPDF opens the PDF and renders page 1.
 func renderTestPDF(t *testing.T, objs map[int][]byte, dpi float64) (*Page, *syntax.Document) {
 	t.Helper()
 	pdf, err := syntax.OpenWithContext(t.Context(), buildPDF(objs, 1), syntax.DefaultLimits(), "")
 	if err != nil {
-		t.Fatalf("打开 PDF: %v", err)
+		t.Fatalf("open PDF: %v", err)
 	}
 	root := pdf.Root()
 	pagesDict, _ := pdf.Resolve(root.Get("Pages")).(*syntax.Dict)
 	pages := collectTestPages(pdf, pagesDict)
 	if len(pages) == 0 {
-		t.Fatalf("无页面")
+		t.Fatalf("no pages")
 	}
 	pg, err := RenderPage(pdf, pages[0], Options{DPI: dpi, Context: t.Context()})
 	if err != nil {
@@ -122,28 +122,28 @@ func TestRenderFillStrokeEvenOdd(t *testing.T) {
 		4: streamBody("", []byte(content)),
 	}
 	pg, _ := renderTestPDF(t, objs, 72)
-	// 红色矩形内部（PDF 10..40 → 像素 x 10..39，y 100-40..100-10）
+	// Inside the red rectangle (PDF 10..40 -> pixels x 10..39, y 100-40..100-10)
 	if c := px(pg, 20, 75); c.R != 255 || c.G != 0 || c.B != 0 {
-		t.Fatalf("填充矩形像素不对: %+v", c)
+		t.Fatalf("filled rectangle pixel mismatch: %+v", c)
 	}
 	if c := px(pg, 5, 5); c.R != 255 || c.G != 255 || c.B != 255 {
-		t.Fatalf("空白像素应为白色: %+v", c)
+		t.Fatalf("blank pixel should be white: %+v", c)
 	}
-	// 蓝色竖线 x=60，线宽 4 → 像素中心 x≈60 应偏蓝
+	// Blue vertical line x=60, width 4 -> pixel center x~60 should be bluish
 	c := px(pg, 60, 50)
 	if c.B < 200 || c.R > 60 {
-		t.Fatalf("描边像素应偏蓝: %+v", c)
+		t.Fatalf("stroked pixel should be blue-ish: %+v", c)
 	}
-	// 偶奇填充：外绿框 (60..80,10..30) 内挖 (65..75,15..25)，孔中心 PDF(70,20) → 像素 (70,80) 应为白
+	// Even-odd fill: green outer box (60..80,10..30) with hole (65..75,15..25); hole center PDF(70,20) -> pixel (70,80) should be white
 	if c := px(pg, 70, 80); c.R < 240 || c.G < 240 || c.B < 240 {
-		t.Fatalf("偶奇填充内孔应为空: %+v", c)
+		t.Fatalf("even-odd fill hole should be empty: %+v", c)
 	}
 	if c := px(pg, 61, 89); c.G < 200 || c.R > 60 {
-		t.Fatalf("偶奇填充外环应为绿: %+v", c)
+		t.Fatalf("even-odd fill outer ring should be green: %+v", c)
 	}
-	// 非零填充：同向嵌套仍实心，中心 PDF(70,60) → 像素 (70,40) 应为蓝
+	// Nonzero fill: same-direction nesting stays solid; center PDF(70,60) -> pixel (70,40) should be blue
 	if c := px(pg, 70, 40); c.B < 200 || c.R > 60 {
-		t.Fatalf("非零填充内区应为蓝: %+v", c)
+		t.Fatalf("nonzero fill interior should be blue: %+v", c)
 	}
 }
 
@@ -159,24 +159,24 @@ func TestRenderClip(t *testing.T) {
 	}
 	pg, _ := renderTestPDF(t, objs, 72)
 	if c := px(pg, 20, 75); c.G < 200 || c.R > 60 {
-		t.Fatalf("裁剪区内应为绿: %+v", c)
+		t.Fatalf("inside clip should be green: %+v", c)
 	}
 	if c := px(pg, 80, 80); c.R != 255 || c.G != 255 || c.B != 255 {
-		t.Fatalf("裁剪区外应保持白: %+v", c)
+		t.Fatalf("outside clip should stay white: %+v", c)
 	}
-	// Q 恢复裁剪后第二个矩形可见
+	// After Q restores clipping, the second rectangle is visible
 	if c := px(pg, 70, 80); c.R < 200 || c.G > 60 {
-		t.Fatalf("恢复状态后矩形应为红: %+v", c)
+		t.Fatalf("rectangle should be red after restoring state: %+v", c)
 	}
 }
 
 func TestRenderImageAndMask(t *testing.T) {
-	// 2x2 RGB 图像：红绿蓝白
+	// 2x2 RGB image: red, green, blue, white
 	pix := []byte{
 		255, 0, 0, 0, 255, 0,
 		0, 0, 255, 255, 255, 255,
 	}
-	// ImageMask 4x4：偶数行 0xF0，奇数行 0x0F（样本 0 绘制）
+	// ImageMask 4x4: even rows 0xF0, odd rows 0x0F (sample 0 paints)
 	mask := []byte{0xF0, 0x0F, 0xF0, 0x0F}
 	content := `q 60 0 0 60 0 0 cm /Im1 Do Q
 q 40 0 0 40 60 0 cm 0 0 1 rg /Im2 Do Q
@@ -190,14 +190,14 @@ q 40 0 0 40 60 0 cm 0 0 1 rg /Im2 Do Q
 		6: streamBody("/Type /XObject /Subtype /Image /Width 4 /Height 4 /ImageMask true /BitsPerComponent 1", mask),
 	}
 	pg, _ := renderTestPDF(t, objs, 72)
-	// 图像占 PDF (0..60, 0..60) → 设备 x 0..60、y 40..100；顶部像素对应图像第 0 行
+	// Image covers PDF (0..60, 0..60) -> device x 0..60, y 40..100; top pixels correspond to image row 0
 	if c := px(pg, 15, 45); c.R < 200 || c.B > 60 {
-		t.Fatalf("图像左上应红: %+v", c)
+		t.Fatalf("image top-left should be red: %+v", c)
 	}
 	if c := px(pg, 15, 95); c.B < 200 || c.R > 60 {
-		t.Fatalf("图像左下应蓝: %+v", c)
+		t.Fatalf("image bottom-left should be blue: %+v", c)
 	}
-	// ImageMask 区域（60..100，y PDF 0..40 → 像素 y 60..100）：检测有蓝色与白色
+	// ImageMask region (60..100, PDF y 0..40 -> pixel y 60..100): check that blue and white are present
 	blue, white := 0, 0
 	for y := 62; y < 98; y++ {
 		for x := 62; x < 98; x++ {
@@ -211,12 +211,12 @@ q 40 0 0 40 60 0 cm 0 0 1 rg /Im2 Do Q
 		}
 	}
 	if blue == 0 || white == 0 {
-		t.Fatalf("ImageMask 应产生蓝白相间图案: blue=%d white=%d", blue, white)
+		t.Fatalf("ImageMask should produce an alternating blue/white pattern: blue=%d white=%d", blue, white)
 	}
 }
 
 func TestRenderInlineImage(t *testing.T) {
-	// 内联 2x2 灰度图（值 0/255 交替），无滤镜
+	// Inline 2x2 grayscale image (values 0/255 alternating), no filter
 	raw := []byte{0, 255, 255, 0}
 	content := "q 80 0 0 80 10 10 cm BI /W 2 /H 2 /BPC 8 /CS /G ID " + string(raw) + " EI Q\n"
 	objs := map[int][]byte{
@@ -226,19 +226,19 @@ func TestRenderInlineImage(t *testing.T) {
 		4: streamBody("", []byte(content)),
 	}
 	pg, _ := renderTestPDF(t, objs, 72)
-	// 图像占 PDF (10..90, 10..90)：设备顶部像素对应图像第 0 行
+	// Image covers PDF (10..90, 10..90): device top pixels correspond to image row 0
 	c := px(pg, 30, 30)
 	if c.R > 240 {
-		t.Fatalf("内联图像左上应黑: %+v", c)
+		t.Fatalf("inline image top-left should be black: %+v", c)
 	}
 	c = px(pg, 30, 70)
 	if c.R < 240 {
-		t.Fatalf("内联图像左下应白: %+v", c)
+		t.Fatalf("inline image bottom-left should be white: %+v", c)
 	}
-	// 图像区域外应为白
+	// White outside the image area
 	c = px(pg, 5, 5)
 	if c.R < 240 {
-		t.Fatalf("图像外应白: %+v", c)
+		t.Fatalf("outside image should be white: %+v", c)
 	}
 }
 
@@ -255,10 +255,10 @@ func TestRenderFormAndRotation(t *testing.T) {
 	}
 	pg, _ := renderTestPDF(t, objs, 72)
 	if pg.Rotate != 90 || pg.Width != 100 || pg.Height != 100 {
-		t.Fatalf("旋转页尺寸/角度不对: %dx%d rot=%d", pg.Width, pg.Height, pg.Rotate)
+		t.Fatalf("rotated page size/rotation mismatch: %dx%d rot=%d", pg.Width, pg.Height, pg.Rotate)
 	}
-	// 页 100x100 /Rotate 90：用户空间 (15,15) → 显示 px=v? 公式 px=y, py=x
-	// Form 在用户空间 (15..35, 15..35) 涂蓝。像素坐标 px=y, py=x → 左上区域应为蓝。
+	// Page 100x100 /Rotate 90: user space (15,15) -> display px=v? formula px=y, py=x
+	// Form paints blue at user space (15..35, 15..35). Pixel coords px=y, py=x -> top-left region should be blue.
 	foundBlue := false
 	for y := 0; y < 100 && !foundBlue; y++ {
 		for x := 0; x < 100; x++ {
@@ -270,21 +270,21 @@ func TestRenderFormAndRotation(t *testing.T) {
 		}
 	}
 	if !foundBlue {
-		t.Fatalf("旋转页未找到 Form 蓝色矩形")
+		t.Fatalf("rotated page missing blue Form rectangle")
 	}
-	// 红色矩形在用户空间 (80..95, 80..95) → 显示 px=80..95, py=80..95 右下象限
+	// Red rectangle at user space (80..95, 80..95) -> display px=80..95, py=80..95 in the lower-right quadrant
 	c := px(pg, 87, 87)
 	if c.R < 200 || c.B > 60 {
-		t.Fatalf("旋转后红色矩形像素应在 (87,87) 附近: %+v", c)
+		t.Fatalf("red rectangle pixel should be near (87,87) after rotation: %+v", c)
 	}
-	// PixelToUser 逆向映射抽查：/Rotate 90 顺时针后用户空间左下角仍落设备左上。
+	// PixelToUser inverse mapping spot check: after /Rotate 90 clockwise, user-space bottom-left still lands at device top-left.
 	x, y := pg.PixelToUser(0, 0)
 	if x < -1 || x > 1 || y < -1 || y > 1 {
-		t.Fatalf("PixelToUser(0,0)=(%.2f,%.2f)，期望 ≈(0,0)", x, y)
+		t.Fatalf("PixelToUser(0,0)=(%.2f,%.2f), want ~(0,0)", x, y)
 	}
 	x, y = pg.PixelToUser(0, 100)
 	if x < 99 || x > 101 || y < -1 || y > 1 {
-		t.Fatalf("PixelToUser(0,100)=(%.2f,%.2f)，期望 ≈(100,0)", x, y)
+		t.Fatalf("PixelToUser(0,100)=(%.2f,%.2f), want ~(100,0)", x, y)
 	}
 }
 
@@ -309,7 +309,7 @@ func TestRenderTextBase14Substitute(t *testing.T) {
 		}
 	}
 	if dark < 100 {
-		t.Fatalf("base14 替代字体应绘制出文字，暗像素仅 %d", dark)
+		t.Fatalf("base14 fallback font should draw text, only %d dark pixels", dark)
 	}
 }
 
@@ -340,7 +340,7 @@ func TestRenderTextTrueTypeEmbedded(t *testing.T) {
 		}
 	}
 	if dark < 100 {
-		t.Fatalf("嵌入 TrueType 应绘制出文字，暗像素仅 %d", dark)
+		t.Fatalf("embedded TrueType should draw text, only %d dark pixels", dark)
 	}
 }
 
@@ -357,10 +357,10 @@ func TestRenderShadingAxial(t *testing.T) {
 	left := px(pg, 5, 50)
 	right := px(pg, 95, 50)
 	if left.R < 180 || left.B > 80 {
-		t.Fatalf("轴向渐变左端应偏红: %+v", left)
+		t.Fatalf("axial shading left end should be red-ish: %+v", left)
 	}
 	if right.B < 180 || right.R > 80 {
-		t.Fatalf("轴向渐变右端应偏蓝: %+v", right)
+		t.Fatalf("axial shading right end should be blue-ish: %+v", right)
 	}
 }
 
@@ -375,15 +375,15 @@ func TestRenderTilingPattern(t *testing.T) {
 		5: streamBody("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10", pat),
 	}
 	pg, _ := renderTestPDF(t, objs, 72)
-	// 单元内左半红、右半白（两个平铺单元；设备 y 翻转）
+	// Left half red, right half white within the cell (two tiling cells; device y flipped)
 	if c := px(pg, 2, 10); c.R < 200 || c.G > 60 {
-		t.Fatalf("平铺图案单元左半应红: %+v", c)
+		t.Fatalf("tiling pattern cell left half should be red: %+v", c)
 	}
 	if c := px(pg, 8, 10); c.R < 240 || c.G < 240 || c.B < 240 {
-		t.Fatalf("平铺图案单元右半应白: %+v", c)
+		t.Fatalf("tiling pattern cell right half should be white: %+v", c)
 	}
 	if c := px(pg, 12, 10); c.R < 200 || c.G > 60 {
-		t.Fatalf("第二个平铺单元左半应红: %+v", c)
+		t.Fatalf("second tiling cell left half should be red: %+v", c)
 	}
 }
 
@@ -398,7 +398,7 @@ func TestRenderBlendMultiply(t *testing.T) {
 	pg, _ := renderTestPDF(t, objs, 72)
 	c := px(pg, 50, 50)
 	if c.G < 200 || c.R > 60 || c.B > 60 {
-		t.Fatalf("青色 × 黄色 Multiply 应为绿色: %+v", c)
+		t.Fatalf("cyan x yellow Multiply should be green: %+v", c)
 	}
 }
 
@@ -414,10 +414,10 @@ func TestRenderSoftMaskLuminosity(t *testing.T) {
 	}
 	pg, _ := renderTestPDF(t, objs, 72)
 	if c := px(pg, 20, 50); c.R < 200 || c.G > 60 || c.B > 60 {
-		t.Fatalf("软蒙版左半应保留红色: %+v", c)
+		t.Fatalf("soft mask left half should keep red: %+v", c)
 	}
 	if c := px(pg, 80, 50); c.R < 240 || c.G < 240 || c.B < 240 {
-		t.Fatalf("软蒙版右半应被遮罩为白: %+v", c)
+		t.Fatalf("soft mask right half should be masked to white: %+v", c)
 	}
 }
 
@@ -432,7 +432,7 @@ func TestRenderAnnotationDefaultHighlight(t *testing.T) {
 	pg, _ := renderTestPDF(t, objs, 72)
 	c := px(pg, 50, 70) // PDF (50,30)
 	if c.R < 200 || c.G < 200 || c.B > 80 {
-		t.Fatalf("高亮注释缺省外观应为黄色: %+v", c)
+		t.Fatalf("highlight annotation default appearance should be yellow: %+v", c)
 	}
 }
 
@@ -456,10 +456,10 @@ func TestRenderTextClipMode(t *testing.T) {
 		}
 	}
 	if blue < 30 {
-		t.Fatalf("文本裁剪模式应留下字形形状蓝色区域，实际 %d 像素", blue)
+		t.Fatalf("text clip mode should leave blue glyph-shaped area, got %d pixels", blue)
 	}
 	if c := px(pg, 0, 0); c.B > 200 && c.R < 60 {
-		t.Fatalf("文本裁剪外应为白: %+v", c)
+		t.Fatalf("outside text clip should be white: %+v", c)
 	}
 }
 
@@ -468,7 +468,7 @@ func TestRenderMeshShadingType4SharedEdge(t *testing.T) {
 	rec := func(flag, x, y, r, g, bl int) {
 		b.Write([]byte{byte(flag), byte(x), byte(y), byte(r), byte(g), byte(bl)})
 	}
-	// 三角形 ABC + 共享边 BC 的第二个三角形（flag=1）
+	// Triangle ABC + second triangle sharing edge BC (flag=1)
 	rec(0, 0, 0, 255, 0, 0)
 	rec(0, 255, 0, 0, 255, 0)
 	rec(0, 128, 255, 0, 0, 255)
@@ -483,15 +483,15 @@ func TestRenderMeshShadingType4SharedEdge(t *testing.T) {
 	}
 	pg, _ := renderTestPDF(t, objs, 72)
 	if len(pg.Warnings) != 0 {
-		t.Fatalf("自由三角网格不应有告警: %v", pg.Warnings)
+		t.Fatalf("free triangle mesh should have no warnings: %v", pg.Warnings)
 	}
-	// PDF(10,10) 重心 (0.85, 0.05, 0.10) → 约 (217,13,26)
+	// PDF(10,10) barycentric (0.85, 0.05, 0.10) -> approx (217,13,26)
 	if c := px(pg, 10, 89); c.R < 180 || c.G > 60 || c.B > 70 {
-		t.Fatalf("第一个三角形近红角应为红: %+v", c)
+		t.Fatalf("first triangle near red corner should be red: %+v", c)
 	}
-	// PDF(95,95) 在共享三角形内近黄角 → 约 (217,230,26)
+	// PDF(95,95) inside the shared triangle near the yellow corner -> approx (217,230,26)
 	if c := px(pg, 95, 5); c.R < 180 || c.G < 180 || c.B > 80 {
-		t.Fatalf("共享边第二个三角形近黄角应为黄: %+v", c)
+		t.Fatalf("second triangle near shared-edge yellow corner should be yellow: %+v", c)
 	}
 }
 
@@ -500,7 +500,7 @@ func TestRenderMeshShadingType5Lattice(t *testing.T) {
 	pt := func(x, y, r, g, bl int) {
 		b.Write([]byte{byte(x), byte(y), byte(r), byte(g), byte(bl)})
 	}
-	// 2×2 格点：上行红绿，下行蓝黄（PDF 坐标 y 向上）
+	// 2x2 lattice: top row red/green, bottom row blue/yellow (PDF coordinates y up)
 	pt(0, 255, 255, 0, 0)
 	pt(255, 255, 0, 255, 0)
 	pt(0, 0, 0, 0, 255)
@@ -514,25 +514,25 @@ func TestRenderMeshShadingType5Lattice(t *testing.T) {
 	}
 	pg, _ := renderTestPDF(t, objs, 72)
 	if len(pg.Warnings) != 0 {
-		t.Fatalf("格点网格不应有告警: %v", pg.Warnings)
+		t.Fatalf("lattice mesh should have no warnings: %v", pg.Warnings)
 	}
 	if c := px(pg, 2, 2); c.R < 200 || c.G > 80 || c.B > 80 {
-		t.Fatalf("左上角应近红: %+v", c)
+		t.Fatalf("top-left corner should be near red: %+v", c)
 	}
 	if c := px(pg, 97, 2); c.G < 200 || c.R > 80 || c.B > 80 {
-		t.Fatalf("右上角应近绿: %+v", c)
+		t.Fatalf("top-right corner should be near green: %+v", c)
 	}
 	if c := px(pg, 2, 97); c.B < 200 || c.R > 80 || c.G > 80 {
-		t.Fatalf("左下角应近蓝: %+v", c)
+		t.Fatalf("bottom-left corner should be near blue: %+v", c)
 	}
 	if c := px(pg, 97, 97); c.R < 200 || c.G < 200 || c.B > 80 {
-		t.Fatalf("右下角应近黄: %+v", c)
+		t.Fatalf("bottom-right corner should be near yellow: %+v", c)
 	}
 }
 
 func TestRenderMeshShadingPatchTypes(t *testing.T) {
-	// 单位正方形控制网（3 细分点 → 0/85/170/255），四角颜色：
-	// (0,0) 红、(0,100) 蓝、(100,100) 黄、(100,0) 绿。
+	// Unit square control net (3 subdivisions -> 0/85/170/255), corner colors:
+	// (0,0) red, (0,100) blue, (100,100) yellow, (100,0) green.
 	perimeter := [][2]int{
 		{0, 0}, {0, 85}, {0, 170}, {0, 255},
 		{85, 255}, {170, 255}, {255, 255}, {255, 170},
@@ -559,7 +559,7 @@ func TestRenderMeshShadingPatchTypes(t *testing.T) {
 				b.WriteByte(byte(p[0]))
 				b.WriteByte(byte(p[1]))
 			}
-			// 颜色流顺序：c00 红、c03 蓝、c33 黄、c30 绿
+			// Color stream order: c00 red, c03 blue, c33 yellow, c30 green
 			for _, c := range [][3]int{{255, 0, 0}, {0, 0, 255}, {255, 255, 0}, {0, 255, 0}} {
 				b.Write([]byte{byte(c[0]), byte(c[1]), byte(c[2])})
 			}
@@ -572,21 +572,21 @@ func TestRenderMeshShadingPatchTypes(t *testing.T) {
 			}
 			pg, _ := renderTestPDF(t, objs, 72)
 			if len(pg.Warnings) != 0 {
-				t.Fatalf("面片网格不应有告警: %v", pg.Warnings)
+				t.Fatalf("patch mesh should have no warnings: %v", pg.Warnings)
 			}
-			// 设备左上是 PDF(0,100) 蓝，右上是 PDF(100,100) 黄，
-			// 左下是 PDF(0,0) 红，右下是 PDF(100,0) 绿。
+			// Device top-left is PDF(0,100) blue, top-right is PDF(100,100) yellow,
+			// bottom-left is PDF(0,0) red, bottom-right is PDF(100,0) green.
 			if c := px(pg, 5, 5); c.B < 200 || c.R > 80 || c.G > 80 {
-				t.Fatalf("左上角应近蓝: %+v", c)
+				t.Fatalf("top-left corner should be near blue: %+v", c)
 			}
 			if c := px(pg, 95, 5); c.R < 200 || c.G < 200 || c.B > 80 {
-				t.Fatalf("右上角应近黄: %+v", c)
+				t.Fatalf("top-right corner should be near yellow: %+v", c)
 			}
 			if c := px(pg, 5, 95); c.R < 200 || c.G > 80 || c.B > 80 {
-				t.Fatalf("左下角应近红: %+v", c)
+				t.Fatalf("bottom-left corner should be near red: %+v", c)
 			}
 			if c := px(pg, 95, 95); c.G < 200 || c.R > 80 || c.B > 80 {
-				t.Fatalf("右下角应近绿: %+v", c)
+				t.Fatalf("bottom-right corner should be near green: %+v", c)
 			}
 		})
 	}
@@ -609,16 +609,16 @@ func TestRenderMeshShadingWithFunction(t *testing.T) {
 	}
 	pg, _ := renderTestPDF(t, objs, 72)
 	if len(pg.Warnings) != 0 {
-		t.Fatalf("带 Function 的网格不应有告警: %v", pg.Warnings)
+		t.Fatalf("mesh with Function should have no warnings: %v", pg.Warnings)
 	}
-	// 底边中点 PDF(50,5) t≈0.5 → 红蓝混合
+	// Bottom edge midpoint PDF(50,5) t~0.5 -> red-blue blend
 	if c := px(pg, 50, 95); c.R < 90 || c.B < 90 || c.G > 40 {
-		t.Fatalf("函数网格底边中点应红蓝混合: %+v", c)
+		t.Fatalf("function mesh bottom edge midpoint should blend red and blue: %+v", c)
 	}
 }
 
 func TestRenderShadingPatternIgnoresCurrentCTM(t *testing.T) {
-	// 渐变图案 Matrix 位于父内容流默认用户空间，不被内容流 cm 缩放
+	// The shading pattern Matrix is in the parent content stream default user space and is not scaled by content stream cm
 	content := `q 0.5 0 0 0.5 0 0 cm /Pattern cs /P1 scn 0 0 200 200 re f Q`
 	objs := map[int][]byte{
 		1: []byte("<< /Type /Catalog /Pages 2 0 R >>"),
@@ -629,12 +629,12 @@ func TestRenderShadingPatternIgnoresCurrentCTM(t *testing.T) {
 		6: []byte("<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>"),
 	}
 	pg, _ := renderTestPDF(t, objs, 72)
-	// x=40/100 处未缩放渐变约为 R=153/B=102；若被 0.5 缩放则为 R≈51/B≈204
+	// At x=40/100 the unscaled shading is approx R=153/B=102; if scaled by 0.5 it would be R~51/B~204
 	if c := px(pg, 40, 50); c.R < 120 || c.B > 140 {
-		t.Fatalf("渐变图案在 x=40 应未被 CTM 缩放（偏红）: %+v", c)
+		t.Fatalf("shading pattern at x=40 should not be CTM-scaled (red-ish): %+v", c)
 	}
 	if c := px(pg, 95, 50); c.B < 180 || c.R > 80 {
-		t.Fatalf("渐变图案右端应偏蓝: %+v", c)
+		t.Fatalf("shading pattern right end should be blue-ish: %+v", c)
 	}
 }
 
@@ -662,18 +662,18 @@ func TestRenderTransparencyGroupIsolation(t *testing.T) {
 			}
 			pg, _ := renderTestPDF(t, objs, 72)
 			if tc.isolated {
-				// 隔离组内初始背景透明，Difference 不改变蓝色
+				// Isolated group initial backdrop is transparent; Difference leaves blue unchanged
 				if c := px(pg, 25, 50); c.B < 200 || c.R > 80 || c.G > 80 {
-					t.Fatalf("隔离组左侧应保持蓝: %+v", c)
+					t.Fatalf("isolated group left side should stay blue: %+v", c)
 				}
 			} else {
-				// 非隔离组内 Difference 与页面红底合成 → 洋红
+				// Non-isolated group Difference composites with the page's red backdrop -> magenta
 				if c := px(pg, 25, 50); c.R < 200 || c.B < 200 || c.G > 80 {
-					t.Fatalf("非隔离组左侧红与蓝 Difference 应为洋红: %+v", c)
+					t.Fatalf("non-isolated group left side red Difference blue should be magenta: %+v", c)
 				}
 			}
 			if c := px(pg, 75, 50); c.B < 200 || c.R > 80 || c.G > 80 {
-				t.Fatalf("透明背景区应保持蓝: %+v", c)
+				t.Fatalf("transparent backdrop area should stay blue: %+v", c)
 			}
 		})
 	}
@@ -690,16 +690,16 @@ func TestRenderTransparencyGroupKnockout(t *testing.T) {
 		5: streamBody("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceRGB /I true /K true >> /Resources << /ExtGState << /GSm << /BM /Multiply >> /GSk << /BM /Normal >> >> >>", []byte(form)),
 	}
 	pg, _ := renderTestPDF(t, objs, 72)
-	// 第一元素红方块：x<30 红
+	// First element red square: x<30 red
 	if c := px(pg, 20, 50); c.R < 200 || c.G > 80 || c.B > 80 {
-		t.Fatalf("敲除组红方块应为红: %+v", c)
+		t.Fatalf("knockout group red square should be red: %+v", c)
 	}
-	// 第二元素蓝方块 Multiply：初始背景透明 → 不产生黑，敲除红方块后为蓝
+	// Second element blue square Multiply: initial backdrop is transparent -> no black; knocks out the red square to blue
 	if c := px(pg, 45, 50); c.B < 200 || c.R > 80 || c.G > 80 {
-		t.Fatalf("敲除组第二元素应敲除红块为蓝: %+v", c)
+		t.Fatalf("knockout group second element should knock out red to blue: %+v", c)
 	}
 	if c := px(pg, 75, 50); c.B < 200 || c.R > 80 || c.G > 80 {
-		t.Fatalf("敲除组第二元素右半应为蓝: %+v", c)
+		t.Fatalf("knockout group second element right half should be blue: %+v", c)
 	}
 }
 
@@ -713,12 +713,12 @@ func TestRenderTransparencyGroupAlpha(t *testing.T) {
 		5: streamBody("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceRGB /I false /K false >> /Resources << >>", []byte(`0 0 1 rg 0 0 100 100 re f`)),
 	}
 	pg, _ := renderTestPDF(t, objs, 72)
-	// 非隔离组背景含红底，蓝色组以 ca=0.5 合成：左≈(127,0,127)，右透明底压白≈(127,127,255)
+	// Non-isolated group backdrop includes red; blue group composites with ca=0.5: left ~(127,0,127), right transparent backdrop over white ~(127,127,255)
 	if c := px(pg, 25, 50); c.R < 100 || c.R > 160 || c.G > 60 || c.B < 100 || c.B > 160 {
-		t.Fatalf("组 alpha 叠红底应约洋红: %+v", c)
+		t.Fatalf("group alpha over red backdrop should be about magenta: %+v", c)
 	}
 	if c := px(pg, 75, 50); c.R < 100 || c.R > 160 || c.G < 100 || c.G > 160 || c.B < 220 {
-		t.Fatalf("组 alpha 叠白底应约浅蓝: %+v", c)
+		t.Fatalf("group alpha over white backdrop should be about light blue: %+v", c)
 	}
 }
 

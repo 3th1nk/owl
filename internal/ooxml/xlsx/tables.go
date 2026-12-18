@@ -1,6 +1,6 @@
 package xlsx
 
-// 独立表格部件（ListObject / xl/tables/tableN.xml，ECMA-376 §18.5.1）解析。
+// Standalone table part parsing (ListObject / xl/tables/tableN.xml, ECMA-376 §18.5.1).
 
 import (
 	"encoding/xml"
@@ -9,17 +9,18 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// TablePart 为工作表中通过 tableParts 引用的结构化表格元数据。
+// TablePart is structured-table metadata referenced via tableParts in a worksheet.
 type TablePart struct {
 	Name        string
 	DisplayName string
-	Ref         string   // 如 "A1:C5"
-	HeaderRows  int      // headerRowCount，规范缺省为 1
-	TotalsRows  int      // totalsRowCount，规范缺省为 0
-	Columns     []string // 列名序列
+	Ref         string   // e.g. "A1:C5"
+	HeaderRows  int      // headerRowCount; spec default is 1
+	TotalsRows  int      // totalsRowCount; spec default is 0
+	Columns     []string // column names
 }
 
-// readTablePart 解析单个 tableN.xml 部件；部件缺失或无有效 ref 返回 nil。
+// readTablePart parses a single tableN.xml part; returns nil if the part is
+// missing or has no valid ref.
 func readTablePart(p *ooxml.Package, target string) *TablePart {
 	data, err := p.Part(target)
 	if err != nil {
@@ -37,7 +38,7 @@ func readTablePart(p *ooxml.Package, target string) *TablePart {
 				Name:        attrVal(se, "name"),
 				DisplayName: attrVal(se, "displayName"),
 				Ref:         attrVal(se, "ref"),
-				HeaderRows:  1, // ECMA-376 §18.5.1.2 缺省为 1
+				HeaderRows:  1, // ECMA-376 §18.5.1.2 default is 1
 			}
 			if v := attrVal(se, "headerRowCount"); v != "" {
 				if n, err := strconv.Atoi(v); err == nil && n >= 0 {

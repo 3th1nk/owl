@@ -16,12 +16,12 @@ import (
 	"golang.org/x/image/font/sfnt"
 )
 
-// sfntFont 为解析后的 SFNT/OpenType 字体（TrueType 或 OpenType CFF），
-// 供字形轮廓加载。字形坐标为 em 归一化（1 em = 1）。
+// sfntFont is a parsed SFNT/OpenType font (TrueType or OpenType CFF) used
+// for glyph outline loading. Glyph coordinates are em-normalized (1 em = 1).
 type sfntFont struct {
 	f        *sfnt.Font
 	buf      sfnt.Buffer
-	rawData  []byte // 原始字体数据（惰性解析原始码 cmap 兜底用）
+	rawData  []byte // raw font data (for lazy parsing of the raw-code cmap fallback)
 	nameMu   sync.Mutex
 	names    map[string]sfnt.GlyphIndex
 	runeGIDs map[rune]sfnt.GlyphIndex
@@ -46,10 +46,12 @@ func newSFNT(data []byte) (*sfntFont, error) {
 	return &sfntFont{f: f, rawData: data}, nil
 }
 
-// glyphForPDFCode 按 PDF 字符码经 MacRoman(1,0)/Symbol(3,0) cmap 查 GID
-// （无字形名且 Unicode cmap 不覆盖的子集 TrueType 简单字体兜底）。
-// 第二个返回值表示 cmap 显式命中（含 GID0——issue8234 的子集字体把
-// 空格码映射到含轮廓字形；与"查不到返回 0"区分）。
+// glyphForPDFCode looks up a GID by PDF character code through the
+// MacRoman(1,0)/Symbol(3,0) cmap (fallback for subset TrueType simple fonts
+// with no glyph names and no Unicode cmap coverage).
+// The second return value reports an explicit cmap hit (including GID0 --
+// issue8234 maps the space code to a glyph with contours; distinct from "not
+// found, return 0").
 func (sf *sfntFont) glyphForPDFCode(code int) (sfnt.GlyphIndex, bool) {
 	sf.codeOnce.Do(func() {
 		if tt, err := parseTT(sf.rawData); err == nil {
@@ -73,7 +75,7 @@ func (sf *sfntFont) glyphForRune(r rune) sfnt.GlyphIndex {
 	if err == nil && gid != 0 {
 		return gid
 	}
-	// cmap 缺失/不含该字符（子集字体常见）：按 post 字形名反查 GID。
+	// Missing or non-covering cmap (common in subset fonts): reverse-lookup GID by post glyph name.
 	sf.nameMu.Lock()
 	defer sf.nameMu.Unlock()
 	if sf.runeGIDs == nil {
@@ -168,39 +170,39 @@ func (r *renderer) fontProgram(desc *syntax.Dict) fontProgram {
 	return fontProgram{}
 }
 
-// renderFont 为渲染用字体：宽度、编码与字形轮廓来源。
+// renderFont is a render-time font: widths, encoding, and glyph outline source.
 type renderFont struct {
 	name       string
 	subtype    string
 	type0      bool
-	codeBytes  int // 1 或 2；0 表示变长/不支持（按 2 处理）
+	codeBytes  int // 1 or 2; 0 means variable-length/unsupported (treated as 2)
 	widths     *font.Widths
-	advScale   float64 // 宽度→文本空间系数（0001 或 Type3 FontMatrix[0]）
+	advScale   float64 // width -> text-space factor (0.001 or Type3 FontMatrix[0])
 	decodeRune *[256]rune
 	diffNames  map[byte]string
 
-	// 轮廓来源（多选一）
+	// Outline source (exactly one)
 	sf       *sfntFont
-	tt       *ttFont    // sfnt 解析失败时的 TrueType 兜底读取器（cmap 缺失/异常）
-	cff      *cffFont   // 裸 CFF（Type1C / CIDFontType0C）Type2 轮廓
-	t1       *type1Font // 嵌入 Type 1（FontFile，PFB/PFA）轮廓
-	subsIdx  *sfntFont  // base14/非嵌入替代 Go 字体
-	subsMode int        // 0 不替代（已有嵌入轮廓），1 替代
+	tt       *ttFont    // TrueType fallback reader when sfnt parsing fails (missing/abnormal cmap)
+	cff      *cffFont   // bare CFF (Type1C / CIDFontType0C) Type2 outlines
+	t1       *type1Font // embedded Type 1 (FontFile, PFB/PFA) outlines
+	subsIdx  *sfntFont  // base14/non-embedded substitute Go font
+	subsMode int        // 0 = no substitute (embedded outlines exist), 1 = substitute
 	t3       *type3Font
 
-	// Type0 的 CID→GID 映射（nil 表示 Identity）
+	// Type0 CID -> GID map (nil means Identity)
 	cidToGID []uint16
-	// Type0 非恒等编码：嵌入 CMap 流或预定义 CMap 名（code→CID）
+	// Type0 non-identity encoding: embedded CMap stream or predefined CMap name (code -> CID)
 	encCMap    *font.EncodingCMap
 	predefCMap string
-	// 非嵌入 Type0 的替代：CID→Unicode 语义桥（font.Font，ToUnicode →
-	// Ordering 表 → 恒等回退，与文本路径同源）与 Droid 替代字形，
-	// cidRunes 为 CID→rune 惰性缓存。
+	// Non-embedded Type0 fallback: CID -> Unicode semantic bridge (font.Font,
+	// ToUnicode -> Ordering table -> identity fallback, same as the text path)
+	// and Droid fallback glyphs; cidRunes is a lazy CID -> rune cache.
 	encName  string
 	cidFont  *font.Font
 	cidSubs  *sfntFont
 	cidRunes map[int]rune
-	// 简单嵌入 TrueType/OpenType 的替代标记：嵌入轮廓存在与否
+	// Simple embedded TrueType/OpenType fallback flag: whether embedded outlines exist
 	hasOutline bool
 }
 
@@ -210,7 +212,7 @@ type type3Font struct {
 	fontMatrix matrix
 }
 
-// loadFont 从资源字典解析字体（缓存按字体字典指针）。
+// loadFont resolves a font from the resource dict (cached by font dict pointer).
 func (r *renderer) loadFont(name string, res *resources) *renderFont {
 	obj := res.lookup("Font", name)
 	fd, ok := r.resolve(obj).(*syntax.Dict)
@@ -248,7 +250,7 @@ func (r *renderer) buildFont(fd *syntax.Dict) *renderFont {
 	return rf
 }
 
-// encodingSimple 解析简单字体 /Encoding 的名字与 Differences。
+// encodingSimple parses a simple font's /Encoding name and Differences.
 func (r *renderer) encodingSimple(fd *syntax.Dict) (string, map[byte]rune, map[byte]string) {
 	enc := r.resolve(fd.Get("Encoding"))
 	switch t := enc.(type) {
@@ -285,7 +287,7 @@ func (r *renderer) encodingSimple(fd *syntax.Dict) (string, map[byte]rune, map[b
 	return "", nil, nil
 }
 
-// widthsSimple 解析简单字体宽度（缺 /Widths 时按 base14 度量兜底）。
+// widthsSimple parses simple font widths (falls back to base14 metrics when /Widths is missing).
 func (r *renderer) widthsSimple(fd *syntax.Dict, subtype, encoding string, diffs map[byte]rune) *font.Widths {
 	first := 0
 	if v, ok := numOf(r.resolve(fd.Get("FirstChar"))); ok {
@@ -327,7 +329,7 @@ func (r *renderer) buildSimple(rf *renderFont, fd *syntax.Dict, subtype string) 
 	encoding, diffs, names := r.encodingSimple(fd)
 	rf.widths = r.widthsSimple(fd, subtype, encoding, diffs)
 	rf.diffNames = names
-	// Unicode 解码表（替代字体与字形名称映射用）
+	// Unicode decode table (used for substitute fonts and glyph-name mapping)
 	var cmapData []byte
 	if tu, ok := r.resolve(fd.Get("ToUnicode")).(*syntax.Stream); ok {
 		cmapData = r.pdf.ReadStreamData(tu)
@@ -350,8 +352,9 @@ func (r *renderer) buildSimple(rf *renderFont, fd *syntax.Dict, subtype string) 
 		}
 	}
 	rf.decodeRune = &table
-	// ZapfDingbats 的专属字形名（aNN）不在 AGL：DecodeEx 解不出的差异
-	// 码位按名表补齐（issue15716 的 /Differences [1 /a109 …]）。
+	// ZapfDingbats-specific glyph names (aNN) are not in the AGL: fill in
+	// difference codes DecodeEx cannot decode via the name table (issue15716's
+	// /Differences [1 /a109 ...]).
 	if containsASCII(lowerASCII(rf.name), "dingbat") {
 		for c, name := range names {
 			if table[c] == 0 {
@@ -361,7 +364,7 @@ func (r *renderer) buildSimple(rf *renderFont, fd *syntax.Dict, subtype string) 
 			}
 		}
 	}
-	// 轮廓来源：嵌入 TrueType/OpenType 优先；否则按 base14/Go 字体替代。
+	// Outline source: embedded TrueType/OpenType first; otherwise base14/Go font fallback.
 	switch prog.kind {
 	case progTrueType, progOpenType:
 		if sf, err := newSFNT(prog.data); err == nil {
@@ -374,36 +377,37 @@ func (r *renderer) buildSimple(rf *renderFont, fd *syntax.Dict, subtype string) 
 			rf.hasOutline = true
 			return
 		}
-		r.warn("嵌入 TrueType/OpenType 解析失败")
+		r.warn("failed to parse embedded TrueType/OpenType")
 	case progType1C:
 		if cf, err := parseCFF(prog.data); err == nil {
 			rf.cff = cf
 			rf.hasOutline = true
 			return
 		}
-		// 某些生成器把 OpenType 标为 Type1C：尝试按 SFNT 解析
+		// Some generators label OpenType as Type1C: try parsing as SFNT
 		if sf, err := newSFNT(prog.data); err == nil {
 			rf.sf = sf
 			rf.hasOutline = true
 			return
 		}
-		// 数据损坏：回退替代字体而不是放弃绘制。
-		r.warn("嵌入 Type1C(CFF) 解析失败")
+		// Corrupt data: fall back to a substitute font rather than giving up drawing.
+		r.warn("failed to parse embedded Type1C (CFF)")
 	case progType1:
 		if t1, err := parseType1(prog.data); err == nil {
 			rf.t1 = t1
 			rf.hasOutline = true
 			return
 		}
-		r.warn("嵌入 Type1 解析失败")
+		r.warn("failed to parse embedded Type1")
 	}
-	// 非嵌入或无法解析：用 Go 字体替代
+	// Non-embedded or unparseable: substitute a Go font
 	if sub := substituteFont(rf.name, subtype); sub != nil {
 		rf.subsIdx = sub
 		rf.subsMode = 1
 	} else if containsASCII(lowerASCII(rf.name), "symbol") || containsASCII(lowerASCII(rf.name), "dingbat") {
-		// Symbol/ZapfDingbats：Go 字体无 dingbat/数学符号字形，用 Droid
-		//（其 dingbats 区覆盖 174/192，项目符号/勾叉/星形全命中）。
+		// Symbol/ZapfDingbats: Go fonts lack dingbat/math symbol glyphs, so use
+		// Droid (its dingbats block covers 174/192; bullets/checks/crosses/stars
+		// all hit).
 		if d := droidSFNT(); d != nil {
 			rf.subsIdx = d
 			rf.subsMode = 1
@@ -412,7 +416,7 @@ func (r *renderer) buildSimple(rf *renderFont, fd *syntax.Dict, subtype string) 
 }
 
 func (r *renderer) buildType0(rf *renderFont, fd *syntax.Dict) {
-	// 编码：Identity-H/V（2 字节）或 OneByteIdentityH（1 字节）
+	// Encoding: Identity-H/V (2 bytes) or OneByteIdentityH (1 byte)
 	encObj := r.resolve(fd.Get("Encoding"))
 	switch t := encObj.(type) {
 	case syntax.Name:
@@ -429,7 +433,7 @@ func (r *renderer) buildType0(rf *renderFont, fd *syntax.Dict) {
 				rf.codeBytes = 0
 			} else {
 				rf.codeBytes = 2
-				r.warn("Type0 预定义 CMap 未内置（" + name + "），按 2 字节恒等近似")
+				r.warn("Type0 predefined CMap not built in (" + name + "), approximating as 2-byte identity")
 			}
 		}
 	case *syntax.Stream:
@@ -443,7 +447,7 @@ func (r *renderer) buildType0(rf *renderFont, fd *syntax.Dict) {
 			rf.codeBytes = 2
 			name := nameOf(r.resolve(t.Dict.Get("CMapName")))
 			if name != "" && name != "Identity-H" && name != "Identity-V" {
-				r.warn("Type0 嵌入 CMap 按 2 字节恒等近似（" + name + "）")
+				r.warn("Type0 embedded CMap approximated as 2-byte identity (" + name + ")")
 			}
 		}
 	}
@@ -458,7 +462,7 @@ func (r *renderer) buildType0(rf *renderFont, fd *syntax.Dict) {
 			dw = v
 		}
 		entries = parseWArray(r, r.resolve(desc.Get("W")))
-		// FontMatrix（CID 字体通常缺省 0.001）
+		// FontMatrix (CID fonts normally default to 0.001)
 		if arr, ok := r.resolve(desc.Get("FontMatrix")).(syntax.Array); ok && len(arr) == 6 {
 			if v, _ := numOf(r.resolve(arr[0])); v > 0 {
 				rf.advScale = v
@@ -467,10 +471,11 @@ func (r *renderer) buildType0(rf *renderFont, fd *syntax.Dict) {
 	}
 	rf.widths = font.ParseCIDWidths(dw, entries)
 	if !rf.hasOutline {
-		// 非嵌入（无 FontFile 轮廓）：CID→Unicode 走 font.Font
-		//（ToUnicode 优先 → Ordering 表 → 恒等回退，与文本路径同语义），
-		// 字形用内嵌 Droid Sans Fallback 替代——GS/MuPDF 对非嵌入
-		// CID 字体统一替换该字体（CIDFSubst），行为口径一致。
+		// Non-embedded (no FontFile outlines): CID -> Unicode goes through
+		// font.Font (ToUnicode first -> Ordering table -> identity fallback,
+		// same semantics as the text path); glyphs use embedded Droid Sans
+		// Fallback -- GS/MuPDF substitute this font for non-embedded CID fonts
+		// (CIDFSubst), so behavior matches.
 		var cmapData []byte
 		if tu, ok := r.resolve(fd.Get("ToUnicode")).(*syntax.Stream); ok {
 			cmapData = r.pdf.ReadStreamData(tu)
@@ -491,7 +496,7 @@ func (r *renderer) buildType0(rf *renderFont, fd *syntax.Dict) {
 	if desc == nil {
 		return
 	}
-	// CIDToGIDMap：Identity（缺省）或 2 字节映射流
+	// CIDToGIDMap: Identity (default) or a 2-byte mapping stream
 	if stm, ok := r.resolve(desc.Get("CIDToGIDMap")).(*syntax.Stream); ok {
 		data := r.pdf.ReadStreamData(stm)
 		n := len(data) / 2
@@ -511,24 +516,24 @@ func (r *renderer) buildType0(rf *renderFont, fd *syntax.Dict) {
 			rf.tt = tt
 			rf.hasOutline = true
 		} else {
-			r.warn("CID 嵌入 TrueType/OpenType 解析失败")
+			r.warn("failed to parse embedded CID TrueType/OpenType")
 		}
 	case progCIDCFF, progType1C:
 		if cf, err := parseCFF(prog.data); err == nil {
 			rf.cff = cf
 			rf.hasOutline = true
 		} else if sf, err2 := newSFNT(prog.data); err2 == nil {
-			// 部分生成器把 OpenType/TrueType 标为 CIDFontType0C。
+			// Some generators label OpenType/TrueType as CIDFontType0C.
 			rf.sf = sf
 			rf.hasOutline = true
 		} else if tt, err3 := parseTT(prog.data); err3 == nil {
 			rf.tt = tt
 			rf.hasOutline = true
 		} else {
-			r.warn("CID 嵌入 CFF 解析失败")
+			r.warn("failed to parse embedded CID CFF")
 		}
 	case progType1:
-		// FontFile 中同样可能误放 CFF 数据（以 0x01 头部识别）。
+		// FontFile may also mis-container CFF data (identified by the 0x01 header).
 		if cf, err := parseCFF(prog.data); err == nil {
 			rf.cff = cf
 			rf.hasOutline = true
@@ -536,7 +541,7 @@ func (r *renderer) buildType0(rf *renderFont, fd *syntax.Dict) {
 			rf.t1 = t1
 			rf.hasOutline = true
 		} else {
-			r.warn("CID 嵌入 Type1 轮廓未支持（仅推进）")
+			r.warn("CID embedded Type1 outlines not supported (advance only)")
 		}
 	}
 }
@@ -564,14 +569,14 @@ func (r *renderer) buildType3(rf *renderFont, fd *syntax.Dict) {
 			}
 		}
 	}
-	// 编码为名字时也允许 CharProcs 键直接按名字查（Differences 未覆盖的码位）
+	// When encoding is a name, look up CharProcs keys directly by name (for codes not covered by Differences)
 	rf.t3 = &type3Font{procs: procs, resDict: nil, fontMatrix: fm}
 	if rd, ok := r.resolve(fd.Get("Resources")).(*syntax.Dict); ok {
 		rf.t3.resDict = rd
 	}
 }
 
-// parseWArray 解析 Type0 /W 数组（同后端 parseWArray 语义）。
+// parseWArray parses a Type0 /W array (same semantics as the backend parseWArray).
 func parseWArray(r *renderer, v syntax.Object) []font.WidthEntry {
 	arr, ok := r.resolve(v).(syntax.Array)
 	if !ok {
@@ -610,7 +615,7 @@ func parseWArray(r *renderer, v syntax.Object) []font.WidthEntry {
 	return out
 }
 
-// ---- Go 字体替代（base14 / 非嵌入字体） ----
+// Go font substitution (base14 / non-embedded fonts)
 
 type goFontKey int
 
@@ -687,8 +692,8 @@ func substituteFont(name, subtype string) *sfntFont {
 	return goFont(k)
 }
 
-// base14RenderFont 构造 base14 字体（WinAnsi + Go 字体替代）供注释
-// FreeText 默认外观等无字体资源场景使用。
+// base14RenderFont builds a base14 font (WinAnsi + Go font fallback) for
+// annotations, FreeText default appearance, and other font-resource-less cases.
 func base14RenderFont(name string) *renderFont {
 	rf := &renderFont{name: name, subtype: "Type1", codeBytes: 1, advScale: 0.001}
 	enc := "WinAnsiEncoding"
@@ -732,9 +737,9 @@ func containsASCII(s, sub string) bool {
 	return false
 }
 
-// ---- 文本显示 ----
+// Text display
 
-// showText 绘制一段字符串并按宽度度量推进文本矩阵。
+// showText draws a string and advances the text matrix by glyph widths.
 func (r *renderer) showText(data []byte) {
 	if r.analyze {
 		if r.gs.renderMode != 3 {
@@ -744,7 +749,7 @@ func (r *renderer) showText(data []byte) {
 	}
 	f := r.gs.font
 	if f == nil {
-		// 无字体：按 500 宽度盲推进（容错）
+		// No font: blindly advance with width 500 (tolerant)
 		for _, c := range data {
 			r.advanceGlyph(500, c == 32 && f == nil && r.codeIsSimple())
 		}
@@ -787,8 +792,8 @@ func (r *renderer) codeIsSimple() bool {
 	return r.gs.font == nil || !r.gs.font.type0
 }
 
-// cidRune 把 Type0 的 CID 映射为 Unicode（cidFont 语义桥，惰性缓存；
-// 0 为缺字形）。
+// cidRune maps a Type0 CID to Unicode via the cidFont semantic bridge
+// (lazy cache; 0 means missing glyph).
 func (f *renderFont) cidRune(cid int) rune {
 	if r, ok := f.cidRunes[cid]; ok {
 		return r
@@ -804,14 +809,14 @@ func (f *renderFont) cidRune(cid int) rune {
 	return r
 }
 
-// showCode 绘制单个字符码并推进文本矩阵。
+// showCode draws a single character code and advances the text matrix.
 func (r *renderer) showCode(f *renderFont, code int, isSpace bool) {
-	// 文本渲染矩阵 Trm = [Tfs*Th 0 0 Tfs 0 Ts] × Tm × CTM
+	// Text rendering matrix Trm = [Tfs*Th 0 0 Tfs 0 Ts] * Tm * CTM
 	fs := matrix{r.gs.fontSize * r.gs.hScale, 0, 0, r.gs.fontSize, 0, r.gs.rise}
 	trm := mul(fs, mul(r.tm, r.gs.ctm))
 	switch r.gs.renderMode {
 	case 3:
-		// 不可见文本（OCR 隐藏层）：不绘制
+		// Invisible text (OCR hidden layer): do not paint
 	default:
 		if f.t3 != nil {
 			r.drawType3Glyph(f, byte(code), trm)
@@ -822,7 +827,7 @@ func (r *renderer) showCode(f *renderFont, code int, isSpace bool) {
 			}
 		}
 	}
-	// 推进文本矩阵
+	// Advance the text matrix
 	w := 500.0
 	if f.widths != nil {
 		w = f.widths.GlyphWidth(code)
@@ -846,8 +851,8 @@ func (r *renderer) advanceGlyph(w float64, isSpace bool) {
 	r.tm = mul(translate(tx, 0), r.tm)
 }
 
-// glyphPath 返回单字形在设备空间的轮廓（sfnt：em 坐标经 trm 变换；
-// Type3 走 drawType3Glyph 直接执行）。
+// glyphPath returns a single glyph's device-space outline (sfnt: em
+// coordinates transformed by trm; Type3 executes via drawType3Glyph).
 func (r *renderer) glyphPath(f *renderFont, code int, trm matrix) path {
 	if f.t1 != nil {
 		var name string
@@ -924,7 +929,7 @@ func (r *renderer) glyphPath(f *renderFont, code int, trm matrix) path {
 			}
 			if gid <= 0 {
 				if g, hit := f.tt.glyphForPDFCode(code); hit {
-					// cmap 显式命中（含 GID0 的轮廓字形，issue8234）。
+					// explicit cmap hit (including GID0 contour glyph, issue8234).
 					gid, ttExplicit = g, true
 				}
 			}
@@ -975,7 +980,7 @@ func (r *renderer) glyphPath(f *renderFont, code int, trm matrix) path {
 			gid = sf.glyphForRune(f.decodeRune[code])
 		}
 	case f.cidSubs != nil:
-		// 非嵌入 Type0：CID→Unicode（文本路径同语义）→ Droid 字形。
+		// Non-embedded Type0: CID -> Unicode (same semantics as text path) -> Droid glyph.
 		sf = f.cidSubs
 		gid = sf.glyphForRune(f.cidRune(code))
 	default:
@@ -988,7 +993,7 @@ func (r *renderer) glyphPath(f *renderFont, code int, trm matrix) path {
 	if err != nil || len(segs) == 0 {
 		return nil
 	}
-	// 把 em 坐标（Y 向下，来自 sfnt）转为 Y 向上后经 trm 变换到设备空间。
+	// Convert em coordinates (Y down, from sfnt) to Y up, then transform to device space via trm.
 	var out path
 	cur := point{}
 	hasCur := false
@@ -1040,14 +1045,14 @@ func (r *renderer) glyphPath(f *renderFont, code int, trm matrix) path {
 		}
 	}
 	_ = cur
-	// 字形轮廓子路径默认闭合
+	// Glyph outline subpaths are closed by default
 	for i := range out {
 		out[i].closed = true
 	}
 	return out
 }
 
-// paintTextPath 按文本渲染模式绘制/裁剪字形路径。
+// paintTextPath fills/strokes/clips a glyph path according to the text rendering mode.
 func (r *renderer) paintTextPath(gp path, trm matrix, f *renderFont) {
 	mode := r.gs.renderMode
 	doFill := mode == 0 || mode == 2 || mode == 4 || mode == 6
@@ -1078,7 +1083,7 @@ func (r *renderer) paintTextPath(gp path, trm matrix, f *renderFont) {
 	}
 }
 
-// drawType3Glyph 执行 Type3 CharProc：字形坐标系经 FontMatrix × Trm 变换。
+// drawType3Glyph executes a Type3 CharProc: the glyph coordinate system is transformed by FontMatrix * Trm.
 func (r *renderer) drawType3Glyph(f *renderFont, code byte, trm matrix) {
 	if f.t3 == nil || r.depth >= 24 {
 		return

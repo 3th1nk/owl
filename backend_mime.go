@@ -16,8 +16,9 @@ import (
 	"golang.org/x/net/html/charset"
 )
 
-// mimeEntity 为 MIME 实体的解析结果（MHTML/EML 共用）。Body 已按
-// Content-Transfer-Encoding 解码，字符集转换留给消费方按 MediaType 判定。
+// mimeEntity is the parse result of a MIME entity (shared by MHTML/EML). Body
+// is decoded according to Content-Transfer-Encoding; charset conversion is left
+// to the consumer based on MediaType.
 type mimeEntity struct {
 	Header      textproto.MIMEHeader
 	MediaType   string
@@ -28,7 +29,7 @@ type mimeEntity struct {
 	Parts       []*mimeEntity
 }
 
-// parseMIME 解析一个带 MIME 头的实体（头部 + 空行 + 正文）。
+// parseMIME parses an entity with MIME headers (headers + blank line + body).
 func parseMIME(data []byte) (*mimeEntity, error) {
 	br := bufio.NewReader(bytes.NewReader(data))
 	hdr, err := textproto.NewReader(br).ReadMIMEHeader()
@@ -102,7 +103,7 @@ func parseMIMEEntity(hdr textproto.MIMEHeader, rawBody []byte, depth int) (*mime
 	return e, nil
 }
 
-// decodeCTE 按 Content-Transfer-Encoding 解码正文。
+// decodeCTE decodes the body according to Content-Transfer-Encoding.
 func decodeCTE(cte string, b []byte) []byte {
 	switch cte {
 	case "base64":
@@ -131,12 +132,12 @@ func decodeCTE(cte string, b []byte) []byte {
 	}
 }
 
-// mimeEntityText 把实体正文按声明的字符集解码为 UTF-8。
+// text decodes the entity body to UTF-8 using the declared charset.
 func (e *mimeEntity) text() []byte {
 	return mimeDecodeCharset(e.Body, e.MediaType, e.Params)
 }
 
-// mimeDecodeCharset 按 charset 参数或内容嗅探解码正文。
+// mimeDecodeCharset decodes the body using the charset parameter or content sniffing.
 func mimeDecodeCharset(data []byte, mediaType string, params map[string]string) []byte {
 	if cs := strings.TrimSpace(params["charset"]); cs != "" {
 		if strings.EqualFold(cs, "utf-8") || strings.EqualFold(cs, "utf8") {
@@ -169,7 +170,7 @@ func mimeDecodeCharset(data []byte, mediaType string, params map[string]string) 
 	return data
 }
 
-// mimeDecodeHeader 解码 RFC 2047 编码词（Subject/From 等头）。
+// mimeDecodeHeader decodes RFC 2047 encoded words (Subject/From etc. headers).
 func mimeDecodeHeader(s string) string {
 	if s == "" {
 		return ""
@@ -181,7 +182,7 @@ func mimeDecodeHeader(s string) string {
 	return s
 }
 
-// walkMIMELeaves 深度优先遍历叶子实体（无子部件者）。
+// walkMIMELeaves walks leaf entities depth-first (those without child parts).
 func walkMIMELeaves(e *mimeEntity, fn func(*mimeEntity)) {
 	if len(e.Parts) == 0 {
 		fn(e)
@@ -192,7 +193,7 @@ func walkMIMELeaves(e *mimeEntity, fn func(*mimeEntity)) {
 	}
 }
 
-// setRootAttrIfAbsent 设置根节点属性（已有则不覆盖）。
+// setRootAttrIfAbsent sets a root node attribute without overwriting an existing one.
 func setRootAttrIfAbsent(doc *Document, key string, val any) {
 	root := doc.Node(doc.Root)
 	if root.Attrs == nil {

@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// stubOCR 实现 OCR 接口：记录调用并回填固定文本行。
+// stubOCR implements the OCR interface: records calls and returns fixed text lines.
 type stubOCR struct {
 	calls int
 	imgW  int
@@ -21,8 +21,8 @@ func (s *stubOCR) RecognizePage(w, h int, _ []uint8) ([]OCRLine, error) {
 	return s.lines, nil
 }
 
-// buildScanPDF 构造无文本层的单页图像 PDF：4×4 DeviceGray 位图
-// （FlateDecode），MediaBox 400×200。
+// buildScanPDF builds a text-less single-page image PDF: 4x4 DeviceGray
+// bitmap (FlateDecode), MediaBox 400x200.
 func buildScanPDF(t *testing.T) []byte {
 	t.Helper()
 	pix := []byte{16, 32, 64, 128, 200, 240, 8, 48, 96, 160, 220, 250, 4, 12, 20, 28}
@@ -69,7 +69,7 @@ func TestParsePDFOCRScanPage(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 	if stub.calls != 1 || stub.imgW != 4 || stub.imgH != 4 {
-		t.Fatalf("OCR 触发不符: calls=%d img=%dx%d, 期望 1 次 4x4", stub.calls, stub.imgW, stub.imgH)
+		t.Fatalf("OCR trigger mismatch: calls=%d img=%dx%d, want 1 call at 4x4", stub.calls, stub.imgW, stub.imgH)
 	}
 
 	var got *Node
@@ -80,49 +80,51 @@ func TestParsePDFOCRScanPage(t *testing.T) {
 		return true
 	})
 	if got == nil {
-		t.Fatal("缺少 pdf.part=ocr 节点")
+		t.Fatal("missing pdf.part=ocr node")
 	}
 	if got.Text != "hello ocr" || got.Layer != LayerBody {
-		t.Errorf("节点不符: text=%q layer=%v", got.Text, got.Layer)
+		t.Errorf("node mismatch: text=%q layer=%v", got.Text, got.Layer)
 	}
-	// 坐标换算：像素 (1,1)-(3,3) → 用户空间 X∈[100,300]、行中心 Y=100
-	// （页高 200 - 中心 2×比例 50），prov BBox 按 Y±Size 附近取值。
+	// Coordinate mapping: pixels (1,1)-(3,3) -> user space X in [100,300], line
+	// center Y=100 (page height 200 - center 2 x scale 50); prov BBox is around
+	// Y+-Size.
 	if got.Prov == nil || got.Prov[0].BBox == nil {
-		t.Fatalf("溯源缺失: %+v", got.Prov)
+		t.Fatalf("missing provenance: %+v", got.Prov)
 	}
 	bb := got.Prov[0].BBox
 	if bb.X0 != 100 || bb.X1 != 300 {
-		t.Errorf("BBox 横向不符: %v", bb)
+		t.Errorf("BBox horizontal mismatch: %v", bb)
 	}
-	if bb.Y0 != 70 || bb.Y1 != 180 { // Y=100，Size=100 → [Y-30, Y+80]
-		t.Errorf("BBox 纵向不符: %v", bb)
+	if bb.Y0 != 70 || bb.Y1 != 180 { // Y=100, Size=100 -> [Y-30, Y+80]
+		t.Errorf("BBox vertical mismatch: %v", bb)
 	}
 }
 
-// 有文本层的页面不得触发 OCR。
+// Pages with a text layer must not trigger OCR.
 func TestParsePDFOCRNotTriggeredOnTextPage(t *testing.T) {
 	stub := &stubOCR{}
-	if _, err := Parse(t.Context(), NewSource("文档.pdf", bytes.NewReader(buildTestPDF(t))), WithOCR(stub)); err != nil {
+	if _, err := Parse(t.Context(), NewSource("doc.pdf", bytes.NewReader(buildTestPDF(t))), WithOCR(stub)); err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
 	if stub.calls != 0 {
-		t.Errorf("文本页触发了 OCR（%d 次），期望 0 次", stub.calls)
+		t.Errorf("text page triggered OCR (%d calls), want 0", stub.calls)
 	}
 }
 
-// 未注入引擎时图像页静默跳过（与现状行为一致）。
+// When no engine is injected, image pages are skipped silently (unchanged behavior).
 func TestParsePDFOCRNotConfigured(t *testing.T) {
 	if _, err := Parse(t.Context(), NewSource("scan.pdf", bytes.NewReader(buildScanPDF(t)))); err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
 }
 
-// buildCCITTScanPDF 构造 CCITTFaxDecode 1bpp 整页图像的扫描 PDF：
-// 16×2 位图，两行均为白4 黑4 白8（G4 二维码流），MediaBox 320×40。
+// buildCCITTScanPDF builds a scanned PDF with a CCITTFaxDecode 1bpp full-page
+// image: 16x2 bitmap, both rows white4 black4 white8 (G4 2D code stream),
+// MediaBox 320x40.
 func buildCCITTScanPDF(t *testing.T) []byte {
 	t.Helper()
-	// 行码流：H + 白4 + 黑4 + V0（收尾白 8）；行 2 = V0×3 复制。
-	// 位写入器：MSB 在前（与 G4 码流一致）。
+	// Row code stream: H + white4 + black4 + V0 (trailing white 8);
+	// row 2 = V0 x3 copy. Bit writer: MSB-first (matching the G4 code stream).
 	var raw []byte
 	var cur byte
 	var n int
@@ -137,10 +139,10 @@ func buildCCITTScanPDF(t *testing.T) []byte {
 		}
 	}
 	put(3, 0b001)  // H
-	put(4, 0b1011) // 白 4
-	put(3, 0b011)  // 黑 4
+	put(4, 0b1011) // white 4
+	put(3, 0b011)  // black 4
 	for i := 0; i < 4; i++ {
-		put(1, 0b1) // V0：行 1 收尾 1 个 + 行 2 复制 3 个
+		put(1, 0b1) // V0: 1 for row 1 tail + 3 copies for row 2
 	}
 	if n > 0 {
 		raw = append(raw, cur<<(8-uint(n)))
@@ -175,7 +177,7 @@ func buildCCITTScanPDF(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// CCITT 传真扫描页进入 OCR 路径：1bpp 位图按极性展开为灰度。
+// A CCITT fax scan page enters the OCR path: 1bpp bitmap expanded to gray by polarity.
 func TestParsePDFOCRCCITTScan(t *testing.T) {
 	stub := &stubOCR{}
 	doc, err := Parse(t.Context(), NewSource("fax.pdf", bytes.NewReader(buildCCITTScanPDF(t))), WithOCR(stub))
@@ -183,10 +185,10 @@ func TestParsePDFOCRCCITTScan(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 	if stub.calls != 1 {
-		t.Fatalf("OCR 调用 %d 次，期望 1 次", stub.calls)
+		t.Fatalf("OCR calls = %d, want 1", stub.calls)
 	}
 	if stub.imgW != 16 || stub.imgH != 2 {
-		t.Errorf("图像尺寸 %dx%d，期望 16x2", stub.imgW, stub.imgH)
+		t.Errorf("image size = %dx%d, want 16x2", stub.imgW, stub.imgH)
 	}
 	_ = doc
 }

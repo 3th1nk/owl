@@ -1,8 +1,8 @@
 package ppt
 
-// PPT 文本样式与结构解析（对照 DocVortex ppt/style_text.py 与 parser.py）：
-// StyleTextPropAtom（段落深度/项目符号 + 字符粗斜体/下划线/删除线/基线）
-// 与 TextMasterStyleAtom（母版逐层默认值），以及文本内超链接与列表语义。
+// PPT text style and structure parsing (compare DocVortex ppt/style_text.py and parser.py):
+// StyleTextPropAtom (paragraph depth/bullet + character bold/italic/underline/strike/baseline)
+// and TextMasterStyleAtom (per-level master defaults), plus in-text hyperlinks and list semantics.
 
 import (
 	"encoding/binary"
@@ -12,7 +12,7 @@ import (
 	"github.com/3th1nk/owl/internal/officeart"
 )
 
-// 新增记录类型常量。
+// Additional record type constants.
 const (
 	recSlideAtom               = 0x03EF
 	recMainMaster              = 0x03F8
@@ -28,7 +28,7 @@ const (
 	recInteractiveInfoAtom     = 0x0FF3
 )
 
-// paragraphRun 为一段 UTF-16 文本范围的段落属性。
+// paragraphRun holds paragraph properties for a UTF-16 text range.
 type paragraphRun struct {
 	count   int
 	depth   int
@@ -37,7 +37,7 @@ type paragraphRun struct {
 	start   int
 }
 
-// characterRun 为一段 UTF-16 文本范围的字符属性（nil 表示未显式声明）。
+// characterRun holds character properties for a UTF-16 text range (nil means not explicitly set).
 type characterRun struct {
 	count     int
 	bold      *bool
@@ -48,7 +48,7 @@ type characterRun struct {
 	pp9rt     int
 }
 
-// masterLevel 为母版某缩进层级的可继承默认值。
+// masterLevel holds inheritable defaults for a master indent level.
 type masterLevel struct {
 	bullet    *bool
 	bold      *bool
@@ -57,7 +57,7 @@ type masterLevel struct {
 	baseline  *int
 }
 
-// styleRuns 为同一文本形状的段落与字符属性序列。
+// styleRuns holds paragraph and character property sequences for one text shape.
 type styleRuns struct {
 	paragraphs []paragraphRun
 	characters []characterRun
@@ -85,7 +85,7 @@ func getU32At(b []byte, pos int) (uint32, bool) {
 func boolPtr(v bool) *bool { return &v }
 func intPtr(v int) *int    { return &v }
 
-// parseParagraphException 解析 TextPFException，返回显式 bullet 状态与下一偏移。
+// parseParagraphException parses TextPFException, returning the explicit bullet state and next offset.
 func parseParagraphException(body []byte, pos int) (*bool, int, bool) {
 	mask, ok := getU32At(body, pos)
 	if !ok {
@@ -138,7 +138,7 @@ func parseParagraphException(body []byte, pos int) (*bool, int, bool) {
 	return bullet, pos, true
 }
 
-// parseCharacterException 解析 TextCFException，保留每个可继承属性的三态值。
+// parseCharacterException parses TextCFException, preserving the tri-state value of each inheritable property.
 func parseCharacterException(body []byte, pos int) (characterRun, int, bool) {
 	var cr characterRun
 	mask, ok := getU32At(body, pos)
@@ -191,7 +191,7 @@ func parseCharacterException(body []byte, pos int) (characterRun, int, bool) {
 	return cr, pos, true
 }
 
-// parseStyleText 按 UTF-16 单元长度解析一个 StyleTextPropAtom。
+// parseStyleText parses a StyleTextPropAtom using UTF-16 unit lengths.
 func parseStyleText(body []byte, textUTF16Len int) styleRuns {
 	var runs styleRuns
 	pos := 0
@@ -240,7 +240,7 @@ func parseStyleText(body []byte, textUTF16Len int) styleRuns {
 	return runs
 }
 
-// parseMasterStyle 解析 TextMasterStyleAtom 的逐层默认字符与列表属性。
+// parseMasterStyle parses per-level default character and list properties of TextMasterStyleAtom.
 func parseMasterStyle(body []byte, instance int) []masterLevel {
 	levelCount, ok := getU16At(body, 0)
 	if !ok {
@@ -274,7 +274,7 @@ func parseMasterStyle(body []byte, instance int) []masterLevel {
 	return out
 }
 
-// masterAt 按深度取母版默认值，超界回退最后可用层级。
+// masterAt returns master defaults by depth, falling back to the last available level when out of range.
 func masterAt(levels []masterLevel, depth int) masterLevel {
 	if len(levels) == 0 {
 		return masterLevel{}
@@ -310,14 +310,14 @@ func characterRunAt(runs []characterRun, off int) characterRun {
 	return characterRun{}
 }
 
-// runStyle 为解析后的字符样式（已合并母版默认值与超链接下划线）。
+// runStyle is the resolved character style (master defaults and hyperlink underline already merged).
 type runStyle struct {
 	bold, italic, underline, strike bool
 	baseline                        int
 	link                            string
 }
 
-// linkSpan 为 UTF-16 偏移范围内的超链接目标。
+// linkSpan is a hyperlink target over a UTF-16 offset range.
 type linkSpan struct {
 	start, end int
 	target     string
@@ -332,7 +332,7 @@ func linkAt(spans []linkSpan, off int) string {
 	return ""
 }
 
-// utf16Width 返回字符串占用的 UTF-16 码元数。
+// utf16Width returns the number of UTF-16 code units occupied by s.
 func utf16Width(s string) int {
 	n := 0
 	for _, r := range s {
@@ -345,14 +345,14 @@ func utf16Width(s string) int {
 	return n
 }
 
-// numberingStyle 为 StyleTextProp9 的一个自动编号槽位。
+// numberingStyle is one auto-numbering slot in StyleTextProp9.
 type numberingStyle struct {
 	enabled *bool
 	start   *int
 }
 
-// parseStyleText9Numbering 解析 StyleTextProp9 数组中与自动编号有关的字段
-// （对齐 DocVortex _parse_style_text9_numbering）。
+// parseStyleText9Numbering parses auto-numbering fields in the StyleTextProp9 array
+// (aligned with DocVortex _parse_style_text9_numbering).
 func parseStyleText9Numbering(payload []byte) map[int]numberingStyle {
 	out := map[int]numberingStyle{}
 	pos := 0
@@ -419,7 +419,7 @@ func parseStyleText9Numbering(payload []byte) map[int]numberingStyle {
 
 const recPP9BinaryTagExt = 0x138A
 
-// shapeNumberingStyles 从 PP9ShapeBinaryTagExtension 取出 StyleTextProp9 自动编号。
+// shapeNumberingStyles extracts StyleTextProp9 auto-numbering from PP9ShapeBinaryTagExtension.
 func shapeNumberingStyles(containerPayload []byte) map[int]numberingStyle {
 	var out map[int]numberingStyle
 	officeart.Walk(containerPayload, func(r officeart.Record) {
@@ -448,7 +448,7 @@ func shapeNumberingStyles(containerPayload []byte) map[int]numberingStyle {
 	return out
 }
 
-// buildParagraphBlocks 把文本与样式 run 转为带列表/链接/样式的段落块。
+// buildParagraphBlocks converts text and style runs into paragraph blocks with list/link/style properties.
 func buildParagraphBlocks(text string, styles styleRuns, masters []masterLevel, spans []linkSpan, numbering map[int]numberingStyle) []Block {
 	var out []Block
 	var curRuns []pptRun
@@ -604,8 +604,8 @@ func sameRunStyle(a, b runStyle) bool {
 		a.baseline == b.baseline && a.link == b.link
 }
 
-// interactiveSpans 从一段文本之后的 InteractiveInfo 与 TextInteractiveInfoAtom
-// 记录解析超链接范围（UTF-16 偏移）。
+// interactiveSpans resolves hyperlink ranges (UTF-16 offsets) from the InteractiveInfo and
+// TextInteractiveInfoAtom records following a text run.
 func interactiveSpans(related []officeartRecord, links map[uint32]string) []linkSpan {
 	var spans []linkSpan
 	var pendingID uint32
@@ -638,7 +638,7 @@ type officeartRecord struct {
 	Payload []byte
 }
 
-// sanitizePPTHyperlink 限制外部超链接协议（对齐 DocVortex 白名单）。
+// sanitizePPTHyperlink restricts external hyperlink schemes (aligned with the DocVortex allowlist).
 func sanitizePPTHyperlink(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -653,7 +653,7 @@ func sanitizePPTHyperlink(raw string) string {
 	return ""
 }
 
-// hyperlinkTargets 扫描文档记录建立 ExHyperlinkId → 安全外链目标映射。
+// hyperlinkTargets scans document records and builds an ExHyperlinkId -> safe external link target map.
 func hyperlinkTargets(documentData []byte) map[uint32]string {
 	out := map[uint32]string{}
 	var walk func([]byte, int)
@@ -732,7 +732,7 @@ func officeartChildren(payload []byte) []officeartRecordFull {
 	return out
 }
 
-// flattenOfficeArt 按先序展开 OfficeArt 记录（容器先于其子记录）。
+// flattenOfficeArt flattens OfficeArt records in pre-order (container before its children).
 func flattenOfficeArt(payload []byte, out *[]officeartRecord) {
 	var walk func([]byte, int)
 	walk = func(b []byte, depth int) {
@@ -755,7 +755,7 @@ func flattenOfficeArt(payload []byte, out *[]officeartRecord) {
 	walk(payload, 0)
 }
 
-// isPlaceholderShape 判断形状 ClientData 是否包含 OEPlaceholderAtom。
+// isPlaceholderShape reports whether the shape's ClientData contains OEPlaceholderAtom.
 func isPlaceholderShape(containerPayload []byte) bool {
 	for _, c := range officeartChildren(containerPayload) {
 		if c.Type != 0xF011 { // OfficeArtClientData
@@ -778,14 +778,14 @@ func isPlaceholderShape(containerPayload []byte) bool {
 	return false
 }
 
-// masterEntry 为主母版持久化引用与 master id。
+// masterEntry is a main master persist ref and master id.
 type masterEntry struct {
 	ref uint32
 	id  int
 }
 
-// masterStylesFromData 从一个节点（母版/幻灯片容器）提取 TextMasterStyleAtom
-// 的逐文本类型默认样式。
+// masterStylesFromData extracts per-text-type default styles from TextMasterStyleAtom
+// in a node (master/slide container).
 func masterStylesFromData(data []byte) map[int][]masterLevel {
 	out := map[int][]masterLevel{}
 	var walk func(off, end, depth int)
@@ -813,7 +813,7 @@ func masterStylesFromData(data []byte) map[int][]masterLevel {
 	return out
 }
 
-// findMainMaster 在流内查找首个 MainMaster 容器（无 master 列表时的回退）。
+// findMainMaster finds the first MainMaster container in the stream (fallback when no master list exists).
 func findMainMaster(stream []byte) (record, bool) {
 	var walk func(off, end, depth int) (record, bool)
 	walk = func(off, end, depth int) (record, bool) {
@@ -840,8 +840,8 @@ func findMainMaster(stream []byte) (record, bool) {
 	return walk(0, len(stream), 0)
 }
 
-// collectMasterStyles 按主母版列表解析各 master id 的文本默认样式。
-// 返回 masterID → (textType → levels) 与回退样式表。
+// collectMasterStyles resolves text default styles per master id from the main master list.
+// Returns masterID -> (textType -> levels) and a fallback style table.
 func collectMasterStyles(stream []byte, persist map[uint32]int, entries []masterEntry) (map[int]map[int][]masterLevel, map[int][]masterLevel) {
 	out := map[int]map[int][]masterLevel{}
 	var fallback map[int][]masterLevel
@@ -877,7 +877,7 @@ func collectMasterStyles(stream []byte, persist map[uint32]int, entries []master
 	return out, fallback
 }
 
-// slideMasterID 读取 SlideAtom.masterIdRef（payload 偏移 12）。
+// slideMasterID reads SlideAtom.masterIdRef (payload offset 12).
 func slideMasterID(slideData []byte) int {
 	var walk func(off, end, depth int) (int, bool)
 	walk = func(off, end, depth int) (int, bool) {

@@ -1,7 +1,8 @@
 package owl
 
-// 书签反推升格夹具：正文行与书签文本同页相等 → 升为标题并锚层级；
-// 弱包含（短书签词出现在长正文行内）不升。
+// Outline-promotion fixtures: when a body line equals an outline text on the
+// same page, promote it to a title and anchor the outline level; weak
+// containment (a short outline term inside a long body line) does not promote.
 
 import (
 	"bytes"
@@ -10,10 +11,11 @@ import (
 	"testing"
 )
 
-// buildOutlinePromotePDF 构造 2 页：全部 10 号常规字体（零启发式检出），
-// 书签 "Summary"(L1)→p1、"2.1 Proofs"(L2)→p2、"Overview"(L1)→p2。
-// p1/p2 各有一行与书签同文的正文行（应被反推升格）；p2 另有一行仅
-// 弱包含 "Overview"（不得升格）。
+// buildOutlinePromotePDF builds 2 pages: all 10pt regular font (zero heuristic
+// detection), outlines "Summary"(L1)->p1, "2.1 Proofs"(L2)->p2,
+// "Overview"(L1)->p2. p1/p2 each have a body line matching an outline text
+// (should be promoted); p2 also has a line only weakly containing "Overview"
+// (must not be promoted).
 func buildOutlinePromotePDF(t *testing.T) []byte {
 	t.Helper()
 
@@ -62,8 +64,9 @@ func buildOutlinePromotePDF(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// TestPDFOutlinePromote 反推升格：相等匹配升为标题并取书签层级；
-// 弱包含的长正文行不升；无匹配的正文行不受影响。
+// TestPDFOutlinePromote checks outline promotion: exact matches become titles
+// with the outline level; long body lines with weak containment do not promote;
+// unmatched body lines are unaffected.
 func TestPDFOutlinePromote(t *testing.T) {
 	doc := parseSourceBytes(t, "promote.pdf", buildOutlinePromotePDF(t))
 	levels := map[string]int{}
@@ -78,17 +81,17 @@ func TestPDFOutlinePromote(t *testing.T) {
 		"2.1 Proofs": 2,
 	} {
 		if got, ok := levels[text]; !ok {
-			t.Errorf("正文行 %q 应被书签反推升格, 检出集: %v", text, levels)
+			t.Errorf("body line %q should be promoted via outline; detected set: %v", text, levels)
 		} else if got != want {
-			t.Errorf("%q 层级 = %d, 期望 %d", text, got, want)
+			t.Errorf("%q level = %d, want %d", text, got, want)
 		}
 	}
 	for text := range levels {
 		if strings.Contains(text, "Overview of") {
-			t.Errorf("弱包含的长正文行不应升格: %q", text)
+			t.Errorf("long body line with weak containment should not be promoted: %q", text)
 		}
 	}
 	if len(levels) != 2 {
-		t.Errorf("应恰好升格 2 行, 实际 %v", levels)
+		t.Errorf("want exactly 2 promoted lines, got %v", levels)
 	}
 }

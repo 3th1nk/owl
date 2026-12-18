@@ -1,8 +1,9 @@
 package owl
 
-// PDF reflow 导出测试：reflow（无版面几何文档的换行/分页/表格格线/
-// 列表/代码/图片/降级替代文本）、CJK 子集嵌入往返与体积、WinAnsi
-// 高位字符免字体导出、几何路径表格格线。
+// PDF reflow export tests: reflow (wrapping/pagination/table grid lines/
+// lists/code/images/degraded alt text for documents without page geometry),
+// CJK subset embedding round-trip and size, WinAnsi high-byte characters
+// exported without a font, and grid lines for geometry-path tables.
 
 import (
 	"bytes"
@@ -15,7 +16,8 @@ import (
 	"testing"
 )
 
-// pdfTestSqueeze 去掉所有空白，便于对折行后的提取文本做包含断言。
+// pdfTestSqueeze strips all whitespace to allow contains assertions on
+// extracted text after wrapping.
 func pdfTestSqueeze(s string) string {
 	var b strings.Builder
 	for _, r := range s {
@@ -28,8 +30,8 @@ func pdfTestSqueeze(s string) string {
 	return b.String()
 }
 
-// pdfFlowDoc 构造无版面几何的文档（标题/段落/嵌套列表/代码/表格/
-// 图片/公式），小页面强制分页。
+// pdfFlowDoc builds a document without page geometry (title/paragraph/
+// nested list/code/table/image/formula); a small page forces pagination.
 func pdfFlowDoc(t *testing.T) (*Document, func(string) ([]byte, error)) {
 	t.Helper()
 	doc := &Document{Schema: SchemaVersion, Root: 0, Nodes: []*Node{{ID: 0, Type: LabelGroup, Group: &Group{Kind: GroupRoot}}}}
@@ -82,7 +84,7 @@ func pdfFlowDoc(t *testing.T) (*Document, func(string) ([]byte, error)) {
 	doc.AddChild(doc.Root, tbl)
 	add(LabelFormula, "E = mc^2")
 
-	// 图片：真实 4×3 PNG；第二张媒体缺失走替代文本降级。
+	// Images: real 4x3 PNG; the second media entry is missing and uses alt-text fallback.
 	var pngBuf bytes.Buffer
 	img := image.NewRGBA(image.Rect(0, 0, 4, 3))
 	for x := 0; x < 4; x++ {
@@ -120,23 +122,23 @@ func TestPDFExportReflow(t *testing.T) {
 		t.Fatalf("PDF: %v", err)
 	}
 	if err := PDF(doc, &b, WithMediaSource(src)); err != nil {
-		t.Fatalf("PDF 第二次: %v", err)
+		t.Fatalf("second PDF export: %v", err)
 	}
 	if !bytes.Equal(a.Bytes(), b.Bytes()) {
-		t.Fatalf("两次导出字节不一致")
+		t.Fatalf("two exports differ in bytes")
 	}
 	out := a.String()
 	for _, want := range []string{"/F4", "/F2", " re S", "/Subtype /Image", "/Im1 Do"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("内容流缺少 %q", want)
+			t.Errorf("content stream missing %q", want)
 		}
 	}
 	back, err := Parse(t.Context(), NewSource("out.pdf", bytes.NewReader(a.Bytes())))
 	if err != nil {
-		t.Fatalf("往返解析失败: %v", err)
+		t.Fatalf("round-trip parse failed: %v", err)
 	}
 	if len(back.Pages) < 2 {
-		t.Errorf("页数 = %d，期望小页面自动分页（多页）", len(back.Pages))
+		t.Errorf("page count = %d, want multiple pages from automatic pagination on a small page", len(back.Pages))
 	}
 	got := pdfTestSqueeze(Text(back))
 	for _, want := range []string{
@@ -145,19 +147,20 @@ func TestPDFExportReflow(t *testing.T) {
 		"Name", "Value", "Alpha", "Beta", "Gamma", "E = mc^2", "missing alt text",
 	} {
 		if !strings.Contains(got, pdfTestSqueeze(want)) {
-			t.Errorf("往返缺少 %q\n文本:\n%s", want, Text(back))
+			t.Errorf("round-trip missing %q\ntext:\n%s", want, Text(back))
 		}
 	}
 }
 
-// TestPDFExportReflowCJK 中文 reflow + 字体子集嵌入：往返文本完整、
-// 子集体积远小于原字体、带 CIDToGIDMap 与 Flate 压缩。
+// TestPDFExportReflowCJK: Chinese reflow + font subset embedding --
+// round-trip text complete, subset size far smaller than the original font,
+// with CIDToGIDMap and Flate compression.
 func TestPDFExportReflowCJK(t *testing.T) {
 	if _, err := os.Stat(pdfTestFontPath); err != nil {
-		t.Skipf("系统字体不可用: %v", err)
+		t.Skipf("system font unavailable: %v", err)
 	}
 	doc := &Document{Schema: SchemaVersion, Root: 0, Nodes: []*Node{{ID: 0, Type: LabelGroup, Group: &Group{Kind: GroupRoot}}}}
-	doc.Source = Source{Name: "中文.pdf", SHA256: "abcdef0123456789"}
+	doc.Source = Source{Name: "cn.pdf", SHA256: "abcdef0123456789"}
 	add := func(typ Label, text string) *Node {
 		id := doc.NewNode()
 		n := doc.Node(id)
@@ -196,17 +199,17 @@ func TestPDFExportReflowCJK(t *testing.T) {
 		t.Fatalf("PDF: %v", err)
 	}
 	if buf.Len() >= 1<<20 {
-		t.Errorf("子集嵌入后体积 %d 字节，期望显著小于原字体（23MB）", buf.Len())
+		t.Errorf("subset-embedded size %d bytes, want far smaller than original font (23MB)", buf.Len())
 	}
 	out := buf.String()
 	for _, want := range []string{"/CIDToGIDMap", "/Filter /FlateDecode", "/OWLSUB+Owl"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("输出缺少 %q", want)
+			t.Errorf("output missing %q", want)
 		}
 	}
 	back, err := Parse(t.Context(), NewSource("out.pdf", bytes.NewReader(buf.Bytes())))
 	if err != nil {
-		t.Fatalf("往返解析失败: %v", err)
+		t.Fatalf("round-trip parse failed: %v", err)
 	}
 	got := pdfTestSqueeze(Text(back))
 	for _, want := range []string{
@@ -215,13 +218,14 @@ func TestPDFExportReflowCJK(t *testing.T) {
 		"名称", "数值", "一百二十三", "x^2 + y^2 = z^2",
 	} {
 		if !strings.Contains(got, pdfTestSqueeze(want)) {
-			t.Errorf("往返缺少 %q\n文本:\n%s", want, Text(back))
+			t.Errorf("round-trip missing %q\ntext:\n%s", want, Text(back))
 		}
 	}
 }
 
-// TestPDFExportWinAnsiHighRunes WinAnsi 高位字符（—/•/… 与弯引号）
-// 无需嵌入字体即可导出并往返还原（弯引号读取侧归一为 ASCII 直引号）。
+// TestPDFExportWinAnsiHighRunes: WinAnsi high-byte characters (dash, bullet,
+// ellipsis, and curly quotes) export without embedding a font and round-trip
+// (curly quotes normalize to ASCII straight quotes on the read side).
 func TestPDFExportWinAnsiHighRunes(t *testing.T) {
 	doc := &Document{Schema: SchemaVersion, Root: 0, Nodes: []*Node{{ID: 0, Type: LabelGroup, Group: &Group{Kind: GroupRoot}}}}
 	doc.Source = Source{Name: "ansi.pdf"}
@@ -235,41 +239,42 @@ func TestPDFExportWinAnsiHighRunes(t *testing.T) {
 	}
 	back, err := Parse(t.Context(), NewSource("out.pdf", bytes.NewReader(buf.Bytes())))
 	if err != nil {
-		t.Fatalf("往返解析失败: %v", err)
+		t.Fatalf("round-trip parse failed: %v", err)
 	}
 	got := Text(back)
 	for _, want := range []string{"—", "•", "…", `It's "quoted"`} {
 		if !strings.Contains(got, want) {
-			t.Errorf("往返缺少 %q: %q", want, got)
+			t.Errorf("round-trip missing %q: %q", want, got)
 		}
 	}
 }
 
-// TestPDFExportGeometryTable 带版面几何的表格按 bbox 绘制真格线。
+// TestPDFExportGeometryTable: a table with page geometry draws real grid
+// lines from its bbox.
 func TestPDFExportGeometryTable(t *testing.T) {
 	raw, err := os.ReadFile("testdata/pdf/span-table.pdf")
 	if err != nil {
-		t.Skipf("夹具不可用: %v", err)
+		t.Skipf("fixture unavailable: %v", err)
 	}
 	doc, err := Parse(t.Context(), NewSource("span-table.pdf", bytes.NewReader(raw)))
 	if err != nil {
-		t.Fatalf("解析夹具: %v", err)
+		t.Fatalf("parse fixture: %v", err)
 	}
 	var buf bytes.Buffer
 	if err := PDF(doc, &buf); err != nil {
 		t.Fatalf("PDF: %v", err)
 	}
 	if !strings.Contains(buf.String(), " re S") {
-		t.Errorf("几何路径表格未绘制格线")
+		t.Errorf("geometry-path table did not draw grid lines")
 	}
 	back, err := Parse(t.Context(), NewSource("out.pdf", bytes.NewReader(buf.Bytes())))
 	if err != nil {
-		t.Fatalf("往返解析失败: %v", err)
+		t.Fatalf("round-trip parse failed: %v", err)
 	}
 	got := pdfTestSqueeze(Text(back))
 	for _, want := range []string{"A1+B1", "C1", "A2", "B2", "C4"} {
 		if !strings.Contains(got, want) {
-			t.Errorf("往返缺少 %q\n文本:\n%s", want, Text(back))
+			t.Errorf("round-trip missing %q\ntext:\n%s", want, Text(back))
 		}
 	}
 }

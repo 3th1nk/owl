@@ -1,7 +1,8 @@
 package ocr_test
 
-// RecognizeImage(image.Image 便利入口)与 RecognizePage(像素 buffer)同源
-// 像素下的识别一致性,验证 image.Image→RGB 转换。内嵌权重,无需外部环境。
+// RecognizeImage (image.Image convenience entry) matches RecognizePage (pixel
+// buffer) on identical pixels, verifying image.Image -> RGB conversion. Uses
+// embedded weights, no external environment needed.
 
 import (
 	"image"
@@ -35,18 +36,18 @@ func TestRecognizeImage(t *testing.T) {
 		t.Fatalf("RecognizeImage: %v", err)
 	}
 	if len(linesImg) == 0 {
-		t.Fatal("合成页未检出文本行,测试无效")
+		t.Fatal("no text lines detected on synthetic page, test is ineffective")
 	}
 	linesPix, err := eng.RecognizePage(w, h, rgbaToRGB(img))
 	if err != nil {
 		t.Fatalf("RecognizePage: %v", err)
 	}
 	if len(linesImg) != len(linesPix) {
-		t.Fatalf("行数不一致: image %d vs 像素 %d", len(linesImg), len(linesPix))
+		t.Fatalf("line count mismatch: image %d vs pixel %d", len(linesImg), len(linesPix))
 	}
 	for i := range linesImg {
 		if linesImg[i].Text != linesPix[i].Text {
-			t.Errorf("行 %d 文本不一致: %q vs %q", i, linesImg[i].Text, linesPix[i].Text)
+			t.Errorf("line %d text mismatch: %q vs %q", i, linesImg[i].Text, linesPix[i].Text)
 		}
 	}
 }

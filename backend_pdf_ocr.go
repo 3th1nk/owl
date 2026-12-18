@@ -1,8 +1,9 @@
 package owl
 
-// 扫描页 OCR：整页单图（O6 范围）的提取解码与识别行装配。
-// 触发条件为 Parse 的 auto 模式——页面无文本层（字符数为 0）且存在
-// 整页图像时，对该页图像做 OCR，识别行不参与数字版的标题/表格推断。
+// Scanned-page OCR: extraction/decoding of a single full-page image (O6 scope)
+// and assembled recognition lines. Triggered by Parse auto mode when a page has
+// no text layer (0 characters) and has a full-page image; recognized lines do
+// not participate in digital-mode title/table inference.
 
 import (
 	"bytes"
@@ -18,17 +19,20 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
-// selectOCRPageImage 为扫描页 OCR 选择输入像素：Analyze 判定为单张整页
-// 图像时沿用 pageFullImage 原生像素快路径（既有行为）；否则整页栅格化
-// （处理多图/图文混排/Form 包裹/JBIG2/JPX/旋转裁切），并更新页面显示
-// 尺寸（w/h 与 IR Page），使 OCR 像素坐标按显示坐标系线性映射回页内。
-// 分析与渲染均失败时回退原 pageFullImage。
+// selectOCRPageImage selects input pixels for scanned-page OCR: when Analyze
+// identifies a single full-page image, it uses the existing pageFullImage
+// native-pixel fast path; otherwise it renders the page (handling multi-image,
+// mixed text/image, Form-wrapped, JBIG2/JPX, rotated/cropped content) and
+// updates the page display size (w/h and IR Page) so OCR pixel coordinates map
+// linearly back into the page in the display coordinate system. If both
+// analysis and rendering fail, it falls back to the original pageFullImage.
 func selectOCRPageImage(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions, w, h *float64, pgSize *Page) (iw, ih int, rgb []uint8, ok bool) {
 	stats, aerr := raster.AnalyzePage(pdf, pageDict)
 	if aerr == nil {
 		if stats == nil || stats.Images == 0 {
-			// 页面未实际绘制图像（含资源挂图但内容流未 Do 的历史夹具口径）：
-			// 保持既有 pageFullImage 行为。
+			// The page draws no image (including legacy fixture behavior where
+			// resources list an image but the content stream never calls Do):
+			// keep existing pageFullImage behavior.
 			if fw, fh, fpix, fok := pageFullImage(pdf, pageDict); fok {
 				return fw, fh, fpix, true
 			}
@@ -52,7 +56,7 @@ func selectOCRPageImage(pdf *syntax.Document, pageDict *syntax.Dict, opts parseO
 	return 0, 0, nil, false
 }
 
-// rgbaToRGB3 将不透明 RGBA 位图转为 OCR 约定布局（行优先 H×W×3 RGB）。
+// rgbaToRGB3 converts an opaque RGBA bitmap to the OCR layout (row-major HxWx3 RGB).
 func rgbaToRGB3(img *image.RGBA) []uint8 {
 	if img == nil {
 		return nil
@@ -74,12 +78,14 @@ func rgbaToRGB3(img *image.RGBA) []uint8 {
 	return out
 }
 
-// pageFullImage 提取页内像素数最大的图像 XObject 并解码为 RGB（行优先
-// H×W×3）。O6 范围：DCTDecode（JPEG，标准库解码，含其 CMYK/Gray 输出
-// 的转换）与 FlateDecode 等已解滤镜的原始位图（组件数 1/3 或 Indexed），
-// 1bpp 位图（CCITT 传真扫描件，滤镜层已解出）按位展开。ImageMask、
-// CMYK 位图与其余色彩空间返回 false，页面优雅跳过；JBIG2/JPX 滤镜
-// 未被滤镜层解出，同在此列。
+// pageFullImage extracts the image XObject with the most pixels and decodes it
+// to RGB (row-major HxWx3). O6 scope: DCTDecode (JPEG, decoded by stdlib
+// including its CMYK/Gray output conversion) and raw bitmaps for already
+// decoded filters such as FlateDecode (1/3 components or Indexed); 1bpp
+// bitmaps (CCITT fax scans, already decoded at the filter layer) are expanded
+// bitwise. ImageMask, CMYK bitmaps and other color spaces return false so the
+// page is skipped gracefully; JBIG2/JPX filters are not decoded by the filter
+// layer and fall in the same bucket.
 func pageFullImage(pdf *syntax.Document, pageDict *syntax.Dict) (w, h int, rgb []uint8, ok bool) {
 	res, _ := pdf.Resolve(pageDict.Get("Resources")).(*syntax.Dict)
 	if res == nil {
@@ -96,11 +102,11 @@ func pageFullImage(pdf *syntax.Document, pageDict *syntax.Dict) (w, h int, rgb [
 			continue
 		}
 		if stm.Dict.Get("ImageMask") != nil {
-			continue // ImageMask 为模板数据，非色彩图像
+			continue // ImageMask is stencil data, not a color image
 		}
 		iw, ih := int(toFloat(stm.Dict.Get("Width"))), int(toFloat(stm.Dict.Get("Height")))
 		if iw <= 0 || ih <= 0 || iw*ih <= best || iw*ih > 1<<28 {
-			continue // 上限约 268M 像素，防病态声明
+			continue // cap at ~268M pixels against pathological dimensions
 		}
 		bpc := int(toFloat(stm.Dict.Get("BitsPerComponent")))
 		if bpc != 8 && bpc != 1 {
@@ -116,8 +122,9 @@ func pageFullImage(pdf *syntax.Document, pageDict *syntax.Dict) (w, h int, rgb [
 	return w, h, rgb, ok
 }
 
-// decodePageImage 解码图像流为 RGB：JPEG 走标准库，1bpp 按 MSB 在前
-// 的位序展开，其余按已解滤镜产出的原始像素按色彩空间组装。
+// decodePageImage decodes an image stream to RGB: JPEG via stdlib, 1bpp
+// expanded MSB-first, and others assembled from raw pixels produced by decoded
+// filters according to the color space.
 func decodePageImage(pdf *syntax.Document, stm *syntax.Stream, iw, ih int) ([]uint8, bool) {
 	data := pdf.ReadStreamData(stm)
 	if len(data) == 0 {
@@ -158,8 +165,9 @@ func decodePageImage(pdf *syntax.Document, stm *syntax.Stream, iw, ih int) ([]ui
 	return nil, false
 }
 
-// colorSpaceComponents 解析色彩空间的组件数；Indexed 另返回调色板
-// （条目为 RGB 三元组，base 为每条目字节数 1 或 3）。
+// colorSpaceComponents returns the component count of a color space; Indexed
+// also returns the palette (entries are RGB triples; base is 1 or 3 bytes per
+// entry).
 func colorSpaceComponents(pdf *syntax.Document, dict *syntax.Dict) (comps int, pal []byte) {
 	cs := pdf.Resolve(dict.Get("ColorSpace"))
 	switch v := cs.(type) {
@@ -207,7 +215,7 @@ func colorSpaceComponents(pdf *syntax.Document, dict *syntax.Dict) (comps int, p
 	return 0, nil
 }
 
-// baseComponents 基础色彩空间的组件数，未知返回 0。
+// baseComponents returns the component count of a base color space, or 0 if unknown.
 func baseComponents(name string) int {
 	switch name {
 	case "DeviceRGB", "RGB":
@@ -218,7 +226,7 @@ func baseComponents(name string) int {
 	return 0
 }
 
-// filterHasDCT 判断滤镜链是否含 DCTDecode（JPEG 数据透传）。
+// filterHasDCT reports whether the filter chain contains DCTDecode (JPEG passthrough).
 func filterHasDCT(dict *syntax.Dict) bool {
 	switch f := dict.Get("Filter").(type) {
 	case syntax.Name:
@@ -233,8 +241,9 @@ func filterHasDCT(dict *syntax.Dict) bool {
 	return false
 }
 
-// oneBitIsWhite 判断 1bpp 样本值 1 是否为白。滤镜层已按 BlackIs1 归一
-// （缺省 0=黑 1=白），/Decode 数组前两项为 1、0 时再整体对调。
+// oneBitIsWhite reports whether 1bpp sample value 1 is white. The filter layer
+// normalizes BlackIs1 (default 0=black, 1=white); when the first two /Decode
+// entries are 1, 0, invert the result.
 func oneBitIsWhite(pdf *syntax.Document, dict *syntax.Dict) bool {
 	white := !syntax.BlackIs1(dict, pdf.Resolve)
 	if arr, ok := pdf.Resolve(dict.Get("Decode")).(syntax.Array); ok && len(arr) >= 2 && toFloat(arr[0]) != 0 {
@@ -243,7 +252,7 @@ func oneBitIsWhite(pdf *syntax.Document, dict *syntax.Dict) bool {
 	return white
 }
 
-// oneBitToRGB 展开 1bpp 位图（MSB 在前，行按字节补齐）为 RGB。
+// oneBitToRGB expands a 1bpp bitmap (MSB-first, rows padded to bytes) to RGB.
 func oneBitToRGB(data []byte, w, h int, oneIsWhite bool) []uint8 {
 	rowBytes := (w + 7) / 8
 	out := make([]uint8, w*h*3)
@@ -263,7 +272,7 @@ func oneBitToRGB(data []byte, w, h int, oneIsWhite bool) []uint8 {
 	return out
 }
 
-// imageToRGB 把标准库解码结果统一转为 H×W×3 RGB。
+// imageToRGB converts a stdlib-decoded image to HxWx3 RGB.
 func imageToRGB(img image.Image) ([]uint8, bool) {
 	b := img.Bounds()
 	if b.Dx() <= 0 || b.Dy() <= 0 {
@@ -278,7 +287,7 @@ func imageToRGB(img image.Image) ([]uint8, bool) {
 	return out, true
 }
 
-// grayToRGB 1 组件位图复制为 RGB。
+// grayToRGB replicates a 1-component bitmap into RGB.
 func grayToRGB(data []uint8) []uint8 {
 	out := make([]uint8, len(data)*3)
 	for i, g := range data {
@@ -288,7 +297,8 @@ func grayToRGB(data []uint8) []uint8 {
 	return out
 }
 
-// indexedToRGB 调色板查表转 RGB；越界索引（规范违例）按末条目取值。
+// indexedToRGB looks up palette entries to RGB; out-of-range indices (spec
+// violation) use the last entry.
 func indexedToRGB(data []uint8, pal []uint8) []uint8 {
 	base := len(pal) / 256
 	if base != 1 && base != 3 {
@@ -311,9 +321,11 @@ func indexedToRGB(data []uint8, pal []uint8) []uint8 {
 	return out
 }
 
-// ocrLinesToAssembly 把 OCR 识别行转为装配行：像素坐标按图像/页面尺寸
-// 比例映射到用户空间（原点左下），Y 取行中心。空文本行被跳过，故同时返回
-// 每个装配行对应的 ols 下标（供行内公式按原始行框定位）。
+// ocrLinesToAssembly converts OCR recognition lines to assembly lines: pixel
+// coordinates map to user space (origin bottom-left) by image/page size
+// ratios, with Y at the line center. Empty text lines are skipped, so the ols
+// index for each assembly line is also returned (used to locate inline
+// formulas from the original line boxes).
 func ocrLinesToAssembly(ols []OCRLine, pw, ph float64, iw, ih int, page int) ([]assemble.Line, []int) {
 	sx, sy := pw/float64(iw), ph/float64(ih)
 	out := make([]assemble.Line, 0, len(ols))
@@ -333,7 +345,7 @@ func ocrLinesToAssembly(ols []OCRLine, pw, ph float64, iw, ih int, page int) ([]
 		}
 		size := (y1 - y0) * sy
 		if size <= 0 {
-			size = ph / 40 // 无高信息时给一个页面比例的兜底字号
+			size = ph / 40 // fallback font size proportional to page when height is unavailable
 		}
 		out = append(out, assemble.Line{
 			Text:      text,
@@ -349,9 +361,11 @@ func ocrLinesToAssembly(ols []OCRLine, pw, ph float64, iw, ih int, page int) ([]
 	return out, idx
 }
 
-// ocrLine 投影 OCR 识别行到正文层，溯源标记 pdf.part=ocr。class 为版面
-// 区域类别（空串 = 未注入版面模型）：家具类进 furniture 层，标题类升
-// LabelTitle（doc_title L1 / paragraph_title L2），其余正文。
+// ocrLine projects an OCR recognition line into the body layer with provenance
+// pdf.part=ocr. class is the layout region category (empty string = layout
+// model not injected): furniture classes go to the furniture layer, title
+// classes become LabelTitle (doc_title L1 / paragraph_title L2), and the rest
+// are body text.
 func (p *pdfProjector) ocrLine(ln assemble.Line, class string) {
 	id := p.doc.NewNode()
 	n := p.doc.Node(id)
@@ -376,31 +390,36 @@ func (p *pdfProjector) ocrLine(ln assemble.Line, class string) {
 	p.doc.AddChild(p.doc.Root, id)
 }
 
-// ocrAssembleRegions 把 OCR 行按版面区域归类并按阅读序双 key 排序。
-// 返回与行平行的类别切片（空串 = 未匹配区域）、区域下标，以及每个装配行
-// 对应的原始 OCR 行下标。行有未被任何区域覆盖时整页回退原行序（保留类别
-// 路由），区域阅读序仅在全覆盖时启用——版面模型对文本页近乎全覆盖，未覆盖
-// 页多为图表页，行序退化安全。
+// ocrAssembleRegions classifies OCR lines by layout region and sorts them by
+// the region reading-order pair. It returns a class slice parallel to lines
+// (empty string = no matching region), region indices, and the original OCR
+// line index for each assembly line. If any line is uncovered by all regions,
+// the whole page falls back to original line order (keeping class routing);
+// region reading order is enabled only on full coverage -- the layout model
+// nearly covers text pages, while uncovered pages are mostly figure pages,
+// where order degradation is safe.
 func ocrAssembleRegions(ols []OCRLine, regions []LayoutRegion, pw, ph float64, iw, ih int, page int) ([]assemble.Line, []string, []int, []int) {
 	lines, olsIdx := ocrLinesToAssembly(ols, pw, ph, iw, ih, page)
 	classes, regionIdx, orderA, orderB, covered := ocrRouteRegions(ols, olsIdx, regions)
 	if covered < len(lines) {
-		return lines, classes, regionIdx, olsIdx // 未全覆盖：保留原行序（类别路由仍生效）
+		return lines, classes, regionIdx, olsIdx // not fully covered: keep original line order (class routing still active)
 	}
 	out, outClass, outRegion, outIdx := ocrOrderLines(lines, classes, regionIdx, olsIdx, orderA, orderB)
 	return out, outClass, outRegion, outIdx
 }
 
-// ocrRouteRegions 按行中心（图像像素坐标）匹配版面区域：行的中心落在哪个
-// 区域就归哪个区域。返回每行的区域类别、区域下标、该区域的阅读序双 key，
-// 以及被区域覆盖的行数。
+// ocrRouteRegions matches layout regions by line center (image pixel
+// coordinates): a line belongs to the region containing its center. Returns
+// each line's region class, region index, the region's reading-order pair, and
+// the number of covered lines.
 func ocrRouteRegions(ols []OCRLine, olsIdx []int, regions []LayoutRegion) (classes []string, regionIdx []int, orderA, orderB []float64, covered int) {
 	n := len(olsIdx)
 	classes = make([]string, n)
 	regionIdx = make([]int, n)
 	orderA = make([]float64, n)
 	orderB = make([]float64, n)
-	// 未匹配区域的行：区域下标为 -1（缺省 0 会把未匹配行误算进 0 号区域）
+	// Lines without a matched region get region index -1 (default 0 would
+	// misassign them to region 0).
 	for i := range regionIdx {
 		regionIdx[i] = -1
 	}
@@ -430,8 +449,8 @@ func ocrRouteRegions(ols []OCRLine, olsIdx []int, regions []LayoutRegion) (class
 	return
 }
 
-// ocrOrderLines 按区域阅读序双 key 重排行：(orderA 升序, orderB 降序)，
-// 同组保持原行序。
+// ocrOrderLines reorders lines by region reading-order pair: (orderA
+// ascending, orderB descending), preserving original line order within a group.
 func ocrOrderLines(lines []assemble.Line, classes []string, regionIdx, olsIdx []int, orderA, orderB []float64) ([]assemble.Line, []string, []int, []int) {
 	type group struct {
 		orderA, ordB float64
@@ -471,7 +490,8 @@ func ocrOrderLines(lines []assemble.Line, classes []string, regionIdx, olsIdx []
 	return out, outClass, outRegion, outIdx
 }
 
-// tableData 把装配表格的逻辑网格转成 IR 表格数据（格内换行折为空格）。
+// tableData converts an assembled table's logical grid into IR table data
+// (newlines within cells folded to spaces).
 func tableData(cells [][]assemble.TableCell) *TableData {
 	td := &TableData{Rows: len(cells), Cols: 0}
 	for r, row := range cells {
@@ -490,23 +510,26 @@ func tableData(cells [][]assemble.TableCell) *TableData {
 	return td
 }
 
-// ocrFormula 为版面公式区域的识别结果：图像像素坐标的框 + LaTeX 文本。
+// ocrFormula is a recognition result of a layout formula region: a box in image
+// pixel coordinates plus LaTeX text.
 type ocrFormula struct {
 	box   [4]float64
 	latex string
 }
 
-// ocrBlock 为 OCR 路径的块级载荷：版面公式区域或版面表格区域。top 为 Y 向
-// 下的页面坐标顶边，用于与文本行按阅读序混排。
+// ocrBlock is a block payload on the OCR path: a layout formula region or a
+// layout table region. top is the top edge in Y-down page coordinates, used to
+// interleave with text lines in reading order.
 type ocrBlock struct {
 	top   float64
 	form  *ocrFormula
 	table *assemble.Table
 }
 
-// ocrPageBlocks 汇总一页的公式块与表格块，按顶边排序（稳定）。表格坐标为
-// PDF 用户空间（Y 向上）时按 pageH-Y1 换算为顶边；yDown 为真时表格坐标已是
-// Y 向下的像素坐标（原生图片路径），直接取 Y0。
+// ocrPageBlocks collects a page's formula and table blocks, sorted by top edge
+// (stable). When table coordinates are in PDF user space (Y up), top is
+// computed as pageH-Y1; when yDown is true, table coordinates are already
+// Y-down pixel coordinates (native image path), so take Y0 directly.
 func ocrPageBlocks(forms []ocrFormula, tables []*assemble.Table, pageH float64, ih int, yDown bool) []ocrBlock {
 	out := make([]ocrBlock, 0, len(forms)+len(tables))
 	for i := range forms {
@@ -528,8 +551,8 @@ func ocrPageBlocks(forms []ocrFormula, tables []*assemble.Table, pageH float64, 
 	return out
 }
 
-// ocrBlock 投影一个 OCR 路径的块：公式区域出 LabelFormula 节点，表格区域
-// 出表格节点。
+// ocrBlock projects one OCR-path block: formula regions emit a LabelFormula
+// node, table regions emit a table node.
 func (p *pdfProjector) ocrBlock(b ocrBlock, iw, ih int) {
 	switch {
 	case b.form != nil:
@@ -539,8 +562,9 @@ func (p *pdfProjector) ocrBlock(b ocrBlock, iw, ih int) {
 	}
 }
 
-// formulaRegion 投影版面公式区域为 LabelFormula 节点。box 为图像像素坐标，
-// 换算到用户空间（Y 翻转，左上原点，与 BBox 口径一致），LaTeX 存 Node.Text。
+// formulaRegion projects a layout formula region to a LabelFormula node. box is
+// in image pixel coordinates and converted to user space (Y flipped, top-left
+// origin, matching the BBox convention); LaTeX is stored in Node.Text.
 func (p *pdfProjector) formulaRegion(box [4]float64, latex string, iw, ih int) {
 	page := p.curPage
 	sx, sy := page.Width/float64(iw), page.Height/float64(ih)

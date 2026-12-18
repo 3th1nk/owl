@@ -38,26 +38,26 @@ const testEntries = `<?xml version="1.0"?>
 </Relationships>`
 
 const slide1XML = `<?xml version="1.0"?><sld xmlns="p"><cSld><spTree>
-<p:sp><p:nvSpPr><p:cNvPr name="标题"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
-<p:txBody><a:p><a:r><a:t>季度汇报</a:t></a:r></a:p></p:txBody></p:sp>
+<p:sp><p:nvSpPr><p:cNvPr name="Title"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+<p:txBody><a:p><a:r><a:t>Quarterly Report</a:t></a:r></a:p></p:txBody></p:sp>
 <p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>
-<p:txBody><a:p><a:pPr lvl="1"><a:buChar char="•"/></a:pPr><a:r><a:t>要点一</a:t></a:r></a:p>
-<a:p><a:r><a:t>普通说明文字</a:t></a:r></a:p>
-<a:p><a:pPr><a:buNone/></a:pPr><a:r><a:t>显式非列表</a:t></a:r></a:p></p:txBody></p:sp>
-<p:pic><p:nvPicPr><p:cNvPr name="徽标"/></p:nvPicPr><p:blipFill><a:blip r:embed="rImg"/></p:blipFill></p:pic>
+<p:txBody><a:p><a:pPr lvl="1"><a:buChar char="•"/></a:pPr><a:r><a:t>Point One</a:t></a:r></a:p>
+<a:p><a:r><a:t>Regular note text</a:t></a:r></a:p>
+<a:p><a:pPr><a:buNone/></a:pPr><a:r><a:t>Explicit non-list</a:t></a:r></a:p></p:txBody></p:sp>
+<p:pic><p:nvPicPr><p:cNvPr name="Logo"/></p:nvPicPr><p:blipFill><a:blip r:embed="rImg"/></p:blipFill></p:pic>
 <p:graphicFrame><a:graphic><a:graphicData><tbl>
-<a:tr><tc gridSpan="2"><txBody><a:p><a:r><a:t>宽头</a:t></a:r></a:p></txBody></tc><tc hMerge="1"/></a:tr>
-<a:tr><tc><txBody><a:p><a:r><a:t>甲</a:t></a:r></a:p></txBody></tc><tc vMerge="0"/></a:tr>
+<a:tr><tc gridSpan="2"><txBody><a:p><a:r><a:t>Wide header</a:t></a:r></a:p></txBody></tc><tc hMerge="1"/></a:tr>
+<a:tr><tc><txBody><a:p><a:r><a:t>A</a:t></a:r></a:p></txBody></tc><tc vMerge="0"/></a:tr>
 </tbl></a:graphicData></a:graphic></p:graphicFrame>
 </spTree></cSld></sld>`
 
 const slide2XML = `<?xml version="1.0"?><sld xmlns="p"><cSld><spTree>
-<p:sp><p:nvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>缩略图</a:t></a:r></a:p></p:txBody></p:sp>
+<p:sp><p:nvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Thumbnail</a:t></a:r></a:p></p:txBody></p:sp>
 <p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>
-<p:txBody><a:p><a:r><a:t>第二页备注正文</a:t></a:r></a:p></p:txBody></p:sp>
+<p:txBody><a:p><a:r><a:t>Second page notes body</a:t></a:r></a:p></p:txBody></p:sp>
 </spTree></cSld></sld>`
 
-// notes1 与 slide1 共享；slide2 引用 notes2。
+// notes1 is shared with slide1; slide2 references notes2.
 func testPackage(t *testing.T) *ooxml.Package {
 	return buildPptx(t, map[string]string{
 		"_rels/.rels":                      testEntries,
@@ -70,11 +70,11 @@ func testPackage(t *testing.T) *ooxml.Package {
 		"ppt/slides/_rels/slide2.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rN2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notes2.xml"/></Relationships>`,
 		"ppt/media/image1.png":             "PNGDATA",
 		"ppt/notesSlides/notes1.xml": `<?xml version="1.0"?><notes xmlns="p"><cSld><spTree>
-<p:sp><p:nvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:t>缩略图占位</a:t></a:p></p:txBody></p:sp>
-<p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:t>第一页的备注</a:t></a:p></p:txBody></p:sp>
+<p:sp><p:nvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:t>Thumbnail placeholder</a:t></a:p></p:txBody></p:sp>
+<p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:t>First page notes</a:t></a:p></p:txBody></p:sp>
 </spTree></cSld></notes>`,
 		"ppt/notesSlides/notes2.xml": `<?xml version="1.0"?><notes xmlns="p"><cSld><spTree>
-<p:sp><p:txBody><a:p><a:t>无占位符备注</a:t></a:p></p:txBody></p:sp>
+<p:sp><p:txBody><a:p><a:t>Notes without placeholder</a:t></a:p></p:txBody></p:sp>
 </spTree></cSld></notes>`,
 	})
 }
@@ -85,9 +85,9 @@ func TestReadPageOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
-	// 重复引用 rS1（第 3 项）应去重，保留 2 页。
+	// Duplicate reference to rS1 (third item) should be deduplicated, keeping 2 slides.
 	if len(paths) != 2 || paths[0] != "ppt/slides/slide1.xml" || paths[1] != "ppt/slides/slide2.xml" {
-		t.Errorf("页序不符: %v", paths)
+		t.Errorf("page order mismatch: %v", paths)
 	}
 }
 
@@ -95,45 +95,45 @@ func TestReadSlideShapes(t *testing.T) {
 	p := testPackage(t)
 	s := ReadSlide(p, "ppt/slides/slide1.xml")
 	if len(s.Shapes) != 4 {
-		t.Fatalf("形状数 = %d, 期望 4", len(s.Shapes))
+		t.Fatalf("shape count = %d, want 4", len(s.Shapes))
 	}
 	title := s.Shapes[0]
-	if !title.IsTitle() || len(title.Paras) != 1 || title.Paras[0].Text != "季度汇报" {
-		t.Errorf("标题占位符不符: %+v", title)
+	if !title.IsTitle() || len(title.Paras) != 1 || title.Paras[0].Text != "Quarterly Report" {
+		t.Errorf("title placeholder mismatch: %+v", title)
 	}
 	body := s.Shapes[1]
 	if len(body.Paras) != 3 {
-		t.Fatalf("正文段落数 = %d, 期望 3", len(body.Paras))
+		t.Fatalf("body paragraph count = %d, want 3", len(body.Paras))
 	}
 	if !body.Paras[0].Bullet || body.Paras[0].Level != 1 {
-		t.Errorf("要点一应为二级列表项: %+v", body.Paras[0])
+		t.Errorf("Point One should be a level-2 list item: %+v", body.Paras[0])
 	}
 	if body.Paras[1].Bullet {
-		t.Errorf("普通段落不应为列表项: %+v", body.Paras[1])
+		t.Errorf("regular paragraph should not be a list item: %+v", body.Paras[1])
 	}
 	if body.Paras[2].Bullet {
-		t.Errorf("buNone 应显式关闭列表: %+v", body.Paras[2])
+		t.Errorf("buNone should explicitly disable the list: %+v", body.Paras[2])
 	}
 	if got := s.Shapes[2].Image; got != "ppt/media/image1.png" {
-		t.Errorf("图片路径 = %q, 期望 ppt/media/image1.png", got)
+		t.Errorf("image path = %q, want ppt/media/image1.png", got)
 	}
 	tb := s.Shapes[3].Table
 	if tb == nil || len(tb.Rows) != 2 {
-		t.Fatalf("表格不符: %+v", s.Shapes[3].Table)
+		t.Fatalf("table mismatch: %+v", s.Shapes[3].Table)
 	}
-	if tb.Rows[0].Cells[0].Span != 2 || tb.Rows[0].Cells[0].Text != "宽头" || !tb.Rows[0].Cells[1].HMerge {
-		t.Errorf("表格合并不符: %+v", tb.Rows[0].Cells)
+	if tb.Rows[0].Cells[0].Span != 2 || tb.Rows[0].Cells[0].Text != "Wide header" || !tb.Rows[0].Cells[1].HMerge {
+		t.Errorf("table merge mismatch: %+v", tb.Rows[0].Cells)
 	}
 }
 
 func TestReadNotes(t *testing.T) {
 	p := testPackage(t)
-	if got := ReadSlide(p, "ppt/slides/slide1.xml").Notes; got != "第一页的备注" {
-		t.Errorf("备注应只取 body 占位符: %q", got)
+	if got := ReadSlide(p, "ppt/slides/slide1.xml").Notes; got != "First page notes" {
+		t.Errorf("notes should only take body placeholder: %q", got)
 	}
-	// 无 type 占位符的形状也计入。
-	if got := ReadSlide(p, "ppt/slides/slide2.xml").Notes; got != "无占位符备注" {
-		t.Errorf("无占位符备注不符: %q", got)
+	// Shapes with a placeholder without type are also included.
+	if got := ReadSlide(p, "ppt/slides/slide2.xml").Notes; got != "Notes without placeholder" {
+		t.Errorf("notes without placeholder mismatch: %q", got)
 	}
 }
 
@@ -152,7 +152,7 @@ func TestReadChartAndSmartArt(t *testing.T) {
 <Relationship Id="rD1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData" Target="../diagrams/data1.xml"/>
 </Relationships>`,
 		"ppt/charts/chart1.xml": `<?xml version="1.0"?><c:chartSpace xmlns:c="urn:c" xmlns:a="urn:a"><c:chart>
-<c:title><c:tx><c:rich><a:p><a:r><a:t>季度营收</a:t></a:r></a:p></c:rich></c:tx></c:title>
+<c:title><c:tx><c:rich><a:p><a:r><a:t>Quarterly Revenue</a:t></a:r></a:p></c:rich></c:tx></c:title>
 <c:plotArea><c:barChart>
 <c:ser>
   <c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>2025</c:v></c:pt></c:strCache></c:strRef></c:tx>
@@ -168,10 +168,10 @@ func TestReadChartAndSmartArt(t *testing.T) {
 		"ppt/diagrams/data1.xml": `<?xml version="1.0"?><dgm:dataModel xmlns:dgm="urn:dgm" xmlns:a="urn:a">
 <dgm:ptLst>
   <dgm:pt modelId="doc0" type="doc"/>
-  <dgm:pt modelId="n2"><dgm:t><a:p><a:r><a:t>阶段二</a:t></a:r></a:p></dgm:t></dgm:pt>
-  <dgm:pt modelId="n1"><dgm:t><a:p><a:r><a:t>阶段一</a:t></a:r></a:p></dgm:t></dgm:pt>
-  <dgm:pt modelId="n1a"><dgm:t><a:p><a:r><a:t>子任务A</a:t></a:r></a:p></dgm:t></dgm:pt>
-  <dgm:pt modelId="p1" type="pres"><dgm:t><a:p><a:r><a:t>阶段一</a:t></a:r></a:p></dgm:t></dgm:pt>
+  <dgm:pt modelId="n2"><dgm:t><a:p><a:r><a:t>Stage 2</a:t></a:r></a:p></dgm:t></dgm:pt>
+  <dgm:pt modelId="n1"><dgm:t><a:p><a:r><a:t>Stage 1</a:t></a:r></a:p></dgm:t></dgm:pt>
+  <dgm:pt modelId="n1a"><dgm:t><a:p><a:r><a:t>Subtask A</a:t></a:r></a:p></dgm:t></dgm:pt>
+  <dgm:pt modelId="p1" type="pres"><dgm:t><a:p><a:r><a:t>Stage 1</a:t></a:r></a:p></dgm:t></dgm:pt>
 </dgm:ptLst>
 <dgm:cxnLst>
   <dgm:cxn srcId="doc0" destId="n2" srcOrd="1"/>
@@ -184,35 +184,35 @@ func TestReadChartAndSmartArt(t *testing.T) {
 
 	s := ReadSlide(p, "ppt/slides/slide1.xml")
 	if len(s.Shapes) != 2 {
-		t.Fatalf("形状数 = %d, 期望 2（图表 + SmartArt）", len(s.Shapes))
+		t.Fatalf("shape count = %d, want 2 (chart + SmartArt)", len(s.Shapes))
 	}
 	ch := s.Shapes[0].Chart
-	if ch == nil || ch.Title != "季度营收" || ch.Table == nil || len(ch.Table.Rows) != 3 {
-		t.Fatalf("图表解析不符: %+v", ch)
+	if ch == nil || ch.Title != "Quarterly Revenue" || ch.Table == nil || len(ch.Table.Rows) != 3 {
+		t.Fatalf("chart parse mismatch: %+v", ch)
 	}
 	if ch.Table.Rows[0].Cells[1].Text != "2025" || ch.Table.Rows[0].Cells[2].Text != "2026" {
-		t.Errorf("图表表头不符: %+v", ch.Table.Rows[0].Cells)
+		t.Errorf("chart header mismatch: %+v", ch.Table.Rows[0].Cells)
 	}
 	if ch.Table.Rows[2].Cells[0].Text != "Q2" || ch.Table.Rows[2].Cells[1].Text != "150" || ch.Table.Rows[2].Cells[2].Text != "180" {
-		t.Errorf("图表末行不符: %+v", ch.Table.Rows[2].Cells)
+		t.Errorf("chart last row mismatch: %+v", ch.Table.Rows[2].Cells)
 	}
 
-	// SmartArt：按 srcOrd 排序且带缩进层级，跳过 pres 展示副本不重复。
+	// SmartArt: sorted by srcOrd with indentation levels; skips pres presentation copies to avoid duplication.
 	paras := s.Shapes[1].Paras
 	if len(paras) != 3 {
-		t.Fatalf("SmartArt 段落数 = %d, 期望 3: %+v", len(paras), paras)
+		t.Fatalf("SmartArt paragraph count = %d, want 3: %+v", len(paras), paras)
 	}
 	want := []struct {
 		text  string
 		level int
 	}{
-		{"阶段一", 0},
-		{"子任务A", 1},
-		{"阶段二", 0},
+		{"Stage 1", 0},
+		{"Subtask A", 1},
+		{"Stage 2", 0},
 	}
 	for i, w := range want {
 		if paras[i].Text != w.text || paras[i].Level != w.level || !paras[i].Bullet {
-			t.Errorf("SmartArt[%d] = %+v, 期望 %+v", i, paras[i], w)
+			t.Errorf("SmartArt[%d] = %+v, want %+v", i, paras[i], w)
 		}
 	}
 }

@@ -1,6 +1,7 @@
-// Package xycut 实现基于几何包围盒的 XYCut++ 阅读顺序排序，
-// 移植自 DocVortex analyzers/native/_shared/xycut.py：按投影空白递归
-// 切分页面区域，识别跨栏宽元素并按其纵向位置回插。
+// Package xycut implements XYCut++ reading-order sorting based on geometric
+// bounding boxes, ported from DocVortex analyzers/native/_shared/xycut.py:
+// recursively split page regions by projected whitespace, detect elements
+// spanning the column width, and reinsert them at their vertical position.
 package xycut
 
 import (
@@ -17,7 +18,8 @@ const (
 	narrowElementRatio   = 0.1
 )
 
-// Entry 为待排序对象的最小几何信息（绝对坐标，x1>x0、y1>y0 为有效）。
+// Entry is the minimal geometry of an item to sort (absolute coordinates;
+// valid when x1>x0 and y1>y0).
 type Entry struct {
 	BBox [4]float64 // x0, y0, x1, y1
 }
@@ -51,8 +53,9 @@ func validBBox(b [4]float64) bool {
 	return b[2] > b[0] && b[3] > b[1]
 }
 
-// Sort 按 XYCut++ 对 entries 排序，返回原切片下标顺序。bbox 无效的条目
-// 不参与几何排序，按输入相对顺序稳定置于末尾。
+// Sort orders entries by XYCut++ and returns their original slice indices.
+// Entries with invalid bbox do not participate in geometric sorting and are
+// stably placed at the end in relative input order.
 func Sort(entries []Entry) []int {
 	var sortableEntries []sortable
 	var invalid []int

@@ -1,11 +1,13 @@
 package ocr
 
-// PP-DocLayoutV2 版面检测（P0-1 版面模型批）：区域路由、标题信号与阅读序。
-// 权重不内嵌（204MB）：owl.WithLayoutModelDir 指定目录，文件名 layout.onnx
-// （官方 Apache-2.0 权重 PaddlePaddle/PP-DocLayoutV2_onnx，来源与 SHA-256
-// 见 docs/models.md）。输入 800×800，BGR + ×1/255；缩放用 imops 双线性
-// （MinerU 用 Lanczos，降采样差异对 mAP 影响可忽略）。坐标在图内已按
-// scale_factor 还原到原图尺度，无需后处理缩放。
+// PP-DocLayoutV2 layout detection (P0-1 layout model batch): region routing,
+// title signals and reading order. Weights are not embedded (204MB):
+// owl.WithLayoutModelDir specifies the directory containing layout.onnx
+// (official Apache-2.0 weights PaddlePaddle/PP-DocLayoutV2_onnx; sources and
+// SHA-256 in docs/models.md). Input 800x800, BGR + x1/255; resizing uses imops
+// bilinear (MinerU uses Lanczos; downsampling difference has negligible impact
+// on mAP). Coordinates are already mapped back to source-image scale via
+// scale_factor inside the graph; no post-processing scaling needed.
 
 import (
 	"encoding/binary"
@@ -21,10 +23,10 @@ import (
 	"github.com/3th1nk/owl/internal/ocr/onnx"
 )
 
-// layoutSide 为版面模型固定输入边长。
+// layoutSide is the fixed input side length of the layout model.
 const layoutSide = 800
 
-// layoutLabels 为 PP-DocLayoutV2 的 25 类版面类别（inference.yml 原文序）。
+// layoutLabels are the 25 layout classes of PP-DocLayoutV2 (inference.yml original order).
 var layoutLabels = [...]string{
 	"abstract", "algorithm", "aside_text", "chart", "content", "display_formula",
 	"doc_title", "figure_title", "footer", "footer_image", "footnote", "formula_number",
@@ -33,15 +35,15 @@ var layoutLabels = [...]string{
 	"vision_footnote",
 }
 
-// layoutThresh 为逐类准入阈值（随 MinerU 缺省：摘要 0.5，正文/标题/行间公式/
-// 竖排文本 0.4，其余 0.45）。
+// layoutThresh holds per-class acceptance thresholds (MinerU defaults: abstract
+// 0.5; content/title/display formula/vertical text 0.4; others 0.45).
 var layoutThresh = map[int]float64{
 	0: 0.5, 5: 0.4, 6: 0.4, 17: 0.4, 22: 0.4, 23: 0.4,
 }
 
 const layoutDefaultThresh = 0.45
 
-// layout 惰性编译版面模型（外部目录加载）。
+// layout lazily compiles the layout model (loaded from external directory).
 func (e *Engine) layout() (*build.LayoutCompiled, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -49,7 +51,7 @@ func (e *Engine) layout() (*build.LayoutCompiled, error) {
 		return e.layoutExec, nil
 	}
 	if e.opts.LayoutModelDir == "" {
-		return nil, errInvalid("版面模型未配置: 需 WithLayoutModelDir 指定 layout.onnx 所在目录")
+		return nil, errInvalid("layout model not configured: set WithLayoutModelDir to the directory containing layout.onnx")
 	}
 	data, err := readModel(e.opts.LayoutModelDir, "layout.onnx")
 	if err != nil {
@@ -67,15 +69,15 @@ func (e *Engine) layout() (*build.LayoutCompiled, error) {
 	return exec, nil
 }
 
-// RecognizeLayout 识别一张图的版面区域（坐标为原图像素）。rgb 为
-// 8 位 RGB，行优先 H×W×3。
+// RecognizeLayout recognizes layout regions of one image (coordinates in
+// source image pixels). rgb is 8-bit RGB in row-major HxWx3.
 func (e *Engine) RecognizeLayout(w, h int, rgb []uint8) ([]owl.LayoutRegion, error) {
 	im := &imops.Image{W: w, H: h, RGB: rgb}
 	exec, err := e.layout()
 	if err != nil {
 		return nil, err
 	}
-	// 前处理：双线性缩放到 800×800，RGB→BGR，×1/255，NHWC 物理
+	// Preprocessing: bilinear resize to 800x800, RGB->BGR, x1/255, NHWC layout
 	sm := imops.ResizeF32(im, layoutSide, layoutSide)
 	arr := make([]float32, layoutSide*layoutSide*3)
 	for i := 0; i < layoutSide*layoutSide; i++ {
@@ -138,13 +140,14 @@ func (e *Engine) RecognizeLayout(w, h int, rgb []uint8) ([]owl.LayoutRegion, err
 	return out, nil
 }
 
-// RecognizeLayoutPage 实现 owl.LayoutEngine 接口。
+// RecognizeLayoutPage implements the owl.LayoutEngine interface.
 func (e *Engine) RecognizeLayoutPage(w, h int, rgb []uint8) ([]owl.LayoutRegion, error) {
 	return e.RecognizeLayout(w, h, rgb)
 }
 
-// RecognizeTableRegion 实现 owl.TableRecognizer 接口：裁剪版面表格区域，
-// 区域内 OCR 行随裁剪平移后交 SLANet 做单元格文本匹配，出逻辑网格单元格。
+// RecognizeTableRegion implements the owl.TableRecognizer interface: crops the
+// layout table region, shifts the OCR lines inside by the crop offset, and
+// passes them to SLANet for cell text matching, returning logical grid cells.
 func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lines []owl.OCRLine) ([]owl.LayoutTableCell, error) {
 	x0 := int(math.Floor(math.Max(0, box[0])))
 	y0 := int(math.Floor(math.Max(0, box[1])))
@@ -180,8 +183,9 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 		if !inside {
 			continue
 		}
-		// 方向统计：包围盒高 > 2×宽 的行计为竖行；另累计两个方向的
-		// 总长度（sumV/sumH）供判据与调试使用
+		// Orientation stats: lines with AABB height > 2x width count as vertical;
+		// also accumulate total length in each direction (sumV/sumH) for criteria
+		// and debugging
 		minx, miny := math.Inf(1), math.Inf(1)
 		maxx, maxy := math.Inf(-1), math.Inf(-1)
 		for _, pt := range poly {
@@ -199,9 +203,9 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 		cropLines = append(cropLines, Line{Poly: poly, Text: ol.Text})
 	}
 	if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
-		fmt.Fprintf(os.Stderr, "[dbg] 表格区域 %v 行=%d 竖行=%d sumV=%.0f sumH=%.0f\n", box, len(cropLines), countVerticalLines(cropLines), sumV, sumH)
+		fmt.Fprintf(os.Stderr, "[dbg] table region %v lines=%d vertical=%d sumV=%.0f sumH=%.0f\n", box, len(cropLines), countVerticalLines(cropLines), sumV, sumH)
 	}
-	// 旋转表与 wire-less 表兜底统一由 RecognizeTableCrop 处理
+	// Rotated tables and wire-less table fallbacks are handled uniformly by RecognizeTableCrop
 	res, err := e.RecognizeTableCrop(cw, ch, crop, cropLines)
 	if err != nil {
 		return nil, err
@@ -221,14 +225,18 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 	return out, nil
 }
 
-// RecognizeTableCrop 识别一张表格区域裁剪图与其内文本行（坐标为 im
-// 像素系）。含方向归正：行以竖排为主（包围盒高>2×宽者过半）时，顺/逆
-// 时针各试一次转正后识别，方向取严格匹配行数高者（方向正确时行落格率
-// 高，错误方向竖条与横格交叠接近零），平局取顺时针。网格语义（行/列/
-// 跨度/文本）不受旋转影响，无需坐标还原。对齐 MinerU 的 0/90/270° 口径。
+// RecognizeTableCrop recognizes a cropped table-region image and its text lines
+// (coordinates in im pixel system). Includes orientation normalization: when
+// lines are mostly vertical (more than half have AABB height > 2x width), try
+// clockwise and counterclockwise rotation once each and pick the direction with
+// the higher strict line-match count (correct orientation gives high
+// line-to-cell placement; wrong orientation yields near-zero overlap between
+// vertical bars and horizontal cells); ties pick clockwise. Grid semantics
+// (rows/cols/spans/text) are rotation-invariant, so no coordinate restoration
+// is needed. Matches MinerU's 0/90/270 degree criterion.
 //
-// wire-less 表（无格线、点线或空白分列）由 RecognizeTable 内部的几何
-// 兜底处理（见 table_geo.go）。
+// Wire-less tables (no grid lines, dotted lines, or whitespace columns) are
+// handled by the geometric fallback inside RecognizeTable (see table_geo.go).
 func (e *Engine) RecognizeTableCrop(w, h int, rgb []uint8, lines []Line) (*TableResult, error) {
 	if w <= 0 || h <= 0 || len(rgb) == 0 {
 		return nil, nil
@@ -252,14 +260,14 @@ func (e *Engine) RecognizeTableCrop(w, h int, rgb []uint8, lines []Line) (*Table
 			}
 		}
 		if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
-			fmt.Fprintf(os.Stderr, "[dbg] 旋转试选 cw=%d ccw=%d\n", dbgScores[0], dbgScores[1])
+			fmt.Fprintf(os.Stderr, "[dbg] rotation trial cw=%d ccw=%d\n", dbgScores[0], dbgScores[1])
 		}
 		return res, nil
 	}
 	return e.RecognizeTable(im.W, im.H, im.RGB, lines)
 }
 
-// countVerticalLines 统计竖排行数（包围盒高 > 2×宽）——旋转表的判据。
+// countVerticalLines counts vertical lines (AABB height > 2x width), the criterion for rotated tables.
 func countVerticalLines(lines []Line) int {
 	n := 0
 	for _, l := range lines {
@@ -278,8 +286,9 @@ func countVerticalLines(lines []Line) int {
 	return n
 }
 
-// rotCrop 裁剪图旋转 90°：cwDir=顺时针（新 row=x、col=旧高-1-y），
-// 否则逆时针（新 row=旧宽-1-x、col=y）；新图宽高恒为 (旧高, 旧宽)。
+// rotCrop rotates the crop 90 degrees: cwDir=true is clockwise (new row=x,
+// col=old height-1-y), otherwise counterclockwise (new row=old width-1-x,
+// col=y); the new image dimensions are always (old height, old width).
 func rotCrop(crop []uint8, cw, ch int, cwDir bool) ([]uint8, int, int) {
 	rot := make([]uint8, len(crop))
 	for y := 0; y < ch; y++ {
@@ -299,8 +308,10 @@ func rotCrop(crop []uint8, cw, ch int, cwDir bool) ([]uint8, int, int) {
 	return rot, ch, cw
 }
 
-// rotLines 行框随裁剪同向旋转。Poly 是定长数组，先逐行值拷贝再改
-// （直接改会污染原切片，第二个方向会拿到已旋转的坐标）。
+// rotLines rotates line boxes in the same direction as the crop. Poly is a
+// fixed-size array, so copy each line by value first (mutating directly would
+// pollute the input slice and the second direction would receive already
+// rotated coordinates).
 func rotLines(lines []Line, cw, ch int, cwDir bool) []Line {
 	out := make([]Line, len(lines))
 	for i := range lines {
@@ -317,9 +328,10 @@ func rotLines(lines []Line, cw, ch int, cwDir bool) []Line {
 	return out
 }
 
-// rotMatchScore 严格匹配行数：行 AABB 与某单元格 Box（裁剪图原尺寸
-// 系）IoU ≥ 0.5 计一格。抗虚假匹配：虚假对齐只能给出低 IoU 的部分
-// 交叠，达不到了 0.5。
+// rotMatchScore counts strictly matched lines: a line AABB with IoU >= 0.5
+// against some cell Box (in original crop dimensions) counts once. Guards
+// against spurious matches: a false alignment only produces partial overlap
+// with low IoU, unable to reach 0.5.
 func rotMatchScore(cells []TableCell, lines []Line) int {
 	n := 0
 	for _, ln := range lines {
@@ -342,7 +354,7 @@ func rotMatchScore(cells []TableCell, lines []Line) int {
 	return n
 }
 
-// boxAABB 四角点取包围盒。
+// boxAABB computes the AABB of four corner points.
 func boxAABB(b [8]float64) [4]float64 {
 	minx, miny := math.Inf(1), math.Inf(1)
 	maxx, maxy := math.Inf(-1), math.Inf(-1)
@@ -355,7 +367,7 @@ func boxAABB(b [8]float64) [4]float64 {
 	return [4]float64{minx, miny, maxx, maxy}
 }
 
-// iouAABB 两个包围盒的 IoU。
+// iouAABB returns the IoU of two AABBs.
 func iouAABB(a, b [4]float64) float64 {
 	iw := math.Min(a[2], b[2]) - math.Max(a[0], b[0])
 	ih := math.Min(a[3], b[3]) - math.Max(a[1], b[1])

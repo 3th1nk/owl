@@ -5,29 +5,29 @@ import (
 	"sort"
 )
 
-// xrefEntry 为交叉引用条目。
+// xrefEntry is a cross-reference entry.
 type xrefEntry struct {
-	free     bool // f：空闲
+	free     bool // 'f' entry: free
 	offset   int64
-	objstm   int // 对象流对象号（type 2）
-	index    int // 对象流内索引
+	objstm   int // object stream object number (type 2)
+	index    int // index within object stream
 	inObjStm bool
 }
 
-// Limits 为解析的资源上限。
+// Limits are parser resource limits.
 type Limits struct {
-	MaxObjects   int   // 对象号上限
-	MaxStream    int64 // 单流解压字节数上限
-	MaxDepth     int   // 间接引用展开深度上限
-	MaxTotalData int64 // 全部流解压总量上限
+	MaxObjects   int   // max object number
+	MaxStream    int64 // max decompressed bytes per stream
+	MaxDepth     int   // max indirect reference expansion depth
+	MaxTotalData int64 // max total decompressed bytes across all streams
 }
 
-// DefaultLimits 返回默认上限。
+// DefaultLimits returns the default limits.
 func DefaultLimits() Limits {
 	return Limits{MaxObjects: 1 << 20, MaxStream: 256 << 20, MaxDepth: 128, MaxTotalData: 2 << 30}
 }
 
-// findStartXref 从文件尾向前找最后一个 startxref 的偏移。
+// findStartXref finds the offset of the last startxref from the end of the file.
 func findStartXref(data []byte) (int64, error) {
 	tail := data
 	if len(tail) > 2048 {
@@ -35,19 +35,19 @@ func findStartXref(data []byte) (int64, error) {
 	}
 	idx := bytes.LastIndex(tail, []byte("startxref"))
 	if idx < 0 {
-		return 0, errf("未找到 startxref")
+		return 0, errf("startxref not found")
 	}
 	p := &parser{data: tail, pos: idx + len("startxref")}
 	p.skipSpace()
 	v, err := p.parseNumber()
 	if err != nil {
-		return 0, errf("startxref 值无效: %w", err)
+		return 0, errf("invalid startxref value: %w", err)
 	}
 	return int64(v.(Int)), nil
 }
 
-// visitChain 从 startxref 开始沿 /Prev 链解析交叉引用。
-// 新段先入表（后写入者不覆盖先写入者），实现增量更新的最新值优先。
+// visitChain parses cross-references starting at startxref along the /Prev chain.
+// New sections are inserted first (later writers do not overwrite earlier ones), so incremental updates take precedence.
 func visitChain(doc *Document, data []byte, limits Limits) error {
 	offset, err := findStartXref(data)
 	if err != nil {
@@ -70,7 +70,7 @@ func visitChain(doc *Document, data []byte, limits Limits) error {
 			if doc.trailer == nil {
 				return err
 			}
-			return nil // 已有可用 trailer，链条损坏到此为止
+			return nil // trailer already available; stop at broken chain
 		}
 		if next < 0 {
 			return nil
@@ -79,13 +79,13 @@ func visitChain(doc *Document, data []byte, limits Limits) error {
 	}
 }
 
-// visitOne 解析单个 xref 段（经典表或 xref stream），返回 /Prev 偏移（-1 为无）。
+// visitOne parses one xref section (classic table or xref stream) and returns the /Prev offset (-1 if none).
 func visitOne(doc *Document, data []byte, limits Limits, offset int64) (int64, error) {
 	p := &parser{data: data, pos: int(offset)}
 	p.skipSpace()
 
-	// xref stream：对象头 + 字典 + stream。/Prev 从当前段字典读——
-	// 全局 trailer 只保留首段（最新段），读它会让第二段起自环断链。
+	// xref stream: object header + dict + stream. /Prev is read from the segment's own dict --
+	// the global trailer keeps only the first (newest) segment, reading it would loop from the second segment on.
 	save := p.pos
 	if n, gen, ok := peekObjHeader(p); ok {
 		tr, err := parseXrefStreamBody(doc, data, p, n, gen, limits)
@@ -99,10 +99,10 @@ func visitOne(doc *Document, data []byte, limits Limits, offset int64) (int64, e
 		return -1, nil
 	}
 
-	// 经典 xref 表。
+	// Classic xref table.
 	kw := p.parseKeyword()
 	if kw != "xref" {
-		return -1, errf("startxref 指向非 xref 表")
+		return -1, errf("startxref does not point to an xref table")
 	}
 	var subTrailer *Dict
 	for {
@@ -121,7 +121,7 @@ func visitOne(doc *Document, data []byte, limits Limits, offset int64) (int64, e
 			continue
 		}
 		_ = doc
-		// 子段头两个数字。
+		// Subsection header: two numbers.
 		save := p.pos
 		firstV, err1 := p.parseNumber()
 		if err1 != nil {
@@ -136,34 +136,34 @@ func visitOne(doc *Document, data []byte, limits Limits, offset int64) (int64, e
 		first := int(firstV.(Int))
 		count := int(countV.(Int))
 		if count < 0 || count > limits.MaxObjects {
-			return -1, errf("xref 子段数量异常: %d", count)
+			return -1, errf("invalid xref subsection count: %d", count)
 		}
-		// 条目按 token 解析（对齐 pdf.js），不定宽 20 字节——线性化
-		// 首页表允许短条目，定宽窗口会整体错位。
+		// Entries are parsed as tokens (aligned with pdf.js), not fixed-width 20 bytes --
+		// linearized first-page tables allow short entries, and a fixed-width window would misalign everything.
 		for i := 0; i < count; i++ {
 			offV, err := p.parseNumber()
 			if err != nil {
-				return -1, errf("xref 条目偏移无效: %v", err)
+				return -1, errf("invalid xref entry offset: %v", err)
 			}
 			off, ok := offV.(Int)
 			if !ok {
-				return -1, errf("xref 条目偏移非整数")
+				return -1, errf("xref entry offset is not an integer")
 			}
 			genV, err := p.parseNumber()
 			if err != nil {
-				return -1, errf("xref 条目代际无效: %v", err)
+				return -1, errf("invalid xref entry generation: %v", err)
 			}
 			if _, ok := genV.(Int); !ok {
-				return -1, errf("xref 条目代际非整数")
+				return -1, errf("xref entry generation is not an integer")
 			}
 			p.skipSpace()
 			if p.pos >= len(p.data) {
-				return -1, errf("xref 条目截断")
+				return -1, errf("truncated xref entry")
 			}
 			typ := p.data[p.pos]
 			p.pos++
 			if typ != 'n' && typ != 'f' {
-				return -1, errf("xref 条目类型无效: %q", string(typ))
+				return -1, errf("invalid xref entry type: %q", string(typ))
 			}
 			num := first + i
 			if num >= 0 && num < limits.MaxObjects {
@@ -177,7 +177,7 @@ func visitOne(doc *Document, data []byte, limits Limits, offset int64) (int64, e
 		doc.trailer = subTrailer
 	}
 	if subTrailer != nil {
-		// 混合引用：/XRefStm 指向的 xref stream 并入表。
+		// Hybrid reference: merge the xref stream pointed to by /XRefStm into the table.
 		if stm, ok := subTrailer.Get("XRefStm").(Int); ok && int64(stm) != offset {
 			_, _ = visitOne(doc, data, limits, int64(stm))
 		}
@@ -188,8 +188,8 @@ func visitOne(doc *Document, data []byte, limits Limits, offset int64) (int64, e
 	return -1, nil
 }
 
-// trialOffset 校验偏移处是否为 "num gen obj" 对象头（合并修复的
-// 覆盖判据：既有条目指向的对象头缺失或号不符时才用扫描条目覆盖）。
+// trialOffset checks whether offset holds a "num gen obj" header (override criterion for merged repair:
+// a scanned entry overrides an existing one only when the existing header is missing or has the wrong number).
 func trialOffset(data []byte, offset int64, num int) bool {
 	if offset < 0 || offset >= int64(len(data)) {
 		return false
@@ -200,8 +200,8 @@ func trialOffset(data []byte, offset int64, num int) bool {
 	return ok && n == num
 }
 
-// trialObject 完整试解析：对象头匹配且 body 可解析（对齐 pdf.js
-// issue13783 的覆盖前提——候选副本须解析通过才准覆盖既有条目）。
+// trialObject runs a full trial parse: matching object header and parseable body (aligned with pdf.js
+// issue13783 override rule -- a candidate copy must parse before overriding an existing entry).
 func trialObject(data []byte, offset int64, num int) bool {
 	if !trialOffset(data, offset, num) {
 		return false
@@ -212,9 +212,9 @@ func trialObject(data []byte, offset int64, num int) bool {
 	return err == nil
 }
 
-// scanForRoot 在扫描重建的候选偏移中找文档目录：/Type/Catalog 或含
-// /Pages 的字典（trailer 全损时的兜底，pdf.js issue18986 同款）。
-// 按对象号升序探测保证确定性。
+// scanForRoot finds the document catalog among scanned candidate offsets: /Type/Catalog or a dict containing
+// /Pages (fallback when the trailer is completely lost, same as pdf.js issue18986).
+// Probing in ascending object-number order keeps it deterministic.
 func scanForRoot(data []byte, limits Limits, repair map[int]xrefEntry) (int, bool) {
 	nums := make([]int, 0, len(repair))
 	for num := range repair {
@@ -241,15 +241,15 @@ func scanForRoot(data []byte, limits Limits, repair map[int]xrefEntry) (int, boo
 			return num, true
 		}
 		if dict.Get("Pages") != nil && fallback == 0 {
-			fallback = num // 含 /Pages 但非 Catalog：次优先
+			fallback = num // has /Pages but is not a Catalog: lower priority
 		}
 	}
 	return fallback, fallback > 0
 }
 
-// recoverTrailers 扫描字节流中的 trailer 字典：startxref 指向错误等
-// 场景下从字节流回捞（对齐 pdf.js indexObjects 的 trailer 候选）。
-// 返回最后一个含 /Root 键的候选，无则 nil。
+// recoverTrailers scans byte-stream trailer dicts, recovering them when startxref is wrong
+// (aligned with pdf.js indexObjects trailer candidates).
+// Returns the last candidate containing a /Root key, or nil if none.
 func recoverTrailers(data []byte) *Dict {
 	var lastWithRoot *Dict
 	for pos := 0; pos < len(data); {
@@ -271,8 +271,8 @@ func recoverTrailers(data []byte) *Dict {
 	return lastWithRoot
 }
 
-// peekObjHeader 判断当前位置是否为 "N G obj" 对象头，成功则推进 pos。
-// 编号为 Real（"12.0 0 obj"）的容错：截断取整（fuzz 2026-12-12 抓到）。
+// peekObjHeader checks whether the current position is an "N G obj" header and advances pos on success.
+// Tolerates a Real object number ("12.0 0 obj") by truncating to an integer (found by fuzzing 2026-12-12).
 func peekObjHeader(p *parser) (int, int, bool) {
 	save := p.pos
 	p.skipSpace()
@@ -294,8 +294,8 @@ func peekObjHeader(p *parser) (int, int, bool) {
 	return int(toInt(numV)), int(toInt(genV)), true
 }
 
-// parseXrefStreamBody 解析 xref stream 对象：字典即 trailer，流数据按
-// /W 列宽与 /Index 子段展开为条目。
+// parseXrefStreamBody parses an xref stream object: the dict is the trailer, and stream data
+// is expanded into entries using /W field widths and /Index subsections.
 func parseXrefStreamBody(doc *Document, data []byte, p *parser, num, gen int, limits Limits) (*Dict, error) {
 	dictV, err := p.parseDict()
 	if err != nil {
@@ -304,7 +304,7 @@ func parseXrefStreamBody(doc *Document, data []byte, p *parser, num, gen int, li
 	dict := dictV.(*Dict)
 	p.skipSpace()
 	if kw := p.parseKeyword(); kw != "stream" {
-		return nil, errf("xref stream 缺少 stream 数据")
+		return nil, errf("xref stream missing stream data")
 	}
 	p.skipEOL()
 
@@ -313,7 +313,7 @@ func parseXrefStreamBody(doc *Document, data []byte, p *parser, num, gen int, li
 		if doc.trailer == nil {
 			doc.trailer = dict
 		}
-		return dict, nil // 流读不出时至少保留 trailer
+		return dict, nil // keep at least the trailer when the stream cannot be read
 	}
 
 	var widths []int
@@ -399,8 +399,8 @@ func parseXrefStreamBody(doc *Document, data []byte, p *parser, num, gen int, li
 	return dict, nil
 }
 
-// readRawStreamAt 从 offset 起读取流原始字节：/Length（直接值优先），
-// 缺失或越界时回退扫描 endstream。
+// readRawStreamAt reads raw stream bytes from offset using /Length (direct value preferred),
+// falling back to scanning for endstream when missing or out of range.
 func readRawStreamAt(data []byte, dict *Dict, offset int64, limits Limits) []byte {
 	if offset < 0 || offset >= int64(len(data)) {
 		return nil
@@ -426,7 +426,7 @@ func readRawStreamAt(data []byte, dict *Dict, offset int64, limits Limits) []byt
 	return data[offset : offset+length]
 }
 
-// skipEOL 消费 stream 关键词后的换行。
+// skipEOL consumes the line ending after the stream keyword.
 func (p *parser) skipEOL() {
 	if p.pos < len(p.data) && p.data[p.pos] == '\r' {
 		p.pos++
@@ -436,7 +436,7 @@ func (p *parser) skipEOL() {
 	}
 }
 
-// scanRepair 修复模式：扫描全部 "N G obj" 重建对象表。
+// scanRepair rebuilds the object table in repair mode by scanning all "N G obj" headers.
 func scanRepair(data []byte, limits Limits) map[int]xrefEntry {
 	table := map[int]xrefEntry{}
 	needle := []byte(" obj")
@@ -447,13 +447,13 @@ func scanRepair(data []byte, limits Limits) map[int]xrefEntry {
 			break
 		}
 		idx += i
-		// 从 obj 关键词回溯最近的空白序列之前，尝试解析 "N G"。
+		// Back up from the obj keyword before the nearest whitespace run to parse "N G".
 		start := idx
-		// 跳过 obj 前的空白。
+		// Skip whitespace before obj.
 		for start > 0 && (data[start-1] == ' ' || data[start-1] == '\r' || data[start-1] == '\n') {
 			start--
 		}
-		// 回溯两段常规字符（gen 与 num）。
+		// Back up two regular-character segments (gen and num).
 		for seg := 0; seg < 2 && start > 0; seg++ {
 			for start > 0 && isRegular(data[start-1]) {
 				start--
@@ -464,8 +464,8 @@ func scanRepair(data []byte, limits Limits) map[int]xrefEntry {
 		}
 		pp := &parser{data: data, pos: start}
 		if n, _, ok := peekObjHeader(pp); ok && n > 0 && n < limits.MaxObjects {
-			// 首现优先：坏副本常是后写入的（fuzz 样本实测），合并修复
-			// 阶段会以"完整试解析通过"为准决定是否覆盖。
+			// First occurrence wins: bad copies are usually written later (observed in fuzz samples);
+			// the repair merge stage decides overrides based on a full trial parse.
 			if _, exists := table[n]; !exists {
 				table[n] = xrefEntry{offset: int64(start)}
 			}

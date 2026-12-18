@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""从 PP-FormulaNet 的 inference.yml 提取 BPE 词表为 tokenizer.json（Go 侧读取）。
+"""Extract the BPE vocabulary from PP-FormulaNet inference.yml into tokenizer.json (read by Go).
 
-用法: python3 -I tools/gen-formula-tokenizer.py <inference.yml> <输出目录>
+Usage: python3 -I tools/gen-formula-tokenizer.py <inference.yml> <output dir>
 
-输入: PP-FormulaNet(+plus)-*_inference.yml（PaddleX/PaddleOCR 官方模型包侧车，
-PostProcess.character_dict.fast_tokenizer_file 为完整 fast tokenizer JSON；
-ModelScope 的 RapidAI/RapidDoc v1.0.0 与 HF opendatalab/MinerU-4_models_onnx
-的 MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M_inference.yml 均可，SHA-256
-见 docs/models.md）。
+Input: PP-FormulaNet(+plus)-*_inference.yml (sidecar in the official PaddleX/PaddleOCR model package;
+PostProcess.character_dict.fast_tokenizer_file is the complete fast tokenizer JSON;
+both ModelScope RapidAI/RapidDoc v1.0.0 and HF opendatalab/MinerU-4_models_onnx
+MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M_inference.yml work; SHA-256
+see docs/models.md).
 
-输出: <输出目录>/tokenizer.json —— {"vocab": {token: id}, "added_tokens":
-[{id, content, special}]}。识别只需解码方向（id→token→ByteLevel 反向→UTF-8），
-merges 不需要，不导出。
+Output: <output dir>/tokenizer.json -- {"vocab": {token: id}, "added_tokens":
+[{id, content, special}]}. Recognition only needs the decode direction
+(id->token->ByteLevel reverse->UTF-8); merges are not needed and not exported.
 """
 
 import json

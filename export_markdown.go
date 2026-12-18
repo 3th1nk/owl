@@ -5,21 +5,23 @@ import (
 	"strings"
 )
 
-// Markdown 把文档投影为 Markdown。IR 是中心数据，Markdown 是有损投影：
-// 页面家具、隐藏文本与备注层不输出，行内样式不保留。
+// Markdown projects the document into Markdown. IR is the central data;
+// Markdown is a lossy projection: page furniture, hidden text, and notes
+// layer are not emitted; inline styles are not preserved.
 func Markdown(doc *Document) string {
 	var b strings.Builder
 	exportNode(doc, doc.Root, &b, map[NodeID]int{})
 	return b.String()
 }
 
-// exportNode 递归输出节点。listCounter 记录每个有序列表容器已输出的项数。
+// exportNode recursively emits nodes. listCounter records the number of
+// items emitted per ordered-list container.
 func exportNode(doc *Document, id NodeID, b *strings.Builder, listCounter map[NodeID]int) {
 	n := doc.Node(id)
 	if n == nil {
 		return
 	}
-	// 页面家具、背景、隐藏文本与备注层不进入 Markdown 投影。
+	// Page furniture, background, hidden text, and notes layer do not enter the Markdown projection.
 	switch n.Layer {
 	case LayerFurniture, LayerBackground, LayerInvisible, LayerNotes:
 		return
@@ -33,8 +35,9 @@ func exportNode(doc *Document, id NodeID, b *strings.Builder, listCounter map[No
 			b.WriteString("\n" + n.Text + "\n")
 		}
 	case LabelListItem:
-		// 有真实编号标签的项（DOCX 编号还原）优先用它， synthetic 计数
-		// 只用于无标签的有序容器（PDF 路径）。
+		// Items with a real numbering marker (DOCX numbering restored) prefer
+		// it; synthetic counting is only used for ordered containers without
+		// markers (PDF path).
 		if marker, _ := n.Attrs["docx.marker"].(string); marker != "" {
 			b.WriteString("\n" + marker + " " + n.Text + "\n")
 			break
@@ -54,11 +57,12 @@ func exportNode(doc *Document, id NodeID, b *strings.Builder, listCounter map[No
 		lang, _ := n.Attrs["md.lang"].(string)
 		b.WriteString("\n```" + lang + "\n" + strings.TrimRight(n.Text, "\n") + "\n```\n")
 	case LabelTable:
-		// 表格以语义 HTML 内嵌（HTML-in-md）：官方评测口径（MinerU 上榜
-		// md 同款）与 RAG 下游均按结构消费；管道表对无表头表强加合成
-		// 表头、对含 | / 换行的格失真（OmniDocBench 全量实测表 TEDS
-		// 0.695→0.733）。真嵌套表在
-		// HTML 中原生表达，不再平铺。
+		// Tables are embedded as semantic HTML (HTML-in-md): both official
+		// evaluation conventions (same md as MinerU's submissions) and RAG
+		// downstream consume structure; pipe tables force a synthetic header
+		// on headerless tables and distort cells containing | or newlines
+		// (full OmniDocBench measurement: table TEDS 0.695 -> 0.733). True
+		// nested tables are expressed natively in HTML rather than flattened.
 		b.WriteString("\n" + tableHTML(n.Table) + "\n")
 	case LabelPicture:
 		b.WriteString("![alt](" + mediaRefURL(doc, n.Media) + ")\n")
@@ -69,7 +73,7 @@ func exportNode(doc *Document, id NodeID, b *strings.Builder, listCounter map[No
 			b.WriteString("\n" + n.Text + "\n")
 		}
 	case LabelGroup:
-		// 容器本身不输出内容，只递归子节点。
+		// Container emits no content itself; only recurse into children.
 	}
 
 	for _, c := range n.Children {
@@ -77,7 +81,7 @@ func exportNode(doc *Document, id NodeID, b *strings.Builder, listCounter map[No
 	}
 }
 
-// mediaRefURL 返回图片节点的引用地址，无引用时返回空串。
+// mediaRefURL returns the image node's reference URL, or empty if none.
 func mediaRefURL(doc *Document, ref *MediaRef) string {
 	if ref == nil || ref.Index < 0 || ref.Index >= len(doc.Media) {
 		return ""

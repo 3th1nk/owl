@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// buildZip 构造 zip 字节流。
+// buildZip builds a zip byte stream.
 func buildZip(t *testing.T, entries map[string]string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -51,15 +51,15 @@ func testPackage(t *testing.T) *Package {
 
 func TestPackageOpenAndPart(t *testing.T) {
 	p := testPackage(t)
-	if !p.Has("xl/WORKBOOK.xml") { // 大小写不敏感
-		t.Error("部件名应大小写不敏感")
+	if !p.Has("xl/WORKBOOK.xml") { // case-insensitive
+		t.Error("part names should be case-insensitive")
 	}
 	data, err := p.Part("xl/workbook.xml")
 	if err != nil || string(data) != "<workbook/>" {
-		t.Errorf("Part 读取失败: %v %q", err, data)
+		t.Errorf("Part read failed: %v %q", err, data)
 	}
-	if _, err := p.Part("不存在.xml"); err == nil {
-		t.Error("缺失部件应报错")
+	if _, err := p.Part("missing.xml"); err == nil {
+		t.Error("missing part should fail")
 	}
 }
 
@@ -67,10 +67,10 @@ func TestRootRels(t *testing.T) {
 	p := testPackage(t)
 	rel, ok := p.RootRels().First("officeDocument")
 	if !ok || rel.Target != "xl/workbook.xml" || rel.External {
-		t.Errorf("officeDocument 关系不符: %+v ok=%v", rel, ok)
+		t.Errorf("officeDocument rel mismatch: %+v ok=%v", rel, ok)
 	}
 	if rel, ok := p.RootRels().ByID("rLink"); !ok || !rel.External || rel.Target != "https://example.com/" {
-		t.Errorf("外部关系不符: %+v", rel)
+		t.Errorf("external rel mismatch: %+v", rel)
 	}
 }
 
@@ -78,44 +78,44 @@ func TestRelsOfAndByKind(t *testing.T) {
 	p := testPackage(t)
 	rels := p.RelsOf("xl/workbook.xml")
 	if s1, ok := p.ByKind(rels, "worksheet"); !ok || s1 != "xl/worksheets/sheet1.xml" {
-		t.Errorf("worksheet 关系解析不符: %q ok=%v", s1, ok)
+		t.Errorf("worksheet rel resolve mismatch: %q ok=%v", s1, ok)
 	}
 	if ss, ok := p.ByKind(rels, "sharedStrings"); !ok || ss != "xl/sharedStrings.xml" {
-		// "../xl/sharedStrings.xml" 相对 xl/ 解析后应为 xl/sharedStrings.xml。
-		t.Errorf("sharedStrings 关系解析不符: %q ok=%v", ss, ok)
+		// "../xl/sharedStrings.xml" resolves relative to xl/ to xl/sharedStrings.xml.
+		t.Errorf("sharedStrings rel resolve mismatch: %q ok=%v", ss, ok)
 	}
 }
 
 func TestContentTypes(t *testing.T) {
 	p := testPackage(t)
 	if got := p.ct.Of("xl/workbook.xml"); got != "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml" {
-		t.Errorf("Override 优先级不符: %q", got)
+		t.Errorf("Override precedence mismatch: %q", got)
 	}
 	if got := p.ct.Of("docProps/core.xml"); got != "application/xml" {
-		t.Errorf("Default 扩展名兜底不符: %q", got)
+		t.Errorf("Default extension fallback mismatch: %q", got)
 	}
-	if got := p.ct.Of("缺失.bin"); got != "" {
-		t.Errorf("未声明类型应为空: %q", got)
+	if got := p.ct.Of("missing.bin"); got != "" {
+		t.Errorf("undeclared type should be empty: %q", got)
 	}
 }
 
 func TestLimits(t *testing.T) {
 	data := buildZip(t, map[string]string{"a.xml": "<a/>"})
 	if _, err := Open(data, Limits{MaxEntries: 1, MaxPart: 1 << 20, MaxTotal: 1 << 20}); err == nil {
-		t.Log("条目数上限逻辑依赖 zip 实际条目数（此处 1 条不触发）")
+		t.Log("entry-count limit logic depends on actual zip entry count (1 entry here does not trigger it)")
 	}
-	// 单部件大小限制。
+	// Single-part size limit.
 	big := buildZip(t, map[string]string{"big.xml": strings_Repeat(100)})
 	p2, err := Open(big, Limits{MaxEntries: 10, MaxPart: 10, MaxTotal: 1 << 20})
 	if err != nil {
 		t.Fatalf("Open big: %v", err)
 	}
 	if _, err := p2.Part("big.xml"); err == nil {
-		t.Error("超过 MaxPart 的部件应报错")
+		t.Error("part exceeding MaxPart should fail")
 	}
 }
 
-// strings_Repeat 生成长度 n 的字符串。
+// strings_Repeat builds a string of length n.
 func strings_Repeat(n int) string {
 	b := make([]byte, n)
 	for i := range b {
@@ -137,16 +137,16 @@ func TestResolveTarget(t *testing.T) {
 	}
 	for _, c := range checks {
 		if got := resolveTarget(c.dir, c.target); got != c.want {
-			t.Errorf("resolveTarget(%q, %q) = %q, 期望 %q", c.dir, c.target, got, c.want)
+			t.Errorf("resolveTarget(%q, %q) = %q, want %q", c.dir, c.target, got, c.want)
 		}
 	}
 }
 
 func TestPercentDecode(t *testing.T) {
 	if got := percentDecode("a%20b.png"); got != "a b.png" {
-		t.Errorf("percentDecode 空格 = %q", got)
+		t.Errorf("percentDecode space = %q", got)
 	}
 	if got := percentDecode("100%"); got != "100%" {
-		t.Errorf("非法序列应原样保留: %q", got)
+		t.Errorf("invalid sequence should be kept as-is: %q", got)
 	}
 }

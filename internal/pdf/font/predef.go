@@ -1,14 +1,16 @@
 package font
 
-// 预定义 CMap 支持：/Encoding 为预定义 CMap 名（GBK-EUC-H、
-// 90ms-RKSJ-H、UniGB-UCS2-H 等）的 Type0 字体，无 ToUnicode 时按
-// 规范 9.10.2 两级映射提取文本——code →(编码 CMap)→ CID →
-// (Adobe-{Ordering}) → Unicode。数据源 adobe-type-tools/
-// cmap-resources（BSD-3-Clause，Adobe 版权声明见 NOTICE）：编码表
-// 取各 CMap 文件，Ordering 全表取各 collection 的 cid2code.txt
-// （UniXX-UCS2 反转口径废弃——不含 supplement 拉丁区），经
-// tools/gen-cmaps.py 离线转换为 varint 增量压缩表（bcmap 的
-// Brotli+varint 链路不进运行时）。目录常驻，表 blob 按需解析。
+// Predefined CMap support: for Type0 fonts whose /Encoding is a predefined
+// CMap name (GBK-EUC-H, 90ms-RKSJ-H, UniGB-UCS2-H, etc.) without ToUnicode,
+// extract text via the spec 9.10.2 two-level mapping -- code ->(encoding
+// CMap)-> CID -> (Adobe-{Ordering}) -> Unicode. Data source:
+// adobe-type-tools/cmap-resources (BSD-3-Clause, Adobe copyright notice in
+// NOTICE): encoding tables come from the CMap files, full Ordering tables
+// from each collection's cid2code.txt (the UniXX-UCS2 reverse convention is
+// deprecated -- it lacks supplement Latin ranges), converted offline by
+// tools/gen-cmaps.py into varint delta-compressed tables (bcmap's
+// Brotli+varint chain is not used at runtime). The directory stays resident;
+// table blobs are parsed on demand.
 
 import (
 	"bytes"
@@ -28,20 +30,21 @@ type predefRange struct {
 	lo, hi, dst uint32
 }
 
-// predefTable 为一张映射表：code→CID（width 默认码宽，0=混合码宽，
-// 按 spaces 最长匹配切分）或 CID→Unicode（dst 为起始 Unicode，区间
-// 内线性偏移；width 无意义恒 0）。
+// predefTable is one mapping table: code -> CID (width is the default code
+// width, 0 = mixed widths split by longest codespace match) or CID -> Unicode
+// (dst is the starting Unicode value with linear offset within a range;
+// width is unused and always 0).
 type predefTable struct {
-	kind    int // 0=code→CID，1=CID→Unicode
+	kind    int // 0 = code -> CID, 1 = CID -> Unicode
 	width   int
-	spaces1 [][2]uint32 // 1 字节 codespace
-	spaces2 [][2]uint32 // 2 字节
+	spaces1 [][2]uint32 // 1-byte codespace
+	spaces2 [][2]uint32 // 2-byte codespace
 	spaces3 [][2]uint32
 	spaces4 [][2]uint32
 	ranges  []predefRange
 }
 
-// codeWidthAt 判定 data[pos] 处的码宽：4→3→2→1 最长 codespace 匹配。
+// codeWidthAt determines the code width at data[pos]: longest codespace match, 4 -> 3 -> 2 -> 1.
 func (t *predefTable) codeWidthAt(data []byte, pos int) int {
 	at := func(w int) (uint32, bool) {
 		if pos+w > len(data) {
@@ -83,7 +86,7 @@ func (t *predefTable) codeWidthAt(data []byte, pos int) int {
 	return 1
 }
 
-// decodeCodes 按 codespace 最长匹配切码。
+// decodeCodes splits codes by longest codespace match.
 func (t *predefTable) decodeCodes(data []byte) []uint32 {
 	var out []uint32
 	for pos := 0; pos < len(data); {
@@ -101,7 +104,7 @@ func (t *predefTable) decodeCodes(data []byte) []uint32 {
 	return out
 }
 
-// codeToCID 按表把码映射为 CID（二分）。
+// codeToCID maps a code to a CID via binary search.
 func (t *predefTable) codeToCID(code uint32) (uint32, bool) {
 	i := sort.Search(len(t.ranges), func(i int) bool { return t.ranges[i].hi >= code })
 	if i < len(t.ranges) && t.ranges[i].lo <= code && code <= t.ranges[i].hi {
@@ -110,7 +113,7 @@ func (t *predefTable) codeToCID(code uint32) (uint32, bool) {
 	return 0, false
 }
 
-// cidToUnicode 按 Ordering 表把 CID 映射为 Unicode。
+// cidToUnicode maps a CID to Unicode via the Ordering table.
 func (t *predefTable) cidToUnicode(cid uint32) (rune, bool) {
 	i := sort.Search(len(t.ranges), func(i int) bool { return t.ranges[i].hi >= cid })
 	if i < len(t.ranges) && t.ranges[i].lo <= cid && cid <= t.ranges[i].hi {
@@ -123,8 +126,8 @@ var (
 	predefOnce sync.Once
 	predefErr  error
 	predefMu   sync.Mutex
-	predefDir  map[string]predefEntry // 名 → blob 位置与 kind
-	predefRaw  []byte                 // 解压后的全量（惰性解压一次）
+	predefDir  map[string]predefEntry // name -> blob location and kind
+	predefRaw  []byte                 // full decompressed data (lazily decompressed once)
 	predefTab  map[string]*predefTable
 )
 
@@ -171,14 +174,14 @@ func predefInit() {
 			pos += 8
 			kind := 0
 			if off+1 < len(raw) {
-				kind = int(raw[off]) // blob 首字节为 kind
+				kind = int(raw[off]) // first blob byte is kind
 			}
 			predefDir[name] = predefEntry{kind: kind, offset: off, length: length}
 		}
 	})
 }
 
-// predefTableByName 按名取表（首次访问时解析 blob 并缓存）。
+// predefTableByName returns the table by name (parses and caches the blob on first access).
 func predefTableByName(name string) *predefTable {
 	predefInit()
 	if predefErr != nil {
@@ -246,9 +249,10 @@ func predefTableByName(name string) *predefTable {
 	return t
 }
 
-// PredefDecodeCID 用预定义编码 CMap 名把字节串按 codespace 最长匹配
-// 切码并映射为 CID 序列（用于渲染层字形定位；名字未内置或非编码表
-// 返回 ok=false）。未被 cidrange 覆盖的码按恒等回退为 CID。
+// PredefDecodeCID splits bytes by longest codespace match using the named
+// predefined encoding CMap and maps them to a CID sequence (for renderer
+// glyph positioning; ok=false if the name is not built in or not an encoding
+// table). Codes not covered by cidrange fall back to identity CIDs.
 func PredefDecodeCID(encoding string, data []byte) (cids []uint32, ok bool) {
 	t := predefTableByName(encoding)
 	if t == nil || t.kind != 0 {
@@ -296,7 +300,7 @@ func svarint(b []byte) (int64, int) {
 	return int64(v / 2), n
 }
 
-// PredefEncodingNames 返回内置的预定义 /Encoding 名（诊断用）。
+// PredefEncodingNames returns the built-in predefined /Encoding names (for diagnostics).
 func PredefEncodingNames() []string {
 	predefInit()
 	names := make([]string, 0, len(predefDir))
@@ -309,7 +313,7 @@ func PredefEncodingNames() []string {
 	return names
 }
 
-// PredefOrderings 返回内置的 CID→Unicode Ordering 名（诊断用）。
+// PredefOrderings returns the built-in CID -> Unicode Ordering names (for diagnostics).
 func PredefOrderings() []string {
 	predefInit()
 	names := make([]string, 0, len(predefDir))
@@ -322,7 +326,7 @@ func PredefOrderings() []string {
 	return names
 }
 
-// predefCodeTable 取 /Encoding 名对应的 code→CID 表。
+// predefCodeTable returns the code -> CID table for an /Encoding name.
 func predefCodeTable(name string) *predefTable {
 	t := predefTableByName(name)
 	if t != nil && t.kind == 0 {
@@ -331,7 +335,7 @@ func predefCodeTable(name string) *predefTable {
 	return nil
 }
 
-// predefUniTable 取 Ordering 对应的 CID→Unicode 表。
+// predefUniTable returns the CID -> Unicode table for an Ordering.
 func predefUniTable(ordering string) *predefTable {
 	t := predefTableByName(ordering)
 	if t != nil && t.kind == 1 {

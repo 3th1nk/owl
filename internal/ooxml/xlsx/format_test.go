@@ -2,22 +2,23 @@ package xlsx
 
 import "testing"
 
-// formatCases 的期望值取自 Excel 对同一格式码的显示结果（POI
-// NumberFormatTests.xlsx 的 "Result (expected)" 列与 Excel 实际行为）。
+// formatCases expectations come from Excel's display result for the same
+// format code (the "Result (expected)" column of POI NumberFormatTests.xlsx
+// and actual Excel behavior).
 var formatCases = []struct {
 	code string
 	v    float64
 	want string
 }{
-	// General 与文本格式：原始数值
+	// General and text formats: raw value
 	{"General", 12.344, "12.344"},
 	{"GENERAL", 12.344, "12.344"},
 	{"@", 12, "12"},
 	{"", 12, "12"},
 
-	// 小数位与补零
+	// Decimal places and zero padding
 	{"0.00", 12.344, "12.34"},
-	{"0.00", 2.675, "2.68"}, // 15 位有效数字的十进制舍入，不按二进制值
+	{"0.00", 2.675, "2.68"}, // decimal rounding at 15 significant digits, not binary value
 	{"0.0", 12.344, "12.3"},
 	{"0.000", 0.3333333333, "0.333"},
 	{"000.00", 12.3, "012.30"},
@@ -25,10 +26,10 @@ var formatCases = []struct {
 	{"#.##", 12.3, "12.3"},
 	{"0.##", 5, "5."},
 	{"#.#", 0.4, ".4"},
-	{"#", 0.4, ""}, // 无必填位的格式对零显示空白
+	{"#", 0.4, ""}, // format with no required digits displays blank for zero
 	{"0000", 42, "0042"},
 
-	// 千分位与千位缩放（分组恒为 3 位，不随组内占位数变化）
+	// Thousands grouping and scaling (group size is always 3, independent of placeholder count)
 	{"#,##0", 1234567.891, "1,234,568"},
 	{"#,##0.00", 1234.5, "1,234.50"},
 	{"#,###", 1234567, "1,234,567"},
@@ -38,12 +39,12 @@ var formatCases = []struct {
 	{"0,000", 1234567, "1,234,567"},
 	{"0,00000", 123456, "123,456"},
 	{"0,0000000", 1234567, "01,234,567"},
-	{",#", 1234567, ",1234567"}, // 占位之前的逗号是字面量
+	{",#", 1234567, ",1234567"}, // comma before any placeholder is a literal
 	{"#,##0,", 1234567, "1,235"},
 	{"0.0,", 12345678, "12345.7"},
-	{"#,##0.000_ ", 1.2345, "1.235"}, // 尾随空格只是排版
+	{"#,##0.000_ ", 1.2345, "1.235"}, // trailing space is layout only
 
-	// 百分比
+	// Percent
 	{"0%", 0.0617, "6%"},
 	{"0.0%", 0.0617, "6.2%"},
 	{"0.00%", 0.123456, "12.35%"},
@@ -52,7 +53,7 @@ var formatCases = []struct {
 	{"0%", -0.0617, "-6%"},
 	{"0.0%", 1.23456789, "123.5%"},
 
-	// 货币与字面量
+	// Currency and literals
 	{`"$"#,##0.00`, 1234.5, "$1,234.50"},
 	{`£000.00`, 12.3, "£012.30"},
 	{`$###.00`, 12.3, "$12.30"},
@@ -63,7 +64,7 @@ var formatCases = []struct {
 	{`"before "¥#.00`, 12.3, "before ¥12.30"},
 	{`#,##0.00"°"`, 12.345, "12.35°"},
 
-	// 分段：正;负;零
+	// Sections: positive;negative;zero
 	{`"$"#,##0_);\("$"#,##0\)`, -1234, "($1,234)"},
 	{`"$"#,##0_);\("$"#,##0\)`, 1234, "$1,234"},
 	{`#,##0.00_);\(#,##0.00\)`, -1234.5, "(1,234.50)"},
@@ -79,7 +80,7 @@ var formatCases = []struct {
 	{`"TRUE";"TRUE";"FALSE"`, 0, "FALSE"},
 	{`"TRUE";"TRUE";"FALSE"`, 5, "TRUE"},
 
-	// 条件段
+	// Condition sections
 	{`[<0]"";0%`, -0.5, ""},
 	{`[<0]"";0%`, 0.5, "50%"},
 	{`[=0]?;#,##0.00`, 0, ""},
@@ -89,7 +90,7 @@ var formatCases = []struct {
 	{`[>999999]#,,"M";[>999]#,"K";#`, 999, "999"},
 	{`[>0]0.0;[<=0]-0.0`, -2.5, "-2.5"},
 
-	// 科学计数与工程记数
+	// Scientific and engineering notation
 	{"0.00E+00", 12345.6789, "1.23E+04"},
 	{"0.00000000E+00", 1234.5, "1.23450000E+03"},
 	{"0.00E+00", 0, "0.00E+00"},
@@ -98,8 +99,9 @@ var formatCases = []struct {
 	{"##0.0E+0", 12345.6789, "12.3E+3"},
 	{"##0.0E+0", 123456.789, "123.5E+3"},
 	{"0.00E+00", 1.5e+300, "1.50E+300"},
-	// 科学计数下 % 与缩放逗号不参与缩放，E 后可隔字面量再接占位
-	// （Excel/POI NumberFormatApproxTests 实测）。
+	// In scientific notation, % and scaling commas do not scale; E may be
+	// followed by literals before placeholders (measured in Excel/POI
+	// NumberFormatApproxTests).
 	{"#%e+#", 123456.789, "1%e+5"},
 	{"#e+#%", 123456.789, "1e+5%"},
 	{"#,e+#", 123456.789, "1e+5"},
@@ -108,11 +110,11 @@ var formatCases = []struct {
 	{`|#.#|e+|000,00|`, 1.2345678e+142, "|1.2|e|+00142|"},
 	{"0,000000.0000e+0", 123456.789, "0,123,456.7890e+0"},
 
-	// 不支持的语法：原始数值
+	// Unsupported syntax: raw value
 	{"# ?/?", 1.25, "1.25"},
-	{`[$-3000401]0`, 123, "123"},           // 本地化数字形状
-	{`[DBNum1][$-804]General`, 123, "123"}, // 中文数字
-	{"0.0", 12.3, "12.3"},                  // 对照
+	{`[$-3000401]0`, 123, "123"},           // localized digit shape
+	{`[DBNum1][$-804]General`, 123, "123"}, // Chinese numerals
+	{"0.0", 12.3, "12.3"},                  // control
 }
 
 func TestFormatRender(t *testing.T) {
@@ -125,34 +127,34 @@ func TestFormatRender(t *testing.T) {
 			got = f.render(c.v, false)
 		}
 		if got != c.want {
-			t.Errorf("格式 %q × %v = %q, 期望 %q", c.code, c.v, got, c.want)
+			t.Errorf("format %q x %v = %q, want %q", c.code, c.v, got, c.want)
 		}
 	}
 }
 
-// TestFormatUnsupported 确认不支持的格式解析为 nil（调用方输出原始数值）。
+// TestFormatUnsupported verifies unsupported formats parse to nil (callers output the raw value).
 func TestFormatUnsupported(t *testing.T) {
 	for _, code := range []string{
-		"# ??/??",      // 分数
-		`[$-1010409]0`, // 本地化数字形状
-		"0;0;0;0;0",    // 超过四段
-		`0.0"x`,        // 引号未闭合
+		"# ??/??",      // fraction
+		`[$-1010409]0`, // localized digit shape
+		"0;0;0;0;0",    // more than four sections
+		`0.0"x`,        // unclosed quote
 		"0.00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
 	} {
 		if parseFormat(code) != nil {
-			t.Errorf("格式 %q 应判为不支持", code)
+			t.Errorf("format %q should be unsupported", code)
 		}
 	}
 }
 
-// 日期时间格式不走显示式，统一 ISO（纯时间不带 1900 年日期，计时格式
-// 输出总时长）。
+// Date/time formats do not use display style; they uniformly output ISO
+// (time-only has no 1900 date; elapsed formats output total duration).
 var dateCases = []struct {
 	code string
 	v    float64
 	want string
 }{
-	{"mm-dd-yy", 45292, "2024-01-01"}, // 内置 14
+	{"mm-dd-yy", 45292, "2024-01-01"}, // built-in 14
 	{"yyyy/mm/dd", 45292, "2024-01-01"},
 	{"yyyy\\-mm\\-dd", 45292, "2024-01-01"},
 	{"dd.mm.yyyy", 40544, "2011-01-01"},
@@ -161,34 +163,34 @@ var dateCases = []struct {
 	{`[$-409]mmmm\ d\,\ yyyy;@`, 45292, "2024-01-01"},
 	{`[$-F800]dddd\,\ mmmm\ dd\,\ yyyy`, 45292, "2024-01-01"},
 	{"mm-dd-yy", 45292.5, "2024-01-01 12:00:00"},
-	{"m/d/yy h:mm", 45292, "2024-01-01 00:00:00"}, // 内置 22：日期时间
+	{"m/d/yy h:mm", 45292, "2024-01-01 00:00:00"}, // built-in 22: datetime
 	{"yyyy\\-mm\\-dd\\ h:mm", 45292.520833333, "2024-01-01 12:30:00"},
 	{"dd\\-mmm\\-yyyy\\ hh:mm:ss.000", 40544.5, "2011-01-01 12:00:00"},
-	{`h"时"mm"分"ss"秒";@`, 0.5625, "13:30:00"},
-	{"h:mm", 0.5625, "13:30:00"},                  // 内置 20：纯时间
-	{"h:mm:ss AM/PM", 0.5625, "13:30:00"},         // 内置 19
-	{"mm:ss", 0.5625, "13:30:00"},                 // 内置 45
-	{"mmss.0", 0.5625, "13:30:00"},                // 内置 47
-	{"[h]:mm:ss", 1.1041666666666667, "26:30:00"}, // 内置 46：计时
+	{`h"h"mm"m"ss"s";@`, 0.5625, "13:30:00"},
+	{"h:mm", 0.5625, "13:30:00"},                  // built-in 20: time only
+	{"h:mm:ss AM/PM", 0.5625, "13:30:00"},         // built-in 19
+	{"mm:ss", 0.5625, "13:30:00"},                 // built-in 45
+	{"mmss.0", 0.5625, "13:30:00"},                // built-in 47
+	{"[h]:mm:ss", 1.1041666666666667, "26:30:00"}, // built-in 46: elapsed
 	{"[hh]:mm", 26.5 / 24, "26:30:00"},
 	{"[=0]?;[<4.16666666666667][hh]:mm:ss;[hh]:mm", 1.5, "36:00:00"},
-	{"h:mm", -1, "-1"}, // 负序列号没有日期意义
+	{"h:mm", -1, "-1"}, // negative serial has no date meaning
 }
 
 func TestFormatDates(t *testing.T) {
 	for _, c := range dateCases {
 		f := parseFormat(c.code)
 		if f == nil {
-			t.Errorf("格式 %q 应可解析", c.code)
+			t.Errorf("format %q should parse", c.code)
 			continue
 		}
 		if got := f.render(c.v, false); got != c.want {
-			t.Errorf("格式 %q × %v = %q, 期望 %q", c.code, c.v, got, c.want)
+			t.Errorf("format %q x %v = %q, want %q", c.code, c.v, got, c.want)
 		}
 	}
 }
 
-// TestBuiltinFormats 经 ParseStyles 走一遍内置编号（不经显式格式码）。
+// TestBuiltinFormats exercises built-in IDs through ParseStyles (without explicit format codes).
 func TestBuiltinFormats(t *testing.T) {
 	const stylesXML = `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs>` +
 		`<xf numFmtId="2"/><xf numFmtId="5"/><xf numFmtId="9"/><xf numFmtId="10"/><xf numFmtId="11"/><xf numFmtId="43"/>` +
@@ -199,33 +201,33 @@ func TestBuiltinFormats(t *testing.T) {
 		v     float64
 		want  string
 	}{
-		{0, 12.344, "12.344"},         // 2: 0.00 —— 普通数字格式不渲染（docling 同）
-		{1, -1234, "($1,234)"},        // 5: 货币，渲染
-		{2, 0.0617, "6%"},             // 9: 0%，渲染
-		{3, 0.0617, "6.17%"},          // 10: 0.00%，渲染
-		{4, 12345.6789, "12345.6789"}, // 11: 科学计数不渲染
-		{5, -1234567, "-1234567"},     // 43: 会计无货币符号，不渲染
+		{0, 12.344, "12.344"},         // 2: 0.00 -- plain number format not rendered (same as docling)
+		{1, -1234, "($1,234)"},        // 5: currency, rendered
+		{2, 0.0617, "6%"},             // 9: 0%, rendered
+		{3, 0.0617, "6.17%"},          // 10: 0.00%, rendered
+		{4, 12345.6789, "12345.6789"}, // 11: scientific notation not rendered
+		{5, -1234567, "-1234567"},     // 43: accounting without currency symbol, not rendered
 		{6, 0.5625, "13:30:00"},       // 20: h:mm
-		{7, 45292, "2024-01-01"},      // 27: 东亚日期变体
+		{7, 45292, "2024-01-01"},      // 27: East Asian date variant
 		{8, 26.5 / 24, "26:30:00"},    // 46: [h]:mm:ss
-		{9, 1.25, "1.25"},             // 12: 分数，不支持
+		{9, 1.25, "1.25"},             // 12: fraction, unsupported
 		{10, 12.344, "12.344"},        // 0: General
 	}
 	for _, c := range cases {
 		if got, _ := s.valueText(c.v, c.style); got != c.want {
-			t.Errorf("样式 %d × %v = %q, 期望 %q", c.style, c.v, got, c.want)
+			t.Errorf("style %d x %v = %q, want %q", c.style, c.v, got, c.want)
 		}
 	}
 	if _, ok := s.valueText(5, 1); !ok {
-		t.Error("货币格式应报告 formatted")
+		t.Error("currency format should report formatted")
 	}
 	if _, ok := s.valueText(0.5, 2); !ok {
-		t.Error("百分比格式应报告 formatted")
+		t.Error("percent format should report formatted")
 	}
 	if _, ok := s.valueText(45292, 7); ok {
-		t.Error("日期格式只是换表示法，不应报告 formatted")
+		t.Error("date format only changes representation, should not report formatted")
 	}
 	if _, ok := s.valueText(5, 0); ok {
-		t.Error("普通数字格式不渲染，不应报告 formatted")
+		t.Error("plain number format is not rendered, should not report formatted")
 	}
 }

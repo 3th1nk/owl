@@ -7,15 +7,16 @@ import (
 	"github.com/3th1nk/owl/internal/ocr/imops"
 )
 
-// 识别与方向分类的参数(官方缺省)。
+// Recognition and direction classification parameters (official defaults).
 const (
 	REC_C, REC_H, REC_W = 3, 48, 320
 
-	// recWidthBucket 为 rec 输入宽度的量化粒度（recCache 每桶一个编译实例）。
+	// recWidthBucket is the quantization granularity of rec input width (recCache
+	// keeps one compiled instance per bucket).
 	recWidthBucket = 256
 
-	// recWidthBudget 为单批「宽度×条数」预算，界住 rec 中间激活峰值
-	// （峰值 ≈ 预算 × REC_H × 最大通道数 × 4B）。
+	// recWidthBudget is the per-batch "width * count" budget, bounding the rec
+	// intermediate activation peak (peak approx. budget * REC_H * max channels * 4B).
 	recWidthBudget = 4800
 	REC_MAX_W      = 3200
 	REC_BATCH      = 6
@@ -23,8 +24,9 @@ const (
 	CLS_BATCH      = 6
 )
 
-// ClsPreprocess 方向分类前处理:拉伸到 80×160 + ImageNet 归一化(NHWC)。
-// 语义对齐 ResizeImage(160,80) + NormalizeImage(scale=1/255, ImageNet)。
+// ClsPreprocess is direction classification preprocessing: stretch to 80x160 +
+// ImageNet normalization (NHWC).
+// Semantics aligned with ResizeImage(160,80) + NormalizeImage(scale=1/255, ImageNet).
 func ClsPreprocess(imgs []*imops.Image) []float32 {
 	bh := len(imgs) * CLS_H
 	data := make([]float32, bh*CLS_W*3)
@@ -40,16 +42,18 @@ func ClsPreprocess(imgs []*imops.Image) []float32 {
 	return data
 }
 
-// RecLine 为一个待识别文本行。
+// RecLine is one text line to recognize.
 type RecLine struct {
 	Img   *imops.Image
 	Width int
 }
 
-// RecBatch 组织识别批:按宽升序排序后逐批切分;批内按最大宽高比统一宽度
-// (右侧补零)。返回每批的输入数据与批内行索引(按原顺序恢复用)。
-// 语义对齐 rec_predictor(process)+ OCRReisizeNormImg.resize_norm_img。
-// recBatchWidth 按最大宽高比算批统一宽度（64 量化、封顶 REC_MAX_W）。
+// RecBatch organizes recognition batches: sort by ascending width and split into
+// batches; within a batch, unify width by max aspect ratio (zero-pad on the right).
+// Returns each batch's input data and line indices (to restore original order).
+// Semantics aligned with rec_predictor(process) + OCRReisizeNormImg.resize_norm_img.
+// recBatchWidth computes the batch unified width from max aspect ratio (quantized
+// to 64, capped at REC_MAX_W).
 func recBatchWidth(maxRatio float64) int {
 	w := int(float64(REC_H) * maxRatio)
 	if w < REC_W {
@@ -72,11 +76,15 @@ func RecBatch(imgs []*imops.Image, batchSize int) [][]RecBatchItem {
 	sort.SliceStable(order, func(a, b int) bool {
 		return imgs[order[a]].W < imgs[order[b]].W
 	})
-	// 批切分受双重约束：批内条数 ≤ batchSize，批宽 × 条数 ≤ recWidthBudget
-	// ——rec 中间激活张量与批宽×条数成正比（宽行大批在报纸类密排页上单层
-	// 中间张量达 GB 级），预算约束把激活峰值压到常量级；批内按最大宽高比
-	// 统一宽度右侧补零，CTC 语义不变。宽度按 64 量化分桶：recCache 以宽度
-	// 为键缓存编译实例（含权重副本），连续宽度会让密排页膨胀到数百实例。
+	// Batch splitting is bounded by two limits: items per batch <= batchSize,
+	// batch width * count <= recWidthBudget -- rec intermediate activation tensors
+	// are proportional to width * count (large batches of wide lines on dense
+	// newspaper pages reach GB-scale single-layer intermediates); the budget keeps
+	// activation peaks constant-order. Within a batch, width is unified by max
+	// aspect ratio with right zero padding; CTC semantics are unchanged. Width is
+	// quantized into 64-wide buckets: recCache caches compiled instances by width
+	// (including weight copies), so continuous widths would inflate dense pages to
+	// hundreds of instances.
 	var batches [][]RecBatchItem
 	s := 0
 	for s < len(order) {
@@ -129,15 +137,16 @@ func RecBatch(imgs []*imops.Image, batchSize int) [][]RecBatchItem {
 	return batches
 }
 
-// RecBatchItem 为批内一项。
+// RecBatchItem is one item in a batch.
 type RecBatchItem struct {
 	Index int
 	Data  []float32
 	W     int
 }
 
-// CTCDecode 贪心解码:argmax + 去相邻重复 + 去 blank(0),分数取选中概率均值。
-// chars 为 ["blank", 字典…, " "] 全表。
+// CTCDecode greedily decodes: argmax + collapse adjacent repeats + remove
+// blank (0); score is the mean probability of selected tokens.
+// chars is the full table ["blank", dictionary..., " "].
 func CTCDecode(pred []float32, steps, classes int, chars []string) (string, float64) {
 	if len(chars) < classes {
 		classes = len(chars)

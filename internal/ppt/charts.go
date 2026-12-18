@@ -1,10 +1,11 @@
 package ppt
 
-// PPT 嵌入图表 OLE 对象解析（对照 DocVortex ppt/parser.py 的
-// _embedded_object_references / _decompress_ole_storage / _chart_map）：
-// 从 Document 记录收集 ExternalOleObjectAtom → persist 目录定位
-// ExOleObjStg → 解压独立 CFB 存储 → 读取 Workbook/Book 流 → 由
-// xls.ExtractEmbeddedChartTable 恢复数据表。
+// PPT embedded chart OLE object parsing (compare DocVortex ppt/parser.py
+// _embedded_object_references / _decompress_ole_storage / _chart_map):
+// collect ExternalOleObjectAtom from Document records -> locate ExOleObjStg
+// via the persist directory -> decompress the standalone CFB storage -> read
+// the Workbook/Book stream -> recover the data table with
+// xls.ExtractEmbeddedChartTable.
 
 import (
 	"bytes"
@@ -35,7 +36,7 @@ type oleChartRef struct {
 	persistID uint32
 }
 
-// pptChartMap 解析幻灯片/文档级嵌入图表对象，返回 exObjId → 数据表。
+// pptChartMap parses slide/document-level embedded chart objects and returns exObjId -> data table.
 func pptChartMap(stream []byte, persist map[uint32]int, documentData []byte) map[uint32]*xls.ChartTable {
 	refs := map[uint32]oleChartRef{}
 	officeart.Walk(documentData, func(r officeart.Record) {
@@ -94,8 +95,8 @@ func isCFBStorage(b []byte) bool {
 	return len(b) >= 8 && bytes.Equal(b[:8], cfbMagic)
 }
 
-// decompressOLEStorage 按 ExOleObjStg instance 恢复独立 CFB 字节：
-// instance 0 为原始 CFB，instance 1 为 u32 声明长度 + zlib 压缩 CFB。
+// decompressOLEStorage recovers standalone CFB bytes from ExOleObjStg according to instance:
+// instance 0 is raw CFB, instance 1 is a u32 declared length + zlib-compressed CFB.
 func decompressOLEStorage(r record) ([]byte, bool) {
 	if r.typ != recExternalOleObjectStg {
 		return nil, false
@@ -128,7 +129,7 @@ func decompressOLEStorage(r record) ([]byte, bool) {
 	return nil, false
 }
 
-// shapeExternalObjectID 从形状 ClientData 中读取 ExObjRefAtom 的 exObjId。
+// shapeExternalObjectID reads the exObjId from ExObjRefAtom in the shape's ClientData.
 func shapeExternalObjectID(containerPayload []byte) uint32 {
 	for _, c := range officeartChildren(containerPayload) {
 		if c.Type != officeart.RecordClientData {

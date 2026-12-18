@@ -1,7 +1,8 @@
-// headings 导出 owl 解析出的标题行(层级+页码),供书签树真值对拍(tools/outline_eval.py)。
-// 用法: headings [-P 并发数] <语料目录>
-// 输出 TSV 到标准输出,每行: 文件名 \t 层级 \t 页码 \t 文本 ;解析失败的文件输出
-// "文件名 \t 0 \t 0 \t ERROR: 消息" 一行。
+// headings exports heading lines parsed by owl (level + page number) for
+// outline-tree ground-truth cross-checks (tools/outline_eval.py).
+// Usage: headings [-P concurrency] <corpus-dir>
+// Outputs TSV to stdout, one line per heading: file \t level \t page \t text;
+// files that fail to parse output one line "file \t 0 \t 0 \t ERROR: message".
 package main
 
 import (
@@ -17,10 +18,10 @@ import (
 )
 
 func main() {
-	p := flag.Int("P", 8, "并发数")
+	p := flag.Int("P", 8, "concurrency")
 	flag.Parse()
 	if flag.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "用法: headings [-P 并发数] <语料目录>")
+		fmt.Fprintln(os.Stderr, "usage: headings [-P concurrency] <corpus-dir>")
 		os.Exit(2)
 	}
 	dir := flag.Arg(0)

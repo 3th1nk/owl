@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""从 pdf.js 的 src/core/ccitt.js 提取 CCITT 传真码表，生成 Go 表文件。
+"""Extract CCITT fax code tables from pdf.js src/core/ccitt.js and generate the Go table file.
 
-用法：python3 tools/gen-ccitt.py /path/to/ccitt.js > internal/pdf/syntax/ccitt_tables.go
+Usage: python3 tools/gen-ccitt.py /path/to/ccitt.js > internal/pdf/syntax/ccitt_tables.go
 
-码表数据源自 ITU-T T.4/T.6 的码字全集（黑白各 105 个：终止 64 + makeup 40 + EOL，
-前缀自由；2D 模式 9 个），实现谱系为 xpdf → pdf.js 的移植（Apache-2.0，登记 NOTICE）。
-生成前做完整性自检：唯一码字数、两两无前缀包含、同码字值一致（不在乎位副本取并集）。
+Code tables come from the full ITU-T T.4/T.6 codeword set (105 each for white/black:
+64 terminating + 40 makeup + EOL, prefix-free; 9 for 2D mode); implementation lineage
+is the xpdf -> pdf.js port (Apache-2.0, registered in NOTICE). Integrity self-checks
+before generation: unique codeword count, pairwise prefix-free, consistent values for
+the same codeword (don't-care bit duplicates take union).
 """
 import json
 import re
@@ -18,7 +20,7 @@ SYMS = {
     "twoDimVertL2": 6, "twoDimVertR3": 7, "twoDimVertL3": 8,
 }
 
-# 表名 → (查找覆盖位宽, 期望条目数, 唯一码字期望数, 期望 Go 名)
+# Table name -> (lookup bit width, expected entries, expected unique codewords, expected Go name)
 SHAPES = {
     "twoDimTable":  (7, 128, 9, "ccittTwoDimTable"),
     "whiteTable1":  (12, 32, 14, "ccittWhiteTable1"),
@@ -43,52 +45,53 @@ def parse(src):
 
 
 def codeword(name, idx, bits):
-    """按 pdf.js 的索引方式从表项下标还原码字（整数值，bits 位）。"""
+    """Recover the codeword (integer value, bits wide) from the table index following pdf.js indexing."""
     if name == "twoDimTable":
-        return idx >> (7 - bits)  # 下标即 7 位 look
+        return idx >> (7 - bits)  # index is the 7-bit look value
     if name == "whiteTable1":
-        code = idx              # 12 位 look < 32
+        code = idx              # 12-bit look < 32
     elif name == "whiteTable2":
-        code = idx << 3         # code>>3 索引，低 3 位不在乎
+        code = idx << 3         # code>>3 index, low 3 bits don't-care
     elif name == "blackTable1":
-        code = idx              # 13 位 look < 128
+        code = idx              # 13-bit look < 128
     elif name == "blackTable2":
-        code = (idx + 64) << 1  # (code>>1)-64 索引，末位不在乎
+        code = (idx + 64) << 1  # (code>>1)-64 index, last bit don't-care
     else:
-        code = idx << 7         # code>>7 索引，低 7 位不在乎
+        code = idx << 7         # code>>7 index, low 7 bits don't-care
     return code >> (SHAPES[name][0] - bits)
 
 
 def verify(tables):
     for name, entries in tables.items():
         bits, count, uniq, _ = SHAPES[name]
-        assert len(entries) == count, f"{name} 条目数 {len(entries)} != {count}"
+        assert len(entries) == count, f"{name} entry count {len(entries)} != {count}"
         seen = {}
         for idx, (b, val) in enumerate(entries):
             if b <= 0:
                 continue
-            assert b <= bits, f"{name} 码长超表宽"
+            assert b <= bits, f"{name} code length exceeds table width"
             cw = codeword(name, idx, b)
             key = (b, cw)
             if key in seen:
-                assert seen[key] == val, f"{name} 同码字不同值"
-                continue  # 不在乎位副本
+                assert seen[key] == val, f"{name} same codeword with different values"
+                continue  # don't-care bit duplicate
             for (b2, cw2) in seen:
                 if b2 < b and (cw >> (b - b2)) == cw2:
-                    raise AssertionError(f"{name} 前缀包含 {cw2:0{b2}b} ⊂ {cw:0{b}b}")
+                    raise AssertionError(f"{name} prefix contains {cw2:0{b2}b} ⊂ {cw:0{b}b}")
                 if b < b2 and (cw2 >> (b2 - b)) == cw:
-                    raise AssertionError(f"{name} 前缀包含 {cw:0{b}b} ⊂ {cw2:0{b2}b}")
+                    raise AssertionError(f"{name} prefix contains {cw:0{b}b} ⊂ {cw2:0{b2}b}")
             seen[key] = val
         if uniq is not None:
-            assert len(seen) == uniq, f"{name} 唯一码字 {len(seen)} != {uniq}"
-        # 逐表只验前缀自由与值一致；黑白码字全集（各 105）按色跨表并集再验。
+            assert len(seen) == uniq, f"{name} unique codewords {len(seen)} != {uniq}"
+        # Per-table checks cover only prefix-freedom and value consistency; the full
+        # white/black codeword sets (105 each) are verified again as cross-table unions per color.
     for color in (("whiteTable1", "whiteTable2"), ("blackTable1", "blackTable2", "blackTable3")):
         union = set()
         for name in color:
             for idx, (b, val) in enumerate(tables[name]):
                 if b > 0:
                     union.add((b, codeword(name, idx, b)))
-        assert len(union) == 105, f"{color} 并集唯一码字 {len(union)} != 105"
+        assert len(union) == 105, f"{color} union unique codewords {len(union)} != 105"
 
 
 def emit(tables):
@@ -96,8 +99,8 @@ def emit(tables):
     print()
     print("package syntax")
     print()
-    print("// CCITT 传真码表（ITU-T T.4/T.6 码字全集，谱系 xpdf → pdf.js，见 NOTICE）。")
-    print("// 条目为 [码长, 值]：码长非正表示无匹配；值 -2 为 EOL，其余为游程长度。")
+    print("// CCITT fax code tables (complete ITU-T T.4/T.6 codeword set, lineage xpdf -> pdf.js, see NOTICE).")
+    print("// Entries are [code length, value]: code length <= 0 means no match; value -2 is EOL, otherwise run length.")
     for name, entries in tables.items():
         goName = SHAPES[name][3]
         print(f"\nvar {goName} = [{len(entries)}][2]int{{")
@@ -108,6 +111,6 @@ def emit(tables):
 
 if __name__ == "__main__":
     tables = parse(open(sys.argv[1]).read())
-    assert set(tables) == set(SHAPES), f"缺表: {set(SHAPES) - set(tables)}"
+    assert set(tables) == set(SHAPES), f"missing tables: {set(SHAPES) - set(tables)}"
     verify(tables)
     emit(tables)

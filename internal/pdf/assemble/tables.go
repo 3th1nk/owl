@@ -8,54 +8,62 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/interpret"
 )
 
-// Table 为线框检测出的表格（用户空间坐标，原点左下）。Cells 为逻辑网格：
-// 持有格放左上角（RowSpan/ColSpan ≥1），被合并跨度覆盖的占位格为零值，
-// 与结构树表格投影的 TableData 口径一致。
+// Table is a table detected from ruling lines (user-space coordinates, origin
+// bottom-left). Cells is the logical grid: holder cells sit at the top-left
+// (RowSpan/ColSpan >= 1), and placeholder cells covered by a merged span are
+// zero values, matching the TableData convention of structure-tree table
+// projection.
 type Table struct {
-	X0, Y0, X1, Y1 float64       // 包围盒
-	RowY           []float64     // 行边界（降序）
-	ColX           []float64     // 列边界（升序）
-	Cells          [][]TableCell // 持有格与占位格
+	X0, Y0, X1, Y1 float64       // bounding box
+	RowY           []float64     // row boundaries (descending)
+	ColX           []float64     // column boundaries (ascending)
+	Cells          [][]TableCell // holder and placeholder cells
 }
 
-// TableCell 为一个逻辑单元格（含合并跨度）。
+// TableCell is one logical cell (including merged spans).
 type TableCell struct {
 	Text    string
-	RowSpan int // ≥1 时为持有格；零值为占位格
+	RowSpan int // >= 1 for a holder cell; zero value for a placeholder
 	ColSpan int
 }
 
-// 检测参数（保守值）。
+// Detection parameters (conservative values).
 const (
-	axisTolerance = 1.0  // 水平/垂直判定容差（pt）
-	mergeGap      = 5.0  // 共线段合并的最大间隙（pt）
-	sameLineTol   = 3.0  // 同线判定容差（薄矩形画线产生相距线厚的双线）
-	minCell       = 5.0  // 单元格最小边长（pt）
-	maxRowsCols   = 200  // 行列数上限
-	minSegLen     = 10.0 // 竖线收集的去噪门槛（pt）：合并单元格的判定
-	// 依赖线段的分段存在性而非总长，小表格竖线（常不足页短边×8%）
-	// 不再被整批过滤；过短段按噪声丢弃。
-	lineCover = 0.6 // 线段对行/列段的覆盖率判定（覆盖 ≥60% 视为存在）
+	axisTolerance = 1.0  // horizontal/vertical tolerance (pt)
+	mergeGap      = 5.0  // max gap for merging collinear segments (pt)
+	sameLineTol   = 3.0  // same-line tolerance (thin rectangles draw double lines separated by line width)
+	minCell       = 5.0  // minimum cell edge length (pt)
+	maxRowsCols   = 200  // row/column count limit
+	minSegLen     = 10.0 // vertical-line collection noise threshold (pt); merged-cell detection
+	// depends on segment presence rather than total length, so small-table
+	// vertical lines (often < page short edge x 8%) are no longer filtered out
+	// wholesale; overly short segments are dropped as noise.
+	lineCover = 0.6 // segment coverage of a row/column span (>= 60% counts as present)
 )
 
-// DetectTables 从矢量线段中检测线框表格，识别合并单元格（格线缺失的
-// 跨度），并产出单元格文本与消耗的行下标集合。
+// DetectTables detects ruled tables from vector segments, identifying merged
+// cells (spans where a ruling line is missing), and returns cell text plus
+// the set of consumed line indices.
 //
-// 单元格文本按**字形**归格（表格同一行内多格文本会被 GroupLines 聚成
-// 一条 Line，行级中心点只能归一格——合并单元格场景逐格文本必须字形级）。
-// 行级消耗维持行中心口径：行中心落入某持有格矩形即视为被表格消耗。
+// Cell text is assigned per **glyph** (multiple cells on one table row are
+// grouped by GroupLines into a single Line, and the line-level center can only
+// map to one cell -- per-cell text in merged-cell cases must be glyph-level).
+// Line-level consumption keeps the line-center rule: a line whose center falls
+// inside a holder-cell rectangle counts as consumed by the table.
 func DetectTables(segs []interpret.Seg, glyphs []interpret.Glyph, lines []Line, pageWidth, pageHeight float64) ([]*Table, map[int]bool) {
 	consumed := map[int]bool{}
 	hLines, vLines := rulingLines(segs, pageWidth, pageHeight)
-	// 竖线穿字剔除：表格线与字形不相交（文字缩进格内），图表网格线/轴
-	// 线常态穿过文字——字形 x 区间横跨线位置的线是图形线，剔除以免切字。
+	// Drop vertical lines crossing text: table rules do not intersect glyphs
+	// (text is inset within cells), whereas chart grid/axis lines routinely
+	// pass through text -- a line whose position lies inside a glyph's x-range
+	// is a graphic line and is dropped to avoid splitting text.
 	vLines = filterCrossingVLines(vLines, glyphs)
 	if len(hLines) < 2 || len(vLines) < 2 {
 		return nil, consumed
 	}
 
 	ys := centers(hLines)
-	// 行边界按 y 降序（PDF 用户空间 y 向上，表格顶行在前）；列按 x 升序。
+	// Row boundaries in descending y (PDF user space y points up, top row first); columns ascending x.
 	sort.Sort(sort.Reverse(sort.Float64Slice(ys)))
 	xs := centers(vLines)
 	if len(ys)-1 < 1 || len(xs)-1 < 1 || len(ys) > maxRowsCols+1 || len(xs) > maxRowsCols+1 {
@@ -63,9 +71,10 @@ func DetectTables(segs []interpret.Seg, glyphs []interpret.Glyph, lines []Line, 
 	}
 
 	rows, cols := len(ys)-1, len(xs)-1
-	// vCover[r][k]：分隔列 k-1 与 k 的竖线（xs[k]，k in 1..cols-1）在行 r
-	// 是否存在；hCover[rk][c]：分隔行 rk-1 与 rk 的横线（ys[rk]）在列 c
-	// 是否存在。边界线恒存在，不进矩阵。
+	// vCover[r][k]: whether the vertical line separating columns k-1 and k
+	// (xs[k], k in 1..cols-1) exists in row r; hCover[rk][c]: whether the
+	// horizontal line separating rows rk-1 and rk (ys[rk]) exists in column c.
+	// Boundary lines always exist and are not stored.
 	vCover := make([][]bool, rows)
 	for r := range vCover {
 		vCover[r] = make([]bool, cols)
@@ -81,8 +90,10 @@ func DetectTables(segs []interpret.Seg, glyphs []interpret.Glyph, lines []Line, 
 		}
 	}
 
-	// 占用网格推进放置：colspan 沿内部竖线缺失向右扩展，rowspan 沿内部
-	// 横线缺失向下扩展（合并格列范围内任一横线存在即阻断）。
+	// Advance placement over the occupancy grid: colspan extends right across
+	// missing internal vertical lines, rowspan extends down across missing
+	// internal horizontal lines (any horizontal line across the merged cell's
+	// columns blocks the extension).
 	occupied := make([][]bool, rows)
 	for r := range occupied {
 		occupied[r] = make([]bool, cols)
@@ -135,9 +146,10 @@ func DetectTables(segs []interpret.Seg, glyphs []interpret.Glyph, lines []Line, 
 		X0:    xs[0], Y0: ys[rows], X1: xs[cols], Y1: ys[0],
 	}
 
-	// 字形归持有格矩形，格内按 y 聚行（行距 >0.6×字号分行）、行内按 x
-	// 排序、间距 >0.5×字号补空格——与 GroupLines 的行内口径一致。
-	// 复杂度 O(len(glyphs)×len(holders))，均为小集合。
+	// Assign glyphs to holder-cell rectangles; within a cell, group rows by y
+	// (line pitch > 0.6x font size starts a new row), sort by x, and insert a
+	// space when the gap > 0.5x font size -- matching GroupLines' in-line
+	// convention. Complexity O(len(glyphs) x len(holders)); both sets are small.
 	cellGlyphs := make([][]interpret.Glyph, len(holders))
 	for _, g := range glyphs {
 		gx := (g.X + g.X1) / 2
@@ -154,8 +166,9 @@ func DetectTables(segs []interpret.Seg, glyphs []interpret.Glyph, lines []Line, 
 		t.Cells[hd.r][hd.c].Text = glyphsToText(cellGlyphs[hi])
 	}
 
-	// 行级消耗：行中心落入某持有格矩形（列按持有格范围，合并格覆盖其
-	// 全宽——与旧 findSpan 的逐格口径相比只是格粒度变粗）。
+	// Line-level consumption: line center falls inside a holder-cell rectangle
+	// (columns use the holder range, so a merged cell covers its full width --
+	// only a coarser cell granularity compared with the old per-cell findSpan).
 	hitCells := 0
 	for i := range lines {
 		cx := (lines[i].X0 + lines[i].X1) / 2
@@ -169,19 +182,21 @@ func DetectTables(segs []interpret.Seg, glyphs []interpret.Glyph, lines []Line, 
 			break
 		}
 	}
-	// 有字形落入的格子太少：判定为装饰线，撤销消耗。
-	// 单行或单列网格无表格语义——文本框边框、图形外框、图表的竖直
-	// 分隔框在此形态大量出现，降回文本流（对齐结构树表格的 1×1 与
-	// 单内容列降级口径）。
+	// Too few cells contain glyphs: treat as decorative lines and undo
+	// consumption. A single-row or single-column grid has no table semantics
+	// -- text-box borders, graphic frames, and vertical dividers for figures
+	// commonly appear in this form and fall back to the text flow (matching
+	// structure-tree table fallback for 1x1 and single-content-column cases).
 	if hitCells < 2 || rows == 1 || cols == 1 {
 		return nil, map[int]bool{}
 	}
 	return []*Table{t}, consumed
 }
 
-// glyphsToText 把格内字形聚合为文本：按 y 聚行（相邻字形 y 差
-// >0.6×字号即新行，行序自上而下），行内按 x 排序、间距 >0.5×字号补
-// 空格；行间以 \n 连接。
+// glyphsToText aggregates glyphs in a cell into text: group rows by y
+// (adjacent glyphs differing by > 0.6x font size start a new row, top to
+// bottom), sort by x within a row, insert a space when the gap > 0.5x font
+// size, and join rows with \n.
 func glyphsToText(gs []interpret.Glyph) string {
 	if len(gs) == 0 {
 		return ""
@@ -218,10 +233,13 @@ func glyphsToText(gs []interpret.Glyph) string {
 	return strings.Join(parts, "\n")
 }
 
-// filterCrossingVLines 剔除在其线段高度范围内深入字形的竖线（字形 y
-// 带与线段 [from,to] 重叠、且线越过字形 x 区间 0.25×字号阈值两侧——
-// 表格线与文字间有格内边距，贴边不算；图表网格线/轴线穿词中心）。
-// 线段高度范围限定保证表格外正文的横长行（x 跨过表格）不误伤表线。
+// filterCrossingVLines drops vertical lines that penetrate glyphs within
+// their segment height range (the glyph's y-band overlaps [from,to] and the
+// line crosses the glyph's x-range by 0.25x font size on both sides -- table
+// rules have cell padding from text, so near-edge contact does not count;
+// chart grid/axis lines pass through word centers). Limiting to the segment
+// height range keeps long body lines outside the table (whose x spans the
+// table) from falsely removing table rules.
 func filterCrossingVLines(vLines []span, glyphs []interpret.Glyph) []span {
 	if len(vLines) == 0 || len(glyphs) == 0 {
 		return vLines
@@ -247,8 +265,9 @@ func filterCrossingVLines(vLines []span, glyphs []interpret.Glyph) []span {
 	return out
 }
 
-// coveredSpan 判定共线段集合中是否存在一条线：位置在 pos（±sameLineTol）
-// 且其跨距对 [lo,hi] 的覆盖 ≥ lineCover。lo > hi 亦可（y 降序）。
+// coveredSpan reports whether some collinear span sits at pos (within
+// sameLineTol) and covers >= lineCover of [lo,hi]. lo > hi is allowed
+// (descending y).
 func coveredSpan(spans []span, pos, lo, hi float64) bool {
 	if lo > hi {
 		lo, hi = hi, lo
@@ -272,10 +291,13 @@ func coveredSpan(spans []span, pos, lo, hi float64) bool {
 	return false
 }
 
-// rulingLines 把线段分为水平与垂直跨距线（过滤短段并合并共线段）。
-// 横线门槛以短边为基准（表格横线本就横贯版面）；竖线仅按噪声门槛收集，
-// 是否成表结构由覆盖判定决定——小表格竖线常不足页短边×8%，
-// 按总长过滤会整表漏检（LO 导出的合并单元格表实测）。
+// rulingLines splits segments into horizontal and vertical spans (filtering
+// short ones and merging collinear runs). The horizontal threshold is based on
+// the short edge (table rules already span the layout); vertical lines are
+// collected with only a noise threshold, and table structure is decided by
+// coverage -- small-table vertical lines are often < page short edge x 8%,
+// so filtering by total length would miss the whole table (measured on
+// LO-exported merged-cell tables).
 func rulingLines(segs []interpret.Seg, pageWidth, pageHeight float64) (hLines, vLines []span) {
 	minEdge := math.Min(pageWidth, pageHeight)
 	minH := minEdge * 0.12
@@ -293,13 +315,13 @@ func rulingLines(segs []interpret.Seg, pageWidth, pageHeight float64) (hLines, v
 	return mergeSpans(rawH), mergeSpans(rawV)
 }
 
-// span 为共线合并后的跨距。
+// span is a collinear span after merging.
 type span struct {
-	pos      float64 // 共线坐标（水平线的 y / 垂直线的 x）
-	from, to float64 // 跨距范围
+	pos      float64 // collinear coordinate (y of a horizontal line / x of a vertical line)
+	from, to float64 // span extent
 }
 
-// centers 提取跨距的中心坐标并排序。
+// centers extracts and sorts the span positions.
 func centers(spans []span) []float64 {
 	var out []float64
 	for _, s := range spans {
@@ -309,7 +331,7 @@ func centers(spans []span) []float64 {
 	return out
 }
 
-// mergeSpans 合并共线跨距：位置相差 ≤1pt 视为同线，间隙 ≤mergeGap 合并。
+// mergeSpans merges collinear spans: positions within 1pt are the same line, gaps <= mergeGap merge.
 func mergeSpans(raw []span) []span {
 	if len(raw) == 0 {
 		return nil
@@ -332,7 +354,7 @@ func mergeSpans(raw []span) []span {
 		cur = s
 	}
 	out = append(out, cur)
-	// 去重：同一位置合并后只留一条。
+	// Deduplicate: keep one span per merged position.
 	var dedup []span
 	for i, s := range out {
 		if i > 0 && math.Abs(s.pos-dedup[len(dedup)-1].pos) <= sameLineTol {

@@ -1,4 +1,4 @@
-// Package detect 按魔数优先、扩展名回退的次序识别文档格式。
+// Package detect identifies document formats by magic number first, falling back to extension.
 package detect
 
 import (
@@ -10,10 +10,10 @@ import (
 	"github.com/3th1nk/owl/internal/cfb"
 )
 
-// Format 为格式标识，取值与根包 owl.Format 一致。
+// Format is a format identifier matching root package owl.Format values.
 type Format string
 
-// 内置格式标识。
+// Built-in format identifiers.
 const (
 	PDF      Format = "pdf"
 	DOCX     Format = "docx"
@@ -39,8 +39,8 @@ const (
 	Unknown  Format = "unknown"
 )
 
-// Sniff 依据文件名与全部内容识别格式。魔数优先于扩展名；
-// 无法识别时回退为纯文本。
+// Sniff identifies the format from the filename and full content. Magic number
+// takes priority over extension; unrecognized content falls back to plain text.
 func Sniff(name string, data []byte) Format {
 	ext := strings.ToLower(strings.TrimPrefix(path.Ext(name), "."))
 	if f := byMagic(data); f != Unknown {
@@ -52,7 +52,7 @@ func Sniff(name string, data []byte) Format {
 		"rtf", "mht", "mhtml", "eml", "epub", "odt", "ods", "odp", "ofd", "doc", "xls", "ppt":
 		return byExt(ext)
 	}
-	// 无魔数且扩展名不认识：MIME 头（MHTML/EML）→ HTML → 纯文本。
+	// No magic and unknown extension: MIME headers (MHTML/EML) -> HTML -> plain text.
 	if f := looksLikeMIME(data); f != Unknown {
 		return f
 	}
@@ -65,8 +65,8 @@ func Sniff(name string, data []byte) Format {
 	return Text
 }
 
-// isText 采样开头 8KB 判断内容是否形如文本：含 NUL 字节即视为二进制，
-// 与 file(1) 等通行做法一致。
+// isText samples the first 8KB to decide whether content looks like text: any
+// NUL byte means binary, matching the common convention of file(1) and similar tools.
 func isText(data []byte) bool {
 	if len(data) > 8192 {
 		data = data[:8192]
@@ -74,8 +74,10 @@ func isText(data []byte) bool {
 	return !bytes.ContainsRune(data, 0)
 }
 
-// byMagic 依据魔数识别格式。zip 容器（OOXML）需查看内部结构区分 DOCX、XLSX、PPTX；
-// BMP 魔数仅 2 字节，须加文件长度场合理性校验，防止以 "BM" 开头的纯文本误判。
+// byMagic identifies the format by magic number. Zip containers (OOXML) need
+// internal inspection to distinguish DOCX/XLSX/PPTX; the BMP magic is only 2
+// bytes, so the file-size field is plausibility-checked to avoid misclassifying
+// plain text starting with "BM".
 func byMagic(data []byte) Format {
 	switch {
 	case bytes.HasPrefix(data, []byte("%PDF-")):
@@ -104,15 +106,16 @@ func byMagic(data []byte) Format {
 	return Unknown
 }
 
-// bmpSizePlausible 校验 BMP 头部的文件长度场（offset 2 的 LE u32）：为 0
-// 或不超过实际长度才算图像。纯文本偶然以 "BM" 开头时该字段是后续字符，
-// 几乎必然远超文件长度。
+// bmpSizePlausible checks the BMP header file-size field (LE u32 at offset 2):
+// 0 or at most the actual length counts as an image. When plain text happens to
+// start with "BM", that field is following characters and almost certainly far
+// exceeds the file length.
 func bmpSizePlausible(data []byte, n int) bool {
 	size := uint32(data[2]) | uint32(data[3])<<8 | uint32(data[4])<<16 | uint32(data[5])<<24
 	return size == 0 || int64(size) <= int64(n)
 }
 
-// byExt 把扩展名映射为格式，仅处理 Sniff 已枚举的取值。
+// byExt maps an extension to a format, handling only values enumerated by Sniff.
 func byExt(ext string) Format {
 	switch ext {
 	case "pdf":
@@ -160,9 +163,10 @@ func byExt(ext string) Format {
 	}
 }
 
-// sniffZip 打开 zip 容器，按 OOXML 部件目录或 OCF 的 mimetype 条目
-// 区分格式；EPUB/ODF 以 mimetype 为准（OCF 规范要求首条目明文存储），
-// OFD 以 OFD.xml 存在为准，EPUB 兜底识别 META-INF/container.xml。
+// sniffZip opens the zip container and distinguishes formats by OOXML part
+// directories or the OCF mimetype entry; EPUB/ODF are decided by mimetype
+// (the OCF spec requires the first entry stored uncompressed), OFD by the
+// presence of OFD.xml, and EPUB falls back to META-INF/container.xml.
 func sniffZip(data []byte) Format {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -214,7 +218,7 @@ func sniffZip(data []byte) Format {
 	return Unknown
 }
 
-// readZipHead 读 zip 条目开头最多 n 字节并裁剪空白。
+// readZipHead reads up to n leading bytes of a zip entry and trims whitespace.
 func readZipHead(f *zip.File, n int) string {
 	rc, err := f.Open()
 	if err != nil {
@@ -226,14 +230,15 @@ func readZipHead(f *zip.File, n int) string {
 	return strings.TrimSpace(string(buf[:m]))
 }
 
-// looksLikeRTF 判断内容是否为 RTF：跳过 BOM 与空白后以 {\rtf 开头。
+// looksLikeRTF reports whether content is RTF: after skipping a BOM and
+// whitespace, it starts with {\rtf.
 func looksLikeRTF(data []byte) bool {
 	b := bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	b = bytes.TrimLeft(b, " \t\r\n")
 	return bytes.HasPrefix(b, []byte("{\\rtf"))
 }
 
-// sniffCFB 依据复合文档流名区分旧版 Office 三格式。
+// sniffCFB distinguishes the three legacy Office formats by compound document stream names.
 func sniffCFB(data []byte) Format {
 	switch cfb.Kind(data) {
 	case "doc":
@@ -246,8 +251,9 @@ func sniffCFB(data []byte) Format {
 	return Unknown
 }
 
-// looksLikeMIME 识别 MIME 头（MHTML 与 EML）：MIME-Version 或
-// multipart Content-Type 是可靠信号；含多封邮件常见头时保守归 EML。
+// looksLikeMIME recognizes MIME headers (MHTML and EML): MIME-Version or a
+// multipart Content-Type is a reliable signal; common mail headers conservatively
+// classify as EML.
 func looksLikeMIME(data []byte) Format {
 	head := data
 	if len(head) > 8192 {
@@ -267,7 +273,7 @@ func looksLikeMIME(data []byte) Format {
 	ct, mimeVersion, mailHeaders := "", false, 0
 	for _, ln := range lines {
 		if ln == "" || (ln[0] == ' ' || ln[0] == '\t') {
-			continue // 折叠续行忽略
+			continue // ignore folded continuation lines
 		}
 		i := strings.IndexByte(ln, ':')
 		if i <= 0 {
@@ -294,8 +300,8 @@ func looksLikeMIME(data []byte) Format {
 	return Unknown
 }
 
-// looksLikeHTML 判断内容开头是否形如 HTML 文档，跳过 BOM 与空白后
-// 匹配 doctype、注释或 html 标签。
+// looksLikeHTML reports whether the content starts like an HTML document:
+// after skipping a BOM and whitespace, match a doctype, a comment, or an html tag.
 func looksLikeHTML(data []byte) bool {
 	s := strings.TrimLeft(string(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))), " \t\r\n")
 	if len(s) < 9 {

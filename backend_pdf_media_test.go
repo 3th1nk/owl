@@ -1,7 +1,8 @@
 package owl
 
-// PDF 内嵌图片提取（WithPDFMedia）的合成夹具测试：JPEG 透传、Flate
-// 位图转 PNG、共享去重、阅读序投影与说明文本关联。
+// Synthetic fixture tests for PDF embedded image extraction (WithPDFMedia):
+// JPEG pass-through, Flate bitmap to PNG, shared dedup, reading-order
+// projection, and caption text association.
 
 import (
 	"bytes"
@@ -18,7 +19,7 @@ import (
 	"testing"
 )
 
-// mapStore 捕获写入的桩存储。
+// mapStore is a stub store that captures writes.
 type mapStore struct {
 	files map[string][]byte
 }
@@ -35,9 +36,10 @@ func (s *mapStore) Put(ctx context.Context, name string, r ReadSeeker) (string, 
 	return "stored/" + name, nil
 }
 
-// buildMediaPDF 构造含 JPEG 与 Flate RGB 位图各一张的单页 PDF
-// （MediaBox 200×500）：JPEG 图画在用户空间 (60,400)-(140,460)，其
-// 下缘 12pt 处放说明行；Flate 图画在 (60,300)-(100,340)，远离正文。
+// buildMediaPDF builds a single-page PDF (MediaBox 200x500) with one JPEG and
+// one Flate RGB bitmap: the JPEG image is drawn in user space at
+// (60,400)-(140,460) with a caption line 12pt below its bottom edge; the Flate
+// image is at (60,300)-(100,340), away from body text.
 func buildMediaPDF(t *testing.T) []byte {
 	t.Helper()
 	jpegBytes := buildTinyJPEG(t)
@@ -86,7 +88,7 @@ func buildMediaPDF(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// compBytes 压缩内容流（与位图压缩同助手形态）。
+// compBytes compresses a content stream (same helper form as the bitmap compression).
 func compBytes(s string) []byte {
 	var buf bytes.Buffer
 	zw := zlib.NewWriter(&buf)
@@ -95,7 +97,7 @@ func compBytes(s string) []byte {
 	return buf.Bytes()
 }
 
-// buildTinyJPEG 编码 8×8 渐变 JPEG。
+// buildTinyJPEG encodes an 8x8 gradient JPEG.
 func buildTinyJPEG(t *testing.T) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
@@ -119,31 +121,32 @@ func TestParsePDFMediaExtract(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 	if len(store.files) != 2 {
-		t.Fatalf("落盘文件 %d 个，期望 2 个: %v", len(store.files), keysOf(store.files))
+		t.Fatalf("stored files = %d, want 2: %v", len(store.files), keysOf(store.files))
 	}
 	jpgName, pngName := "img-5.jpg", "img-6.png"
 	if len(store.files[jpgName]) == 0 || len(store.files[pngName]) == 0 {
-		t.Fatalf("落盘文件名不符: %v", keysOf(store.files))
+		t.Fatalf("stored file names mismatch: %v", keysOf(store.files))
 	}
 	if len(doc.Media) != 2 {
-		t.Fatalf("Media 条目 %d 个，期望 2 个", len(doc.Media))
+		t.Fatalf("Media entries = %d, want 2", len(doc.Media))
 	}
 	if doc.Media[0].MIMEType != "image/jpeg" || doc.Media[1].MIMEType != "image/png" {
-		t.Errorf("MIME 不符: %q / %q", doc.Media[0].MIMEType, doc.Media[1].MIMEType)
+		t.Errorf("MIME mismatch: %q / %q", doc.Media[0].MIMEType, doc.Media[1].MIMEType)
 	}
 	if doc.Media[0].Ref != "stored/"+jpgName || doc.Media[1].Ref != "stored/"+pngName {
-		t.Errorf("Ref 不符: %q / %q", doc.Media[0].Ref, doc.Media[1].Ref)
+		t.Errorf("Ref mismatch: %q / %q", doc.Media[0].Ref, doc.Media[1].Ref)
 	}
 	if doc.Media[0].SHA256 == "" || doc.Media[0].Size == 0 {
-		t.Errorf("JPEG Media 元数据缺失: %+v", doc.Media[0])
+		t.Errorf("JPEG Media metadata missing: %+v", doc.Media[0])
 	}
-	// JPEG 字节透传：落盘字节以 JPEG 魔数开头（FF D8）。
+	// JPEG pass-through: stored bytes start with the JPEG magic (FF D8).
 	if len(store.files[jpgName]) < 2 || store.files[jpgName][0] != 0xFF || store.files[jpgName][1] != 0xD8 {
-		t.Fatalf("JPEG 未透传原始字节: %x", store.files[jpgName][:2])
+		t.Fatalf("JPEG original bytes not passed through: %x", store.files[jpgName][:2])
 	}
 
-	// 图片节点：2 个，JPEG 图包围盒翻转正确（用户空间 (60,400)-(140,460)
-	// → 顶原点 (60,40)-(140,100)），说明行紧贴下缘被关联。
+	// Picture nodes: 2; the JPEG bbox is flipped correctly (user space
+	// (60,400)-(140,460) -> top-origin (60,40)-(140,100)), and the caption line
+	// touching the bottom edge is associated.
 	var pics []*Node
 	Walk(doc, func(n *Node) bool {
 		if n.Type == LabelPicture {
@@ -152,32 +155,32 @@ func TestParsePDFMediaExtract(t *testing.T) {
 		return true
 	})
 	if len(pics) != 2 {
-		t.Fatalf("图片节点 %d 个，期望 2 个", len(pics))
+		t.Fatalf("picture nodes = %d, want 2", len(pics))
 	}
 	bb := pics[0].Prov[0].BBox
 	if bb.X0 != 60 || bb.X1 != 140 || bb.Y0 != 40 || bb.Y1 != 100 {
-		t.Errorf("JPEG 图包围盒不符: %+v", bb)
+		t.Errorf("JPEG image bbox mismatch: %+v", bb)
 	}
 	if cap := pics[0].Attrs["pdf.caption"]; cap != "Figure 1 caption" {
-		t.Errorf("说明关联不符: %q", cap)
+		t.Errorf("caption association mismatch: %q", cap)
 	}
 	if cap, _ := pics[1].Attrs["pdf.caption"].(string); cap != "" {
-		t.Errorf("远离正文不应关联说明: %q", cap)
+		t.Errorf("image away from body text should not associate a caption: %q", cap)
 	}
-	// 未开启提取时不产出图片节点。
+	// No picture nodes are produced when extraction is disabled.
 	doc2, err := Parse(t.Context(), NewSource("media.pdf", bytes.NewReader(buildMediaPDF(t))))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
 	Walk(doc2, func(n *Node) bool {
 		if n.Type == LabelPicture {
-			t.Errorf("未开启提取仍产出图片节点")
+			t.Errorf("picture node emitted with extraction disabled")
 		}
 		return true
 	})
 }
 
-// TestContentListImageCaption content_list 的 image 块携带关联说明。
+// TestContentListImageCaption verifies content_list image blocks carry the associated caption.
 func TestContentListImageCaption(t *testing.T) {
 	store := &mapStore{}
 	doc, err := Parse(t.Context(), NewSource("media.pdf", bytes.NewReader(buildMediaPDF(t))),
@@ -197,7 +200,7 @@ func TestContentListImageCaption(t *testing.T) {
 		`"Figure 1 caption"`,
 	} {
 		if !bytes.Contains(data, []byte(want)) {
-			t.Errorf("content_list 缺少 %q。\n完整输出:\n%s", want, out)
+			t.Errorf("content_list missing %q.\nfull output:\n%s", want, out)
 		}
 	}
 }
@@ -210,8 +213,9 @@ func keysOf(m map[string][]byte) []string {
 	return out
 }
 
-// TestAssociateTableCaptions 表题关联：紧贴表格上缘、水平重叠过半的
-// 首个正文行认领为 pdf.table_caption；下方行不认领，远距行不认领。
+// TestAssociateTableCaptions verifies table caption association: the closest
+// body line touching the table top edge with >50% horizontal overlap is claimed
+// as pdf.table_caption; lines below or far away are not claimed.
 func TestAssociateTableCaptions(t *testing.T) {
 	doc := &Document{Schema: SchemaVersion, Root: 0, Nodes: []*Node{{ID: 0, Type: LabelGroup, Group: &Group{Kind: GroupRoot}}}}
 	mkText := func(text string, y0, y1 float64) *Node {
@@ -222,9 +226,9 @@ func TestAssociateTableCaptions(t *testing.T) {
 		doc.AddChild(doc.Root, id)
 		return n
 	}
-	above := mkText("表 1 各地区统计", 80, 90) // 表上缘上方 2pt
-	far := mkText("正文段落", 55, 65)        // 距上缘 27pt，超限
-	mkText("表注：数据来源", 155, 165)          // 表下方，不在认领方向
+	above := mkText("Table 1 Regional Statistics", 80, 90) // 2pt above table top edge
+	far := mkText("Body paragraph", 55, 65)                // 27pt from top edge, over limit
+	mkText("Table note: data source", 155, 165)            // below table, wrong claim direction
 	tbl := doc.NewNode()
 	tn := doc.Node(tbl)
 	tn.Layer, tn.Type = LayerBody, LabelTable
@@ -233,58 +237,60 @@ func TestAssociateTableCaptions(t *testing.T) {
 	doc.AddChild(doc.Root, tbl)
 
 	associateCaptions(doc)
-	if got, _ := tn.Attrs["pdf.table_caption"].(string); got != "表 1 各地区统计" {
-		t.Errorf("表题关联不符: %q", got)
+	if got, _ := tn.Attrs["pdf.table_caption"].(string); got != "Table 1 Regional Statistics" {
+		t.Errorf("table caption association mismatch: %q", got)
 	}
 	if _, has := above.Attrs["pdf.table_caption"]; has {
-		t.Errorf("正文行不应带表题属性")
+		t.Errorf("body line should not have table caption attribute")
 	}
-	// 图片 caption 属性只在图片节点：文本行未被改写。
-	if above.Text != "表 1 各地区统计" || far.Text != "正文段落" {
-		t.Errorf("正文行被改写")
+	// Picture caption attributes belong only to picture nodes: text lines are not rewritten.
+	if above.Text != "Table 1 Regional Statistics" || far.Text != "Body paragraph" {
+		t.Errorf("body line was rewritten")
 	}
 }
 
-// TestMediaDirScopedStore WithMediaDir 托管模式：文件落在
-// <root>/<净化文档名>-<摘要前8>/ 子目录，多文档不碰撞、同文件幂等。
+// TestMediaDirScopedStore verifies WithMediaDir managed mode: files land in
+// <root>/<sanitized-doc-name>-<first-8-of-hash>/ subdirectories; multiple docs
+// do not collide and the same file is idempotent.
 func TestMediaDirScopedStore(t *testing.T) {
 	root := t.TempDir()
 	pdf := buildMediaPDF(t)
-	doc, err := Parse(t.Context(), NewSource("统计 报告.pdf", bytes.NewReader(pdf)), WithMediaDir(root), WithPDFMedia(true))
+	doc, err := Parse(t.Context(), NewSource("stats report.pdf", bytes.NewReader(pdf)), WithMediaDir(root), WithPDFMedia(true))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
 	scope := mediaScope(&doc.Source)
-	if scope == "" || scope == "统计 报告" {
-		t.Fatalf("作用域名未净化或无摘要后缀: %q", scope)
+	if scope == "" || scope == "stats report" {
+		t.Fatalf("scope name not sanitized or missing digest suffix: %q", scope)
 	}
 	wantDir := filepath.Join(root, scope)
 	if doc.Media[0].Ref != filepath.Join(wantDir, "img-5.jpg") {
-		t.Errorf("Ref 不在托管子目录下: %q", doc.Media[0].Ref)
+		t.Errorf("Ref not under managed subdirectory: %q", doc.Media[0].Ref)
 	}
 	if _, err := os.Stat(filepath.Join(wantDir, "img-5.jpg")); err != nil {
-		t.Errorf("落盘文件缺失: %v", err)
+		t.Errorf("stored file missing: %v", err)
 	}
-	// 不同内容同文档名 → 不同子目录（摘要区分）。
-	doc2, err := Parse(t.Context(), NewSource("统计 报告.pdf", bytes.NewReader(buildTestPDF(t))), WithMediaDir(root))
+	// Same doc name, different content -> different subdirectories (hash distinguishes).
+	doc2, err := Parse(t.Context(), NewSource("stats report.pdf", bytes.NewReader(buildTestPDF(t))), WithMediaDir(root))
 	if err != nil {
-		t.Fatalf("Parse(第二文档): %v", err)
+		t.Fatalf("Parse (second document): %v", err)
 	}
 	if s2 := mediaScope(&doc2.Source); s2 == scope {
-		t.Errorf("不同内容同名字档撞目录: %q", s2)
+		t.Errorf("same-name files with different content collided in scope dir: %q", s2)
 	}
-	// 同一文件重复解析 → 同一子目录（幂等）。
-	doc3, err := Parse(t.Context(), NewSource("统计 报告.pdf", bytes.NewReader(pdf)), WithMediaDir(root), WithPDFMedia(true))
+	// Re-parsing the same file -> same subdirectory (idempotent).
+	doc3, err := Parse(t.Context(), NewSource("stats report.pdf", bytes.NewReader(pdf)), WithMediaDir(root), WithPDFMedia(true))
 	if err != nil {
-		t.Fatalf("Parse(重复): %v", err)
+		t.Fatalf("Parse (repeat): %v", err)
 	}
 	if mediaScope(&doc3.Source) != scope {
-		t.Errorf("同文件重复解析作用域漂移: %q vs %q", mediaScope(&doc3.Source), scope)
+		t.Errorf("scope drifted on re-parse of the same file: %q vs %q", mediaScope(&doc3.Source), scope)
 	}
 }
 
-// TestMediaScopeSanitize 作用域名净化：剥离扩展名、替换分隔字符、
-// 路径穿越安全、空名兜底、摘要后缀恒在。
+// TestMediaScopeSanitize verifies scope name sanitization: strip extension,
+// replace separators, path-traversal safe, empty-name fallback, hash suffix
+// always present.
 func TestMediaScopeSanitize(t *testing.T) {
 	mk := func(name string) *Source {
 		s := NewSource(name, bytes.NewReader([]byte("x")))
@@ -294,23 +300,24 @@ func TestMediaScopeSanitize(t *testing.T) {
 		return s
 	}
 	if s := mediaScope(mk("report.pdf")); s != "report-"+mk("report.pdf").SHA256[:8] {
-		t.Errorf("常规名不符: %q", s)
+		t.Errorf("regular name mismatch: %q", s)
 	}
-	for _, name := range []string{`../../etc/passwd.pdf`, `a/b/c 报告.docx`, string(make([]byte, 0))} {
+	for _, name := range []string{`../../etc/passwd.pdf`, `a/b/c report.docx`, string(make([]byte, 0))} {
 		s := mediaScope(mk(name))
 		if strings.ContainsAny(s, "/\\") || strings.Contains(s, "..") {
-			t.Errorf("作用域名含路径敏感字符: %q (name=%q)", s, name)
+			t.Errorf("scope name contains path-sensitive characters: %q (name=%q)", s, name)
 		}
 		if !strings.Contains(s, "-") || len(s) < 9 {
-			t.Errorf("作用域名缺摘要后缀: %q (name=%q)", s, name)
+			t.Errorf("scope name missing digest suffix: %q (name=%q)", s, name)
 		}
 	}
 	if s := mediaScope(mk("")); !strings.HasPrefix(s, "doc-") {
-		t.Errorf("空名应兜底 doc-: %q", s)
+		t.Errorf("empty name should fall back to doc-: %q", s)
 	}
 }
 
-// buildNPagePDF 构造 N 页 PDF：每页一行文本 (PAGE-<序号>)，WinAnsi 直书。
+// buildNPagePDF builds an N-page PDF: one text line per page (PAGE-<index>),
+// WinAnsi literal.
 func buildNPagePDF(t *testing.T, n int) []byte {
 	t.Helper()
 	names := []string{"PAGE-ONE", "PAGE-TWO", "PAGE-THREE", "PAGE-FOUR"}
@@ -360,8 +367,9 @@ func buildNPagePDF(t *testing.T, n int) []byte {
 	return buf.Bytes()
 }
 
-// TestParsePDFPageSelection 页码选择：只产出选中页，IR 页码保持原
-// 文档页码（1 与 3，不重排），未选中页内容不出现。
+// TestParsePDFPageSelection verifies page selection: only selected pages are
+// produced, IR page numbers keep the original document page numbers (1 and 3,
+// no renumbering), and unselected page content does not appear.
 func TestParsePDFPageSelection(t *testing.T) {
 	doc, err := Parse(t.Context(), NewSource("multi.pdf", bytes.NewReader(buildNPagePDF(t, 3))), WithPages("1,3"))
 	if err != nil {
@@ -369,10 +377,10 @@ func TestParsePDFPageSelection(t *testing.T) {
 	}
 	out := Text(doc)
 	if strings.Contains(out, "PAGE-TWO") {
-		t.Errorf("未选中页内容泄漏:\n%s", out)
+		t.Errorf("unselected page content leaked:\n%s", out)
 	}
 	if !strings.Contains(out, "PAGE-ONE") || !strings.Contains(out, "PAGE-THREE") {
-		t.Fatalf("选中页内容缺失:\n%s", out)
+		t.Fatalf("selected page content missing:\n%s", out)
 	}
 	pages := map[int]bool{}
 	Walk(doc, func(n *Node) bool {
@@ -382,31 +390,32 @@ func TestParsePDFPageSelection(t *testing.T) {
 		return true
 	})
 	if len(pages) != 2 || !pages[1] || !pages[3] {
-		t.Errorf("IR 页码应保持原文档页码 {1,3}: %v", pages)
+		t.Errorf("IR page numbers should keep original document pages {1,3}: %v", pages)
 	}
 	if len(doc.Pages) != 2 {
-		t.Errorf("页面事实应只含选中页: %d", len(doc.Pages))
+		t.Errorf("page facts should contain only selected pages: %d", len(doc.Pages))
 	}
-	// 全部页（不选）基线：三页俱全。
+	// All-pages (unselected) baseline: all three pages present.
 	full, err := Parse(t.Context(), NewSource("multi.pdf", bytes.NewReader(buildNPagePDF(t, 3))))
 	if err != nil {
-		t.Fatalf("Parse(全页): %v", err)
+		t.Fatalf("Parse (all pages): %v", err)
 	}
 	if !strings.Contains(Text(full), "PAGE-TWO") {
-		t.Errorf("全页基线缺第二页")
+		t.Errorf("all-pages baseline missing page two")
 	}
-	// 非法表达式报错；越界选择报错。
+	// Invalid expression and out-of-range selection both error.
 	if _, err := Parse(t.Context(), NewSource("multi.pdf", bytes.NewReader(buildNPagePDF(t, 3))), WithPages("2-1")); err == nil {
-		t.Errorf("非法段应报错")
+		t.Errorf("invalid range should error")
 	}
 	if _, err := Parse(t.Context(), NewSource("multi.pdf", bytes.NewReader(buildNPagePDF(t, 3))), WithPages("99")); err == nil {
-		t.Errorf("越界选择应报错")
+		t.Errorf("out-of-range selection should error")
 	}
 }
 
-// TestParsePDFMediaFormImage 图像绘在 Form XObject 内：名字在 Form
-// 自己的资源字典里，页面级 XObject 字典解析不到（tracemonkey 类
-// 版面）——提取须随 runForm 换装命中。
+// TestParsePDFMediaFormImage verifies an image drawn inside a Form XObject:
+// its name is in the Form's own resource dictionary and cannot be resolved from
+// the page-level XObject dictionary (tracemonkey-style layout) -- extraction
+// must follow the runForm resource switch.
 func TestParsePDFMediaFormImage(t *testing.T) {
 	store := &mapStore{}
 	jpegBytes := buildTinyJPEG(t)
@@ -428,7 +437,7 @@ func TestParsePDFMediaFormImage(t *testing.T) {
 	}
 	writeObj(1, `<< /Type /Catalog /Pages 2 0 R >>`)
 	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
-	// 页面资源只有 Fm0；Im0 在 Form 的 /Resources/XObject 里。
+	// Page resources contain only Fm0; Im0 is in the Form's /Resources/XObject.
 	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 500] /Resources << /Font << /F2 4 0 R >> /XObject << /Fm0 8 0 R >> >> /Contents 7 0 R >>`)
 	writeObj(4, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
 	writeStream(5, "<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length "+fmt.Sprint(len(jpegBytes))+" >>", jpegBytes)
@@ -449,11 +458,10 @@ func TestParsePDFMediaFormImage(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 	if len(store.files) != 1 || len(store.files["img-5.jpg"]) == 0 {
-		t.Fatalf("Form 内图像未提取: %v", keysOf(store.files))
+		t.Fatalf("image inside Form not extracted: %v", keysOf(store.files))
 	}
-	// JPEG 字节透传。
 	if store.files["img-5.jpg"][0] != 0xFF || store.files["img-5.jpg"][1] != 0xD8 {
-		t.Fatalf("JPEG 未透传原始字节: %x", store.files["img-5.jpg"][:2])
+		t.Fatalf("JPEG original bytes not passed through: %x", store.files["img-5.jpg"][:2])
 	}
 	var pics []*Node
 	Walk(doc, func(n *Node) bool {
@@ -463,10 +471,10 @@ func TestParsePDFMediaFormImage(t *testing.T) {
 		return true
 	})
 	if len(pics) != 1 {
-		t.Fatalf("图片节点 %d 个，期望 1 个", len(pics))
+		t.Fatalf("picture nodes = %d, want 1", len(pics))
 	}
 	bb := pics[0].Prov[0].BBox
 	if bb.X0 != 60 || bb.X1 != 140 || bb.Y0 != 40 || bb.Y1 != 100 {
-		t.Errorf("包围盒不符: %+v", bb)
+		t.Errorf("bbox mismatch: %+v", bb)
 	}
 }

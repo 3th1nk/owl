@@ -5,31 +5,35 @@ import (
 	"sort"
 )
 
-// 多栏阅读顺序：检测页内垂直空白带并按栏重排行序（xy-cut 简化版）。
-// 参数为保守值：空白带 ≥ 页宽 8%、单层栏数 2–4、每栏 ≥3 行才生效，
-// 否则维持单栏原序；栏内满足宽/行数守卫时继续递归子切。
+// Multi-column reading order: detect vertical whitespace bands within a page
+// and reorder lines by column (simplified xy-cut). Parameters are conservative:
+// requires bands >= 8% of page width, 2-4 columns per level, >=3 lines per
+// column; otherwise the single-column order is kept. Columns recurse into
+// sub-cuts when the width/line-count guards hold.
 
 const (
-	columnGapRatio = 0.08 // 空白带最小宽度（页宽比例）
+	columnGapRatio = 0.08 // minimum band width (fraction of page width)
 	maxColumns     = 4
 	minLinesPerCol = 3
 )
 
-// OrderColumns 检测垂直空白带并按栏（左→右）重排行序。
-// 栏内递归子切（深度封顶 4）——多栏与深层嵌套栏布局均受益。
-// 未满足分栏条件时原样返回（单栏假设）。
+// OrderColumns detects vertical whitespace bands and reorders lines by column
+// (left to right). Columns recurse into sub-cuts (depth capped at 4),
+// benefiting both multi-column and deeply nested layouts. Returns lines
+// unchanged when column conditions are not met (single-column assumption).
 func OrderColumns(lines []Line, pageWidth float64) []Line {
 	return orderColumnsRec(lines, pageWidth, 0)
 }
 
-// maxRecursionDepth 最大递归分栏深度（窄栏与行数守卫自然中止浅层布局）。
+// maxRecursionDepth is the max recursive column depth (narrow columns and
+// line-count guards naturally stop shallow layouts).
 const maxRecursionDepth = 4
 
 func orderColumnsRec(lines []Line, width float64, depth int) []Line {
 	if depth >= maxRecursionDepth || len(lines) < minLinesPerCol*2 || width <= 0 {
 		return lines
 	}
-	// 行区间按 x0 排序，扫描空白带。
+	// Sort line intervals by x0 and scan for whitespace bands.
 	sorted := make([]Line, len(lines))
 	copy(sorted, lines)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].X0 < sorted[j].X0 })
@@ -52,7 +56,7 @@ func orderColumnsRec(lines []Line, width float64, depth int) []Line {
 		return lines
 	}
 
-	// 按带切栏：每行归入其中心所在栏。
+	// Cut columns at the bands: assign each line to the column containing its center.
 	cuts := make([]float64, 0, len(bands)*2+2)
 	cuts = append(cuts, math.Inf(-1))
 	for _, b := range bands {
@@ -70,7 +74,7 @@ func orderColumnsRec(lines []Line, width float64, depth int) []Line {
 			}
 		}
 	}
-	// 应用条件：全部栏非空且每栏行数达标。
+	// Apply when every column is non-empty and meets the line-count minimum.
 	for _, col := range cols {
 		if len(col) < minLinesPerCol {
 			return lines
@@ -79,7 +83,7 @@ func orderColumnsRec(lines []Line, width float64, depth int) []Line {
 
 	var out []Line
 	for _, col := range cols {
-		// 栏宽足够时递归子切（窄侧栏/页眉碎片不再下钻）。
+		// Recurse when the column is wide enough (narrow sidebars/header fragments do not drill down).
 		colW := colXExtent(col)
 		if len(col) >= minLinesPerCol*2 && colW > width*columnGapRatio*3 {
 			out = append(out, orderColumnsRec(col, colW, depth+1)...)
@@ -90,7 +94,7 @@ func orderColumnsRec(lines []Line, width float64, depth int) []Line {
 	return out
 }
 
-// colXExtent 返回一组行的横向跨度。
+// colXExtent returns the horizontal extent of a group of lines.
 func colXExtent(col []Line) float64 {
 	x0, x1 := col[0].X0, col[0].X1
 	for _, ln := range col[1:] {

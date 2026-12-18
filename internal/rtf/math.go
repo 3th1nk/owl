@@ -1,8 +1,8 @@
 package rtf
 
-// RTF Office Math（\mmath）→ OMML → LaTeX（对照 DocVortex rtf/math.py）。
-// \mmath 组内的控制字为 OMML 本地名加 m 前缀（\moMath、\mr、\mf…），
-// 解析为轻量组树后构造 OMML TreeNode，复用 docx.OMMLToLatex 转换。
+// RTF Office Math (\mmath) -> OMML -> LaTeX (compare DocVortex rtf/math.py).
+// Control words inside \mmath groups are OMML local names with an m prefix (\moMath, \mr, \mf...).
+// After parsing into a lightweight group tree, build OMML TreeNodes and reuse docx.OMMLToLatex for conversion.
 
 import (
 	"strconv"
@@ -12,7 +12,7 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml/docx"
 )
 
-// mathOMMLLocalNames 为 RTF 数学控制字 m 前缀对应的 OMML 本地名清单。
+// mathOMMLLocalNames lists the OMML local names corresponding to m-prefixed RTF math control words.
 var mathOMMLLocalNames = []string{
 	"acc", "accPr", "aln", "alnScr", "argPr", "argSz", "bar", "barPr",
 	"baseJc", "begChr", "borderBox", "borderBoxPr", "box", "boxPr", "brk",
@@ -41,7 +41,7 @@ var mathControlToLocal = func() map[string]string {
 	return m
 }()
 
-// mathPropertyLocals 为以 m:val 属性承载值的 OMML 属性元素。
+// mathPropertyLocals are OMML property elements whose value is carried in the m:val attribute.
 var mathPropertyLocals = map[string]bool{
 	"baseJc": true, "begChr": true, "chr": true, "degHide": true,
 	"endChr": true, "grow": true, "jc": true, "limLoc": true, "nor": true,
@@ -54,7 +54,7 @@ var mathScrValues = map[int]string{
 	4: "sans-serif", 5: "monospace",
 }
 
-// mathGroup 为一个 RTF group 对应的 Office Math 局部树。
+// mathGroup is the Office Math local tree corresponding to one RTF group.
 type mathGroup struct {
 	local    string
 	text     strings.Builder
@@ -67,13 +67,13 @@ type mathControl struct {
 	param int
 }
 
-// parseMathGroups 把 math destination 字节流构造成与 RTF group 同构的树。
+// parseMathGroups builds a tree isomorphic to RTF groups from a math destination byte stream.
 func parseMathGroups(data []byte, decode func([]byte) string) *mathGroup {
 	root := &mathGroup{local: "math"}
 	stack := []*mathGroup{root}
 	ucSkip := 1
 	fallbackSkip := 0
-	var hiSur int // 待合并的高位代理（-1 表示无）
+	var hiSur int // pending high surrogate (-1 means none)
 	hiSur = -1
 
 	appendRune := func(r rune) {
@@ -184,7 +184,7 @@ func parseMathGroups(data []byte, decode func([]byte) string) *mathGroup {
 				}
 				continue
 			}
-			// 控制符号。
+			// Control symbol.
 			if ch == '\'' {
 				if i+2 < len(data) {
 					if hb, ok := hexByte(data[i+1], data[i+2]); ok {
@@ -239,7 +239,7 @@ func parseMathGroups(data []byte, decode func([]byte) string) *mathGroup {
 	return root
 }
 
-// mathFindGroups 按深度优先顺序收集指定 OMML 本地名的组。
+// mathFindGroups collects groups with the given OMML local name in depth-first order.
 func mathFindGroups(root *mathGroup, local string) []*mathGroup {
 	var out []*mathGroup
 	var walk func(*mathGroup)
@@ -268,8 +268,8 @@ func mathTextNode(text string) *ooxml.TreeNode {
 	return t
 }
 
-// mathBuildElement 把一个已命名 math group 转换为规范 OMML 节点
-// （对齐 DocVortex _build_omml_element 的构造口径）。
+// mathBuildElement converts a named math group into a canonical OMML node
+// (aligned with DocVortex _build_omml_element construction rules).
 func mathBuildElement(g *mathGroup, depth int) *ooxml.TreeNode {
 	if g == nil || depth > 64 {
 		return nil
@@ -331,7 +331,7 @@ func mathBuildElement(g *mathGroup, depth int) *ooxml.TreeNode {
 	return el
 }
 
-// parseRTFMath 解析一个 \mmath 组的内容，返回 LaTeX 公式与是否行间（oMathPara）。
+// parseRTFMath parses the content of an \mmath group and returns LaTeX formulas and whether they are display (oMathPara).
 func parseRTFMath(data []byte, decode func([]byte) string) ([]string, bool) {
 	root := parseMathGroups(data, decode)
 	paras := mathFindGroups(root, "oMathPara")
@@ -358,8 +358,8 @@ func parseRTFMath(data []byte, decode func([]byte) string) ([]string, bool) {
 	return formulas, display
 }
 
-// mathPicts 从 \mmath 组内容中提取 fallback \pict 图片（公式解析失败时用）。
-// 只收集 pict 组同层数据，嵌套组（picprop 等）忽略。
+// mathPicts extracts fallback \pict images from \mmath group content (used when formula parsing fails).
+// Only collects data at the pict group's own level; nested groups (picprop, etc.) are ignored.
 func mathPicts(data []byte) []Image {
 	var out []Image
 	type capState struct {

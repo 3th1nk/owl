@@ -22,12 +22,14 @@ func writePNG(path string, img image.Image) error {
 	return png.Encode(f, img)
 }
 
-// TestRenderCorpusSmoke 为可选语料冒烟：OWL_CORPUS_SMOKE=1 时扫描
-// OWL_PDF_CORPUS（缺省 /tmp/pdf-corpus）全部 PDF，逐文件渲染首页并
-// 汇总成功/失败与降级告警（仅开发期校验用，不参与常规 CI）。
+// TestRenderCorpusSmoke is an optional corpus smoke test: with
+// OWL_CORPUS_SMOKE=1 it scans all PDFs in OWL_PDF_CORPUS (default
+// /tmp/pdf-corpus), renders each file's first page, and summarizes
+// successes/failures and degradation warnings (development check only, not
+// part of regular CI).
 func TestRenderCorpusSmoke(t *testing.T) {
 	if os.Getenv("OWL_CORPUS_SMOKE") == "" {
-		t.Skip("设置 OWL_CORPUS_SMOKE=1 启用语料冒烟")
+		t.Skip("set OWL_CORPUS_SMOKE=1 to enable corpus smoke test")
 	}
 	dir := os.Getenv("OWL_PDF_CORPUS")
 	if dir == "" {
@@ -35,7 +37,7 @@ func TestRenderCorpusSmoke(t *testing.T) {
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Fatalf("读取语料目录: %v", err)
+		t.Fatalf("read corpus dir: %v", err)
 	}
 	var files []string
 	for _, e := range entries {
@@ -114,13 +116,13 @@ func TestRenderCorpusSmoke(t *testing.T) {
 			warnCount[w] += n
 		}
 	}
-	t.Logf("语料冒烟: 文件 %d 成功 %d 失败 %d 无页 %d 打开失败 %d 渲染空白 %d 用时 %s",
+	t.Logf("corpus smoke: files %d ok %d failed %d no pages %d open errors %d blank renders %d elapsed %s",
 		len(files), ok, failed, noPage, openErr, empty, time.Since(start).Round(time.Millisecond))
 	if len(failNames) > 0 {
-		t.Logf("失败样例:\n%s", strings.Join(failNames, "\n"))
+		t.Logf("failed samples:\n%s", strings.Join(failNames, "\n"))
 	}
 	if len(blankNames) > 0 {
-		t.Logf("空白样例:\n%s", strings.Join(blankNames, "\n"))
+		t.Logf("blank samples:\n%s", strings.Join(blankNames, "\n"))
 	}
 	type wc struct {
 		k string
@@ -132,16 +134,18 @@ func TestRenderCorpusSmoke(t *testing.T) {
 	}
 	sort.Slice(ws, func(i, j int) bool { return ws[i].n > ws[j].n })
 	for i := 0; i < len(ws) && i < 15; i++ {
-		t.Logf("告警 %s: %d", ws[i].k, ws[i].n)
+		t.Logf("warning %s: %d", ws[i].k, ws[i].n)
 	}
 }
 
-// TestAnalyzePages 统计目录内 PDF 首页的 Analyze 结果（验证 OCR 快路径
-// 判定与图文混排覆盖）。OWL_ANALYZE_DIR 指定目录，只扫前 OWL_ANALYZE_LIMIT 个。
+// TestAnalyzePages collects Analyze results for first pages of PDFs in a
+// directory (verifying the OCR fast-path decision and mixed text/image
+// coverage). OWL_ANALYZE_DIR specifies the directory; only the first
+// OWL_ANALYZE_LIMIT files are scanned.
 func TestAnalyzePages(t *testing.T) {
 	dir := os.Getenv("OWL_ANALYZE_DIR")
 	if dir == "" {
-		t.Skip("设置 OWL_ANALYZE_DIR 启用")
+		t.Skip("set OWL_ANALYZE_DIR to enable")
 	}
 	limit := 100
 	if v := os.Getenv("OWL_ANALYZE_LIMIT"); v != "" {
@@ -154,7 +158,7 @@ func TestAnalyzePages(t *testing.T) {
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Fatalf("读取: %v", err)
+		t.Fatalf("read: %v", err)
 	}
 	n, simple, images, complex, noImg, errN := 0, 0, 0, 0, 0, 0
 	for _, e := range entries {
@@ -197,29 +201,30 @@ func TestAnalyzePages(t *testing.T) {
 			complex++
 		}
 	}
-	t.Logf("Analyze：%d 页，单张整页图快路径 %d，单图但非简页 %d，多图/混排 %d，无图 %d，错误 %d",
+	t.Logf("Analyze: %d pages, single full-page image fast path %d, single image but not simple page %d, multi-image/mixed %d, no image %d, errors %d",
 		n, simple, images, complex, noImg, errN)
 }
 
-// TestRenderOne 为单文件调试入口：OWL_RENDER_FILE 指定 PDF，
-// OWL_RENDER_OUT 指定 PNG 输出路径（可选），OWL_RENDER_DPI 指定分辨率。
+// TestRenderOne is a single-file debugging entry: OWL_RENDER_FILE specifies
+// the PDF, OWL_RENDER_OUT the PNG output path (optional), OWL_RENDER_DPI the
+// resolution.
 func TestRenderOne(t *testing.T) {
 	path := os.Getenv("OWL_RENDER_FILE")
 	if path == "" {
-		t.Skip("设置 OWL_RENDER_FILE 启用单文件渲染调试")
+		t.Skip("set OWL_RENDER_FILE to enable single-file render debug")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("读取: %v", err)
+		t.Fatalf("read: %v", err)
 	}
 	pdf, err := syntax.OpenWithContext(t.Context(), data, syntax.DefaultLimits(), "")
 	if err != nil {
-		t.Fatalf("打开: %v", err)
+		t.Fatalf("open: %v", err)
 	}
 	pagesDict, _ := pdf.Resolve(pdf.Root().Get("Pages")).(*syntax.Dict)
 	pages := collectTestPages(pdf, pagesDict)
 	if len(pages) == 0 {
-		t.Fatalf("无页面")
+		t.Fatalf("no pages")
 	}
 	dpi := 72.0
 	if v := os.Getenv("OWL_RENDER_DPI"); v != "" {
@@ -232,7 +237,7 @@ func TestRenderOne(t *testing.T) {
 	}
 	pg, err := RenderPage(pdf, pages[0], Options{DPI: dpi, Context: t.Context()})
 	if err != nil {
-		t.Fatalf("渲染: %v", err)
+		t.Fatalf("render: %v", err)
 	}
 	dark := 0
 	for i := 0; i < len(pg.Image.Pix); i += 4 {
@@ -240,21 +245,22 @@ func TestRenderOne(t *testing.T) {
 			dark++
 		}
 	}
-	t.Logf("页面 %dx%d 非白像素 %d 告警 %v", pg.Width, pg.Height, dark, pg.Warnings)
+	t.Logf("page %dx%d non-white pixels %d warnings %v", pg.Width, pg.Height, dark, pg.Warnings)
 	if out := os.Getenv("OWL_RENDER_OUT"); out != "" {
 		if err := writePNG(out, pg.Image); err != nil {
-			t.Fatalf("写 PNG: %v", err)
+			t.Fatalf("write PNG: %v", err)
 		}
-		t.Logf("已写出 %s", out)
+		t.Logf("wrote %s", out)
 	}
 }
 
-// TestRenderCorpusFullPage 语料全页渲染（OWL_CORPUS_FULLPAGE=1 启用）：
-// 1127 文件的全部页面逐页渲染，统计成功率、空白与告警分布——公共
-// 渲染 API（owl.RenderPNG）的全页验证底数。
+// TestRenderCorpusFullPage renders all pages of the corpus (enabled with
+// OWL_CORPUS_FULLPAGE=1): renders every page of 1127 files, counting success
+// rate, blank pages and warning distribution -- the full-page verification
+// baseline for the public rendering API (owl.RenderPNG).
 func TestRenderCorpusFullPage(t *testing.T) {
 	if os.Getenv("OWL_CORPUS_FULLPAGE") == "" {
-		t.Skip("设置 OWL_CORPUS_FULLPAGE=1 启用语料全页渲染")
+		t.Skip("set OWL_CORPUS_FULLPAGE=1 to enable full-page corpus render")
 	}
 	dir := os.Getenv("OWL_PDF_CORPUS")
 	if dir == "" {
@@ -262,7 +268,7 @@ func TestRenderCorpusFullPage(t *testing.T) {
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Fatalf("读取语料目录: %v", err)
+		t.Fatalf("read corpus dir: %v", err)
 	}
 	var files []string
 	for _, e := range entries {
@@ -327,16 +333,16 @@ func TestRenderCorpusFullPage(t *testing.T) {
 			}
 		}
 		if fileFailed {
-			t.Logf("页渲染失败: %s", filepath.Base(path))
+			t.Logf("page render failed: %s", filepath.Base(path))
 		}
 	}
-	t.Logf("全页渲染: 文件 %d/%d 页 %d 失败 %d 空白 %d 用时 %s",
+	t.Logf("full-page render: files %d/%d pages %d failed %d blank %d elapsed %s",
 		filesOk, len(files), pages, failed, blank, time.Since(start))
-	t.Logf("告警分布: %v", warnCount)
+	t.Logf("warning distribution: %v", warnCount)
 	if len(failNames) > 0 {
-		t.Logf("失败样例: %v", failNames)
+		t.Logf("failed samples: %v", failNames)
 	}
 	if len(blankNames) > 0 {
-		t.Logf("空白样例(至多100): %v", blankNames)
+		t.Logf("blank samples (up to 100): %v", blankNames)
 	}
 }

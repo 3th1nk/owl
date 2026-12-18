@@ -1,7 +1,8 @@
 package owl
 
-// EPUB 3 导出测试：容器结构、确定性、媒体内嵌与降级、公式转义、
-// 内容往返（导出的 content.xhtml 经 HTML 后端回读）。
+// EPUB 3 export tests: container structure, determinism, media embedding
+// and degradation, formula escaping, and content round-trip (exported
+// content.xhtml read back through the HTML backend).
 
 import (
 	"archive/zip"
@@ -10,8 +11,9 @@ import (
 	"testing"
 )
 
-// epubFixture 程序化构造含标题/段落/列表/表格/公式/图片的文档，
-// 桩存储提供两份媒体字节（JPEG 魔数与 PNG 魔数开头）。
+// epubFixture programmatically builds a document with title/paragraph/
+// list/table/formula/image nodes; the stub store provides two media byte
+// blobs (prefixed with JPEG magic and PNG magic respectively).
 func epubFixture(t *testing.T) (*Document, func(ref string) ([]byte, error)) {
 	t.Helper()
 	store := &mapStore{files: map[string][]byte{
@@ -19,7 +21,7 @@ func epubFixture(t *testing.T) (*Document, func(ref string) ([]byte, error)) {
 		"img-1.png": append([]byte{0x89, 'P', 'N', 'G'}, bytes.Repeat([]byte{0xBB}, 32)...),
 	}}
 	doc := &Document{Schema: SchemaVersion, Root: 0, Nodes: []*Node{{ID: 0, Type: LabelGroup, Group: &Group{Kind: GroupRoot}}}}
-	doc.Source = Source{Name: "手册.pdf", SHA256: "0123456789abcdef"}
+	doc.Source = Source{Name: "manual.pdf", SHA256: "0123456789abcdef"}
 	mk := func(typ Label, text string) *Node {
 		id := doc.NewNode()
 		n := doc.Node(id)
@@ -27,9 +29,9 @@ func epubFixture(t *testing.T) (*Document, func(ref string) ([]byte, error)) {
 		doc.AddChild(doc.Root, id)
 		return n
 	}
-	mk(LabelTitle, "手册").Level = 1
-	mk(LabelSectionHeader, "快速开始").Level = 2
-	mk(LabelText, "安装后直接调用。")
+	mk(LabelTitle, "Manual").Level = 1
+	mk(LabelSectionHeader, "Getting Started").Level = 2
+	mk(LabelText, "Call directly after installation.")
 
 	list := doc.NewNode()
 	ln := doc.Node(list)
@@ -37,7 +39,7 @@ func epubFixture(t *testing.T) (*Document, func(ref string) ([]byte, error)) {
 	ln.Group = &Group{Kind: GroupList}
 	ln.Attrs = Attrs{"md.ordered": false}
 	doc.AddChild(doc.Root, list)
-	for _, item := range []string{"步骤甲", "步骤乙"} {
+	for _, item := range []string{"Step A", "Step B"} {
 		id := doc.NewNode()
 		n := doc.Node(id)
 		n.Layer, n.Type, n.Text = LayerBody, LabelListItem, item
@@ -48,13 +50,13 @@ func epubFixture(t *testing.T) (*Document, func(ref string) ([]byte, error)) {
 	tn := doc.Node(tbl)
 	tn.Layer, tn.Type = LayerBody, LabelTable
 	tn.Table = &TableData{Rows: 2, Cols: 2, Cells: [][]Cell{
-		{{Text: "名称", Header: true}, {Text: "值", Header: true}},
-		{{Text: "甲"}, {Text: "1"}},
+		{{Text: "Name", Header: true}, {Text: "Value", Header: true}},
+		{{Text: "A"}, {Text: "1"}},
 	}}
 	doc.AddChild(doc.Root, tbl)
 	mk(LabelFormula, `a &\\ b = c`)
 
-	for i, desc := range []string{"图一", "图二"} {
+	for i, desc := range []string{"Figure 1", "Figure 2"} {
 		id := doc.NewNode()
 		n := doc.Node(id)
 		n.Layer, n.Type = LayerBody, LabelPicture
@@ -68,7 +70,8 @@ func epubFixture(t *testing.T) (*Document, func(ref string) ([]byte, error)) {
 	return doc, store.mediaSource()
 }
 
-// mapStore.mediaSource 返回落盘字节的读取源（模拟 DirStore 路径读）。
+// mediaSource returns a reader source over the stored bytes (simulating
+// DirStore path reads).
 func (s *mapStore) mediaSource() func(ref string) ([]byte, error) {
 	return func(ref string) ([]byte, error) {
 		if strings.HasPrefix(ref, "stored/") {
@@ -92,63 +95,64 @@ func TestEPUBStructure(t *testing.T) {
 	}
 	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
 	if err != nil {
-		t.Fatalf("zip 打开失败: %v", err)
+		t.Fatalf("open zip: %v", err)
 	}
 	if len(zr.File) == 0 || zr.File[0].Name != "mimetype" {
-		t.Fatalf("mimetype 不是首个条目")
+		t.Fatalf("mimetype is not the first entry")
 	}
 	if zr.File[0].Method != zip.Store {
-		t.Errorf("mimetype 应为 STORED 不压缩")
+		t.Errorf("mimetype should be STORED (uncompressed)")
 	}
 	mf, _ := openZipFile(zr, "mimetype")
 	if string(mf) != "application/epub+zip" {
-		t.Errorf("mimetype 内容不符: %q", mf)
+		t.Errorf("mimetype content = %q", mf)
 	}
 	for _, name := range []string{
 		"META-INF/container.xml", "OEBPS/content.opf",
 		"OEBPS/nav.xhtml", "OEBPS/content.xhtml", "OEBPS/styles.css",
 	} {
 		if _, err := openZipFile(zr, name); err != nil {
-			t.Errorf("缺少条目 %s: %v", name, err)
+			t.Errorf("missing entry %s: %v", name, err)
 		}
 	}
 	opf := string(mustZipFile(zr, "OEBPS/content.opf"))
 	for _, want := range []string{
-		`urn:uuid:`, `<dc:title>手册</dc:title>`, `properties="nav"`,
+		`urn:uuid:`, `<dc:title>Manual</dc:title>`, `properties="nav"`,
 		`href="images/img-0.jpg"`, `media-type="image/jpeg"`,
 		`href="images/img-1.png"`, `media-type="image/png"`,
 	} {
 		if !strings.Contains(opf, want) {
-			t.Errorf("opf 缺少 %q", want)
+			t.Errorf("opf missing %q", want)
 		}
 	}
 	content := string(mustZipFile(zr, "OEBPS/content.xhtml"))
 	for _, want := range []string{
-		`<h1 id="h-1">`, `<li>步骤甲</li>`, `<td>甲</td>`,
-		`<math xmlns="http://www.w3.org/1998/Math/MathML">`, // 公式 MathML 内嵌
+		`<h1 id="h-1">`, `<li>Step A</li>`, `<td>A</td>`,
+		`<math xmlns="http://www.w3.org/1998/Math/MathML">`, // formula embedded as MathML
 		`src="images/img-0.jpg"`,
 	} {
 		if !strings.Contains(content, want) {
-			t.Errorf("content.xhtml 缺少 %q", want)
+			t.Errorf("content.xhtml missing %q", want)
 		}
 	}
 	nav := string(mustZipFile(zr, "OEBPS/nav.xhtml"))
 	if !strings.Contains(nav, `href="content.xhtml#h-1"`) {
-		t.Errorf("nav 缺少锚点链接: %s", nav)
+		t.Errorf("nav missing anchor link: %s", nav)
 	}
-	// 媒体字节内嵌且与源一致。
+	// Media bytes embedded and identical to the source.
 	img, err := openZipFile(zr, "OEBPS/images/img-0.jpg")
 	if err != nil {
-		t.Fatalf("内嵌图片缺失: %v", err)
+		t.Fatalf("embedded image missing: %v", err)
 	}
 	if img[0] != 0xFF || img[1] != 0xD8 {
-		t.Errorf("内嵌 JPEG 字节不符")
+		t.Errorf("embedded JPEG bytes mismatch")
 	}
 }
 
-// TestEPUBDeterminism 同文档两次导出逐字节一致。
-// mimetype 条目按 OCF 规范不得带 ZIP extra field（epubcheck PKG-005）：
-// archive/zip 仅在条目 Modified 非零时写扩展时间戳字段（0x5455）。
+// TestEPUBMimetypeNoExtraField: repeated exports of the same document are
+// byte-identical; per OCF the mimetype entry must not carry a ZIP extra field
+// (epubcheck PKG-005). archive/zip writes the extended timestamp field
+// (0x5455) only when Modified is non-zero.
 func TestEPUBMimetypeNoExtraField(t *testing.T) {
 	doc, src := epubFixture(t)
 	var buf bytes.Buffer
@@ -157,16 +161,16 @@ func TestEPUBMimetypeNoExtraField(t *testing.T) {
 	}
 	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
 	if err != nil {
-		t.Fatalf("zip 打开失败: %v", err)
+		t.Fatalf("open zip: %v", err)
 	}
 	if zr.File[0].Name != "mimetype" {
-		t.Fatalf("首条目 = %q, 期望 mimetype", zr.File[0].Name)
+		t.Fatalf("first entry = %q, want mimetype", zr.File[0].Name)
 	}
 	if len(zr.File[0].Extra) != 0 {
-		t.Errorf("mimetype 条目带 %d 字节 extra field（OCF 规范禁止，epubcheck PKG-005）", len(zr.File[0].Extra))
+		t.Errorf("mimetype entry has %d bytes of extra field (forbidden by OCF spec, epubcheck PKG-005)", len(zr.File[0].Extra))
 	}
 	if zr.File[0].Method != zip.Store {
-		t.Errorf("mimetype 条目未压缩（method=%v）", zr.File[0].Method)
+		t.Errorf("mimetype entry is not stored (method=%v)", zr.File[0].Method)
 	}
 }
 
@@ -180,16 +184,16 @@ func TestEPUBDeterminism(t *testing.T) {
 		t.Fatalf("EPUB: %v", err)
 	}
 	if !bytes.Equal(a.Bytes(), b.Bytes()) {
-		t.Fatalf("两次导出字节不一致（确定性破坏）")
+		t.Fatalf("two exports differ (determinism broken)")
 	}
 }
 
-// TestEPUBMediaDegraded 媒体读取失败：图片降级为替代文本段落，
-// 不产出空 img 与死链接。
+// TestEPUBMediaDegraded: media read failure degrades images to alt-text
+// paragraphs without emitting empty img tags or dead links.
 func TestEPUBMediaDegraded(t *testing.T) {
 	doc, _ := epubFixture(t)
 	var buf bytes.Buffer
-	// 不注入读取源且 Ref 为 stored/*（磁盘上不存在）→ 全部失败。
+	// No reader source injected and Ref is stored/* (not present on disk) -> all reads fail.
 	if err := EPUB(doc, &buf); err != nil {
 		t.Fatalf("EPUB: %v", err)
 	}
@@ -198,16 +202,16 @@ func TestEPUBMediaDegraded(t *testing.T) {
 		t.Fatalf("zip: %v", err)
 	}
 	if _, err := openZipFile(zr, "OEBPS/images/img-0.jpg"); err == nil {
-		t.Errorf("读取失败的媒体不应内嵌")
+		t.Errorf("failed media read should not be embedded")
 	}
 	content := string(mustZipFile(zr, "OEBPS/content.xhtml"))
 	if strings.Contains(content, `<img src=`) {
-		t.Errorf("降级后不应残留 img 标签: %s", content)
+		t.Errorf("img tag should not remain after degradation: %s", content)
 	}
 }
 
-// TestEPUBRoundTrip 导出的 content.xhtml 经 owl HTML 后端回读，正文
-// 语义保持（标题/段落/表格单元格文本在）。
+// TestEPUBRoundTrip: exported content.xhtml read back through owl's HTML
+// backend preserves body semantics (title/paragraph/table cell text present).
 func TestEPUBRoundTrip(t *testing.T) {
 	doc, src := epubFixture(t)
 	var buf bytes.Buffer
@@ -221,12 +225,12 @@ func TestEPUBRoundTrip(t *testing.T) {
 	content, _ := openZipFile(zr, "OEBPS/content.xhtml")
 	back, err := Parse(t.Context(), NewSource("content.xhtml", bytes.NewReader(content)))
 	if err != nil {
-		t.Fatalf("回读解析: %v", err)
+		t.Fatalf("parse readback: %v", err)
 	}
 	out := Text(back)
-	for _, want := range []string{"手册", "快速开始", "步骤甲", "甲\t1"} {
+	for _, want := range []string{"Manual", "Getting Started", "Step A", "A\t1"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("往返缺少 %q。\n回读文本:\n%s", want, out)
+			t.Errorf("round-trip missing %q\nreadback text:\n%s", want, out)
 		}
 	}
 }

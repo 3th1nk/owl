@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
-# 生成 internal/pdf/font/base14_symbol.go：Symbol 与 ZapfDingbats 的
-# 编码表（码位 → Rune）与宽度表（码位 → 宽度）。
+# Generate internal/pdf/font/base14_symbol.go: encoding tables (code point -> Rune)
+# and width tables (code point -> width) for Symbol and ZapfDingbats.
 #
-# 非嵌入 Symbol/ZapfDingbats 字体是 base14 的特殊成员：编码不是
-# Standard/WinAnsi，owl 此前按 Standard 直通输出乱码（poppler 有内置
-# 表输出正确符号）。三份数据源拼装：
-#   1. pdf.js encodings.js 的 SymbolSetEncoding / ZapfDingbatsEncoding
-#      （码位 → glyph 名，Apache-2.0）
-#   2. pdf.js glyphlist.js 的 getGlyphsUnicode（AGL）+
-#      getDingbatsGlyphsUnicode（Dingbats 专属名 aNN → U+27xx，AGL 不
-#      含此类名）（Apache-2.0）
-#   3. pdfminer.six fontmetrics.py 的 FONT_METRICS（Rune → 宽度，
-#      Adobe AFM 数据；gen-base14.py 同源，AFM 版权声明见
-#      base14_widths.go 与 NOTICE 第 13 项）
-# 拼装逻辑：code → glyph 名 → Rune →（字符键表）→ width。两份均码位
-# 直查，不走拉丁字体的 rune 编码桥。
+# Non-embedded Symbol/ZapfDingbats fonts are special base14 members: encoding is
+# not Standard/WinAnsi; owl previously passed Standard straight through and
+# produced garbage (poppler has built-in tables and outputs correct symbols).
+# Assembled from three data sources:
+#   1. pdf.js encodings.js SymbolSetEncoding / ZapfDingbatsEncoding
+#      (code point -> glyph name, Apache-2.0)
+#   2. pdf.js glyphlist.js getGlyphsUnicode (AGL) +
+#      getDingbatsGlyphsUnicode (Dingbats-specific names aNN -> U+27xx, AGL does
+#      not contain these) (Apache-2.0)
+#   3. pdfminer.six fontmetrics.py FONT_METRICS (Rune -> width, Adobe AFM data;
+#      same source as gen-base14.py, AFM copyright notice in base14_widths.go and
+#      NOTICE item 13)
+# Assembly: code -> glyph name -> Rune -> (character-keyed table) -> width. Both
+# are direct code point lookups, not using the Latin rune encoding bridge.
 #
-# 运行（缺省从上游下载；--src 可指本地文件）：
+# Run (downloads from upstream by default; --src can point to local files):
 #   tools/gen-symbol.py [--enc f.js] [--glyphs f.js] [--metrics f.py]
 import re
 import sys
@@ -28,8 +29,8 @@ GLYPHS_URL = f"{BASE}/mozilla/pdf.js/master/src/core/glyphlist.js"
 METRICS_URL = f"{BASE}/pdfminer/pdfminer.six/master/pdfminer/fontmetrics.py"
 OUT = "internal/pdf/font/base14_symbol.go"
 
-# 自检值：权 rune 与宽度（Symbol 的 Alpha/alpha；Dingbats 的 a1 与
-# 官方字符集 0x6E = a83 = U+25A0 实心方块）。
+# Self-check values: key runes and widths (Symbol Alpha/alpha; Dingbats a1 and
+# official charset 0x6E = a83 = U+25A0 black square).
 CHECK = {("symbol", 0x41): 0x0391, ("symbol", 0x61): 0x03B1,  # Alpha / alpha
          ("dingbats", 0x21): 0x2701, ("dingbats", 0x6E): 0x25A0}
 
@@ -43,16 +44,16 @@ def fetch(url, local):
 def parse_js_string_array(text, name):
     m = re.search(rf"const {name} = \[(.*?)\];", text, re.S)
     if not m:
-        sys.exit(f"{name} 未找到")
+        sys.exit(f"{name} not found")
     items = re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(1))
     return [s.encode().decode("unicode_escape") for s in items]
 
 
 def parse_js_lookup(text, factory_name):
-    """getLookupTableFactory(function (t) { t.NAME = 0xNNNN; ... }) 的表体。"""
+    """Table body of getLookupTableFactory(function (t) { t.NAME = 0xNNNN; ... })."""
     m = re.search(rf"const {factory_name} = getLookupTableFactory\(function \(t\) \{{(.*?)\}}\);", text, re.S)
     if not m:
-        sys.exit(f"{factory_name} 未找到")
+        sys.exit(f"{factory_name} not found")
     table = {}
     for key, val in re.findall(r"t\.([A-Za-z0-9_.]+) = (0x[0-9a-fA-F]+)", m.group(1)):
         table[key] = int(val, 16)
@@ -74,7 +75,7 @@ def main():
     agl = parse_js_lookup(glyph_text, "getGlyphsUnicode")
     dingbats_names = parse_js_lookup(glyph_text, "getDingbatsGlyphsUnicode")
     sys.path.insert(0, "/tmp/cff-anat")
-    # fontmetrics.py 用 importlib 载入（文件名不合法的 Python 路径无关紧要）
+    # load fontmetrics.py via importlib (non-identifier file name does not matter)
     import importlib.util
     spec = importlib.util.spec_from_file_location("owl_gen_metrics", metrics_path)
     mod = importlib.util.module_from_spec(spec)
@@ -84,13 +85,13 @@ def main():
     def build(jsname, metricname):
         names = parse_js_string_array(enc_text, jsname)
         if len(names) != 256:
-            sys.exit(f"{jsname} 长度 {len(names)} ≠ 256")
+            sys.exit(f"{jsname} length {len(names)} != 256")
         enc = [0] * 256
         widths = [0] * 256
         misses = []
-        # pdfminer 上游产物的键语义（实测）：Symbol 表键为 AGL rune
-        # （glyph 名 name2unicode 成功），ZapfDingbats 表键为
-        # chr(AFM 码位)（aN 名不在 AGL，fallback 到码位字符）。
+        # pdfminer upstream key semantics (measured): Symbol table keys are AGL
+        # runes (glyph name name2unicode succeeds); ZapfDingbats table keys are
+        # chr(AFM code) (aN names are not in AGL, fall back to code character).
         rune_keys = metricname == "Symbol"
         for code, glyph in enumerate(names):
             if not glyph:
@@ -108,29 +109,30 @@ def main():
     symbol_enc, symbol_w, m1 = build("SymbolSetEncoding", "Symbol")
     dingbat_enc, dingbat_w, m2 = build("ZapfDingbatsEncoding", "ZapfDingbats")
 
-    # Dingbats 专属字形名（aNN）→ Rune：/Differences 数组直接给字形名
-    # （issue15716 的 [1 /a109 …]），AGL 不含此类名，GlyphNameRune 解不
-    # 出。名与码位无算术关系（a109 在 0xAB），按 pdf.js 名表原样生成；
-    # 调用方须限定 ZapfDingbats 字体上下文（aNN 也是 Type 3 等字体的
-    # 码位命名约定，全局映射会张冠李戴）。
+    # Dingbats-specific glyph names (aNN) -> Rune: /Differences arrays give glyph
+    # names directly (issue15716 [1 /a109 ...]); AGL has no such names, so
+    # GlyphNameRune cannot resolve them. Names have no arithmetic relation to code
+    # points (a109 is at 0xAB); generate as-is from the pdf.js name table; callers
+    # must restrict to ZapfDingbats font context (aNN is also a Type 3 etc. naming
+    # convention, global mapping would mismatch).
     dingbats_names = {k: v for k, v in dingbats_names.items()
                       if k.startswith("a") and k[1:].isdigit()}
 
     for (kind, code), want in CHECK.items():
         table = {"symbol": symbol_enc, "dingbats": dingbat_enc}[kind]
         if table[code] != want:
-            sys.exit(f"自检失败 {kind} code {code:#x}: got {table[code]:#06x}, want {want:#06x}")
+            sys.exit(f"self-check failed {kind} code {code:#x}: got {table[code]:#06x}, want {want:#06x}")
 
     lines = []
     lines.append("// Code generated by tools/gen-symbol.py; DO NOT EDIT.")
     lines.append("//")
-    lines.append("// Symbol 与 ZapfDingbats（base14 特殊成员）的编码表（码位 → Rune）")
-    lines.append("// 与宽度表（码位 → 宽度，0 = 该码位无字形/无度量）。数据拼装：pdf.js")
-    lines.append("// encodings.js 的 SymbolSetEncoding/ZapfDingbatsEncoding 与")
-    lines.append("// glyphlist.js 的 getGlyphsUnicode/getDingbatsGlyphsUnicode")
-    lines.append("// （均 Apache-2.0）→ Adobe AFM 宽度（pdfminer.six fontmetrics.py，")
-    lines.append("// AFM 版权声明见 base14_widths.go 与 NOTICE 第 13 项）。")
-    lines.append("// 码位直查，不走拉丁字体的 rune 编码桥。")
+    lines.append("// Encoding tables (code -> Rune) and width tables (code -> width; 0 = no")
+    lines.append("// glyph/metric for that code) for Symbol and ZapfDingbats (the base14 special")
+    lines.append("// members). Data assembly: SymbolSetEncoding/ZapfDingbatsEncoding from pdf.js")
+    lines.append("// encodings.js and getGlyphsUnicode/getDingbatsGlyphsUnicode from")
+    lines.append("// glyphlist.js (both Apache-2.0) -> Adobe AFM widths (pdfminer.six")
+    lines.append("// fontmetrics.py; AFM copyright notice in base14_widths.go and NOTICE item")
+    lines.append("// 13). Direct code lookup, not the Latin rune encoding bridge.")
     lines.append("package font")
     lines.append("")
     lines.append("var symbolEncoding = [256]rune{")
@@ -153,8 +155,8 @@ def main():
         lines.append("\t" + ", ".join(str(w) for w in dingbat_w[i:i + 20]) + ",")
     lines.append("}")
     lines.append("")
-    lines.append("// dingbatsNames 为 Dingbats 专属字形名（aNN）→ Rune（AGL 不含；")
-    lines.append("// 仅限 ZapfDingbats 字体上下文使用，见 buildSimple）。")
+    lines.append("// dingbatsNames maps Dingbats-specific glyph names (aNN) -> Rune (not in AGL;")
+    lines.append("// use only in the ZapfDingbats font context, see buildSimple).")
     lines.append("var dingbatsNames = map[string]rune{")
     for k in sorted(dingbats_names):
         lines.append(f"\t\"{k}\": 0x{dingbats_names[k]:04X},")
@@ -162,7 +164,7 @@ def main():
     lines.append("")
     open(OUT, "w").write("\n".join(lines))
     n = sum(1 for w in symbol_w if w) + sum(1 for w in dingbat_w if w)
-    print(f"{OUT}: miss={len(m1) + len(m2)} {m1 + m2}, {n} 条宽度, {len(lines)} 行")
+    print(f"{OUT}: miss={len(m1) + len(m2)} {m1 + m2}, {n} width entries, {len(lines)} lines")
 
 
 if __name__ == "__main__":

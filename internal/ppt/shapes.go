@@ -1,10 +1,11 @@
 package ppt
 
-// PPT 形状几何、图片与表格恢复（对照 DocVortex ppt/parser.py）：
-// OfficeArt SpContainer 递归收集叶子 shape（继承 SpgrContainer 的
-// group 坐标映射），按 BStore 的 1 基序号取图片（Pictures 流延迟存储
-// 优先、BSE 内嵌兜底）；fIsTable 形状组按矩形单元格边界聚类恢复
-// 含合并跨度的逻辑网格（非 fIsTable 组也尝试恢复，优先权威组）。
+// PPT shape geometry, image and table recovery (compare DocVortex ppt/parser.py):
+// recursively collect leaf shapes from OfficeArt SpContainers (inheriting the SpgrContainer
+// group coordinate mapping), fetch images by 1-based BStore index (Pictures stream deferred
+// storage first, embedded BSE fallback); fIsTable shape groups cluster rectangular cell
+// boundaries into a logical grid with merge spans (non-fIsTable groups are also attempted,
+// authoritative groups take priority).
 
 import (
 	"encoding/binary"
@@ -16,31 +17,31 @@ import (
 	"github.com/3th1nk/owl/internal/xls"
 )
 
-// recPPDrawing 为幻灯片内的 PPDrawing 容器记录类型。
+// recPPDrawing is the PPDrawing container record type within a slide.
 const recPPDrawing = 0x040C
 
-// Image 为 PPT 图片载荷。
+// Image is a PPT image payload.
 type Image struct {
 	Data []byte
 	Ext  string
 	MIME string
 }
 
-// TableCell 为 PPT 表格恢复出的持有格（起点行列 + 跨度 + 文本）。
+// TableCell is a recovered PPT table cell (start row/col + spans + text).
 type TableCell struct {
 	Row, Col         int
 	RowSpan, ColSpan int
 	Text             string
 }
 
-// Table 为 PPT 形状组恢复出的表格网格。
+// Table is a table grid recovered from a PPT shape group.
 type Table struct {
 	Rows  int
 	Cols  int
 	Cells []TableCell
 }
 
-// Element 为按形状遍历序输出的幻灯片元素。
+// Element is a slide element emitted in shape traversal order.
 type Element struct {
 	Kind    ElementKind
 	Block   Block
@@ -49,7 +50,7 @@ type Element struct {
 	Chart   *xls.ChartTable
 }
 
-// ElementKind 为元素类型。
+// ElementKind is the element kind.
 type ElementKind int
 
 const (
@@ -59,13 +60,13 @@ const (
 	ElementChart
 )
 
-// groupSpace 为 SpgrContainer 的坐标映射（子坐标 → 幻灯片坐标）。
+// groupSpace is the SpgrContainer coordinate mapping (child coords -> slide coords).
 type groupSpace struct {
 	coordL, coordT, coordR, coordB float64
 	absL, absT, absR, absB         float64
 }
 
-// shapeInfo 为收集到的叶子形状。
+// shapeInfo is a collected leaf shape.
 type shapeInfo struct {
 	order       int
 	container   officeart.Record
@@ -79,14 +80,14 @@ type shapeInfo struct {
 	exObjID     uint32
 }
 
-// groupInfo 为一个 SpgrContainer 组及其直接成员形状下标。
+// groupInfo is an SpgrContainer group and indices of its direct member shapes.
 type groupInfo struct {
 	order         int
 	authoritative bool
 	members       []int
 }
 
-// findContainerRecord 在 b 的 OfficeArt 容器树中查找首个指定类型记录。
+// findContainerRecord finds the first record of the given type in b's OfficeArt container tree.
 func findContainerRecord(b []byte, typ uint16, depth int) (officeart.Record, bool) {
 	if depth > 8 {
 		return officeart.Record{}, false
@@ -104,7 +105,7 @@ func findContainerRecord(b []byte, typ uint16, depth int) (officeart.Record, boo
 	return officeart.Record{}, false
 }
 
-// slideSize 从 DocumentAtom（0x03E9）读取幻灯片尺寸（master units）。
+// slideSize reads slide dimensions (master units) from DocumentAtom (0x03E9).
 func slideSize(documentData []byte) (float64, float64) {
 	w, h := 5760.0, 4320.0
 	officeart.Walk(documentData, func(r officeart.Record) {
@@ -120,8 +121,8 @@ func slideSize(documentData []byte) (float64, float64) {
 	return w, h
 }
 
-// pictureMap 按 BStore 的 1 基 BSE 序号建立图片资源映射。优先使用
-// BSE payload 偏移 28 指向 Pictures 流中的记录；失败回退 BSE 内嵌。
+// pictureMap builds the image resource map keyed by 1-based BStore BSE index. Prefers the
+// record in the Pictures stream pointed to by BSE payload offset 28; falls back to the embedded BSE on failure.
 func pictureMap(documentData, pictures []byte) map[int]Image {
 	out := map[int]Image{}
 	idx := 0
@@ -154,7 +155,7 @@ func pictureMap(documentData, pictures []byte) map[int]Image {
 	return out
 }
 
-// rawClientRect 解析 OfficeArtClientAnchor（top,left,right,bottom 四 int16）。
+// rawClientRect parses OfficeArtClientAnchor (top,left,right,bottom as four int16).
 func rawClientRect(payload []byte) ([4]float64, bool) {
 	if len(payload) < 8 {
 		return [4]float64{}, false
@@ -166,7 +167,7 @@ func rawClientRect(payload []byte) ([4]float64, bool) {
 	return [4]float64{float64(left), float64(top), float64(right), float64(bottom)}, true
 }
 
-// rawChildRect 解析 OfficeArtChildAnchor（left,top,right,bottom 四 int32）。
+// rawChildRect parses OfficeArtChildAnchor (left,top,right,bottom as four int32).
 func rawChildRect(payload []byte) ([4]float64, bool) {
 	if len(payload) < 16 {
 		return [4]float64{}, false
@@ -178,7 +179,7 @@ func rawChildRect(payload []byte) ([4]float64, bool) {
 	return [4]float64{float64(left), float64(top), float64(right), float64(bottom)}, true
 }
 
-// mapGroupRect 把组内坐标矩形线性映射到幻灯片坐标。
+// mapGroupRect linearly maps a group-coordinate rect to slide coordinates.
 func mapGroupRect(rect [4]float64, sp *groupSpace) [4]float64 {
 	cw, ch := sp.coordR-sp.coordL, sp.coordB-sp.coordT
 	if cw < 1 {
@@ -198,7 +199,7 @@ func mapGroupRect(rect [4]float64, sp *groupSpace) [4]float64 {
 	}
 }
 
-// groupSpaceOf 解析组成员形状的坐标系与它在父坐标系中的外框。
+// groupSpaceOf resolves a group member's coordinate space and its outer rect in parent coordinates.
 func groupSpaceOf(groupShape officeart.Record, parent *groupSpace) *groupSpace {
 	children := officeart.Children(groupShape.Payload)
 	var coordL, coordT, coordR, coordB float64
@@ -250,7 +251,7 @@ func groupSpaceOf(groupShape officeart.Record, parent *groupSpace) *groupSpace {
 	}
 }
 
-// shapeBBox 解析 shape 的锚点矩形并应用父组坐标映射。
+// shapeBBox resolves the shape's anchor rect and applies the parent group coordinate mapping.
 func shapeBBox(container officeart.Record, space *groupSpace) ([4]float64, bool) {
 	children := officeart.Children(container.Payload)
 	for _, c := range children {
@@ -289,7 +290,7 @@ func shapeBBox(container officeart.Record, space *groupSpace) ([4]float64, bool)
 	return [4]float64{}, false
 }
 
-// isBackgroundShape 判断 FSP 标志是否把 shape 标记为背景。
+// isBackgroundShape reports whether the FSP flags mark the shape as background.
 func isBackgroundShape(container officeart.Record) bool {
 	for _, c := range officeart.Children(container.Payload) {
 		if c.Type != officeart.RecordFSP || len(c.Payload) < 8 {
@@ -300,9 +301,9 @@ func isBackgroundShape(container officeart.Record) bool {
 	return false
 }
 
-// shapeTextBlocks 收集 shape 的 ClientTextbox 文本并按 StyleTextPropAtom
-// 与母版默认样式解析为带样式/列表/链接的段落块；authTitle 表示文本类型
-// 为权威标题（TextHeaderAtom 0/6）。多条文本内容按文档序拼接。
+// shapeTextBlocks collects the shape's ClientTextbox text and resolves it via StyleTextPropAtom
+// and master default styles into styled/list/link paragraph blocks; authTitle means the text type
+// is an authoritative title (TextHeaderAtom 0/6). Multiple text contents are concatenated in document order.
 func shapeTextBlocks(containerPayload []byte, masters map[int][]masterLevel, hyperlinks map[uint32]string) ([]Block, bool) {
 	for _, c := range officeartChildren(containerPayload) {
 		if c.Type != officeart.RecordClientTextbox {
@@ -362,7 +363,7 @@ func shapeTextBlocks(containerPayload []byte, masters map[int][]masterLevel, hyp
 	return nil, false
 }
 
-// markFirstTitle 把首个非列表段落标记为标题。
+// markFirstTitle marks the first non-list paragraph as a title.
 func markFirstTitle(blocks []Block) {
 	for i := range blocks {
 		if !blocks[i].List {
@@ -372,7 +373,7 @@ func markFirstTitle(blocks []Block) {
 	}
 }
 
-// collectSlideShapes 递归收集 slide 的形状（含组坐标映射与组-成员关系）。
+// collectSlideShapes recursively collects slide shapes (including group coordinate mapping and group-member relations).
 func collectSlideShapes(slideData []byte, masters map[int][]masterLevel, hyperlinks map[uint32]string) ([]shapeInfo, []groupInfo) {
 	ppd, ok := findContainerRecord(slideData, recPPDrawing, 0)
 	if !ok {
@@ -432,7 +433,7 @@ func collectSlideShapes(slideData []byte, masters map[int][]masterLevel, hyperli
 	return shapes, groups
 }
 
-// clusterCoords 把坐标按聚类容差合并（取簇均值）。
+// clusterCoords merges coordinates within the clustering tolerance (taking the cluster mean).
 func clusterCoords(values []float64, tolerance float64) []float64 {
 	if len(values) == 0 {
 		return nil
@@ -464,7 +465,7 @@ func clusterCoords(values []float64, tolerance float64) []float64 {
 	return out
 }
 
-// boundaryIndex 在边界数组中查找与 value 相差不超过 tolerance 的下标。
+// boundaryIndex finds the index in boundaries within tolerance of value.
 func boundaryIndex(boundaries []float64, value, tolerance float64) (int, bool) {
 	for i, b := range boundaries {
 		if d := b - value; d >= -tolerance && d <= tolerance {
@@ -474,7 +475,7 @@ func boundaryIndex(boundaries []float64, value, tolerance float64) (int, bool) {
 	return 0, false
 }
 
-// isLineShapeType 判断 MSOSPT 类型是否只贡献边界、不作单元格。
+// isLineShapeType reports whether an MSOSPT type only contributes boundaries and is not a cell.
 func isLineShapeType(t int) bool {
 	switch t {
 	case 20, 32, 33, 34, 35, 36, 37, 38, 39, 40:
@@ -483,8 +484,8 @@ func isLineShapeType(t int) bool {
 	return false
 }
 
-// tableFromGroup 从一个形状组的矩形单元格恢复含合并跨度的网格。
-// 返回表格与消耗的成员形状下标（失败返回 nil）。
+// tableFromGroup recovers a grid with merge spans from a shape group's rectangular cells.
+// Returns the table and consumed member shape indices (nil on failure).
 func tableFromGroup(members []int, shapes []shapeInfo) (*Table, []int) {
 	var cellShapes []int
 	var xvals, yvals []float64
@@ -584,7 +585,7 @@ func joinBlocks(parts []string) string {
 	return out
 }
 
-// isSmallPicture 复用现代 PPTX 的装饰性小图阈值过滤。
+// isSmallPicture reuses the modern PPTX threshold filter for decorative small images.
 func isSmallPicture(b [4]float64, slideW, slideH float64) bool {
 	w, h := b[2]-b[0], b[3]-b[1]
 	if w <= 0 || h <= 0 || slideW <= 0 || slideH <= 0 {
@@ -596,8 +597,8 @@ func isSmallPicture(b [4]float64, slideW, slideH float64) bool {
 	return w*h/(slideW*slideH) < 0.01
 }
 
-// slideElements 从 slide 的 OfficeArt 形状提取有序元素（表格/文本/图片/图表）。
-// 无法从形状获得任何文本/表格/图片时返回 nil，由旧文本原子路径兜底。
+// slideElements extracts ordered elements (table/text/picture/chart) from the slide's OfficeArt shapes.
+// Returns nil when no text/table/picture is obtained from shapes, letting the legacy text atom path act as fallback.
 func slideElements(slideData []byte, images map[int]Image, slideW, slideH float64, masters map[int][]masterLevel, hyperlinks map[uint32]string, charts map[uint32]*xls.ChartTable) []Element {
 	shapes, groups := collectSlideShapes(slideData, masters, hyperlinks)
 	if len(shapes) == 0 {

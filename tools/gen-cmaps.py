@@ -1,27 +1,31 @@
 #!/usr/bin/env python3
-"""生成 internal/pdf/font/cmaps.bin：预定义 CMap 全量压缩表（v2）。
+"""Generate internal/pdf/font/cmaps.bin: predefined CMap full compressed tables (v2).
 
-数据源：adobe-type-tools/cmap-resources 全仓库（BSD-3-Clause，Adobe
-版权声明须随分发保留，见 NOTICE）。遍历全部 CMap 文件：
-  - 每个 CMap 生成一张 code→CID 表（键 = 文件名，即 /Encoding 名），
-    usecmap 引用按父表解析合并（子表未定义的码回退父表）；
-  - 各 collection 的 cid2code.txt 生成 Ordering 全表（CID→Unicode，
-    键 = GB1/CNS1/Japan1/Korea1）。UCS2 列优先（BMP 内，与
-    UniXX-UCS2-H 同源），缺格取 UTF16-H 列（BMP 外代理对与新增
-    supplement 字符）；同一 CID 多码位取第一个非垂直码。UniXX-UCS2-H
-    反转口径废弃：其 CMap 不含 supplement 拉丁区（Japan1 CID 1-230
-    等），openoffice 类 Ordering=Japan1 装 Latin 文本的文档解不出
-    （poppler-data 同为全表口径，CID 53='T' 可对拍验证）。
+Data source: the whole adobe-type-tools/cmap-resources repository (BSD-3-Clause;
+Adobe copyright notice must be retained on distribution, see NOTICE). Walk all
+CMap files:
+  - Each CMap produces a code->CID table (key = file name, i.e. /Encoding name);
+    usecmap references are resolved and merged into the parent table (codes
+    undefined in the child fall back to the parent);
+  - Each collection's cid2code.txt produces the full Ordering table (CID->Unicode,
+    key = GB1/CNS1/Japan1/Korea1). Prefer the UCS2 column (within BMP, same source
+    as UniXX-UCS2-H), filling gaps from UTF16-H (surrogate pairs outside BMP and
+    new supplement characters); multiple code points for the same CID take the
+    first non-vertical code. The old UniXX-UCS2-H reversed convention is
+    discarded: its CMap lacks the supplement Latin area (Japan1 CID 1-230 etc.),
+    so openoffice-like Ordering=Japan1 documents carrying Latin text fail to
+    decode (poppler-data uses the same full-table convention, CID 53='T' can be
+    cross-checked).
 
-用法：解包 cmap-resources tarball 后运行：
+Usage: after unpacking the cmap-resources tarball:
   python3 tools/gen-cmaps.py /tmp/cmaps-full/cmap-resources-master \
       internal/pdf/font/cmaps.bin
 
-格式（整体 zlib；运行时惰性解析）：uint32 表数；目录 nTables ×
-  {uint8 名长, 名, uint32 offset, uint32 length}；随后各表 blob：
-  uint8 kind（0=code→CID，1=CID→Unicode）+ uint8 码宽（1/2/0=混合）
-  + uint32 spaces 数 + [lo,hi uint32] + uint32 range 数 +
-  [lo,hi,dst uint32]（按 lo 升序）。全部小端。
+Format (whole zlib; parsed lazily at runtime): uint32 table count; directory
+nTables x {uint8 name length, name, uint32 offset, uint32 length}; then each
+table blob: uint8 kind (0=code->CID, 1=CID->Unicode) + uint8 code width
+(1/2/0=mixed) + uint32 spaces count + [lo,hi uint32] + uint32 range count +
+[lo,hi,dst uint32] (ascending by lo). All little-endian.
 """
 import os
 import re
@@ -29,10 +33,10 @@ import struct
 import sys
 import zlib
 
-# cid2code.txt 所在 collection 目录（前缀匹配，目录名带修订号）。
+# Collection directories holding cid2code.txt (prefix match; directory names include revision numbers).
 CID2CODE = {"Adobe-Japan1": "Japan1", "Adobe-GB1": "GB1",
             "Adobe-CNS1": "CNS1", "Adobe-Korea1": "Korea1"}
-# 列定义行：`# o Column 18: Character codes for the "UniJIS-UCS2-H" and ...`
+# Column definition line: `# o Column 18: Character codes for the "UniJIS-UCS2-H" and ...`
 COL_RE = re.compile(r'Column\s+(\d+):\s+Character codes for the "([\w.-]+)"')
 
 
@@ -48,7 +52,7 @@ def zigzag(v):
 
 
 def parse_cmap(path):
-    """解析 CMap：返回 (CMapName, usecmap, spaces, ranges)。"""
+    """Parse a CMap; return (CMapName, usecmap, spaces, ranges)."""
     text = open(path, encoding="latin1").read()
     name = None
     m = re.search(r"/CMapName\s*/([\w.+-]+)", text)
@@ -75,27 +79,31 @@ def parse_cmap(path):
     return name, usecmap, spaces, ranges
 
 
-# 字形变体区：康熙部首/部首补充（2E80-2FDF）、CJK 兼容表意（F900-FAFF）、
-# 兼容形式（FE10-FE4F）。多码位 CID 优先取常规码位——部首/兼容形是
-# 字形呈现，文本提取应取规范拼写（poppler-data 手工表同倾向；实测
-# 四表全量对拍残余差异 0.40%，其中 GB1 竖排兼容形式、PUA 等反而
-# 本口径更正确）。
+# Glyph variant ranges: Kangxi radicals/radicals supplement (2E80-2FDF), CJK
+# compatibility ideographs (F900-FAFF), compatibility forms (FE10-FE4F). For
+# multi-code-point CIDs prefer the regular code point -- radicals/compatibility
+# forms are glyph presentation, text extraction should use canonical spelling
+# (poppler-data hand tables lean the same way; measured full cross-check of the
+# four tables leaves 0.40% difference, where GB1 vertical compatibility forms,
+# PUA etc. are actually more correct under this convention).
 VARIANT_RANGES = ((0x2E80, 0x2FDF), (0xF900, 0xFAFF),
                   (0xFE10, 0xFE19), (0xFE30, 0xFE4F))
 
 
 def pick_code(cell):
-    """cid2code 单元格取 Unicode 码点：逗号分隔多码位先剔垂直码
-    （v 后缀为 -V CMap 的书写码）与字形变体区码位，取首个常规项；
-    全为变体/垂直码时取首项。4 位为 BMP 码点，8 位为 UTF-16 代理对
-    连写（如 d863dcdd → U+18CDD）。无值（*）返回 0。"""
+    """Pick a Unicode code point from a cid2code cell: for comma-separated multiple
+    code points first drop vertical codes (v suffix = writing code for -V CMaps)
+    and glyph variant range code points, then take the first regular entry; if all
+    are variants/vertical codes take the first entry. 4 hex digits = BMP code
+    point, 8 hex digits = UTF-16 surrogate pair concatenation (e.g. d863dcdd ->
+    U+18CDD). No value (*) returns 0."""
     cell = cell.strip()
     if cell in ("", "*"):
         return 0
 
     def val(p):
         v = int(p, 16)
-        if v > 0xFFFF:  # 8 位 UTF-16 代理对
+        if v > 0xFFFF:  # 8-digit UTF-16 surrogate pair
             return 0x10000 + ((v >> 16) - 0xD800) * 0x400 + (v & 0xFFFF) - 0xDC00
         return v
 
@@ -111,22 +119,23 @@ def pick_code(cell):
 
 
 def parse_cid2code(path):
-    """解析 collection 的 cid2code.txt，返回 [(cid, rune)]。按注释列
-    定义定位 UniXX-UCS2-H 列（优先）与 UniXX-UTF16-H 列（补缺）。"""
+    """Parse a collection's cid2code.txt, return [(cid, rune)]. Locate the
+    UniXX-UCS2-H column (preferred) and UniXX-UTF16-H column (fill gaps) via
+    comment column definitions."""
     text = open(path, encoding="latin1").read()
     cols = {}
     for n, name in COL_RE.findall(text):
         cols.setdefault(int(n), name)
     ucs2 = next((n for n, c in sorted(cols.items()) if c.endswith("-UCS2-H")), None)
     if ucs2 is None:
-        raise ValueError(f"{path}: 无 UCS2-H 列定义")
+        raise ValueError(f"{path}: no UCS2-H column definition")
     utf16 = next((n for n, c in sorted(cols.items()) if c.endswith("-UTF16-H")), None)
     out = []
     for line in text.splitlines():
         if not line or line.startswith("#"):
             continue
         f = line.split("\t")
-        if len(f) < ucs2 or not f[0].isdigit():  # "CID" 表头行
+        if len(f) < ucs2 or not f[0].isdigit():  # "CID" header line
             continue
         cid = int(f[0])
         r = pick_code(f[ucs2 - 1])
@@ -138,7 +147,7 @@ def parse_cid2code(path):
 
 
 def points_to_ranges(pts):
-    """CID 点列表合并为线性递增区间 [(lo, hi, dst)]。"""
+    """Merge a CID point list into linear ascending ranges [(lo, hi, dst)]."""
     pts.sort()
     out = []
     for cid, r in pts:
@@ -153,19 +162,19 @@ def main(srcdir, outpath):
     tables = {}
     for root, _, files in os.walk(srcdir):
         if os.sep + "deprecated" in root:
-            continue  # 废弃修订（Japan2/Hojo 等）不入库
+            continue  # skip deprecated revisions (Japan2/Hojo etc.)
         for fn in files:
             path = os.path.join(root, fn)
             try:
                 cname, usecmap, spaces, ranges = parse_cmap(path)
             except Exception as e:
-                print(f"跳过 {fn}: {e}")
+                print(f"skip {fn}: {e}")
                 continue
             tables[fn] = {"name": cname, "usecmap": usecmap,
                           "spaces": spaces, "ranges": ranges}
-    print(f"共 {len(tables)} 个 CMap")
+    print(f"{len(tables)} CMaps")
 
-    # usecmap 解析：子表未定义的码回退父表（迭代至不动点）。
+    # usecmap resolution: codes undefined in the child fall back to the parent (iterate to fixed point).
     for _ in range(4):
         changed = False
         for key, t in tables.items():
@@ -192,7 +201,7 @@ def main(srcdir, outpath):
         b += struct.pack("<I", len(t["ranges"]))
         prevLo = prevDst = 0
         for lo, hi, dst in t["ranges"]:
-            varint(b, lo - prevLo)       # lo 升序，差值非负
+            varint(b, lo - prevLo)       # lo ascending, non-negative delta
             varint(b, hi - lo)           # span
             varint(b, zigzag(dst - prevDst))
             prevLo, prevDst = lo, dst
@@ -201,9 +210,10 @@ def main(srcdir, outpath):
     entries = []
     for key in sorted(tables):
         t = tables[key]
-        # 恒等表剔除：全部范围 dst==lo 的表（Identity-H/Adobe-Identity-0
-        # 等）没有信息量，入库反而让 Identity-H 字体走 predef 路径，
-        # 把本会正确的 CID 恒等回退毒化成 FFFD（语料实测）。
+        # Drop identity tables: tables where all ranges have dst==lo
+        # (Identity-H/Adobe-Identity-0 etc.) carry no information; including them
+        # makes Identity-H fonts take the predef path and poisons the otherwise
+        # correct CID identity fallback into FFFD (measured on corpus).
         if t["ranges"] and all(dst == lo for lo, _, dst in t["ranges"]):
             continue
         widths = set()
@@ -214,11 +224,11 @@ def main(srcdir, outpath):
         width = 0 if (not widths or 1 in widths or len(widths) > 1) else widths.pop()
         entries.append((key, 0, width, blob(key, 0, width, t)))
 
-    # Ordering 全表：各 collection 的 cid2code.txt（CID 全量含 supplement）。
+    # Full Ordering tables: each collection's cid2code.txt (all CIDs including supplements).
     for coll, ordering in CID2CODE.items():
         hits = [p for p in os.listdir(srcdir) if p.startswith(coll + "-")]
         if not hits:
-            print(f"警告: 缺 {coll} collection 目录")
+            print(f"warning: missing {coll} collection directory")
             continue
         pts = parse_cid2code(os.path.join(srcdir, hits[0], "cid2code.txt"))
         uni = points_to_ranges(pts)
@@ -233,8 +243,8 @@ def main(srcdir, outpath):
             prevLo, prevDst = lo, dst
         entries.append((ordering, 1, 0, bytes(tb)))
 
-    # 目录（bytearray 可回填 offset）+ blob 顺序拼接。blob offset
-    # 从 payload 起点计：payload_start = 4 + 全部目录记录长。
+    # Directory (offsets back-filled in bytearray) + blobs concatenated in order.
+    # Blob offsets are relative to the payload start: payload_start = 4 + total directory record size.
     dirlist = [struct.pack("<I", len(entries))]
     dir_size = 4
     for k, _, _, _ in entries:
@@ -252,9 +262,9 @@ def main(srcdir, outpath):
     open(outpath, "wb").write(comp)
     total_ranges = sum(len(t["ranges"]) for t in tables.values())
     nCode = sum(1 for _, kind, _, _ in entries if kind == 0)
-    print(f"表 {len(entries)} 张（code→CID {nCode} + Ordering {len(entries) - nCode}），"
-          f"原始范围 {total_ranges} 条，"
-          f"原始 {len(raw)}B → 压缩 {len(comp)}B")
+    print(f"{len(entries)} tables (code->CID {nCode} + Ordering {len(entries) - nCode}), "
+          f"{total_ranges} raw ranges, "
+          f"raw {len(raw)}B -> compressed {len(comp)}B")
 
 
 if __name__ == "__main__":

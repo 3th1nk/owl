@@ -1,9 +1,11 @@
 package build
 
-// det/rec/cls 的整模型延迟基线（env 门控：OWL_S0B_MODELS）。
-// 注意：后端编译是惰性的（MustRun 首跑触发），Compile 计时为 0；首跑
-// 含惰性编译，与稳态的差即编译成本（实测 det ~70ms，非耗时大头）。
-// 须 GOEXPERIMENT=simd 构建（否则 SIMD 核静默缺失，慢一个数量级）。
+// Full-model latency baseline for det/rec/cls (env-gated by OWL_S0B_MODELS).
+// Note: backend compilation is lazy (triggered by the first MustRun), so Compile
+// timing is 0; the first run includes lazy compilation, and its difference from
+// steady state is compile cost (measured det ~70ms, not the dominant cost).
+// Must be built with GOEXPERIMENT=simd (otherwise SIMD kernels are silently
+// absent and it is an order of magnitude slower).
 
 import (
 	"os"
@@ -23,7 +25,7 @@ func timeSteadyRuns(t *testing.T, backend compute.Backend, modelFile string, bat
 	t.Helper()
 	data, err := os.ReadFile(modelFile)
 	if err != nil {
-		t.Fatalf("读模型: %v", err)
+		t.Fatalf("read model: %v", err)
 	}
 	m, err := onnx.Parse(data)
 	if err != nil {
@@ -41,7 +43,7 @@ func timeSteadyRuns(t *testing.T, backend compute.Backend, modelFile string, bat
 		_ = c.MustRun(in)
 		durs[i] = time.Since(t1)
 	}
-	t.Logf("%s batch%d %v: 首跑(含惰性编译) %v | 稳态 %v %v %v",
+	t.Logf("%s batch%d %v: first run (incl. lazy compile) %v | steady %v %v %v",
 		filepath.Base(modelFile), batchSize, inDims[1:3],
 		durs[0].Round(time.Millisecond),
 		durs[1].Round(time.Millisecond), durs[2].Round(time.Millisecond),
@@ -51,16 +53,16 @@ func timeSteadyRuns(t *testing.T, backend compute.Backend, modelFile string, bat
 func TestModelTiming(t *testing.T) {
 	models := os.Getenv("OWL_S0B_MODELS")
 	if models == "" {
-		t.Skip("需要 OWL_S0B_MODELS")
+		t.Skip("requires OWL_S0B_MODELS")
 	}
 	backend, err := gobackend.New("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// det：两档典型整页尺寸（32 倍数）。
+	// det: two typical full-page sizes (multiples of 32).
 	timeSteadyRuns(t, backend, filepath.Join(models, "det.onnx"), 1, []int{1, 1248, 1760, 3}, 1248*1760*3)
 	timeSteadyRuns(t, backend, filepath.Join(models, "det.onnx"), 1, []int{1, 1504, 2016, 3}, 1504*2016*3)
-	// rec：批 6 宽 640；cls：批 6。
+	// rec: batch 6, width 640; cls: batch 6.
 	timeSteadyRuns(t, backend, filepath.Join(models, "rec.onnx"), 6, []int{6, 48, 640, 3}, 6*48*640*3)
 	timeSteadyRuns(t, backend, filepath.Join(models, "cls.onnx"), 6, []int{6, pipeline.CLS_H, pipeline.CLS_W, 3}, 6*pipeline.CLS_H*pipeline.CLS_W*3)
 }

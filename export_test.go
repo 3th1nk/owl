@@ -5,102 +5,104 @@ import (
 	"testing"
 )
 
-const mdSample = `# 使用手册
+const mdSample = `# User Manual
 
-## 快速开始
+## Getting Started
 
-安装后直接调用。
+Call it directly after installation.
 
-- 步骤甲
-- 步骤乙
+- Step A
+- Step B
 
 ` + "```go\nprintln(\"hi\")\n```" + `
 
-| 名称 | 值 |
+| Name | Value |
 | --- | --- |
-| 甲 | 1 |
+| A | 1 |
 `
 
 func TestMarkdownExportRoundTrip(t *testing.T) {
-	doc := parseSource(t, "手册.md", mdSample)
+	doc := parseSource(t, "manual.md", mdSample)
 	out := Markdown(doc)
 
 	for _, want := range []string{
-		"# 使用手册",
-		"## 快速开始",
-		"安装后直接调用。",
-		"- 步骤甲",
-		"- 步骤乙",
+		"# User Manual",
+		"## Getting Started",
+		"Call it directly after installation.",
+		"- Step A",
+		"- Step B",
 		"```go\nprintln(\"hi\")\n```",
-		// 表格 HTML-in-md：官方评测口径（表头进 thead/th，数据行 tbody/td）。
+		// Table HTML-in-md: official evaluation convention (header in thead/th, data rows in tbody/td).
 		"<table>",
-		"<th>名称</th>",
-		"<td>甲</td>",
+		"<th>Name</th>",
+		"<td>A</td>",
 	} {
 		if !strings.Contains(out, want) {
-			t.Errorf("导出缺少 %q。\n完整输出:\n%s", want, out)
+			t.Errorf("export missing %q.\nfull output:\n%s", want, out)
 		}
 	}
 }
 
 func TestTextExport(t *testing.T) {
-	doc := parseSource(t, "手册.md", mdSample)
+	doc := parseSource(t, "manual.md", mdSample)
 	out := Text(doc)
-	for _, want := range []string{"使用手册", "快速开始", "步骤甲", "名称\t值"} {
+	for _, want := range []string{"User Manual", "Getting Started", "Step A", "Name\tValue"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("纯文本导出缺少 %q。\n完整输出:\n%s", want, out)
+			t.Errorf("text export missing %q.\nfull output:\n%s", want, out)
 		}
 	}
 }
 
 func TestTextExportTable(t *testing.T) {
-	doc := parseSource(t, "表.csv", "a,b\n1,2\n")
+	doc := parseSource(t, "table.csv", "a,b\n1,2\n")
 	out := Text(doc)
 	if !strings.Contains(out, "a\tb") || !strings.Contains(out, "1\t2") {
-		t.Errorf("CSV 表格导出不符:\n%s", out)
+		t.Errorf("CSV table export mismatch:\n%s", out)
 	}
 }
 
-// 格内换行在 md 内嵌 HTML 表中以行内 <br/> 表达（GT 表格的格内换行即
-// br 节点，评测器归一化保留 br；cellHTMLText 统一转义 + 换行转 br）。
+// In-cell line breaks are expressed as inline <br/> in the md embedded HTML
+// table (GT table in-cell breaks are br nodes, the evaluator preserves br
+// during normalization; cellHTMLText escapes uniformly and converts newlines
+// to br).
 func TestMarkdownTableCellBreak(t *testing.T) {
 	td := &TableData{Rows: 2, Cols: 1, Cells: [][]Cell{
-		{{Text: "甲", Header: true}},
-		{{Text: "第一行\n第二行"}},
+		{{Text: "A", Header: true}},
+		{{Text: "Line 1\nLine 2"}},
 	}}
 	out := tableHTML(td)
-	if !strings.Contains(out, "第一行<br/>第二行") || strings.Contains(out, "第一行\n") {
-		t.Errorf("格内换行应渲染为 <br/>:\n%s", out)
+	if !strings.Contains(out, "Line 1<br/>Line 2") || strings.Contains(out, "Line 1\n") {
+		t.Errorf("in-cell newline should render as <br/>:\n%s", out)
 	}
 }
 
 func TestWalkVisitsAll(t *testing.T) {
-	doc := parseSource(t, "手册.md", mdSample)
+	doc := parseSource(t, "manual.md", mdSample)
 	count := 0
 	Walk(doc, func(n *Node) bool {
 		count++
 		return true
 	})
-	// 至少覆盖根 + 标题×2 + 段落 + 列表容器×1 + 列表项×2 + 代码 + 表格。
+	// At least root + 2 headings + paragraph + 1 list container + 2 list items + code + table.
 	if count < 9 {
-		t.Errorf("遍历节点数 = %d, 偏少", count)
+		t.Errorf("visited node count = %d, too few", count)
 	}
 }
 
 func TestHTMLExport(t *testing.T) {
-	doc := parseSource(t, "手册.md", mdSample)
+	doc := parseSource(t, "manual.md", mdSample)
 	out := HTML(doc)
 	for _, want := range []string{
-		"<title>使用手册</title>",
-		"<h1>使用手册</h1>",
-		"<h2>快速开始</h2>",
-		"<p>安装后直接调用。</p>",
-		"<ul>", "<li>步骤甲</li>", "<li>步骤乙</li>",
+		"<title>User Manual</title>",
+		"<h1>User Manual</h1>",
+		"<h2>Getting Started</h2>",
+		"<p>Call it directly after installation.</p>",
+		"<ul>", "<li>Step A</li>", "<li>Step B</li>",
 		"<pre><code class=\"language-go\">println(&quot;hi&quot;)</code></pre>",
-		"<table>", "<th>名称</th>", "<td>甲</td>",
+		"<table>", "<th>Name</th>", "<td>A</td>",
 	} {
 		if !strings.Contains(out, want) {
-			t.Errorf("HTML 导出缺少 %q。\n完整输出:\n%s", want, out)
+			t.Errorf("HTML export missing %q.\nfull output:\n%s", want, out)
 		}
 	}
 }
@@ -113,34 +115,34 @@ func TestHTMLTableHeadSpan(t *testing.T) {
 	doc.Node(tbl).Table = &TableData{
 		Rows: 2, Cols: 3,
 		Cells: [][]Cell{
-			{{Text: "名称", Header: true, ColSpan: 2}, {}, {Text: "值", Header: true}},
-			{{Text: "甲", RowSpan: 2}, {Text: "乙"}, {Text: "1"}},
-			{{}, {Text: "丙"}, {Text: "2"}},
+			{{Text: "Name", Header: true, ColSpan: 2}, {}, {Text: "Value", Header: true}},
+			{{Text: "A", RowSpan: 2}, {Text: "B"}, {Text: "1"}},
+			{{}, {Text: "C"}, {Text: "2"}},
 		},
 	}
 	doc.AddChild(root, tbl)
 	out := HTML(doc)
 	for _, want := range []string{
 		"<thead>",
-		`<th colspan="2">名称</th>`,
-		"<th>值</th>",
-		`<td rowspan="2">甲</td>`,
+		`<th colspan="2">Name</th>`,
+		"<th>Value</th>",
+		`<td rowspan="2">A</td>`,
 		"</thead>",
 		"<tbody>",
-		"<td>丙</td>",
+		"<td>C</td>",
 	} {
 		if !strings.Contains(out, want) {
-			t.Errorf("HTML 表格导出缺少 %q。\n完整输出:\n%s", want, out)
+			t.Errorf("HTML table export missing %q.\nfull output:\n%s", want, out)
 		}
 	}
-	// 被跨度覆盖的零值格不得再产出单元格（乙/1/丙/2 共 4 个实体格）。
+	// Zero-value cells covered by spans must not emit extra cells (4 real cells excluding the rowspan cell).
 	if strings.Count(out, "<td>") != 4 {
-		t.Errorf("覆盖格被重复产出:\n%s", out)
+		t.Errorf("covered cells emitted more than once:\n%s", out)
 	}
 }
 
 func TestContentListExport(t *testing.T) {
-	doc := parseSource(t, "手册.md", mdSample)
+	doc := parseSource(t, "manual.md", mdSample)
 	data, err := ContentList(doc)
 	if err != nil {
 		t.Fatalf("ContentList: %v", err)
@@ -155,7 +157,7 @@ func TestContentListExport(t *testing.T) {
 		`"table_body": "<table>`,
 	} {
 		if !strings.Contains(out, want) {
-			t.Errorf("content_list 缺少 %q。\n完整输出:\n%s", want, out)
+			t.Errorf("content_list missing %q.\nfull output:\n%s", want, out)
 		}
 	}
 }

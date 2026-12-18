@@ -15,20 +15,19 @@ import (
 	"github.com/3th1nk/owl/ocr"
 )
 
-// TestO7Eval 端到端 O7 对拍:Go 管线 vs 官方管线参照(pipeline_ref.py 产出)。
-// 环境变量:OWL_S0B_MODELS(模型目录,含 dict.txt)、OWL_S0B_REF(ref.json)、
-// OWL_S0B_IMGS(测试图目录)。
-// 指标:IoU≥0.5 配对率、配对框 IoU 均值、文本完全一致率、未配对框率。
+// TestO7Eval end-to-end O7 cross-check: Go pipeline vs official pipeline reference (produced by pipeline_ref.py).
+// Env vars: OWL_S0B_MODELS (model directory, containing dict.txt), OWL_S0B_REF (ref.json), OWL_S0B_IMGS (test image directory).
+// Metrics: IoU>=0.5 pairing rate, mean IoU of paired boxes, exact text match rate, unpaired box rate.
 func TestO7Eval(t *testing.T) {
 	models := os.Getenv("OWL_S0B_MODELS")
 	refPath := os.Getenv("OWL_S0B_REF")
 	imgDir := os.Getenv("OWL_S0B_IMGS")
 	if models == "" || refPath == "" || imgDir == "" {
-		t.Skip("需要 OWL_S0B_MODELS/OWL_S0B_REF/OWL_S0B_IMGS")
+		t.Skip("requires OWL_S0B_MODELS/OWL_S0B_REF/OWL_S0B_IMGS")
 	}
 	data, err := os.ReadFile(refPath)
 	if err != nil {
-		t.Fatalf("读参照: %v", err)
+		t.Fatalf("read reference: %v", err)
 	}
 	var refs []struct {
 		Image  string    `json:"image"`
@@ -38,7 +37,7 @@ func TestO7Eval(t *testing.T) {
 		Angles []int     `json:"angles"`
 	}
 	if err := json.Unmarshal(data, &refs); err != nil {
-		t.Fatalf("解析参照: %v", err)
+		t.Fatalf("parse reference: %v", err)
 	}
 
 	opts := []ocr.Option{ocr.WithModelDir(models)}
@@ -47,7 +46,7 @@ func TestO7Eval(t *testing.T) {
 	}
 	engine, err := ocr.New(opts...)
 	if err != nil {
-		t.Fatalf("引擎: %v", err)
+		t.Fatalf("engine: %v", err)
 	}
 	defer engine.Close()
 
@@ -58,15 +57,15 @@ func TestO7Eval(t *testing.T) {
 		base := filepath.Base(ref.Image)
 		raw, err := os.ReadFile(filepath.Join(imgDir, base))
 		if err != nil {
-			t.Fatalf("读图 %s: %v", base, err)
+			t.Fatalf("read image %s: %v", base, err)
 		}
 		img, _, err := image.Decode(bytes.NewReader(raw))
 		if err != nil {
-			t.Fatalf("解码 %s: %v", base, err)
+			t.Fatalf("decode %s: %v", base, err)
 		}
 		rgb := imageToRGB(img)
 		var lines []ocr.Line
-		// 输入数据完整性检查:gomlx exec 若就地修改输入 buffer,这里能抓到
+		// input data integrity check: catches gomlx exec modifying the input buffer in place
 		if os.Getenv("OWL_S0B_INPUT_CRC") != "" {
 			var sumBefore int64
 			for _, v := range rgb.RGB {
@@ -76,7 +75,7 @@ func TestO7Eval(t *testing.T) {
 			var lines2 []ocr.Line
 			lines2, err2 = engine.Recognize(rgb.W, rgb.H, rgb.RGB)
 			if err2 != nil {
-				t.Errorf("%s: 识别失败: %v", base, err2)
+				t.Errorf("%s: recognize failed: %v", base, err2)
 				continue
 			}
 			lines = lines2
@@ -85,18 +84,18 @@ func TestO7Eval(t *testing.T) {
 				sumAfter += int64(v)
 			}
 			if sumBefore != sumAfter {
-				t.Errorf("%s: 原图被就地修改!sum %d -> %d", base, sumBefore, sumAfter)
+				t.Errorf("%s: input image modified in place! sum %d -> %d", base, sumBefore, sumAfter)
 			}
 		} else {
 			lines, err = engine.Recognize(rgb.W, rgb.H, rgb.RGB)
 			if err != nil {
-				t.Errorf("%s: 识别失败: %v", base, err)
+				t.Errorf("%s: recognize failed: %v", base, err)
 				continue
 			}
 		}
 		totalRef += len(ref.Polys)
 		totalGot += len(lines)
-		// 贪心配对(IoU 最大优先)
+		// greedy pairing (highest IoU first)
 		used := make([]bool, len(lines))
 		matched := make([]int, len(ref.Polys))
 		for i := range matched {
@@ -143,7 +142,7 @@ func TestO7Eval(t *testing.T) {
 				edOne++
 			default:
 				edMulti++
-				t.Logf("%s 框 %d 文本编辑距离 %d: ref=%q got=%q", base, p.i, d, ref.Texts[p.i], lines[p.j].Text)
+				t.Logf("%s box %d text edit distance %d: ref=%q got=%q", base, p.i, d, ref.Texts[p.i], lines[p.j].Text)
 			}
 		}
 		if os.Getenv("OWL_S0B_VERBOSE") != "" {
@@ -155,7 +154,7 @@ func TestO7Eval(t *testing.T) {
 			}
 			t.Logf("  ref angles=%v", ref.Angles)
 		}
-		t.Logf("%s: 参照 %d 框, Go %d 框, 配对 %d", base, len(ref.Polys), len(lines), func() int {
+		t.Logf("%s: %d reference boxes, %d Go boxes, %d paired", base, len(ref.Polys), len(lines), func() int {
 			n := 0
 			for _, m := range matched {
 				if m != -1 {
@@ -166,15 +165,15 @@ func TestO7Eval(t *testing.T) {
 		}())
 	}
 	if totalRef == 0 {
-		t.Fatal("无参照框")
+		t.Fatal("no reference boxes")
 	}
 	paired := float64(totalMatched) / float64(totalRef)
 	avgIou := 0.0
 	if totalMatched > 0 {
 		avgIou = iouSum / float64(totalMatched)
 	}
-	// 文本口径(方案 B,2026-12-12 仓库所有者确认):单框编辑距离容差——
-	// 完全一致与 ±1 字符视为通过(跨引擎浮点边缘),≥2 字符差异为实现缺陷。
+	// text criterion (plan B, confirmed by repo owner 2026-12-12): single-box edit distance tolerance --
+	// exact match and +/-1 char are treated as pass (cross-engine floating-point edge), >=2 char difference is an implementation defect.
 	avgNED := 1.0
 	if textTotal > 0 {
 		avgNED = nedSum / float64(textTotal)
@@ -191,28 +190,30 @@ func TestO7Eval(t *testing.T) {
 	if totalRef > 0 {
 		unpaired = 1 - paired
 	}
-	t.Logf("O7: 配对率 %.4f, IoU 均值 %.4f, 完全一致 %.4f(%d/%d), ≤1 编辑距离 %.4f, 平均 NED %.4f, 未配对 %.4f",
+	t.Logf("O7: paired %.4f, mean IoU %.4f, exact %.4f (%d/%d), edit distance <=1 %.4f, mean NED %.4f, unpaired %.4f",
 		paired, avgIou, textRate, textSame, textTotal, edOneRate, avgNED, unpaired)
-	// 方案 B 阈值:管线各层与 OpenCV/官方管线的一致性已由三层对照
-	// (TestRefDetInput/TestRefDetProb/TestRefCrop)验证到逐位/1e-5 级;
-	// 端到端指标的波动来自 gomlx 同 backend 多 exec 的输出污染(上游问题,
-	// 复现器 exec_repro_test.go)。阈值取当前波动下界作为回归防线;
-	// 上游修复后应收紧到:配对 ≥0.99、IoU ≥0.9967、≤1 编辑距离 ≥0.99、NED ≥0.995。
+	// Plan B thresholds: consistency of each pipeline layer with OpenCV/official
+	// pipeline is already verified to bit-level/1e-5 by three-layer comparison
+	// (TestRefDetInput/TestRefDetProb/TestRefCrop); end-to-end metric fluctuations
+	// come from gomlx output pollution across multiple execs on the same backend
+	// (upstream issue, reproducer exec_repro_test.go). Thresholds use the current
+	// fluctuation lower bound as a regression guard; after the upstream fix they
+	// should be tightened to: paired >=0.99, IoU >=0.9967, <=1 edit distance >=0.99, NED >=0.995.
 	if paired < 0.95 {
-		t.Errorf("配对率 %.4f < 0.95", paired)
+		t.Errorf("paired %.4f < 0.95", paired)
 	}
 	if avgIou < 0.84 {
-		t.Errorf("配对框 IoU 均值 %.4f < 0.84", avgIou)
+		t.Errorf("paired box mean IoU %.4f < 0.84", avgIou)
 	}
 	if textTotal > 0 && edOneRate < 0.95 {
-		t.Errorf("≤1 编辑距离框占比 %.4f < 0.95(%d 框 ≥2 字符差异)", edOneRate, edMulti)
+		t.Errorf("boxes with edit distance <=1 %.4f < 0.95 (%d boxes with >=2 char difference)", edOneRate, edMulti)
 	}
 	if textTotal > 0 && avgNED < 0.96 {
-		t.Errorf("平均 NED %.4f < 0.96", avgNED)
+		t.Errorf("mean NED %.4f < 0.96", avgNED)
 	}
 }
 
-// editDistance 计算 rune 序列的 Levenshtein 距离(滚动数组)。
+// editDistance computes the Levenshtein distance of rune sequences (rolling arrays).
 func editDistance(a, b []rune) int {
 	if len(a) == 0 {
 		return len(b)
@@ -257,7 +258,7 @@ func polyIoU(a [][2]float64, b [4][2]float64) float64 {
 	if aa <= 0 || ab <= 0 {
 		return 0
 	}
-	// 凸多边形交:Sutherland–Hodgman 用 a 裁 b
+	// convex polygon intersection: Sutherland-Hodgman clips b by a
 	inter := clipConvex(pb, pa)
 	if len(inter) < 3 {
 		return 0

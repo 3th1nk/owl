@@ -9,7 +9,7 @@ import (
 	"github.com/3th1nk/owl/internal/rtf"
 )
 
-// parseRTF 把 RTF 解析为 IR：段落（标题/列表/正文）、表格与 \pict 图片。
+// parseRTF parses RTF into IR: paragraphs (title/list/body), tables and \pict images.
 func parseRTF(ctx context.Context, doc *Document, data []byte, store ResourceStore) error {
 	blocks, meta, err := rtf.Parse(data)
 	if err != nil {
@@ -127,7 +127,8 @@ func parseRTF(ctx context.Context, doc *Document, data []byte, store ResourceSto
 	return nil
 }
 
-// rtfRowsTableData 把 RTF 表格行（含格内嵌套表）转为 IR 表格网格。
+// rtfRowsTableData converts RTF table rows (including nested tables in cells)
+// into an IR table grid.
 func rtfRowsTableData(rows [][]rtf.Cell) *TableData {
 	td := &TableData{}
 	for _, row := range rows {
@@ -143,7 +144,8 @@ func rtfRowsTableData(rows [][]rtf.Cell) *TableData {
 	}
 	td.Rows = len(td.Cells)
 	for _, row := range td.Cells {
-		// 行已按网格补齐跨度占位格，列宽即行内格数。
+		// Rows are already padded with span placeholder cells on the grid, so
+		// column count is the row's cell count.
 		if len(row) > td.Cols {
 			td.Cols = len(row)
 		}
@@ -151,7 +153,7 @@ func rtfRowsTableData(rows [][]rtf.Cell) *TableData {
 	return td
 }
 
-// attachRTFExtras 给段落节点挂接链接目标与 \pict 图片子节点。
+// attachRTFExtras attaches link targets and \pict image child nodes to a paragraph node.
 func attachRTFExtras(doc *Document, ctx context.Context, store ResourceStore, id NodeID, b rtf.Block) {
 	if len(b.Links) > 0 {
 		if n := doc.Node(id); n != nil {
@@ -177,7 +179,7 @@ func attachRTFExtras(doc *Document, ctx context.Context, store ResourceStore, id
 	}
 }
 
-// isBulletMarker 判断列表标记是否为项目符号（非编号）。
+// isBulletMarker reports whether a list marker is a bullet (not numbering).
 func isBulletMarker(marker string) bool {
 	marker = strings.TrimSpace(marker)
 	if marker == "" {

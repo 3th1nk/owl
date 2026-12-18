@@ -6,18 +6,18 @@ import (
 	xhtml "golang.org/x/net/html"
 )
 
-// score 为节点的候选评分（对应 JS 的 node.readability.contentScore）。
+// score holds a node's candidate score (JS node.readability.contentScore).
 type score struct {
 	contentScore float64
 }
 
-// attempt 记录一轮降级尝试的产出（对应 JS 的 _attempts）。
+// attempt records one fallback attempt's output (JS _attempts).
 type attempt struct {
 	content    *xhtml.Node
 	textLength int
 }
 
-// Extractor 在文档副本上执行正文抽取。
+// Extractor runs main-content extraction on a copy of the document.
 type Extractor struct {
 	doc       *xhtml.Node
 	body      *xhtml.Node
@@ -28,16 +28,19 @@ type Extractor struct {
 	attempts  []attempt
 }
 
-// Extract 从解析好的 HTML 文档中抽取正文，返回正文子树的根节点
-// （独立 DIV）。失败返回 nil，由调用方回退到全文档转换。
-// root 应为 html.Parse 的返回值；抽取会在文档副本上进行，不影响 root。
+// Extract extracts main content from a parsed HTML document and returns the
+// root node of the content subtree (a standalone DIV). It returns nil on
+// failure so the caller falls back to full-document conversion.
+// root should be the result of html.Parse; extraction runs on a document copy
+// and does not affect root.
 func Extract(root *xhtml.Node) *xhtml.Node {
 	content, _ := ExtractWithPaths(root)
 	return content
 }
 
-// ExtractWithPaths 同 Extract，额外返回副本元素节点到原文档 DOM 路径的映射，
-// 使下游在 readability 模式下也能产出与完整原树一致的溯源路径。
+// ExtractWithPaths is like Extract but also returns a map from copied element
+// nodes to their original DOM paths, so downstream in readability mode can
+// produce provenance paths matching the full original tree.
 func ExtractWithPaths(root *xhtml.Node) (*xhtml.Node, map[*xhtml.Node]string) {
 	paths := map[*xhtml.Node]string{}
 	e := &Extractor{
@@ -60,7 +63,7 @@ func ExtractWithPaths(root *xhtml.Node) (*xhtml.Node, map[*xhtml.Node]string) {
 	return content, e.origPaths
 }
 
-// findByTag 在子树中找第一个指定标签的元素。
+// findByTag finds the first element with the given tag in the subtree.
 func (e *Extractor) findByTag(n *xhtml.Node, name string) *xhtml.Node {
 	found := CollectByTag(n, name)
 	if len(found) == 0 {
@@ -69,12 +72,12 @@ func (e *Extractor) findByTag(n *xhtml.Node, name string) *xhtml.Node {
 	return found[0]
 }
 
-// nodeScore 取节点评分，未初始化返回 nil。
+// nodeScore returns a node's score, or nil if uninitialized.
 func (e *Extractor) nodeScore(n *xhtml.Node) *score {
 	return e.scores[n]
 }
 
-// initializeNode 初始化节点评分（对应 _initializeNode）。
+// initializeNode initializes a node's score (JS _initializeNode).
 func (e *Extractor) initializeNode(n *xhtml.Node) {
 	s := &score{contentScore: 0}
 	switch tag(n) {
@@ -91,14 +94,15 @@ func (e *Extractor) initializeNode(n *xhtml.Node) {
 	e.scores[n] = s
 }
 
-// flagIsActive 判断开关位是否激活。
+// flagIsActive reports whether a flag bit is set.
 func (e *Extractor) flagIsActive(flag int) bool { return e.flags&flag > 0 }
 
-// removeFlag 关闭开关位。
+// removeFlag clears a flag bit.
 func (e *Extractor) removeFlag(flag int) { e.flags &^= flag }
 
-// getNextNode 深度优先遍历的下一节点（对应 _getNextNode）。
-// ignoreSelfAndKids 表示当前节点即将被移除，从其后兄弟继续。
+// getNextNode returns the next node in depth-first traversal (JS _getNextNode).
+// ignoreSelfAndKids means the current node is about to be removed; continue
+// from its next sibling.
 func (e *Extractor) getNextNode(node *xhtml.Node, ignoreSelfAndKids bool) *xhtml.Node {
 	if !ignoreSelfAndKids {
 		if c := firstElement(node); c != nil {
@@ -116,15 +120,15 @@ func (e *Extractor) getNextNode(node *xhtml.Node, ignoreSelfAndKids bool) *xhtml
 	return nil
 }
 
-// removeAndGetNext 摘除节点并返回遍历上的下一节点。
+// removeAndGetNext removes the node and returns the next node in traversal.
 func (e *Extractor) removeAndGetNext(node *xhtml.Node) *xhtml.Node {
 	next := e.getNextNode(node, true)
 	removeNode(node)
 	return next
 }
 
-// nextNodeSkipBlank 跳过空白文本节点，返回下一个非空白节点
-// （对应 _nextNode，仅 replaceBrs 使用）。
+// nextNodeSkipBlank skips whitespace text nodes and returns the next
+// non-whitespace node (JS _nextNode, only used by replaceBrs).
 func nextNodeSkipBlank(node *xhtml.Node) *xhtml.Node {
 	for node != nil && !isElement(node) &&
 		readabilityRegexps.whitespace.MatchString(TextContent(node)) {
@@ -133,20 +137,21 @@ func nextNodeSkipBlank(node *xhtml.Node) *xhtml.Node {
 	return node
 }
 
-// grabArticle 为 grabArticle 主循环：预清洗、评分、选块、兄弟合并、
-// 清理，文本长度不足时按轮降级重试（对应 _grabArticle）。
+// grabArticle is the main loop: pre-clean, score, pick a block, merge
+// siblings, clean up, and retry with fallback rounds when the text is too
+// short (JS _grabArticle).
 func (e *Extractor) grabArticle() *xhtml.Node {
 	page := e.body
 	if page == nil {
 		return nil
 	}
 
-	// 缓存页面内容供降级重试时恢复；恢复用深拷贝避免与被搬移节点冲突。
+	// Cache page content for fallback retries; recover via deep copy to avoid conflicts with moved nodes.
 	pageCache := e.cloneChildren(page)
 	var articleContent *xhtml.Node
 
 	for {
-		// 恢复页面到初始状态，重置每轮状态。
+		// Restore the page to its initial state and reset per-round state.
 		e.restoreChildren(page, pageCache)
 		e.scores = map[*xhtml.Node]*score{}
 		stripUnlikelyCandidates := e.flagIsActive(flagStripUnlikelys)
@@ -157,7 +162,7 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 			node = e.doc
 		}
 
-		// 预清洗遍历。
+		// Pre-clean traversal.
 		for node != nil {
 			matchString := classAttr(node) + " " + idAttr(node)
 
@@ -198,14 +203,14 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 				elementsToScore = append(elementsToScore, node)
 			}
 
-			// 无块级子元素的 DIV 归一化为 P。
+			// Normalize DIVs without block-level children to P.
 			if tag(node) == "DIV" {
 				node, elementsToScore = e.normalizeDiv(node, elementsToScore)
 			}
 			node = e.getNextNode(node, false)
 		}
 
-		// 段落评分：分数分摊到各级祖先。
+		// Paragraph scoring: distribute scores to ancestor levels.
 		var candidates []*xhtml.Node
 		for _, el := range elementsToScore {
 			if el.Parent == nil || !isElement(el.Parent) {
@@ -249,7 +254,7 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 			}
 		}
 
-		// 按链接密度折算后选出头部候选。
+		// Select top candidates after adjusting by link density.
 		var topCandidates []*xhtml.Node
 		for _, candidate := range candidates {
 			candidateScore := e.scores[candidate].contentScore * (1 - e.linkDensity(candidate))
@@ -276,7 +281,7 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 		var parentOfTopCandidate *xhtml.Node
 
 		if topCandidate == nil || tag(topCandidate) == "BODY" {
-			// 无候选时以 body 全部内容兜底，装入新建 DIV。
+			// No candidate: fall back to all body content wrapped in a new DIV.
 			topCandidate = createElement("div")
 			for c := page.FirstChild; c != nil; {
 				next := c.NextSibling
@@ -286,7 +291,7 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 			moveTo(page, topCandidate)
 			e.initializeNode(topCandidate)
 		} else {
-			// 多个候选分数接近时，寻找共同祖先作为更好的 topCandidate。
+			// When several candidates have close scores, look for a common ancestor as a better topCandidate.
 			var alternativeCandidateAncestors [][]*xhtml.Node
 			for i := 1; i < len(topCandidates); i++ {
 				if e.scores[topCandidates[i]].contentScore/e.scores[topCandidate].contentScore >= 0.75 {
@@ -320,7 +325,7 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 				e.initializeNode(topCandidate)
 			}
 
-			// 父链上分数更高则上移。
+			// Move up if an ancestor on the parent chain has a higher score.
 			parentOfTopCandidate = topCandidate.Parent
 			lastScore := e.scores[topCandidate].contentScore
 			scoreThreshold := lastScore / 3
@@ -341,7 +346,7 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 				parentOfTopCandidate = parentOfTopCandidate.Parent
 			}
 
-			// 独生子则继续上移，便于兄弟合并。
+			// Keep moving up through single-child ancestors to aid sibling merging.
 			parentOfTopCandidate = topCandidate.Parent
 			for parentOfTopCandidate != nil && tag(parentOfTopCandidate) != "BODY" &&
 				len(ElementChildren(parentOfTopCandidate)) == 1 {
@@ -353,7 +358,7 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 			}
 		}
 
-		// 兄弟合并：把相关内容的兄弟节点并入正文容器。
+		// Sibling merge: move sibling nodes with related content into the article container.
 		articleContent = createElement("div")
 		siblingScoreThreshold := math.Max(10, e.scores[topCandidate].contentScore*0.2)
 		parentOfTopCandidate = topCandidate.Parent
@@ -394,7 +399,7 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 					setTag(sibling, "div")
 				}
 				moveTo(articleContent, sibling)
-				// 节点被移走后重新取兄弟列表，并回退下标重访。
+				// Re-fetch the sibling list after moving a node and revisit at the same index.
 				siblings = ElementChildren(parentOfTopCandidate)
 				s--
 			}
@@ -416,7 +421,7 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 			case e.flagIsActive(flagCleanConditionally):
 				e.removeFlag(flagCleanConditionally)
 			default:
-				// 各轮降级都失败：取文本最长的一轮。
+				// All fallback rounds failed: take the round with the longest text.
 				sortAttemptsDesc(e.attempts)
 				if e.attempts[0].textLength == 0 {
 					return nil
@@ -432,10 +437,11 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 	}
 }
 
-// normalizeDiv 把无块级子元素的 DIV 归一化为 P（对应 grabArticle 内的
-// DIV 处理段），返回遍历应继续的节点与更新后的待评分列表。
+// normalizeDiv normalizes DIVs without block-level children to P (the DIV
+// handling in grabArticle), returning the node to continue traversal from and
+// the updated list to score.
 func (e *Extractor) normalizeDiv(node *xhtml.Node, elementsToScore []*xhtml.Node) (*xhtml.Node, []*xhtml.Node) {
-	// 把连续的短语内容包进段落。
+	// Wrap consecutive phrasing content in paragraphs.
 	child := node.FirstChild
 	for child != nil {
 		nextSibling := child.NextSibling
@@ -449,7 +455,7 @@ func (e *Extractor) normalizeDiv(node *xhtml.Node, elementsToScore []*xhtml.Node
 				continue
 			}
 			nextSibling = child
-			// 去除首尾空白。
+			// Trim leading and trailing whitespace.
 			for len(frag) > 0 && isWhitespace(frag[0]) {
 				frag = frag[1:]
 			}
@@ -471,13 +477,13 @@ func (e *Extractor) normalizeDiv(node *xhtml.Node, elementsToScore []*xhtml.Node
 		child = nextSibling
 	}
 
-	// 仅含单个 P 且链接密度低的 DIV 直接替换为该 P。
+	// A DIV containing only a single P with low link density is replaced by that P.
 	if hasSingleTagInsideElement(node, "p") && e.linkDensity(node) < 0.25 {
 		newNode := firstElement(node)
 		replaceWith(node, newNode)
 		return newNode, append(elementsToScore, newNode)
 	}
-	// 无任何块级子元素的 DIV 改标为 P。
+	// A DIV with no block-level children is retagged as P.
 	if !hasChildBlockElement(node) {
 		setTag(node, "p")
 		return node, append(elementsToScore, node)
@@ -485,7 +491,8 @@ func (e *Extractor) normalizeDiv(node *xhtml.Node, elementsToScore []*xhtml.Node
 	return node, elementsToScore
 }
 
-// restoreChildren 用缓存副本恢复 page 的全部子节点，并同步原树路径映射。
+// restoreChildren restores all children of page from cached copies and syncs
+// the original-tree path map.
 func (e *Extractor) restoreChildren(page *xhtml.Node, cache *xhtml.Node) {
 	for c := page.FirstChild; c != nil; {
 		next := c.NextSibling
@@ -497,7 +504,8 @@ func (e *Extractor) restoreChildren(page *xhtml.Node, cache *xhtml.Node) {
 	}
 }
 
-// cloneChildren 深拷贝节点的全部子节点为一个临时容器，并同步原树路径映射。
+// cloneChildren deep-copies all children of n into a temporary container and
+// syncs the original-tree path map.
 func (e *Extractor) cloneChildren(n *xhtml.Node) *xhtml.Node {
 	container := createElement("div")
 	for c := n.FirstChild; c != nil; c = c.NextSibling {

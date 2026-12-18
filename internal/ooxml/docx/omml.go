@@ -1,8 +1,9 @@
 package docx
 
-// OMML（Office Math Markup Language，ECMA-376 Part 1 §22.1）转 LaTeX。
-// 覆盖核心数学结构（分数、上下标、根号、N 元算符、定界符、矩阵、方程组、
-// 函数、极限、重音、上下划线、分组括号）与常用 Unicode 数学符号。
+// OMML (Office Math Markup Language, ECMA-376 Part 1 §22.1) to LaTeX.
+// Covers core math structures (fractions, scripts, radicals, N-ary operators,
+// delimiters, matrices, equation arrays, functions, limits, accents,
+// overlines/underlines, grouping braces) and common Unicode math symbols.
 
 import (
 	"strings"
@@ -11,7 +12,7 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// ommlToLatex 把 m:oMathPara 或 m:oMath 子树转换为 LaTeX 字符串。
+// ommlToLatex converts an m:oMathPara or m:oMath subtree to a LaTeX string.
 func ommlToLatex(n *ooxml.TreeNode) string {
 	if n == nil {
 		return ""
@@ -19,11 +20,12 @@ func ommlToLatex(n *ooxml.TreeNode) string {
 	return strings.TrimSpace(renderOMML(n, 0))
 }
 
-// OMMLToLatex 供其他内部后端（如 RTF Office Math）复用 OMML→LaTeX 转换。
+// OMMLToLatex reuses OMML->LaTeX conversion in other internal backends (e.g. RTF Office Math).
 func OMMLToLatex(n *ooxml.TreeNode) string { return ommlToLatex(n) }
 
-// mathNodeText 收集 t 元素及其嵌套子元素的文本。docx 的 m:t 是叶子，
-// 但 RTF→OMML 构造可能产生 t 包 run 的嵌套形态（对齐 DocVortex 的构造）。
+// mathNodeText collects text from t elements and their nested children. m:t
+// is a leaf in docx, but RTF->OMML construction may produce t wrapping runs
+// (aligned with DocVortex's construction).
 func mathNodeText(n *ooxml.TreeNode) string {
 	if n == nil {
 		return ""
@@ -36,7 +38,7 @@ func mathNodeText(n *ooxml.TreeNode) string {
 	return b.String()
 }
 
-// renderOMML 递归渲染 OMML 节点，depth 为嵌套深度守卫。
+// renderOMML recursively renders an OMML node; depth guards nesting.
 func renderOMML(n *ooxml.TreeNode, depth int) string {
 	if n == nil || depth > 64 {
 		return ""
@@ -62,7 +64,7 @@ func renderOMML(n *ooxml.TreeNode, depth int) string {
 	case "t":
 		return mathTextToLatex(mathNodeText(n))
 
-	case "f": // 分数
+	case "f": // fraction
 		num := strings.TrimSpace(renderOMML(n.Child("num"), depth+1))
 		den := strings.TrimSpace(renderOMML(n.Child("den"), depth+1))
 		typ := childVal(n.Child("fPr"), "type")
@@ -75,7 +77,7 @@ func renderOMML(n *ooxml.TreeNode, depth int) string {
 			return `\frac{` + num + "}{" + den + "}"
 		}
 
-	case "sSup": // 上标
+	case "sSup": // superscript
 		base := renderOMML(n.Child("e"), depth+1)
 		sup := strings.TrimSpace(renderOMML(n.Child("sup"), depth+1))
 		if sup == "" {
@@ -83,7 +85,7 @@ func renderOMML(n *ooxml.TreeNode, depth int) string {
 		}
 		return base + "^{" + sup + "}"
 
-	case "sSub": // 下标
+	case "sSub": // subscript
 		base := renderOMML(n.Child("e"), depth+1)
 		sub := strings.TrimSpace(renderOMML(n.Child("sub"), depth+1))
 		if sub == "" {
@@ -91,7 +93,7 @@ func renderOMML(n *ooxml.TreeNode, depth int) string {
 		}
 		return base + "_{" + sub + "}"
 
-	case "sSubSup": // 上下标
+	case "sSubSup": // subscript and superscript
 		base := renderOMML(n.Child("e"), depth+1)
 		sub := strings.TrimSpace(renderOMML(n.Child("sub"), depth+1))
 		sup := strings.TrimSpace(renderOMML(n.Child("sup"), depth+1))
@@ -105,7 +107,7 @@ func renderOMML(n *ooxml.TreeNode, depth int) string {
 		}
 		return b.String()
 
-	case "sPre": // 前上下标
+	case "sPre": // pre-sub/superscript
 		base := renderOMML(n.Child("e"), depth+1)
 		sub := strings.TrimSpace(renderOMML(n.Child("sub"), depth+1))
 		sup := strings.TrimSpace(renderOMML(n.Child("sup"), depth+1))
@@ -120,7 +122,7 @@ func renderOMML(n *ooxml.TreeNode, depth int) string {
 		b.WriteString(base)
 		return b.String()
 
-	case "rad": // 根号
+	case "rad": // radical
 		body := strings.TrimSpace(renderOMML(n.Child("e"), depth+1))
 		degHide := childVal(n.Child("radPr"), "degHide") == "1"
 		deg := ""
@@ -132,7 +134,7 @@ func renderOMML(n *ooxml.TreeNode, depth int) string {
 		}
 		return `\sqrt{` + body + "}"
 
-	case "nary": // N 元算符（求和/积分/连乘等；ECMA-376 §22.1.2.70 缺省 chr 为 ∫）
+	case "nary": // N-ary operator (sum/integral/product etc.; ECMA-376 §22.1.2.70 default chr is ∫)
 		pr := n.Child("naryPr")
 		chr := childVal(pr, "chr")
 		if chr == "" {
@@ -159,7 +161,7 @@ func renderOMML(n *ooxml.TreeNode, depth int) string {
 		}
 		return b.String()
 
-	case "d": // 定界符括号
+	case "d": // delimiter parentheses
 		pr := n.Child("dPr")
 		beg := "("
 		if pr != nil && pr.Child("begChr") != nil {
@@ -183,7 +185,7 @@ func renderOMML(n *ooxml.TreeNode, depth int) string {
 		}
 		return `\left` + delimLatex(beg) + inner + `\right` + delimLatex(end)
 
-	case "m": // 矩阵
+	case "m": // matrix
 		var rows []string
 		for _, mr := range n.ChildrenOf("mr") {
 			var cols []string
@@ -194,14 +196,14 @@ func renderOMML(n *ooxml.TreeNode, depth int) string {
 		}
 		return `\begin{matrix}` + strings.Join(rows, ` \\ `) + `\end{matrix}`
 
-	case "eqArr": // 方程组
+	case "eqArr": // equation array
 		var rows []string
 		for _, e := range n.ChildrenOf("e") {
 			rows = append(rows, strings.TrimSpace(renderOMML(e, depth+1)))
 		}
 		return `\begin{aligned}` + strings.Join(rows, ` \\ `) + `\end{aligned}`
 
-	case "func": // 函数应用（sin / cos / lim / log 等）
+	case "func": // function application (sin / cos / lim / log etc.)
 		fn := strings.TrimSpace(renderOMML(n.Child("fName"), depth+1))
 		arg := strings.TrimSpace(renderOMML(n.Child("e"), depth+1))
 		if latexFuncNames[fn] {
@@ -212,7 +214,7 @@ func renderOMML(n *ooxml.TreeNode, depth int) string {
 		}
 		return fn + " " + arg
 
-	case "limLow": // 下极限
+	case "limLow": // lower limit
 		base := strings.TrimSpace(renderOMML(n.Child("e"), depth+1))
 		lim := strings.TrimSpace(renderOMML(n.Child("lim"), depth+1))
 		if latexFuncNames[base] {
@@ -223,17 +225,17 @@ func renderOMML(n *ooxml.TreeNode, depth int) string {
 		}
 		return `\underset{` + lim + "}{" + base + "}"
 
-	case "limUpp": // 上极限
+	case "limUpp": // upper limit
 		base := strings.TrimSpace(renderOMML(n.Child("e"), depth+1))
 		lim := strings.TrimSpace(renderOMML(n.Child("lim"), depth+1))
 		return `\overset{` + lim + "}{" + base + "}"
 
-	case "acc": // 重音符（hat / vec / bar / tilde / dot 等）
+	case "acc": // accent (hat / vec / bar / tilde / dot etc.)
 		chr := childVal(n.Child("accPr"), "chr")
 		body := strings.TrimSpace(renderOMML(n.Child("e"), depth+1))
 		return accentLatex(chr) + "{" + body + "}"
 
-	case "bar": // 上/下划线
+	case "bar": // overline/underline
 		pos := childVal(n.Child("barPr"), "pos")
 		body := strings.TrimSpace(renderOMML(n.Child("e"), depth+1))
 		if pos == "bot" {
@@ -241,7 +243,7 @@ func renderOMML(n *ooxml.TreeNode, depth int) string {
 		}
 		return `\overline{` + body + "}"
 
-	case "groupChr": // 上/下花括号
+	case "groupChr": // overbrace/underbrace
 		pos := childVal(n.Child("groupChrPr"), "pos")
 		body := strings.TrimSpace(renderOMML(n.Child("e"), depth+1))
 		if pos == "top" {
@@ -257,11 +259,11 @@ func renderOMML(n *ooxml.TreeNode, depth int) string {
 		"limLowPr", "limUppPr", "accPr", "barPr", "groupChrPr",
 		"boxPr", "borderBoxPr", "phantPr", "rPr", "ctrlPr", "argPr",
 		"del", "moveFrom":
-		// 属性节点与修订删除子树不产出公式文本。
+		// Property nodes and tracked-deletion subtrees produce no formula text.
 		return ""
 
 	default:
-		// 穿透 w:ins / w:moveTo / w:sdt 等包装节点。
+		// Descend through wrapper nodes such as w:ins / w:moveTo / w:sdt.
 		return renderOMMLChildren(n, depth+1)
 	}
 }
@@ -273,7 +275,7 @@ func renderOMMLChildren(n *ooxml.TreeNode, depth int) string {
 		if part == "" {
 			continue
 		}
-		// 若前一段以 LaTeX 宏字母结尾且新段以 ASCII 字母开头，补空格防粘连。
+		// If the previous part ends with a LaTeX macro letter and the new part starts with an ASCII letter, insert a space to avoid merging.
 		if b.Len() > 0 && endsWithLatexMacro(b.String()) && isASCIILetter(part[0]) {
 			b.WriteByte(' ')
 		}
@@ -282,7 +284,7 @@ func renderOMMLChildren(n *ooxml.TreeNode, depth int) string {
 	return b.String()
 }
 
-// renderMathRun 渲染 m:r：处理 m:rPr 的普通文本标记（nor）与 m:t 文本。
+// renderMathRun renders m:r: handles the normal-text flag (nor) in m:rPr and m:t text.
 func renderMathRun(r *ooxml.TreeNode) string {
 	normalText := false
 	if rPr := r.Child("rPr"); rPr != nil && rPr.Child("nor") != nil {
@@ -307,8 +309,9 @@ func renderMathRun(r *ooxml.TreeNode) string {
 	return mathTextToLatex(s)
 }
 
-// mathTextToLatex 把公式 run 中的 Unicode 数学符号转为 LaTeX 宏，
-// 宏后紧跟 ASCII 字母时自动插空格防粘连（如 "αx" → "\alpha x"）。
+// mathTextToLatex converts Unicode math symbols in a formula run to LaTeX
+// macros, inserting a space after a macro followed by an ASCII letter to
+// avoid merging (e.g. "αx" -> "\alpha x").
 func mathTextToLatex(s string) string {
 	var b strings.Builder
 	prevMacro := false
@@ -323,7 +326,7 @@ func mathTextToLatex(s string) string {
 		}
 		prevMacro = false
 		if r == '\u2061' || r == '\u2062' || r == '\u2063' {
-			// Unicode 不可见函数应用/乘号/分隔符跳过。
+			// Skip Unicode invisible function application/multiplication/separator chars.
 			continue
 		}
 		if unicode.IsControl(r) && r != ' ' {
@@ -348,7 +351,7 @@ func isASCIILetter(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
-// endsWithLatexMacro 判断字符串是否以 "\xxx" 形式的字母宏结尾。
+// endsWithLatexMacro reports whether s ends with an alphabetic macro of the form "\xxx".
 func endsWithLatexMacro(s string) bool {
 	i := len(s) - 1
 	if i < 1 || !isASCIILetter(s[i]) {
@@ -466,7 +469,7 @@ var latexFuncNames = map[string]bool{
 }
 
 var ommlRuneMap = map[rune]string{
-	// 希腊字母（小写及常见变体）
+	// Greek letters (lowercase and common variants)
 	'α': `\alpha`, 'β': `\beta`, 'γ': `\gamma`, 'δ': `\delta`,
 	'ε': `\varepsilon`, 'ϵ': `\epsilon`, 'ζ': `\zeta`, 'η': `\eta`,
 	'θ': `\theta`, 'ϑ': `\vartheta`, 'ι': `\iota`, 'κ': `\kappa`,
@@ -474,11 +477,11 @@ var ommlRuneMap = map[rune]string{
 	'π': `\pi`, 'ϖ': `\varpi`, 'ρ': `\rho`, 'ϱ': `\varrho`,
 	'σ': `\sigma`, 'ς': `\varsigma`, 'τ': `\tau`, 'υ': `\upsilon`,
 	'φ': `\varphi`, 'ϕ': `\phi`, 'χ': `\chi`, 'ψ': `\psi`, 'ω': `\omega`,
-	// 希腊字母（大写非拉丁同形）
+	// Greek letters (uppercase non-Latin forms)
 	'Γ': `\Gamma`, 'Δ': `\Delta`, 'Θ': `\Theta`, 'Λ': `\Lambda`,
 	'Ξ': `\Xi`, 'Π': `\Pi`, 'Σ': `\Sigma`, 'Υ': `\Upsilon`,
 	'Φ': `\Phi`, 'Ψ': `\Psi`, 'Ω': `\Omega`,
-	// 二元算符与关系符
+	// Binary operators and relations
 	'−': "-", '±': `\pm`, '∓': `\mp`, '×': `\times`, '÷': `\div`,
 	'·': `\cdot`, '⋅': `\cdot`, '∗': `*`, '∘': `\circ`, '∙': `\bullet`,
 	'≤': `\le`, '≥': `\ge`, '≠': `\neq`, '≈': `\approx`, '≡': `\equiv`,
@@ -487,16 +490,16 @@ var ommlRuneMap = map[rune]string{
 	'∈': `\in`, '∉': `\notin`, '∋': `\ni`, '⊂': `\subset`, '⊃': `\supset`,
 	'⊆': `\subseteq`, '⊇': `\supseteq`, '∪': `\cup`, '∩': `\cap`,
 	'∧': `\wedge`, '∨': `\vee`, '⊕': `\oplus`, '⊗': `\otimes`,
-	// 逻辑、微积分与集合常量
+	// Logic, calculus and set constants
 	'∀': `\forall`, '∃': `\exists`, '¬': `\neg`, '∂': `\partial`, '∇': `\nabla`,
 	'∞': `\infty`, '∅': `\emptyset`, '√': `\sqrt`,
 	'∑': `\sum`, '∏': `\prod`, '∫': `\int`, '∬': `\iint`, '∭': `\iiint`, '∮': `\oint`,
-	// 箭头与省略号
+	// Arrows and ellipses
 	'←': `\leftarrow`, '→': `\rightarrow`, '↔': `\leftrightarrow`,
 	'⇐': `\Leftarrow`, '⇒': `\Rightarrow`, '⇔': `\Leftrightarrow`, '↦': `\mapsto`,
 	'…': `\ldots`, '⋯': `\cdots`, '⋮': `\vdots`, '⋱': `\ddots`,
-	// 黑板粗体数集
+	// Blackboard bold number sets
 	'ℝ': `\mathbb{R}`, 'ℂ': `\mathbb{C}`, 'ℕ': `\mathbb{N}`, 'ℤ': `\mathbb{Z}`, 'ℚ': `\mathbb{Q}`,
-	// 杂项
+	// Miscellaneous
 	'⊥': `\perp`, '∥': `\parallel`, '∠': `\angle`, '°': `^\circ`,
 }

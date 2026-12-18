@@ -6,9 +6,10 @@ import (
 	"strings"
 )
 
-// parseEML 把 EML（RFC 5322 邮件）解析为 IR：邮件头进根节点属性
-// （eml.subject/from/to/cc/date/message-id），Subject 产出标题节点，
-// 正文优先 text/html（走 HTML 后端）否则拼接 text/plain。
+// parseEML parses EML (RFC 5322 mail) into IR: headers go into root node attrs
+// (eml.subject/from/to/cc/date/message-id), Subject produces a title node, and
+// the body prefers text/html (via the HTML backend), otherwise text/plain parts
+// are joined.
 func parseEML(ctx context.Context, doc *Document, data []byte) error {
 	if err := ctxErr(ctx); err != nil {
 		return err

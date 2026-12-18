@@ -1,7 +1,8 @@
 package owl
 
-// DOCX 导出测试：往返验证（owl 自身 DOCX 读取器解析导出产物对拍
-// 源 IR 语义）、OPC 结构、确定性、媒体内嵌与降级。
+// DOCX export tests: round-trip verification (owl's own DOCX reader parses the
+// exported output and cross-checks source IR semantics), OPC structure,
+// determinism, media embedding and fallback.
 
 import (
 	"archive/zip"
@@ -10,7 +11,7 @@ import (
 	"testing"
 )
 
-// docxFixture 与 EPUB 夹具同构：标题/段落/列表/表格/公式/图片。
+// docxFixture mirrors the EPUB fixture: title/paragraphs/list/table/formula/images.
 func docxFixture(t *testing.T) (*Document, func(ref string) ([]byte, error)) {
 	t.Helper()
 	store := &mapStore{files: map[string][]byte{
@@ -18,7 +19,7 @@ func docxFixture(t *testing.T) (*Document, func(ref string) ([]byte, error)) {
 		"img-1.png": append([]byte{0x89, 'P', 'N', 'G'}, bytes.Repeat([]byte{0xBB}, 32)...),
 	}}
 	doc := &Document{Schema: SchemaVersion, Root: 0, Nodes: []*Node{{ID: 0, Type: LabelGroup, Group: &Group{Kind: GroupRoot}}}}
-	doc.Source = Source{Name: "手册.pdf", SHA256: "0123456789abcdef"}
+	doc.Source = Source{Name: "manual.pdf", SHA256: "0123456789abcdef"}
 	mk := func(typ Label, text string) *Node {
 		id := doc.NewNode()
 		n := doc.Node(id)
@@ -26,11 +27,11 @@ func docxFixture(t *testing.T) (*Document, func(ref string) ([]byte, error)) {
 		doc.AddChild(doc.Root, id)
 		return n
 	}
-	t1 := mk(LabelTitle, "手册")
+	t1 := mk(LabelTitle, "Manual")
 	t1.Level = 1
 	t1.Prov = []Provenance{{Page: 1}}
-	mk(LabelSectionHeader, "快速开始").Level = 2
-	mk(LabelText, "安装后直接调用。")
+	mk(LabelSectionHeader, "Getting Started").Level = 2
+	mk(LabelText, "Call directly after installation.")
 
 	list := doc.NewNode()
 	ln := doc.Node(list)
@@ -38,7 +39,7 @@ func docxFixture(t *testing.T) (*Document, func(ref string) ([]byte, error)) {
 	ln.Group = &Group{Kind: GroupList}
 	ln.Attrs = Attrs{"md.ordered": true}
 	doc.AddChild(doc.Root, list)
-	for _, item := range []string{"步骤甲", "步骤乙"} {
+	for _, item := range []string{"Step A", "Step B"} {
 		id := doc.NewNode()
 		n := doc.Node(id)
 		n.Layer, n.Type, n.Text = LayerBody, LabelListItem, item
@@ -49,16 +50,16 @@ func docxFixture(t *testing.T) (*Document, func(ref string) ([]byte, error)) {
 	tn := doc.Node(tbl)
 	tn.Layer, tn.Type = LayerBody, LabelTable
 	tn.Table = &TableData{Rows: 3, Cols: 3, Cells: [][]Cell{
-		{{Text: "名称", Header: true, ColSpan: 2}, {}, {Text: "值", Header: true}},
-		{{Text: "甲", RowSpan: 2}, {Text: "乙"}, {Text: "1"}},
-		{{}, {Text: "丙"}, {Text: "2"}},
+		{{Text: "Name", Header: true, ColSpan: 2}, {}, {Text: "Value", Header: true}},
+		{{Text: "A", RowSpan: 2}, {Text: "B"}, {Text: "1"}},
+		{{}, {Text: "C"}, {Text: "2"}},
 	}}
 	tn.Prov = []Provenance{{Page: 1}}
 	doc.AddChild(doc.Root, tbl)
 	f := mk(LabelFormula, `a &\\ b = c`)
-	f.Prov = []Provenance{{Page: 2}} // 页边界：导出应在公式块前插分页符
+	f.Prov = []Provenance{{Page: 2}} // page boundary: export should insert a page break before the formula block
 
-	for i, desc := range []string{"图一", "图二"} {
+	for i, desc := range []string{"Figure 1", "Figure 2"} {
 		id := doc.NewNode()
 		n := doc.Node(id)
 		n.Layer, n.Type = LayerBody, LabelPicture
@@ -74,36 +75,36 @@ func docxFixture(t *testing.T) (*Document, func(ref string) ([]byte, error)) {
 	return doc, store.mediaSource()
 }
 
-// TestDOCXRoundTrip 往返：owl DOCX 读取器解析导出产物，语义对拍
-// （标题层级/列表/表格/公式/图片）。
+// TestDOCXRoundTrip round-trips: owl's DOCX reader parses the exported output
+// and cross-checks semantics (heading levels/lists/tables/formulas/images).
 func TestDOCXRoundTrip(t *testing.T) {
 	doc, src := docxFixture(t)
 	var buf bytes.Buffer
 	if err := DOCX(doc, &buf, WithMediaSource(src)); err != nil {
 		t.Fatalf("DOCX: %v", err)
 	}
-	back, err := Parse(t.Context(), NewSource("手册.docx", bytes.NewReader(buf.Bytes())))
+	back, err := Parse(t.Context(), NewSource("manual.docx", bytes.NewReader(buf.Bytes())))
 	if err != nil {
-		t.Fatalf("回读解析失败: %v", err)
+		t.Fatalf("parse readback: %v", err)
 	}
 	if back.Format != FormatDOCX {
-		t.Fatalf("回读格式 %v，期望 docx", back.Format)
+		t.Fatalf("readback format = %v, want docx", back.Format)
 	}
-	// 语义断言：标题层级、列表、表格、公式、图片。
+	// Semantic assertions: heading levels, lists, tables, formulas, images.
 	var sawTitle, sawList, sawTable, sawFormula, sawPic int
 	Walk(back, func(n *Node) bool {
 		switch n.Type {
 		case LabelTitle:
 			sawTitle++
 			if n.Level != 1 {
-				t.Errorf("标题层级 %d，期望 1", n.Level)
+				t.Errorf("heading level = %d, want 1", n.Level)
 			}
-			if n.Text != "手册" {
-				t.Errorf("标题文本 %q", n.Text)
+			if n.Text != "Manual" {
+				t.Errorf("title text = %q", n.Text)
 			}
 		case LabelSectionHeader:
-			if n.Level != 2 || n.Text != "快速开始" {
-				t.Errorf("小节不符: %q L%d", n.Text, n.Level)
+			if n.Level != 2 || n.Text != "Getting Started" {
+				t.Errorf("section mismatch: %q L%d", n.Text, n.Level)
 			}
 		case LabelListItem:
 			sawList++
@@ -111,30 +112,30 @@ func TestDOCXRoundTrip(t *testing.T) {
 			sawTable++
 			td := n.Table
 			if td == nil || td.Rows != 3 || td.Cols != 3 {
-				t.Fatalf("表格网格不符: %+v", td)
+				t.Fatalf("table grid mismatch: %+v", td)
 			}
 			if td.Cells[0][0].ColSpan != 2 {
-				t.Errorf("gridSpan 往返不符: %+v", td.Cells[0][0])
+				t.Errorf("gridSpan round-trip mismatch: %+v", td.Cells[0][0])
 			}
 			if td.Cells[1][0].RowSpan != 2 {
-				t.Errorf("vMerge 往返不符: %+v", td.Cells[1][0])
+				t.Errorf("vMerge round-trip mismatch: %+v", td.Cells[1][0])
 			}
-			if td.Cells[1][1].Text != "乙" {
-				t.Errorf("单元格文本不符: %q", td.Cells[1][1].Text)
+			if td.Cells[1][1].Text != "B" {
+				t.Errorf("cell text mismatch: %q", td.Cells[1][1].Text)
 			}
 		case LabelFormula:
-			sawFormula++ // OMML 内嵌经读方向 omml.go 还原为 latex
+			sawFormula++ // embedded OMML is restored to latex by the read-direction omml.go
 		case LabelPicture:
 			sawPic++
 		}
 		return true
 	})
 	if sawTitle != 1 || sawList != 2 || sawTable != 1 || sawFormula != 1 || sawPic != 2 {
-		t.Errorf("块计数不符: title=%d list=%d table=%d formula=%d pic=%d", sawTitle, sawList, sawTable, sawFormula, sawPic)
+		t.Errorf("block counts mismatch: title=%d list=%d table=%d formula=%d pic=%d", sawTitle, sawList, sawTable, sawFormula, sawPic)
 	}
 }
 
-// TestDOCXStructure OPC 结构与确定性。
+// TestDOCXStructure checks OPC structure and determinism.
 func TestDOCXStructure(t *testing.T) {
 	doc, src := docxFixture(t)
 	var a, b bytes.Buffer
@@ -145,7 +146,7 @@ func TestDOCXStructure(t *testing.T) {
 		t.Fatalf("DOCX: %v", err)
 	}
 	if !bytes.Equal(a.Bytes(), b.Bytes()) {
-		t.Fatalf("两次导出字节不一致")
+		t.Fatalf("two exports differ")
 	}
 	zr, err := zip.NewReader(bytes.NewReader(a.Bytes()), int64(a.Len()))
 	if err != nil {
@@ -163,7 +164,7 @@ func TestDOCXStructure(t *testing.T) {
 			}
 		}
 		if !found {
-			t.Errorf("缺少条目 %s", name)
+			t.Errorf("missing entry %s", name)
 		}
 	}
 	document := string(mustZipFile(zr, "word/document.xml"))
@@ -173,12 +174,12 @@ func TestDOCXStructure(t *testing.T) {
 		`r:embed="rId3"`, `<w:br w:type="page"/>`,
 	} {
 		if !strings.Contains(document, want) {
-			t.Errorf("document.xml 缺少 %q", want)
+			t.Errorf("document.xml missing %q", want)
 		}
 	}
 }
 
-// TestDOCXMediaDegraded 媒体读取失败：图片降级替代文本、无死链。
+// TestDOCXMediaDegraded media read failure: images fall back to alt text, no dead links.
 func TestDOCXMediaDegraded(t *testing.T) {
 	doc, _ := docxFixture(t)
 	var buf bytes.Buffer
@@ -191,14 +192,14 @@ func TestDOCXMediaDegraded(t *testing.T) {
 	}
 	for _, f := range zr.File {
 		if strings.HasPrefix(f.Name, "word/media/") {
-			t.Errorf("读取失败的媒体不应内嵌: %s", f.Name)
+			t.Errorf("failed media read should not be embedded: %s", f.Name)
 		}
 	}
 	document := string(mustZipFile(zr, "word/document.xml"))
 	if strings.Contains(document, "r:embed") {
-		t.Errorf("降级后不应残留 blip 引用")
+		t.Errorf("blip reference should not remain after degradation")
 	}
-	if !strings.Contains(document, "图一") || !strings.Contains(document, "图二") {
-		t.Errorf("降级替代文本缺失")
+	if !strings.Contains(document, "Figure 1") || !strings.Contains(document, "Figure 2") {
+		t.Errorf("missing fallback alt text")
 	}
 }

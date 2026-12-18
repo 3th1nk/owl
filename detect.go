@@ -2,10 +2,10 @@ package owl
 
 import "github.com/3th1nk/owl/internal/detect"
 
-// Format 为格式标识，即 Document.Format 的取值。
+// Format is a format identifier, the value type of Document.Format.
 type Format = detect.Format
 
-// 内置格式标识。
+// Built-in format identifiers.
 const (
 	FormatPDF      = detect.PDF
 	FormatDOCX     = detect.DOCX

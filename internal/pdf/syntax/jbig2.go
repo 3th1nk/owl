@@ -6,10 +6,11 @@ import (
 	"github.com/dkrisman/gobig2"
 )
 
-// jbig2Decode 解码 JBIG2Decode 流（PDF 嵌入式段流，可选 JBIG2Globals）。
-// gobig2 的打包页位图每行 MSB 在前、源位 1=墨/0=纸；PDF 图像样本约定
-// 缺省 Decode [0 1] 下位 0=黑、1=白，故取反后输出行对齐的 1bpp 数据。
-// 解码失败或超出 maxOut 返回 nil（调用方跳过该图像）。
+// jbig2Decode decodes a JBIG2Decode stream (PDF embedded segment stream, with
+// optional JBIG2Globals). gobig2's packed page bitmap is MSB-first per row
+// with source bit 1=ink/0=paper; PDF image samples under default Decode [0 1]
+// use bit 0=black/1=white, so invert and emit row-aligned 1bpp data. Returns
+// nil on decode failure or when output exceeds maxOut (callers skip the image).
 func jbig2Decode(raw, globals []byte, maxOut int64) []byte {
 	dec, err := gobig2.NewDecoderEmbedded(bytes.NewReader(raw), globals)
 	if err != nil {
@@ -41,7 +42,7 @@ func jbig2Decode(raw, globals []byte, maxOut int64) []byte {
 	return out
 }
 
-// jbig2Globals 取滤镜链第 idx 个滤镜的 /DecodeParms 中 /JBIG2Globals 对象。
+// jbig2Globals returns the /JBIG2Globals object from /DecodeParms of the idx-th filter in the chain.
 func jbig2Globals(dict *Dict, resolve func(Object) Object, idx int) Object {
 	get := func(v Object) Object {
 		if resolve != nil {

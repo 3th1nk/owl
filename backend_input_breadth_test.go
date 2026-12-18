@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// 输入侧广度批的入库样本断言：LibreOffice 由自写内容导出的
-// DOC/RTF/ODT/ODS/ODP/XLS 与 POI 小样本、ofdrw OFD 样本。
+// Sample assertions for the input breadth batch: DOC/RTF/ODT/ODS/ODP/XLS exported
+// by LibreOffice from our own content, POI small samples, and an ofdrw OFD sample.
 
 func collectText(doc *Document) string {
 	var b strings.Builder
@@ -38,10 +38,10 @@ func TestSampleRTF(t *testing.T) {
 	txt := collectText(doc)
 	for _, want := range []string{"标题一", "这是第一段正文。", "小节一", "项目甲", "列A", "甲1"} {
 		if !strings.Contains(txt, want) {
-			t.Errorf("RTF 缺少 %q:\n%s", want, txt)
+			t.Errorf("RTF missing %q:\n%s", want, txt)
 		}
 	}
-	// LO 导出的标题样式应识别为 heading 1/2。
+	// Heading styles exported by LO should be recognized as heading 1/2.
 	var titles, sections int
 	Walk(doc, func(n *Node) bool {
 		if n.Type == LabelTitle && n.Level == 1 {
@@ -53,7 +53,7 @@ func TestSampleRTF(t *testing.T) {
 		return true
 	})
 	if titles == 0 || sections == 0 {
-		t.Errorf("RTF 标题识别不足: title=%d section=%d", titles, sections)
+		t.Errorf("RTF heading detection: title=%d section=%d", titles, sections)
 	}
 }
 
@@ -65,7 +65,7 @@ func TestSampleODT(t *testing.T) {
 	txt := collectText(doc)
 	for _, want := range []string{"标题一", "这是第一段正文。", "小节一", "项目甲", "列A", "甲1", "乙2"} {
 		if !strings.Contains(txt, want) {
-			t.Errorf("ODT 缺少 %q:\n%s", want, txt)
+			t.Errorf("ODT missing %q:\n%s", want, txt)
 		}
 	}
 	foundTable := false
@@ -83,11 +83,11 @@ func TestSampleODT(t *testing.T) {
 		return true
 	})
 	if !foundTable {
-		t.Error("ODT 应解析出 3x2 表格")
+		t.Error("ODT should parse a 3x2 table")
 	}
-	// P1 段落样式经 parent-style-name=Heading_20_1 继承识别为标题。
+	// Paragraph style P1 is recognized as a heading via parent-style-name=Heading_20_1 inheritance.
 	if !h1 || !h2 {
-		t.Errorf("ODT 标题层级不符: h1=%v h2=%v", h1, h2)
+		t.Errorf("ODT heading level mismatch: h1=%v h2=%v", h1, h2)
 	}
 }
 
@@ -98,16 +98,16 @@ func TestSampleODS(t *testing.T) {
 	}
 	root := doc.Node(doc.Root)
 	if len(root.Children) != 1 {
-		t.Fatalf("sheet 数 = %d", len(root.Children))
+		t.Fatalf("sheet count = %d", len(root.Children))
 	}
 	g := doc.Node(root.Children[0])
 	if g.Group == nil || g.Group.Kind != GroupSheet || g.Group.Label != "ERIS Rates & Codes" {
-		t.Errorf("sheet 容器不符: %+v", g.Group)
+		t.Errorf("sheet container mismatch: %+v", g.Group)
 	}
 	txt := collectText(doc)
 	for _, want := range []string{"Destination", "Rate (USD)", "Abkhazia - Fixed", "0.1345", "10/02/2016"} {
 		if !strings.Contains(txt, want) {
-			t.Errorf("ODS 缺少 %q:\n%s", want, txt)
+			t.Errorf("ODS missing %q:\n%s", want, txt)
 		}
 	}
 }
@@ -119,13 +119,13 @@ func TestSampleODP(t *testing.T) {
 	}
 	root := doc.Node(doc.Root)
 	if len(root.Children) != 1 {
-		t.Fatalf("slide 数 = %d", len(root.Children))
+		t.Fatalf("slide count = %d", len(root.Children))
 	}
 	if g := doc.Node(root.Children[0]); g.Group == nil || g.Group.Kind != GroupSlide {
-		t.Errorf("slide 容器不符: %+v", g)
+		t.Errorf("slide container mismatch: %+v", g)
 	}
 	if txt := collectText(doc); !strings.Contains(txt, "Title") {
-		t.Errorf("ODP 正文缺失: %q", txt)
+		t.Errorf("ODP body text missing: %q", txt)
 	}
 }
 
@@ -137,10 +137,10 @@ func TestSampleDOC(t *testing.T) {
 	txt := collectText(doc)
 	for _, want := range []string{"标题一", "这是第一段正文。", "小节一", "项目甲", "列A", "甲1"} {
 		if !strings.Contains(txt, want) {
-			t.Errorf("DOC 缺少 %q:\n%s", want, txt)
+			t.Errorf("DOC missing %q:\n%s", want, txt)
 		}
 	}
-	// 样式表 + PAPX FKP 标题层级：Heading 1 → Title L1、Heading 2 → SectionHeader L2。
+	// Style sheet + PAPX FKP heading levels: Heading 1 -> Title L1, Heading 2 -> SectionHeader L2.
 	var h1, h2 bool
 	Walk(doc, func(n *Node) bool {
 		if n.Type == LabelTitle && n.Level == 1 && n.Text == "标题一" {
@@ -152,7 +152,7 @@ func TestSampleDOC(t *testing.T) {
 		return true
 	})
 	if !h1 || !h2 {
-		t.Errorf("DOC 标题层级未识别: h1=%v h2=%v", h1, h2)
+		t.Errorf("DOC heading levels not recognized: h1=%v h2=%v", h1, h2)
 	}
 }
 
@@ -163,23 +163,23 @@ func TestSampleXLS(t *testing.T) {
 	}
 	root := doc.Node(doc.Root)
 	if len(root.Children) != 1 {
-		t.Fatalf("sheet 数 = %d", len(root.Children))
+		t.Fatalf("sheet count = %d", len(root.Children))
 	}
 	g := doc.Node(root.Children[0])
 	if g.Group == nil || g.Group.Kind != GroupSheet || g.Group.Label != "ERIS Rates & Codes" {
-		t.Errorf("sheet 容器不符: %+v", g.Group)
+		t.Errorf("sheet container mismatch: %+v", g.Group)
 	}
 	txt := collectText(doc)
 	for _, want := range []string{"Destination", "Rate (USD)", "Abkhazia - Fixed", "0.1345", "10/02/2016"} {
 		if !strings.Contains(txt, want) {
-			t.Errorf("XLS 缺少 %q:\n%s", want, txt)
+			t.Errorf("XLS missing %q:\n%s", want, txt)
 		}
 	}
 
-	// 日期格式转换（1900 日期窗口）：序列 1 → 2000-01-01（内部计算）。
+	// Date format conversion (1900 date window): serial 1 -> 2000-01-01 (internal calculation).
 	doc2 := parseFile(t, "testdata/xls/poi-1900-date.xls")
 	if txt2 := collectText(doc2); !strings.Contains(txt2, "2000-01-01") {
-		t.Errorf("XLS 日期格式转换不符: %q", txt2)
+		t.Errorf("XLS date format conversion mismatch: %q", txt2)
 	}
 }
 
@@ -190,30 +190,30 @@ func TestSamplePPT(t *testing.T) {
 	}
 	root := doc.Node(doc.Root)
 	if len(root.Children) == 0 {
-		t.Fatal("无幻灯片节点")
+		t.Fatal("no slide nodes")
 	}
 	for _, id := range root.Children {
 		if g := doc.Node(id); g.Group == nil || g.Group.Kind != GroupSlide {
-			t.Errorf("slide 容器不符: %+v", g)
+			t.Errorf("slide container mismatch: %+v", g)
 		}
 	}
 	txt := collectText(doc)
 	if !strings.Contains(txt, "Test {txtTot}") || !strings.Contains(txt, "Another {txtTot}") {
-		t.Errorf("PPT 文本缺失: %q", txt)
+		t.Errorf("PPT text missing: %q", txt)
 	}
 
-	// 文本仅存于 SlideListWithText（Slide 容器无文本原子）的回退路径。
+	// Fallback path where text is stored only in SlideListWithText (the Slide container has no text atoms).
 	doc2 := parseFile(t, "testdata/ppt/poi-45537-footer.ppt")
 	txt2 := collectText(doc2)
 	if !strings.Contains(txt2, "Power Point") || !strings.Contains(txt2, "Header Footer") {
-		t.Errorf("PPT SlideListWithText 文本缺失: %q", txt2)
+		t.Errorf("PPT SlideListWithText text missing: %q", txt2)
 	}
 
-	// 演讲者备注（NotesAtom.slideIdRef 绑定，notes 层）。
+	// Speaker notes (bound via NotesAtom.slideIdRef, notes layer).
 	doc3 := parseFile(t, "testdata/ppt/poi-basic.ppt")
 	txt3 := collectText(doc3)
 	if !strings.Contains(txt3, "These are the notes for page 1") || !strings.Contains(txt3, "These are the notes on page two") {
-		t.Errorf("PPT 备注文本缺失: %q", txt3)
+		t.Errorf("PPT notes text missing: %q", txt3)
 	}
 	noteNodes := 0
 	Walk(doc3, func(n *Node) bool {
@@ -223,11 +223,11 @@ func TestSamplePPT(t *testing.T) {
 		return true
 	})
 	if noteNodes < 2 {
-		t.Errorf("PPT 备注节点数 = %d, 期望 ≥2", noteNodes)
+		t.Errorf("PPT note nodes = %d, want >= 2", noteNodes)
 	}
 }
 
-// TestSampleXLSFontAndLink 验证 XLS 的 XF 字体样式（name/size）与 HLINK 超链接。
+// TestSampleXLSFontAndLink verifies XLS XF font styles (name/size) and HLINK hyperlinks.
 func TestSampleXLSFontAndLink(t *testing.T) {
 	doc := parseFile(t, "testdata/xls/poi-with-hyperlink.xls")
 	if doc.Format != FormatXLS {
@@ -251,10 +251,10 @@ func TestSampleXLSFontAndLink(t *testing.T) {
 		return true
 	})
 	if !linkOK {
-		t.Error("XLS HLINK 超链接未落到 Cell.Links")
+		t.Error("XLS HLINK hyperlink not stored in Cell.Links")
 	}
 	if !fontOK {
-		t.Error("XLS XF 字体样式（Arial 10）未落到 Cell.Style")
+		t.Error("XLS XF font style (Arial 10) not stored in Cell.Style")
 	}
 }
 
@@ -264,15 +264,16 @@ func TestSampleOFD(t *testing.T) {
 		t.Fatalf("Format = %q", doc.Format)
 	}
 	if txt := collectText(doc); !strings.Contains(txt, "你好呀，OFD Reader&Writer！") {
-		t.Errorf("OFD 文本缺失: %q", txt)
+		t.Errorf("OFD text missing: %q", txt)
 	}
 	if len(doc.Pages) != 1 {
-		t.Errorf("Pages = %d, 期望 1", len(doc.Pages))
+		t.Errorf("Pages = %d, want 1", len(doc.Pages))
 	}
 }
 
-// TestSampleDOCRich 验证 DOC 富样本：标题、表格（表头/跨列/跨行网格占位）、
-// 页眉页脚（家具层）、脚注（备注层）与无序列表。
+// TestSampleDOCRich verifies the rich DOC sample: headings, tables
+// (header/column-span/row-span grid placeholders), header/footer (furniture
+// layer), footnotes (notes layer), and unordered lists.
 func TestSampleDOCRich(t *testing.T) {
 	doc := parseFile(t, "testdata/doc/sample-doc-rich.doc")
 	if doc.Format != FormatDOC {
@@ -317,44 +318,44 @@ func TestSampleDOCRich(t *testing.T) {
 		return true
 	})
 	if header == "" || footer == "" {
-		t.Errorf("页眉页脚缺失: header=%q footer=%q", header, footer)
+		t.Errorf("header/footer missing: header=%q footer=%q", header, footer)
 	}
 	if !footnote || !endnoteOK {
-		t.Errorf("脚注/尾注缺失: footnote=%v endnote=%v", footnote, endnoteOK)
+		t.Errorf("footnote/endnote missing: footnote=%v endnote=%v", footnote, endnoteOK)
 	}
 	if !linkOK {
-		t.Error("HYPERLINK 域链接未落到 Node.Links")
+		t.Error("HYPERLINK field link not stored in Node.Links")
 	}
 	if len(tables) != 2 {
-		t.Fatalf("表格数 = %d, 期望 2", len(tables))
+		t.Fatalf("table count = %d, want 2", len(tables))
 	}
 	td := tables[0]
 	if td.Rows != 3 || td.Cols != 3 || td.Cells[0][0].Text != "列A" || !td.Cells[0][0].Header || td.Cells[1][0].Text != "甲1" || td.Cells[1][0].Header {
-		t.Errorf("表头表格不符: %+v", td.Cells)
+		t.Errorf("header table mismatch: %+v", td.Cells)
 	}
 	mt := tables[1]
 	if mt.Rows != 3 || mt.Cols != 3 {
-		t.Fatalf("合并表规模 = %dx%d", mt.Rows, mt.Cols)
+		t.Fatalf("merged table size = %dx%d", mt.Rows, mt.Cols)
 	}
 	if mt.Cells[0][0].Text != "横跨两列" || mt.Cells[0][0].ColSpan != 2 || mt.Cells[0][1].Text != "" || mt.Cells[0][2].Text != "右" {
-		t.Errorf("跨列网格不符: %+v", mt.Cells[0])
+		t.Errorf("colspan grid mismatch: %+v", mt.Cells[0])
 	}
 	if mt.Cells[1][0].Text != "纵跨两行" || mt.Cells[1][0].RowSpan != 2 || mt.Cells[2][0].Text != "" {
-		t.Errorf("跨行网格不符: %+v / %+v", mt.Cells[1], mt.Cells[2])
+		t.Errorf("rowspan grid mismatch: %+v / %+v", mt.Cells[1], mt.Cells[2])
 	}
-	// 无序项甲/乙 + 有序项一/二（LO 导出为同一列表类型时的字段完整性）。
+	// Unordered items (A/B) + ordered items (1/2) (field completeness when LO exports them as the same list type).
 	txt := collectText(doc)
 	for _, want := range []string{"标题一", "粗斜正文结束", "无序项甲", "有序项一", "文档尾", "表间段落"} {
 		if !strings.Contains(txt, want) {
-			t.Errorf("DOC 缺少 %q", want)
+			t.Errorf("DOC missing %q", want)
 		}
 	}
 	if listItems < 4 {
-		t.Errorf("列表项数 = %d, 期望 ≥4", listItems)
+		t.Errorf("list items = %d, want >= 4", listItems)
 	}
 }
 
-// TestSampleDOCLists 验证 DOC 有序/无序列表容器、marker 与层级信息。
+// TestSampleDOCLists verifies DOC ordered/unordered list containers, markers, and level info.
 func TestSampleDOCLists(t *testing.T) {
 	doc := parseFile(t, "testdata/doc/sample-doc-lists.doc")
 	if doc.Format != FormatDOC {
@@ -381,17 +382,17 @@ func TestSampleDOCLists(t *testing.T) {
 		return true
 	})
 	if strings.Join(orderedItems, ",") != "one,two,three" {
-		t.Errorf("有序列表项 = %v", orderedItems)
+		t.Errorf("ordered items = %v", orderedItems)
 	}
 	if strings.Join(orderedMarkers, ",") != "1.,2.,3." {
-		t.Errorf("有序列表 marker = %v", orderedMarkers)
+		t.Errorf("ordered markers = %v", orderedMarkers)
 	}
 	if strings.Join(bulletItems, ",") != "alpha,beta" {
-		t.Errorf("无序列表项 = %v", bulletItems)
+		t.Errorf("bullet items = %v", bulletItems)
 	}
 }
 
-// TestSampleDOCCharStyle 验证 DOC CHPX 字符样式（粗体/斜体）落到 Node.Style。
+// TestSampleDOCCharStyle verifies DOC CHPX character styles (bold/italic) land on Node.Style.
 func TestSampleDOCCharStyle(t *testing.T) {
 	doc := parseFile(t, "testdata/doc/sample-doc-charstyle.doc")
 	if doc.Format != FormatDOC {
@@ -410,6 +411,6 @@ func TestSampleDOCCharStyle(t *testing.T) {
 		return true
 	})
 	if !boldOK || !italicOK || !plainOK {
-		t.Errorf("DOC 字符样式不符: bold=%v italic=%v plain=%v", boldOK, italicOK, plainOK)
+		t.Errorf("DOC character styles mismatch: bold=%v italic=%v plain=%v", boldOK, italicOK, plainOK)
 	}
 }

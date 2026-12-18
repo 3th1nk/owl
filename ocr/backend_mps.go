@@ -2,11 +2,13 @@
 
 package ocr
 
-// mps 为可选 GPU 推理后端(Apple MPSGraph/Metal,经 gomlx/go-darwinml,
-// Apache-2.0)。空白导入即向 compute 注册 "mps" 后端,经 ocr.WithBackend("mps")
-// 选择;与 gobackend CPU 路径完全独立,从根上绕开其 darwin/arm64 的 SME
-// 输出不确定缺陷(gomlx/compute#108)。环境要求(macOS 13.3+、Apple
-// Silicon、Xcode Command Line Tools);darwin 无 CGo
-// 构建时为 nocgo 桩,选择 mps 时运行时报错;非 darwin 平台不编译本文件,
-// 选择 mps 报未知后端错误。
+// mps is an optional GPU inference backend (Apple MPSGraph/Metal, via
+// gomlx/go-darwinml, Apache-2.0). A blank import registers the "mps" backend
+// with compute; select it via ocr.WithBackend("mps"). It is fully independent
+// of the gobackend CPU path, sidestepping its darwin/arm64 SME
+// nondeterministic-output bug (gomlx/compute#108). Requirements: macOS 13.3+,
+// Apple Silicon, Xcode Command Line Tools. A darwin build without CGo uses a
+// nocgo stub that errors at runtime when mps is selected; on non-darwin
+// platforms this file is not compiled and selecting mps reports an unknown
+// backend error.
 import _ "github.com/gomlx/go-darwinml/compute/mps"

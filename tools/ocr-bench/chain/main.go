@@ -1,7 +1,10 @@
-// 链式小算子基准：识别模型的 1×1 卷积层运算量都很小（每层 70 至 283 MFLOP，空间尺寸小），量的是
-// 几十层串行执行时逐算子开销占多少，而不是单个卷积在热循环里的峰值吞吐。
-// 对照项是总运算量相同、但集中在一个大 1×1 卷积上的图。形状取自 onnxruntime 逐节点 profiling。
-// 用法：go run ./chain [GOMAXPROCS]
+// Chained small-operator benchmark: the recognition model's 1x1 conv layers
+// have tiny compute (70 to 283 MFLOP each, small spatial size), so this measures
+// how much per-operator overhead dominates when dozens of layers run serially,
+// not the peak throughput of a single conv in a hot loop. The control is a graph
+// with the same total compute concentrated in one large 1x1 conv. Shapes come
+// from onnxruntime per-node profiling.
+// Usage: go run ./chain [GOMAXPROCS]
 package main
 
 import (
@@ -22,22 +25,23 @@ import (
 
 type caseDef struct {
 	name string
-	// 链：layers 层 1×1 卷积串行，通道按 c1→c2、c2→c1 交替，输入形状 n×h×w×c1
+	// chain: layers serial 1x1 convolutions, channels alternate c1->c2, c2->c1; input shape n x h x w x c1
 	n, h, w, layers, c1, c2 int
-	// 对照：单个 1×1 卷积，输入形状 n×sh×sw×sc
+	// control: single 1x1 convolution, input shape n x sh x sw x sc
 	sh, sw, sc int
 }
 
 var cases = []caseDef{
-	// 识别 small 的主力层：192↔384 每层 141.6 MFLOP（13 层），4 层 384↔768 每层 283.1 MFLOP
-	{"rec 主力层 192↔384 @2x40", 6, 2, 40, 39, 192, 384, 12, 160, 490},
-	// 次级层：96↔192 每层 70.8 MFLOP（8 层）
-	{"rec 次级层 96↔192 @2x160", 6, 2, 160, 39, 96, 192, 12, 160, 346},
-	// 大层对照：每层 849 MFLOP，接近算力受限的一端
-	{"大层 96↔384 @12x160", 6, 12, 160, 39, 96, 384, 12, 160, 1200},
+	// recognition small main layers: 192<->384 at 141.6 MFLOP per layer (13 layers), 4 layers of 384<->768 at 283.1 MFLOP each
+	{"rec main layers 192<->384 @2x40", 6, 2, 40, 39, 192, 384, 12, 160, 490},
+	// secondary layers: 96<->192 at 70.8 MFLOP per layer (8 layers)
+	{"rec secondary layers 96<->192 @2x160", 6, 2, 160, 39, 96, 192, 12, 160, 346},
+	// large-layer control: 849 MFLOP per layer, near the compute-bound end
+	{"large layer 96<->384 @12x160", 6, 12, 160, 39, 96, 384, 12, 160, 1200},
 }
 
-// time1x1 建 layers 层串行 1×1 卷积的图（channels-last）并计时，返回每次执行的毫秒数。
+// time1x1 builds a graph of layers serial 1x1 convolutions (channels-last) and
+// times it, returning milliseconds per execution.
 func time1x1(backend compute.Backend, n, h, w, layers, cin, cout int) float64 {
 	exec := model.MustNewExec(backend, model.NewStore(), func(scope *model.Scope, x *graph.Node) *graph.Node {
 		g := x.Graph()
@@ -49,7 +53,7 @@ func time1x1(backend compute.Backend, n, h, w, layers, cin, cout int) float64 {
 		return x
 	})
 	in := tensors.FromShape(shapes.Make(dtypes.Float32, n, h, w, cin))
-	exec.MustCall1(in) // 预热（含编译）
+	exec.MustCall1(in) // warmup (includes compilation)
 	t0 := time.Now()
 	iters := 0
 	for time.Since(t0) < 1500*time.Millisecond {
@@ -73,9 +77,9 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Printf("链式 1x1 卷积（channels-last，%s, GOMAXPROCS=%d）\n", backend.Name(), runtime.GOMAXPROCS(0))
+	fmt.Printf("chained 1x1 convolutions (channels-last, %s, GOMAXPROCS=%d)\n", backend.Name(), runtime.GOMAXPROCS(0))
 	fmt.Printf("%-26s | %8s %9s %9s %9s | %8s %9s %9s | %s\n",
-		"形状", "GFLOP", "链 ms", "每层 ms", "GFLOP/s", "对照 GFLOP", "单个 ms", "GFLOP/s", "每层额外开销 ms")
+		"shape", "GFLOP", "chain ms", "per-layer ms", "GFLOP/s", "control GFLOP", "single ms", "GFLOP/s", "extra overhead per layer ms")
 	for _, d := range cases {
 		chain := time1x1(backend, d.n, d.h, d.w, d.layers, d.c1, d.c2)
 		single := time1x1(backend, d.n, d.sh, d.sw, 1, d.sc, d.sc)

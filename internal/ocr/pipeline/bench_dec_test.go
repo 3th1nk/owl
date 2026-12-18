@@ -1,11 +1,14 @@
 package pipeline
 
-// 公式 decoder 单步性能基准（env 门控：OWL_FORMULA_MODEL 指向 formula.onnx）。
-// 与 encoder 基准（bench_enc_test.go）同款：只打日志不设阈值断言。
+// Single-step formula decoder performance benchmark (env-gated: OWL_FORMULA_MODEL
+// points to formula.onnx). Same pattern as the encoder benchmark (bench_enc_test.go):
+// log only, no threshold assertions.
 //
-// 计时只含 decoder 的 Step 调用（哈希在计时外）。跨机比对凭据取 token 序列
-// 的 md5：encoder 输出在 arm64 多核下运行间非确定（台账已登记），logits
-// 的 md5 不可作凭据；而 argmax 在 logits 末位微差下稳定（e2e 对拍实证）。
+// Timing covers only decoder Step calls (hashing is outside the timed section).
+// The cross-machine comparison key is the md5 of the token sequence: encoder output
+// is non-deterministic across runs on multi-core arm64 (recorded in the ledger), so
+// logits md5 is unusable; argmax is stable under last-bit logits noise (verified by
+// e2e cross-check).
 
 import (
 	"crypto/md5"
@@ -24,7 +27,7 @@ import (
 func TestBenchDecoder(t *testing.T) {
 	modelPath := os.Getenv("OWL_FORMULA_MODEL")
 	if modelPath == "" {
-		t.Skip("未设 OWL_FORMULA_MODEL,跳过")
+		t.Skip("OWL_FORMULA_MODEL not set, skipping")
 	}
 	data, err := os.ReadFile(modelPath)
 	if err != nil {
@@ -48,7 +51,7 @@ func TestBenchDecoder(t *testing.T) {
 		im[i] = float32(i%251) / 251
 	}
 	in := tensors.FromFlatDataAndDimensions(im, 1, 384, 384, 1)
-	outs := comp.MustRunFormula(in) // 预热(惰性编译)
+	outs := comp.MustRunFormula(in) // warm up (lazy compilation)
 	encT := outs[0].Shape().Dimensions[2]
 	cross := make([]float32, 0, 12*encT*512)
 	for _, o := range outs {
@@ -74,7 +77,7 @@ func TestBenchDecoder(t *testing.T) {
 	}
 	const steps = 32
 	tok := 0
-	dec.Step(tok, 0) // 预热
+	dec.Step(tok, 0) // warm up
 	toks := make([]int, 0, steps)
 	t0 := time.Now()
 	for s := 0; s < steps; s++ {
@@ -89,6 +92,6 @@ func TestBenchDecoder(t *testing.T) {
 		binary.LittleEndian.PutUint32(b[:], uint32(tk))
 		h.Write(b[:])
 	}
-	t.Logf("%d 步: %v (%.2f ms/步) tokens_md5=%x", steps, dt, float64(dt.Microseconds())/1000/steps, h.Sum(nil))
+	t.Logf("%d steps: %v (%.2f ms/step) tokens_md5=%x", steps, dt, float64(dt.Microseconds())/1000/steps, h.Sum(nil))
 	t.Logf("GOMAXPROCS=%d", runtime.GOMAXPROCS(0))
 }

@@ -1,8 +1,9 @@
 package build
 
-// 版面模型（PP-DocLayoutV2）批新增算子：注意力/解码域的逻辑算子与索引族。
-// 全部为逻辑域算子（GridSample 的 4D 输入显式 toLogical）；多输出算子
-// （TopK/Split）把附加输出直接登记进 b.vals，node() 返回首个输出。
+// Layout-model (PP-DocLayoutV2) operators: logical attention/decoding ops and
+// the indexing family. All are logical-domain ops (GridSample's 4D inputs go
+// through toLogical); multi-output ops (TopK/Split) register extra outputs in
+// b.vals and node() returns the first output.
 
 import (
 	"fmt"
@@ -15,12 +16,13 @@ import (
 	"github.com/gomlx/gomlx/core/tensors"
 )
 
-// ---------- 常量折叠（建图期静态求值） ----------
+// Constant folding (static evaluation at graph-build time).
 
-// foldInts 从常量链求整型张量（扁平值 + 形状）。支持 initializer（Int64/Int32/
-// Float）、constVals（Shape 域）、Identity/Cast/Reshape/Unsqueeze/Squeeze/
-// Concat/Gather/Slice/Add/Sub/Mul/Div/Range 的纯常量子图。
-// 建图期用途：TopK 的 k、Expand/Tile 的目标形状、Range/标量。深度封顶防环。
+// foldInts evaluates an integer tensor (flat values + shape) from a constant
+// chain. Supports initializers (Int64/Int32/Float), constVals (Shape domain),
+// and pure-constant subgraphs of Identity/Cast/Reshape/Unsqueeze/Squeeze/Concat/
+// Gather/Slice/Add/Sub/Mul/Div/Range. Used at graph-build time for TopK's k,
+// Expand/Tile target shapes, and Range/scalars. Depth cap guards against cycles.
 func (b *builder) foldInts(name string, depth int) ([]int64, []int, bool) {
 	if depth > 32 {
 		return nil, nil, false
@@ -84,12 +86,12 @@ func (b *builder) foldInts(name string, depth int) ([]int64, []int, bool) {
 		}
 		return v, unsqueezeShape([]int{len(v)}, axes), true
 	case "Squeeze":
-		// 折叠域值恒为一维向量，无 1 维可去
+		// Folded values are always 1D vectors; nothing to squeeze
 		return b.foldInts(n.Inputs[0], depth+1)
 	case "Concat":
 		ax := int(attrInt(n, "axis", 0))
 		if ax != 0 {
-			return nil, nil, false // 折叠域恒为一维链，仅支持 axis=0
+			return nil, nil, false // folded chain is always 1D; only axis=0 is supported
 		}
 		var out []int64
 		for _, in := range n.Inputs {
@@ -123,7 +125,7 @@ func (b *builder) foldInts(name string, depth int) ([]int64, []int, bool) {
 	case "Slice":
 		data, _, ok := b.foldInts(n.Inputs[0], depth+1)
 		if !ok || len(data) != 1 {
-			return nil, nil, false // 折叠域仅支持一维单元素链
+			return nil, nil, false // folded chains are supported only as 1D single-element values
 		}
 		starts, _, ok := b.foldInts(n.Inputs[1], depth+1)
 		ends, _, ok2 := b.foldInts(n.Inputs[2], depth+1)
@@ -183,7 +185,7 @@ func (b *builder) foldInts(name string, depth int) ([]int64, []int, bool) {
 	return nil, nil, false
 }
 
-// foldScalar 折叠单元素常量。
+// foldScalar folds a single-element constant.
 func (b *builder) foldScalar(name string) (int64, bool) {
 	v, _, ok := b.foldInts(name, 0)
 	if !ok || len(v) != 1 {
@@ -192,7 +194,7 @@ func (b *builder) foldScalar(name string) (int64, bool) {
 	return v[0], true
 }
 
-// foldAxes 取 Squeeze/Unsqueeze 的 axes（opset13 为输入，此前为属性）。
+// foldAxes returns Squeeze/Unsqueeze axes (input in opset 13+, attribute before).
 func (b *builder) foldAxes(n *onnx.Node) ([]int, bool) {
 	var axes []int64
 	if len(n.Inputs) >= 2 && n.Inputs[1] != "" {
@@ -272,9 +274,9 @@ func dimsOfT(t *onnx.Tensor) []int {
 	return out
 }
 
-// ---------- 逐元素 / 归约 / 形状族 ----------
+// Element-wise / reduction / shape ops.
 
-// layerNorm：y = (x−mean)/sqrt(var+eps)·scale + bias，沿 axis 归一（逻辑域）。
+// layerNorm computes y = (x - mean)/sqrt(var + eps) * scale + bias, normalized along axis (logical domain).
 func (b *builder) layerNorm(n *onnx.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -303,8 +305,8 @@ func (b *builder) layerNorm(n *onnx.Node) (*graph.Node, error) {
 	return graph.Add(graph.Mul(y, sc), bi), nil
 }
 
-// broadcastAtAxis 把参数广播到 target（参数轴占据 [axis, axis+rank) 区间，
-// 其余新增轴广播）。
+// broadcastAtAxis broadcasts v to target, with v's axes occupying
+// [axis, axis+rank); other new axes are broadcast.
 func (b *builder) broadcastAtAxis(v *graph.Node, target []int, axis int) *graph.Node {
 	if v.Rank() == len(target) && sameDims(v.Shape().Dimensions, target) {
 		return v
@@ -318,7 +320,7 @@ func (b *builder) broadcastAtAxis(v *graph.Node, target []int, axis int) *graph.
 	return graph.ExpandAndBroadcast(v, target, excl)
 }
 
-// expandOp：目标形状来自常量链；右对齐广播。
+// expandOp uses a target shape from a constant chain; right-aligned broadcast.
 func (b *builder) expandOp(n *onnx.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -357,7 +359,7 @@ func (b *builder) expandOp(n *onnx.Node) (*graph.Node, error) {
 	return graph.BroadcastToDims(r, dims...), nil
 }
 
-// tileOp：逐轴重复（repeats 来自常量链）。
+// tileOp repeats along each axis (repeats comes from a constant chain).
 func (b *builder) tileOp(n *onnx.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -380,11 +382,11 @@ func (b *builder) tileOp(n *onnx.Node) (*graph.Node, error) {
 	return x, nil
 }
 
-// rangeOp：start/limit/delta 均为建图期常量，直接造常量张量。
+// rangeOp builds a constant tensor directly; start/limit/delta must all be build-time constants.
 func (b *builder) rangeOp(n *onnx.Node) (*graph.Node, error) {
 	isFloat := b.foldIsFloat(n.Inputs[0]) || b.foldIsFloat(n.Inputs[1]) || b.foldIsFloat(n.Inputs[2])
 	if vi, ok := b.viByName[n.Outputs[0]]; ok && len(vi.Shape) > 0 {
-		// 声明 dtype 权威
+		// declared dtype takes precedence
 		isFloat = vi.ElemType == onnx.Float
 	}
 	s, _, ok1 := b.foldInts(n.Inputs[0], 0)
@@ -413,7 +415,7 @@ func (b *builder) rangeOp(n *onnx.Node) (*graph.Node, error) {
 	return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(vals, len(vals))), nil
 }
 
-// foldIsFloat 报告常量链的元素类型是否为 float（initializer/Cast 直查）。
+// foldIsFloat reports whether a constant chain's element type is float (direct lookup for initializer/Cast).
 func (b *builder) foldIsFloat(name string) bool {
 	if t := b.m.Graph.Initializer(name); t != nil {
 		return t.DataType == onnx.Float
@@ -427,8 +429,8 @@ func (b *builder) foldIsFloat(name string) bool {
 	return false
 }
 
-// clipOp：opset13 三输入形态，min/max 可选（缺省 ±∞）。
-// 属性字符串取既有 attrStr（ops_conv.go）。
+// clipOp implements the opset 13 three-input form; min/max are optional
+// (default +/-Inf). Attribute strings use the existing attrStr (ops_conv.go).
 func (b *builder) clipOp(n *onnx.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -439,7 +441,7 @@ func (b *builder) clipOp(n *onnx.Node) (*graph.Node, error) {
 	return graph.Clamp(lo, x, hi), nil
 }
 
-// clipBound：第 i 个输入（initializer 标量或运行时节点，广播到 x）。
+// clipBound returns input i (an initializer scalar or runtime node) broadcast to x.
 func (b *builder) clipBound(n *onnx.Node, i int, def float32, x *graph.Node) *graph.Node {
 	if i >= len(n.Inputs) || n.Inputs[i] == "" {
 		return f32x(b.g, def)
@@ -459,8 +461,9 @@ func (b *builder) clipBound(n *onnx.Node, i int, def float32, x *graph.Node) *gr
 	return v
 }
 
-// cumSum：沿末轴前缀和。三角矩阵浮点路径（值域 < 2^24 精确）；
-// exclusive/reverse 不支持（V2 均为 0）。
+// cumSum computes a prefix sum along the last axis via a triangular matrix on
+// the float path (exact for values < 2^24); exclusive/reverse are unsupported
+// (both 0 in V2).
 func (b *builder) cumSum(n *onnx.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -480,8 +483,8 @@ func (b *builder) cumSum(n *onnx.Node) (*graph.Node, error) {
 		x = graph.TransposeAllDims(x, 1, 0)
 	}
 	d := x.Shape().Dimensions[1]
-	// MatMul 收缩 X 轴 1 与 L 轴 0：C[b,i] = Σ_j X[b,j]·L[j,i]，需 L[j,i]=1
-	// 当 j ≤ i（上三角存储）——前缀和
+	// MatMul contracts X axis 1 with L axis 0: C[b,i] = sum_j X[b,j]*L[j,i];
+	// L[j,i] = 1 when j <= i (upper triangular storage) gives the prefix sum
 	mask := make([]float32, d*d)
 	for i := 0; i < d; i++ {
 		for j := 0; j <= i; j++ {
@@ -498,7 +501,7 @@ func (b *builder) cumSum(n *onnx.Node) (*graph.Node, error) {
 	return out, nil
 }
 
-// modOp：fmod=0（符号随除数）。整数域走 float32 往返（值域 < 2^24 精确）。
+// modOp implements fmod=0 (sign follows the divisor). Integer inputs round-trip through float32 (exact for values < 2^24).
 func (b *builder) modOp(n *onnx.Node) (*graph.Node, error) {
 	if attrInt(n, "fmod", 0) != 0 {
 		return nil, fmt.Errorf("Mod fmod=1 unsupported")
@@ -519,7 +522,7 @@ func (b *builder) modOp(n *onnx.Node) (*graph.Node, error) {
 	return graph.ConvertDType(r, orig), nil
 }
 
-// argMaxOp：ONNX 语义（keepdims、select_last_index=0）。
+// argMaxOp follows ONNX semantics (keepdims; select_last_index=0).
 func (b *builder) argMaxOp(n *onnx.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -546,7 +549,7 @@ func replacedDim(dims []int, axis, v int) []int {
 	return out
 }
 
-// reduceOp：ReduceMax/ReduceSum（axes 为输入或属性，keepdims 语义同 ReduceMean）。
+// reduceOp implements ReduceMax/ReduceSum (axes as input or attribute; keepdims semantics same as ReduceMean).
 func (b *builder) reduceOp(n *onnx.Node, fn func(*graph.Node, ...int) *graph.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -572,8 +575,8 @@ func (b *builder) reduceOp(n *onnx.Node, fn func(*graph.Node, ...int) *graph.Nod
 	return fn(x, mapped...), nil
 }
 
-// splitOp：多输出。sizes 来自输入常量链或等分（len(outputs)）。
-// 附加输出直接登记 b.vals，返回首输出。
+// splitOp is multi-output: sizes come from an input constant chain or equal
+// split (len(outputs)). Extra outputs are registered in b.vals; returns the first output.
 func (b *builder) splitOp(n *onnx.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -627,8 +630,9 @@ func (b *builder) splitOp(n *onnx.Node) (*graph.Node, error) {
 	return first, nil
 }
 
-// topKOp：k 来自常量链（建图期静态）。indices 转 int64（ONNX 语义）。
-// largest=0 走 BottomK。附加输出（indices）登记 b.vals。
+// topKOp takes k from a constant chain (static at graph-build time). indices
+// are cast to int64 (ONNX semantics). largest=0 uses BottomK. The extra output
+// (indices) is registered in b.vals.
 func (b *builder) topKOp(n *onnx.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -659,10 +663,10 @@ func (b *builder) topKOp(n *onnx.Node) (*graph.Node, error) {
 	return values, nil
 }
 
-// ---------- 索引族 ----------
+// Indexing family.
 
-// gatherND：batch_dims=0、indices 末维 depth 全索引 data 各轴。
-// 降级为扁平 Gather：flat = Σ idx[...,d]·stride_d。
+// gatherND: batch_dims=0; indices' last dim (depth) indexes all data axes.
+// Lowered to a flat Gather: flat = sum idx[...,d]*stride_d.
 func (b *builder) gatherND(n *onnx.Node) (*graph.Node, error) {
 	if attrInt(n, "batch_dims", 0) != 0 {
 		return nil, fmt.Errorf("GatherND batch_dims>0 unsupported")
@@ -681,14 +685,14 @@ func (b *builder) gatherND(n *onnx.Node) (*graph.Node, error) {
 	if depth > data.Rank() {
 		return nil, fmt.Errorf("GatherND depth %d > data rank %d", depth, data.Rank())
 	}
-	// gomlx Gather 与 ONNX GatherND（batch_dims=0）语义一致：索引末维选前
-	// depth 轴，输出 = 索引前缀维 + data 余轴
+	// gomlx Gather matches ONNX GatherND (batch_dims=0): the last index dim
+	// selects the first depth axes; output = index prefix dims + remaining data axes
 	idx := graph.ConvertDType(indices, dtypes.Int64)
 	return graph.Gather(data, idx), nil
 }
 
-// gatherElements：沿 axis 逐元素索引。flat = Σ_{d≠axis} coord_d·stride_d +
-// indices·stride_axis，扁平 Gather 后还原 indices 形状。
+// gatherElements indexes element-wise along axis. flat = sum_{d!=axis}
+// coord_d*stride_d + indices*stride_axis; flat Gather then restore indices shape.
 func (b *builder) gatherElements(n *onnx.Node) (*graph.Node, error) {
 	data, err := b.input(n, 0)
 	if err != nil {
@@ -736,7 +740,7 @@ func (b *builder) gatherElements(n *onnx.Node) (*graph.Node, error) {
 	return graph.Reshape(g, indices.Shape().Dimensions...), nil
 }
 
-// scatterND：reduction=none（位置唯一）。gomlx ScatterUpdate 索引约定一致。
+// scatterND: reduction=none (unique positions). gomlx ScatterUpdate index convention matches.
 func (b *builder) scatterND(n *onnx.Node) (*graph.Node, error) {
 	data, err := b.input(n, 0)
 	if err != nil {
@@ -759,8 +763,8 @@ func (b *builder) scatterND(n *onnx.Node) (*graph.Node, error) {
 	return graph.ScatterUpdate(data, indices, updates, false, true), nil
 }
 
-// scatterElements：沿 axis 逐元素散写。rank2 场景轴转置到 0 后用 (row,col)
-// 索引对；reduction 不支持。
+// scatterElements scatters element-wise along axis. For rank 2, transpose the
+// axis to 0 and use (row,col) index pairs; reduction is unsupported.
 func (b *builder) scatterElements(n *onnx.Node) (*graph.Node, error) {
 	data, err := b.input(n, 0)
 	if err != nil {
@@ -793,12 +797,12 @@ func (b *builder) scatterElements(n *onnx.Node) (*graph.Node, error) {
 		indices = graph.TransposeAllDims(indices, 1, 0)
 		updates = graph.TransposeAllDims(updates, 1, 0)
 	}
-	// (row,col) 索引对 [K,B,2]：p0=indices，p1=列号 Iota
+	// (row,col) index pairs [K,B,2]: p0=indices, p1=column Iota
 	sh := shapes.Make(dtypes.Int64, indices.Shape().Dimensions...)
 	p0 := graph.ConvertDType(indices, dtypes.Int64)
 	p1 := graph.ConvertDType(graph.Iota(b.g, sh, 1), dtypes.Int64)
 	pd := append(append([]int{}, indices.Shape().Dimensions...), 1)
-	na := []int{indices.Rank()} // 新增的末轴（索引对分量）
+	na := []int{indices.Rank()} // new last axis for the index-pair component
 	pairs := graph.Concatenate([]*graph.Node{
 		graph.ExpandAndBroadcast(p0, pd, na),
 		graph.ExpandAndBroadcast(p1, pd, na),
@@ -813,8 +817,8 @@ func (b *builder) scatterElements(n *onnx.Node) (*graph.Node, error) {
 	return out, nil
 }
 
-// gridSample：bilinear / zeros padding / align_corners=0（V2 唯一形态）。
-// 降级为扁平 Gather：四角插值 + 越界零权。
+// gridSample: bilinear / zeros padding / align_corners=0 (the only V2 form).
+// Lowered to a flat Gather: four-corner interpolation with zero weight out of bounds.
 func (b *builder) gridSample(n *onnx.Node) (*graph.Node, error) {
 	if attrStr(n, "mode") != "bilinear" || attrStr(n, "padding_mode") != "zeros" || attrInt(n, "align_corners", -1) != 0 {
 		return nil, fmt.Errorf("GridSample only supports bilinear/zeros/align_corners=0")
@@ -838,7 +842,7 @@ func (b *builder) gridSample(n *onnx.Node) (*graph.Node, error) {
 	w := x.Shape().Dimensions[3]
 	h2 := grid.Shape().Dimensions[1]
 	w2 := grid.Shape().Dimensions[2]
-	// gx/gy [N,H2,W2]，unnorm：(g+1)·D/2 − 0.5
+	// gx/gy are [N,H2,W2]; unnormalize: (g+1)*D/2 - 0.5
 	specs := func(lo, hi int) []graph.SliceAxisSpec {
 		return []graph.SliceAxisSpec{
 			graph.AxisRange(0, nb), graph.AxisRange(0, h2), graph.AxisRange(0, w2), graph.AxisRange(lo, hi),
@@ -848,7 +852,7 @@ func (b *builder) gridSample(n *onnx.Node) (*graph.Node, error) {
 	gy := graph.Squeeze(graph.Slice(grid, specs(1, 2)...), 3)
 	sx := graph.Sub(graph.Mul(graph.Add(gx, f32x(b.g, 1)), f32x(b.g, float32(w)/2)), f32x(b.g, 0.5))
 	sy := graph.Sub(graph.Mul(graph.Add(gy, f32x(b.g, 1)), f32x(b.g, float32(h)/2)), f32x(b.g, 0.5))
-	// 角标（clamp 后供 Gather）与有效掩码
+	// clamped corner indices (for Gather) and validity masks
 	fx0 := graph.Floor(sx)
 	fy0 := graph.Floor(sy)
 	cx := graph.Sub(sx, fx0)
@@ -866,7 +870,7 @@ func (b *builder) gridSample(n *onnx.Node) (*graph.Node, error) {
 	wx1 := graph.Mul(cx, b.maskToF32(bound(fx1, 0, float32(w-1))))
 	wy0 := graph.Mul(graph.Sub(f32x(b.g, 1), cy), b.maskToF32(bound(fy0, 0, float32(h-1))))
 	wy1 := graph.Mul(cy, b.maskToF32(bound(fy1, 0, float32(h-1))))
-	// 平铺索引：idx(n,c,iy,ix) = ((n·C + c)·H + iy)·W + ix，形状 [N,C,H2,W2]
+	// flatten index: idx(n,c,iy,ix) = ((n*C + c)*H + iy)*W + ix, shape [N,C,H2,W2]
 	full := []int{nb, c, h2, w2}
 	sh64 := shapes.Make(dtypes.Int64, full...)
 	iotaN := graph.Iota(b.g, sh64, 0)
@@ -876,7 +880,7 @@ func (b *builder) gridSample(n *onnx.Node) (*graph.Node, error) {
 		graph.Mul(iotaC, graph.Const(b.g, int64(h*w))),
 	)
 	toFullI64 := func(v *graph.Node) *graph.Node {
-		bc := graph.ExpandAndBroadcast(v, full, []int{1}) // v [N,H2,W2]，新增 C 轴
+		bc := graph.ExpandAndBroadcast(v, full, []int{1}) // v is [N,H2,W2]; add C axis
 		return graph.ConvertDType(bc, dtypes.Int64)
 	}
 	wFull := func(v *graph.Node) *graph.Node {
@@ -885,7 +889,7 @@ func (b *builder) gridSample(n *onnx.Node) (*graph.Node, error) {
 	flatX := graph.Reshape(x, nb*c*h*w)
 	sample := func(iy, ix *graph.Node) *graph.Node {
 		idx := graph.Add(graph.Add(base, graph.Mul(toFullI64(iy), graph.Const(b.g, int64(w)))), toFullI64(ix))
-		// Gather 索引向量约定：末维 1（逐元素扁平索引）
+		// Gather index-vector convention: last dim 1 (element-wise flat indices)
 		idx5 := graph.Reshape(idx, nb, c, h2, w2, 1)
 		return graph.Gather(flatX, idx5)
 	}
@@ -902,12 +906,12 @@ func (b *builder) gridSample(n *onnx.Node) (*graph.Node, error) {
 	return out, nil
 }
 
-// maskToF32：bool 掩码转 0/1 float32。
+// maskToF32 converts a bool mask to 0/1 float32.
 func (b *builder) maskToF32(m *graph.Node) *graph.Node {
 	return graph.ConvertDType(m, dtypes.Float32)
 }
 
-// whereOp：三操作数右对齐广播到并集形状。
+// whereOp right-aligns the three operands and broadcasts them to their union shape.
 func (b *builder) whereOp(n *onnx.Node) (*graph.Node, error) {
 	cond, err := b.input(n, 0)
 	if err != nil {
@@ -925,7 +929,7 @@ func (b *builder) whereOp(n *onnx.Node) (*graph.Node, error) {
 	return graph.Where(r[0], r[1], r[2]), nil
 }
 
-// broadcastWhere：右对齐并集形状广播（逻辑域，无布局歧义）。
+// broadcastWhere does right-aligned broadcast to the union shape (logical domain, no layout ambiguity).
 func (b *builder) broadcastWhere(ops ...*graph.Node) []*graph.Node {
 	rank := 0
 	for _, v := range ops {
@@ -953,7 +957,7 @@ func (b *builder) broadcastWhere(ops ...*graph.Node) []*graph.Node {
 	return out
 }
 
-// broadcastTo 右对齐广播到目标形状。
+// broadcastTo right-aligns and broadcasts to target.
 func (b *builder) broadcastTo(v *graph.Node, target []int) *graph.Node {
 	d := v.Shape().Dimensions
 	if sameDims(d, target) {

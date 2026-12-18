@@ -1,12 +1,14 @@
 package assemble
 
-// Tagged PDF 结构树的标题锚定（ISO 32000 14.7）。levels 为
-// syntax.StructTree 的产出：(StructParents, MCID) → 标题层级(1..6)。
-// 结构树负责检出（补启发式漏检）并给缺省层级；层级随后可被书签校正
-// （ApplyOutlineLevels，调用方照常调用）——LibreOffice 类生成器的
-// 标签层级按样式名数字而非 outline 层级映射（bug59058 实测：书签
-// L2–L4、标签 H5×9/H6×8），书签树来自 outline 层级即作者意图结构，
-// 竞品产物确定是 bug 的按对改写而非照抄（2026-12-13 所有者明确）。
+// Heading anchoring from the Tagged PDF structure tree (ISO 32000 14.7).
+// levels is the output of syntax.StructTree: (StructParents, MCID) -> heading
+// level (1..6). The structure tree detects headings (catching heuristic
+// misses) and supplies default levels; levels may then be corrected from the
+// outline (ApplyOutlineLevels, called as usual) -- LibreOffice-like generators
+// map tag levels by style-name number rather than outline level (bug59058
+// measured: outline L2-L4, tags H5x9/H6x8); the outline tree derives from
+// outline levels, i.e. the author's intended structure. When competitor output
+// is a confirmed bug, implement correctly rather than copy (owner, 2026-12-13).
 
 import (
 	"strings"
@@ -14,15 +16,19 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
-var _ = syntax.MarkKey // 键编码由 syntax.MarkKey 定义，显式引用防两侧口径漂移
+var _ = syntax.MarkKey // key encoding defined by syntax.MarkKey; explicit reference prevents drift
 
-// ApplyStructLevels 按结构树标记改判行分类，返回是否有锚定生效。
-// 行内字符按标记归账：命中标题层级的字符过半时该行判为标题、层级取
-// 最高票（同票取更小层级）——长标题折行后各行独立判定，标题内逐
-// run 多 MCID 自动聚合。页眉页脚不改判（家具由位置/重复性判定）；
-// 列表行可被改判（Word 编号标题的样式标签常令启发式误判列表）。
-// 有锚定生效时重算 DocTitle（文档序首个最小层级标题；此后书签校正
-// 只改层级不改标志，与未 tagged 路径的 Classify→Outline 次序一致）。
+// ApplyStructLevels reclassifies lines using structure-tree marks and reports
+// whether any anchoring took effect. Line characters are tallied per mark: a
+// line is a heading when more than half its characters carry a heading level,
+// taking the highest-vote level (ties prefer the smaller level) -- wrapped
+// long headings are judged per line independently, and multiple MCIDs per run
+// aggregate automatically. Headers and footers are unchanged (furniture is
+// decided by position/repetition); list lines may be reclassified (Word
+// numbered-heading style tags often make heuristics misclassify lists). When
+// anchoring takes effect, DocTitle is recomputed (first title of the smallest
+// level in document order; later outline correction changes only levels, not
+// flags, matching the untagged Classify->Outline order).
 func ApplyStructLevels(classified [][]ClassifiedLine, levels map[int64]int) bool {
 	if len(levels) == 0 {
 		return false
@@ -48,8 +54,9 @@ func ApplyStructLevels(classified [][]ClassifiedLine, levels map[int64]int) bool
 					best, bestN = lvl, n
 				}
 			}
-			// 覆盖过半才改判：与正文行拼行（同 y 聚类）的标题行不因
-			// 少数标记字符误升级。
+			// Reclassify only with a majority of marked characters: a heading
+			// line merged with body lines (same-y clustering) is not promoted
+			// by a few marked characters.
 			if best == 0 || bestN*2 < total {
 				continue
 			}
@@ -85,14 +92,18 @@ func ApplyStructLevels(classified [][]ClassifiedLine, levels map[int64]int) bool
 	return true
 }
 
-// ApplyStructLists 结构树列表上下文（/L//LI//Lbl//LBody）改判正文行，
-// 返回改判行数。列表标记字符过半的行按其主导 /LI 条目归类：条目
-// 身份（Item）相同的相邻行合并为一条——折行列表项的续行并入首行
-// （续行行身清空，body 投影跳过空文本）；层级取条目的 /LI 嵌套深度
-// （0 起，对齐启发式缩进口径）；文本沿用启发式符号剥离
-// （matchListItem，不匹配的 Lbl 形态保留全文）。只动 KindBody——
-// 标题锚定先行，列表项内标题不受影响；标题/家具行与无列表标记行
-// 打断合并链；线框表格消耗的行不在分类结果里。
+// ApplyStructLists reclassifies body lines using structure-tree list context
+// (/L//LI//Lbl//LBody) and returns the number of reclassified lines. A line
+// with a majority of list-marked characters is classified by its dominant
+// /LI item: adjacent lines with the same item identity merge into one --
+// continuation lines of a wrapped list item fold into the first line
+// (continuation body cleared; body projection skips empty text). The level is
+// the item's /LI nesting depth (0-based, matching the heuristic indent
+// convention); text uses the heuristic bullet stripping (matchListItem; Lbl
+// forms that do not match keep the full text). Only KindBody is touched --
+// heading anchoring runs first, so headings inside list items are unaffected;
+// heading/furniture lines and lines without list marks break the merge chain;
+// lines consumed by ruled tables are not in the classification result.
 func ApplyStructLists(classified [][]ClassifiedLine, lists map[int64]syntax.ListMark) int {
 	if len(lists) == 0 {
 		return 0
@@ -116,7 +127,8 @@ func ApplyStructLists(classified [][]ClassifiedLine, lists map[int64]syntax.List
 					itemChars[lm.Item] += n
 				}
 			}
-			// 覆盖过半才归类：与正文拼行的少数列表标记不升级。
+			// Classify only with a majority of marked characters: a few list
+			// marks merged into a body line do not promote it.
 			if listChars == 0 || listChars*2 < total {
 				prevItem, prevLine = -1, nil
 				continue
@@ -128,7 +140,7 @@ func ApplyStructLists(classified [][]ClassifiedLine, lists map[int64]syntax.List
 				}
 			}
 			if bestItem == prevItem && prevLine != nil {
-				// 同一条目的折行续行：并入首行，行身清空。
+				// Continuation line of the same item: fold into the first line and clear body.
 				prevLine.ListText += " " + strings.TrimSpace(cl.Text)
 				cl.List = false
 				cl.ListText = ""

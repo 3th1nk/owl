@@ -2,11 +2,13 @@
 
 package ocr
 
-// cuda 为可选 GPU 推理后端(纯 Go,经 gomlx/compute-cuda,Apache-2.0)。
-// 空白导入即向 compute 注册 "cuda" 后端,经 ocr.WithBackend("cuda")
-// 或 WithBackend("cuda:device=0,tf32") 选择;环境要求 NVIDIA GPU
-// (sm_75/Turing 起)、驱动(libcuda.so.1/nvcuda.dll)、cuBLAS,cudnn 可选
-// (缺失自动回退内置核);构建可用 -tags nocuda
-// 排除本文件(避开内嵌 PTX 体积)。非支持平台不编译本文件,选择 cuda 报
-// 未知后端错误。
+// cuda is an optional GPU inference backend (pure Go, via
+// gomlx/compute-cuda, Apache-2.0). A blank import registers the "cuda" backend
+// with compute; select it via ocr.WithBackend("cuda") or
+// WithBackend("cuda:device=0,tf32"). Requirements: an NVIDIA GPU (sm_75/Turing
+// or later), driver (libcuda.so.1/nvcuda.dll), and cuBLAS; cudnn is optional
+// (falls back to built-in kernels when missing). Build with -tags nocuda to
+// exclude this file (avoids the embedded PTX size). On unsupported platforms
+// this file is not compiled and selecting cuda reports an unknown backend
+// error.
 import _ "github.com/gomlx/compute-cuda"

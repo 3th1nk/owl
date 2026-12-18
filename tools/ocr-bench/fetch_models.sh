@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# 从 ModelScope 下载基准所用的 5 个 ONNX 模型到指定目录（保持原文件名），直接下到当前机器，不经中转。
-# 用法：bash fetch_models.sh <目录>
+# Download the 5 ONNX models used by the benchmark from ModelScope to the given directory (keeping original filenames), directly onto the current machine, no relay.
+# Usage: bash fetch_models.sh <dir>
 set -euo pipefail
 if [ $# -lt 1 ] || [ -z "$1" ]; then
-  echo "用法：bash fetch_models.sh <目录>" >&2
+  echo "Usage: bash fetch_models.sh <dir>" >&2
   exit 2
 fi
 mkdir -p "$1"
@@ -14,7 +14,7 @@ for f in PP-OCRv6/det/PP-OCRv6_det_small.onnx PP-OCRv6/det/PP-OCRv6_det_medium.o
   n=$(basename "$f")
   [ -s "$1/$n" ] || curl -fsSL --connect-timeout 10 --max-time 900 -o "$1/$n" "$BASE/$f"
 done
-# rec 字典（owl ModelDir 约定名 dict.txt）：onnx/ 下无字典，在 paddle/ 模型目录。
+# rec dictionary (owl ModelDir convention name dict.txt): not under onnx/, it is under the paddle/ model directory.
 [ -s "$1/dict.txt" ] || curl -fsSL --connect-timeout 10 --max-time 60 -o "$1/dict.txt" \
   https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/paddle/PP-OCRv6/rec/PP-OCRv6_rec_small/ppocrv6_dict.txt
-echo "模型: $(ls "$1" | wc -l) 个，$(du -sh "$1" | cut -f1)"
+echo "Models: $(ls "$1" | wc -l), $(du -sh "$1" | cut -f1)"

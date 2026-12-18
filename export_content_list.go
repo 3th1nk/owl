@@ -5,17 +5,19 @@ import (
 	"encoding/json"
 )
 
-// ContentList 把文档投影为 MinerU 兼容的 content_list JSON 数组（块级
-// type+bbox 口径）：text（标题带 text_level）、table（table_body 为语义
-// HTML）、image、equation（latex 原文，text_format=latex）、list
-// （list_items 聚合）。bbox 取节点首个溯源矩形的 pt 绝对坐标（对齐
-// MinerU 2.x 通行的 content_list 形态），page_idx 为 0 起页号；页面家具、
-// 背景层、隐藏文本与备注层不输出。
+// ContentList projects the document to a MinerU-compatible content_list JSON
+// array (block-level type+bbox convention): text (titles carry text_level),
+// table (table_body is semantic HTML), image, equation (raw latex,
+// text_format=latex), list (list_items aggregated). bbox uses the pt absolute
+// coordinates of the node's first provenance rectangle (matching the common
+// MinerU 2.x content_list shape); page_idx is 0-based. Page furniture,
+// background layer, hidden text and notes layer are omitted.
 func ContentList(doc *Document) ([]byte, error) {
 	blocks := []map[string]any{}
 	contentListWalk(doc, doc.Root, &blocks)
-	// HTML 敏感字符原样输出（对齐 MinerU ensure_ascii=False 的文件形态，
-	// table_body 里的标签不得转义成 \u003c）。
+	// HTML-sensitive characters are emitted verbatim (matching MinerU
+	// ensure_ascii=False output; tags in table_body must not be escaped to
+	// \u003c).
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -26,7 +28,7 @@ func ContentList(doc *Document) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// contentListWalk 递归收集块。列表容器聚合为一个 list 块后不再下钻。
+// contentListWalk recursively collects blocks. A list container is aggregated into one list block and not descended into.
 func contentListWalk(doc *Document, id NodeID, out *[]map[string]any) {
 	n := doc.Node(id)
 	if n == nil {
@@ -53,7 +55,7 @@ func contentListWalk(doc *Document, id NodeID, out *[]map[string]any) {
 				}
 				*out = append(*out, provBlock(n, b))
 			}
-			return // 列表项已消费
+			return // list items already consumed
 		}
 	case LabelTitle, LabelSectionHeader:
 		if n.Text != "" {
@@ -70,7 +72,7 @@ func contentListWalk(doc *Document, id NodeID, out *[]map[string]any) {
 			*out = append(*out, provBlock(n, map[string]any{"type": "text", "text": n.Text}))
 		}
 	case LabelListItem:
-		// 容器内的项由容器聚合；游离项按正文块兜底。
+		// Items in a container are aggregated by the container; stray items fall back to text blocks.
 		if parent := doc.Node(n.Parent); parent == nil || parent.Group == nil || parent.Group.Kind != GroupList {
 			if n.Text != "" {
 				*out = append(*out, provBlock(n, map[string]any{"type": "text", "text": n.Text}))
@@ -121,8 +123,8 @@ func contentListWalk(doc *Document, id NodeID, out *[]map[string]any) {
 	}
 }
 
-// provBlock 补 bbox（pt 绝对坐标数组）与 page_idx（0 起页号），
-// 取节点首个带该信息的溯源项。
+// provBlock adds bbox (pt absolute coordinate array) and page_idx (0-based
+// page number) from the node's first provenance entry carrying that information.
 func provBlock(n *Node, b map[string]any) map[string]any {
 	for _, p := range n.Prov {
 		if p.BBox != nil {

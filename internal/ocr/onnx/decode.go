@@ -5,8 +5,8 @@ import (
 	"math"
 )
 
-// Parse 解析 ONNX 模型字节流。权重张量的 Raw 引用 data 的底层切片，
-// 调用方须持有 data；否则改用 Copy()。
+// Parse parses an ONNX model byte stream. Weight tensors' Raw slices reference
+// data's backing array, so callers must keep data alive; otherwise use Copy().
 func Parse(data []byte) (*Model, error) {
 	c := &cursor{b: data}
 	m := &Model{}
@@ -264,12 +264,12 @@ func decodeAttribute(c *cursor) (Attribute, error) {
 				return a, err
 			}
 			a.T, a.Kind = t, KindTensor
-		case num == 7 && (wire == wireFixed32 || wire == wireBytes): // floats（packed 或逐个）
+		case num == 7 && (wire == wireFixed32 || wire == wireBytes): // floats (packed or individual)
 			if err := readPackedFloats(c, wire, &a.Floats); err != nil {
 				return a, err
 			}
 			a.Kind = KindFloats
-		case num == 8 && (wire == wireVarint || wire == wireBytes): // ints（packed 或逐个）
+		case num == 8 && (wire == wireVarint || wire == wireBytes): // ints (packed or individual)
 			if err := readPackedInt64s(c, wire, &a.Ints); err != nil {
 				return a, err
 			}
@@ -281,7 +281,7 @@ func decodeAttribute(c *cursor) (Attribute, error) {
 			}
 			a.Strings = append(a.Strings, string(s))
 			a.Kind = KindStrings
-		case num == 6 && wire == wireBytes: // g（子图）
+		case num == 6 && wire == wireBytes: // g (subgraph)
 			sub, err := c.sub()
 			if err != nil {
 				return a, err
@@ -309,7 +309,7 @@ func decodeTensor(c *cursor) (*Tensor, error) {
 			return nil, err
 		}
 		switch {
-		case num == 1 && (wire == wireVarint || wire == wireBytes): // dims（packed 或逐个）
+		case num == 1 && (wire == wireVarint || wire == wireBytes): // dims (packed or individual)
 			if err := readPackedInt64s(c, wire, &t.Dims); err != nil {
 				return nil, err
 			}
@@ -377,7 +377,7 @@ func decodeTensor(c *cursor) (*Tensor, error) {
 			case "length":
 				t.ExtLength = parseInt(v)
 			case "checksum":
-				// 不校验
+				// not verified
 			}
 		case num == 14 && wire == wireVarint: // data_location
 			v, err := c.varint()
@@ -436,7 +436,7 @@ func decodeValueInfo(c *cursor) (ValueInfo, error) {
 				return vi, err
 			}
 			vi.Name = string(s)
-		case num == 2 && wire == wireBytes: // type（TypeProto）
+		case num == 2 && wire == wireBytes: // type (TypeProto)
 			sub, err := c.sub()
 			if err != nil {
 				return vi, err
@@ -538,7 +538,7 @@ func decodeTypeProto(c *cursor) (elemType int32, shape []Dim, err error) {
 	return elemType, shape, nil
 }
 
-// readPackedInt64s 读 repeated int64：packed（wire 2）或逐个 varint。
+// readPackedInt64s reads repeated int64: packed (wire 2) or individual varints.
 func readPackedInt64s(c *cursor, wire int, out *[]int64) error {
 	if wire == wireVarint {
 		v, err := c.varint()

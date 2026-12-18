@@ -5,14 +5,14 @@ import (
 	"strings"
 )
 
-// ContentTypes 为 [Content_Types].xml 的解析结果。
-// 部件类型按 Override（精确部件名）优先、Default（扩展名）兜底。
+// ContentTypes is the parsed [Content_Types].xml.
+// Part content types prefer Override (exact part name), then fall back to Default (extension).
 type ContentTypes struct {
-	overrides map[string]string // 规范化部件名 → 类型
-	defaults  map[string]string // 扩展名（小写）→ 类型
+	overrides map[string]string // normalized part name -> content type
+	defaults  map[string]string // lowercase extension -> content type
 }
 
-// parseContentTypes 解析内容类型部件，损坏时返回空表。
+// parseContentTypes parses the content-types part; returns an empty table if malformed.
 func parseContentTypes(data []byte) *ContentTypes {
 	ct := &ContentTypes{
 		overrides: map[string]string{},
@@ -38,7 +38,7 @@ func parseContentTypes(data []byte) *ContentTypes {
 	return ct
 }
 
-// Of 返回部件的内容类型，未声明返回空串。
+// Of returns the content type of a part, or an empty string if undeclared.
 func (ct *ContentTypes) Of(part string) string {
 	key := NormalizeName(part)
 	if v, ok := ct.overrides[key]; ok {

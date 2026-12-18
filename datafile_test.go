@@ -1,9 +1,9 @@
 package owl
 
-// testdata 入库样本的回归断言：每个入库样本至少锁定"解析成功 +
-// 关键内容"（testdata/README.md 入库规则第 4 条）。样本来源 Apache
-// POI test-data（Apache-2.0）与 mozilla/readability、CommonMark
-// spec，见 NOTICE。
+// Regression assertions for checked-in testdata samples: each sample locks at
+// least "parse succeeds + key content" (rule 4 in testdata/README.md). Sample
+// sources are Apache POI test-data (Apache-2.0), mozilla/readability and the
+// CommonMark spec; see NOTICE.
 
 import (
 	"bytes"
@@ -29,7 +29,7 @@ func parseFile(t *testing.T, name string) *Document {
 
 func TestSamplePOIDocx(t *testing.T) {
 	doc := parseFile(t, "testdata/docx/poi-table.docx")
-	// SDT 行穿透：表格单元格文本（POI Bug66263 SDT row test）。
+	// SDT row traversal: table cell text (POI Bug66263 SDT row test).
 	found := ""
 	Walk(doc, func(n *Node) bool {
 		if n.Table != nil {
@@ -42,7 +42,7 @@ func TestSamplePOIDocx(t *testing.T) {
 		return true
 	})
 	if !strings.Contains(found, "SDT Cell 1") || !strings.Contains(found, "SDT Cell 2") {
-		t.Errorf("SDT 表格穿透 = %q", found)
+		t.Errorf("SDT table traversal = %q", found)
 	}
 
 	doc2 := parseFile(t, "testdata/docx/poi-55733.docx")
@@ -54,7 +54,7 @@ func TestSamplePOIDocx(t *testing.T) {
 		return true
 	})
 	if text2 == "" {
-		t.Errorf("poi-55733.docx 无文本")
+		t.Errorf("poi-55733.docx has no text")
 	}
 }
 
@@ -68,9 +68,9 @@ func TestSamplePOIPptx(t *testing.T) {
 		return true
 	})
 	if !hasTitle {
-		t.Errorf("poi-49386 缺 Title")
+		t.Errorf("poi-49386 missing Title")
 	}
-	// 纯图片样本：解析成功且含图片节点。
+	// Image-only sample: parse succeeds and contains picture nodes.
 	doc2 := parseFile(t, "testdata/pptx/poi-picture-transparency.pptx")
 	pics := 0
 	Walk(doc2, func(n *Node) bool {
@@ -80,7 +80,7 @@ func TestSamplePOIPptx(t *testing.T) {
 		return true
 	})
 	if pics == 0 {
-		t.Errorf("poi-picture-transparency 无图片节点")
+		t.Errorf("poi-picture-transparency has no picture nodes")
 	}
 }
 
@@ -98,12 +98,12 @@ func TestSamplePOIXlsx(t *testing.T) {
 		return true
 	})
 	if !strings.Contains(found, "Destination") || !strings.Contains(found, "Abkhazia") {
-		t.Errorf("poi-59021 表头/数据缺失: %q", found)
+		t.Errorf("poi-59021 missing header/data: %q", found)
 	}
 }
 
 func TestSampleHTML(t *testing.T) {
-	// readability 移植同源基准的小页：正文抽取非空且含标注 title。
+	// Small pages from the readability port's source benchmark: body extraction is non-empty and contains the annotated title.
 	for _, name := range []string{
 		"testdata/html/005-unescape-html-entities",
 		"testdata/html/title-en-dash",
@@ -125,7 +125,7 @@ func TestSampleHTML(t *testing.T) {
 			return true
 		})
 		if strings.TrimSpace(text) == "" {
-			t.Errorf("%s: 正文抽取为空", name)
+			t.Errorf("%s: extracted body text is empty", name)
 		}
 		meta, err := os.ReadFile(name + "/expected-metadata.json")
 		if err == nil {
@@ -133,9 +133,9 @@ func TestSampleHTML(t *testing.T) {
 				Title string `json:"title"`
 			}
 			if jerr := json.Unmarshal(meta, &m); jerr == nil && m.Title != "" {
-				// title 至少在标题节点或正文中出现（宽松：首词匹配）。
+				// The title should appear in a title node or body text (loose: first-word match).
 				if !strings.Contains(text, firstWord(m.Title)) && !strings.Contains(docTitle(doc), m.Title) {
-					t.Logf("%s: title %q 未直接出现在正文（家具层可能承载）", name, m.Title)
+					t.Logf("%s: title %q does not appear directly in body text (may be in furniture layer)", name, m.Title)
 				}
 			}
 		}
@@ -163,8 +163,8 @@ func firstWord(s string) string {
 }
 
 func TestSampleMarkdown(t *testing.T) {
-	// CommonMark spec 全文（652 个示例的权威文本）：markdown 后端
-	// 解析成功且标题/代码块/列表结构均非空。
+	// Full CommonMark spec (authoritative text of 652 examples): the markdown
+	// backend parses it and heading/code/list structures are all non-empty.
 	data, err := os.ReadFile("testdata/markdown/commonmark-spec.txt")
 	if err != nil {
 		t.Fatalf("%v", err)
@@ -186,7 +186,7 @@ func TestSampleMarkdown(t *testing.T) {
 		return true
 	})
 	if headings == 0 || lists == 0 || code == 0 {
-		t.Errorf("结构缺失：headings=%d lists=%d code=%d", headings, lists, code)
+		t.Errorf("missing structures: headings=%d lists=%d code=%d", headings, lists, code)
 	}
 }
 
@@ -203,12 +203,12 @@ func TestSampleCSVAndTxt(t *testing.T) {
 		}
 		return true
 	})
-	// RFC 4180 的引号内逗号不切分。
+	// Commas inside RFC 4180 quotes are not split.
 	if !strings.Contains(cells, "Smith, John") {
-		t.Errorf("CSV 引号内逗号切分错误: %q", cells)
+		t.Errorf("CSV comma inside quotes split incorrectly: %q", cells)
 	}
 	if !strings.Contains(cells, "Alice") {
-		t.Errorf("CSV 数据缺失: %q", cells)
+		t.Errorf("CSV data missing: %q", cells)
 	}
 
 	txt := parseFile(t, "testdata/txt/sample-zh.txt")
@@ -220,6 +220,6 @@ func TestSampleCSVAndTxt(t *testing.T) {
 		return true
 	})
 	if paras < 2 {
-		t.Errorf("TXT 段落数 = %d, 期望 ≥2", paras)
+		t.Errorf("TXT paragraphs = %d, want at least 2", paras)
 	}
 }

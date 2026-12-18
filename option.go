@@ -7,30 +7,32 @@ import (
 	"path/filepath"
 )
 
-// Option 为 Parse 的可选项。
+// Option is an option for Parse.
 type Option func(*options)
 
-// RTL dst 序的处理模式：阿拉伯文连字等单码位 ToUnicode dst（多字
-// 符串）在 PDF 生成器中存在两种约定，无法静态判定。
+// RTL dst order handling: for one-code-point ToUnicode dst entries (multiple
+// strings) such as Arabic ligatures, PDF generators follow two conventions
+// that cannot be determined statically.
 type options struct {
 	ocr        OCR
-	layout     LayoutEngine      // 版面检测引擎（扫描页区域路由与阅读序）
-	formula    FormulaRecognizer // 公式识别引擎（版面 display_formula 区域）
-	password   string            // 加密文档的密码
-	rtlDstMode string            // RTL 连字 dst 序："visual"（缺省）|"logical"；空串同缺省
-	store      ResourceStore     // 媒体二进制外置存储；nil 时 Media.Ref 保持包内路径
-	noAltText  bool              // 关闭 Tagged PDF /Alt 替代文本的正文投影（缺省开）
-	pdfMedia   bool              // 提取 PDF 内嵌图片（须配 store；缺省关）
-	mediaDir   string            // 媒体根目录：库托管按文档隔离的子目录
-	pages      string            // PDF 页码选择表达式（"1,3-5"；空 = 全部页）
-	renderDPI  float64           // PDF 扫描页栅格化 OCR 的渲染 DPI（0 = 缺省 200）
+	layout     LayoutEngine      // layout detection engine (scanned-page region routing and reading order)
+	formula    FormulaRecognizer // formula recognition engine (layout display_formula regions)
+	password   string            // password for encrypted documents
+	rtlDstMode string            // RTL ligature dst order: "visual" (default) | "logical"; empty string means default
+	store      ResourceStore     // external storage for media binaries; when nil, Media.Ref keeps the package-internal path
+	noAltText  bool              // disable body-text projection of Tagged PDF /Alt alt text (enabled by default)
+	pdfMedia   bool              // extract PDF embedded images (requires store; disabled by default)
+	mediaDir   string            // media root: library-managed per-document isolated subdirectories
+	pages      string            // PDF page selection expression ("1,3-5"; empty = all pages)
+	renderDPI  float64           // render DPI for rasterizing PDF scanned pages for OCR (0 = default 200)
 
-	mediaSource func(ref string) ([]byte, error) // 写出方向按 Media.Ref 取媒体字节；nil = 从磁盘路径读
-	pdfFontPath string                           // PDF 导出 CJK 嵌入字体（TrueType 路径）
+	mediaSource func(ref string) ([]byte, error) // export direction: fetch media bytes by Media.Ref; nil = read from disk path
+	pdfFontPath string                           // CJK embedded font for PDF export (TrueType path)
 }
 
-// LayoutRegion 为版面模型检测出的区域。Box 为原图像素坐标（x1,y1,x2,y2），
-// OrderA/OrderB 为阅读序双 key（A 升序、B 降序字典序）。
+// LayoutRegion is a region detected by the layout model. Box is in source-image
+// pixel coordinates (x1,y1,x2,y2); OrderA/OrderB are the dual reading-order keys
+// (A ascending, B descending lexicographic).
 type LayoutRegion struct {
 	Class  string
 	Score  float64
@@ -39,110 +41,133 @@ type LayoutRegion struct {
 	OrderB float64
 }
 
-// LayoutEngine 为版面检测引擎接口，由可选的 ocr 子包提供实现（PP-DocLayoutV2，
-// 外部权重目录加载）。与 OCR 一同注入（owl.WithLayout）后，扫描页按区域装配。
+// LayoutEngine is the layout detection engine interface, implemented by the
+// optional ocr subpackage (PP-DocLayoutV2, loaded from an external weights
+// directory). When injected together with OCR (owl.WithLayout), scanned pages
+// are assembled by region.
 type LayoutEngine interface {
-	// RecognizeLayoutPage 识别整页图像的版面区域。rgb 为 8 位 RGB，行优先
-	// H×W×3，坐标与 w/h 同一像素坐标系。
+	// RecognizeLayoutPage detects layout regions of a full-page image. rgb is
+	// 8-bit RGB, row-major H*W*3; coordinates use the same pixel coordinate
+	// system as w/h.
 	RecognizeLayoutPage(w, h int, rgb []uint8) ([]LayoutRegion, error)
 }
 
-// WithLayout 注入版面检测引擎（扫描页区域路由、标题信号与阅读序）。
+// WithLayout injects the layout detection engine (scanned-page region routing,
+// heading signals, and reading order).
 func WithLayout(le LayoutEngine) Option {
 	return func(o *options) { o.layout = le }
 }
 
-// LayoutTableCell 为版面表格区域识别出的逻辑单元格（0 基起点，跨度 ≥1）。
+// LayoutTableCell is a logical cell recognized from a layout table region
+// (0-based origin, span >= 1).
 type LayoutTableCell struct {
 	Row, Col         int
 	RowSpan, ColSpan int
 	Text             string
 }
 
-// TableRecognizer 为可选的表格结构识别能力：版面模型圈定表格区域后，
-// 裁剪区域图交表格结构模型（SLANet）出逻辑网格。lines 为落在该区域内的
-// OCR 行（图像像素坐标），供单元格文本匹配。由 ocr.Engine 实现，解析
-// 流程按此可选接口断言。
+// TableRecognizer is the optional table structure recognition capability:
+// after the layout model bounds a table region, the cropped region image goes
+// to the table structure model (SLANet) to produce a logical grid. lines are
+// OCR lines falling inside the region (image pixel coordinates), used for cell
+// text matching. Implemented by ocr.Engine; the parse pipeline asserts this
+// optional interface.
 type TableRecognizer interface {
 	RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lines []OCRLine) ([]LayoutTableCell, error)
 }
 
-// FormulaRecognizer 为可选的公式识别能力：版面模型圈定 display_formula
-// 区域后，裁剪区域图交公式识别模型（PP-FormulaNet）出 LaTeX。由 ocr.Engine
-// 实现（owl.WithFormulaModelDir 配置），解析流程按此可选接口断言。rgb 为
-// 8 位 RGB，行优先 H×W×3，box 为该区域在原图中的像素坐标。
+// FormulaRecognizer is the optional formula recognition capability: after the
+// layout model bounds a display_formula region, the cropped region image goes
+// to the formula recognition model (PP-FormulaNet) to produce LaTeX. Implemented
+// by ocr.Engine (configured via owl.WithFormulaModelDir); the parse pipeline
+// asserts this optional interface. rgb is 8-bit RGB, row-major H*W*3; box is the
+// region's pixel coordinates in the original image.
 type FormulaRecognizer interface {
 	RecognizeFormulaRegion(w, h int, rgb []uint8, box [4]float64) (string, error)
 }
 
-// TextRegionRecognizer 为可选的区域文字识别能力：版面模型圈定
-// inline_formula 区域后，对该区域单独再识别一次文字，用于定位行文本中
-// 公式所在的字符区间（把该段字符替换为公式 LaTeX）。由 ocr.Engine 实现，
-// 解析流程按此可选接口断言——未注入时行内公式退化为不替换（保留原 OCR
-// 文本）。rgb 与 box 口径同 FormulaRecognizer。
+// TextRegionRecognizer is the optional region text recognition capability:
+// after the layout model bounds an inline_formula region, the region is
+// recognized for text again to locate the character range of the formula in
+// the line text (replacing that span with the formula LaTeX). Implemented by
+// ocr.Engine; the parse pipeline asserts this optional interface -- when not
+// injected, inline formulas degrade to no replacement (original OCR text kept).
+// rgb and box follow FormulaRecognizer.
 type TextRegionRecognizer interface {
 	RecognizeTextRegion(w, h int, rgb []uint8, box [4]float64) (string, error)
 }
 
-// WithFormula 注入公式识别引擎（版面 display_formula 区域 → LaTeX）。
+// WithFormula injects the formula recognition engine (layout display_formula
+// region -> LaTeX).
 func WithFormula(fr FormulaRecognizer) Option {
 	return func(o *options) { o.formula = fr }
 }
 
-// RTL dst 序模式常量，供 WithRTLDstOrder 使用。
+// RTL dst order mode constants for WithRTLDstOrder.
 const (
-	// RTLDstVisual 为缺省模式：dst 按视觉序处理，RTL 行反转时 dst
-	// 段内字符一并反转（跟随 poppler 行为）。
+	// RTLDstVisual is the default mode: dst is processed in visual order; when
+	// an RTL line is reversed, characters inside a dst span are reversed too
+	// (following poppler).
 	RTLDstVisual = "visual"
-	// RTLDstLogical 按逻辑序直出 dst 段（跟随 PDFBox/Docling 与
-	// ISO 32000 9.10.3 的规范约定，修复 lam-alef 连字颠倒）。
+	// RTLDstLogical outputs dst spans directly in logical order (following
+	// PDFBox/Docling and the normative convention of ISO 32000 9.10.3; fixes
+	// reversed lam-alef ligatures).
 	RTLDstLogical = "logical"
 )
 
-// WithRTLDstOrder 指定 RTL 连字等单码位 ToUnicode dst 的顺序约定。
-// 生成器分歧无法从文档静态判定：主流渲染器（poppler/MuPDF/PDFium/
-// pdf.js）按视觉序反转，PDFBox/Docling 按 dst 直出（规范逻辑序）。
-// 缺省 visual。
+// WithRTLDstOrder specifies the ordering convention for one-code-point
+// ToUnicode dst entries such as RTL ligatures. Generator divergence cannot be
+// determined statically from the document: mainstream renderers
+// (poppler/MuPDF/PDFium/pdf.js) reverse in visual order, while PDFBox/Docling
+// output dst directly (normative logical order). Default is visual.
 func WithRTLDstOrder(mode string) Option {
 	return func(o *options) { o.rtlDstMode = mode }
 }
 
-// WithResourceStore 设置媒体二进制的外置存储：DOCX/PPTX 的图片
-// 部件写入 store 后 Media.Ref 回填为 store 返回的引用名（并补全
-// Name/MIME/Size/SHA256）；未设置时 Media.Ref 保持包内部件路径。
-// 这是高级出口：命名与多文档隔离由实现方负责（并发解析多份文档
-// 共享同一存储时须自行按文档分桶或内容寻址）。多数场景用
-// WithMediaDir 即可，库托管子目录。
+// WithResourceStore sets external storage for media binaries: DOCX/PPTX image
+// parts are written to store, then Media.Ref is backfilled with the reference
+// name returned by store (and Name/MIME/Size/SHA256 are filled in); when unset,
+// Media.Ref keeps the package-internal part path. This is an advanced escape
+// hatch: naming and multi-document isolation are the implementer's
+// responsibility (concurrently parsing multiple documents sharing one store
+// must bucket by document or use content addressing). In most cases
+// WithMediaDir suffices; the library manages subdirectories.
 func WithResourceStore(store ResourceStore) Option {
 	return func(o *options) { o.store = store }
 }
 
-// WithPDFFont 设置 PDF 导出的 CJK 嵌入字体（TrueType 单字体文件路
-// 径）：文档含非拉丁文本时必须提供，否则导出报错。导出时按用到的
-// 字形做稠密子集嵌入（含复合字形依赖，重建 cmap/度量；无 glyf 表
-// 的字体回退整字体嵌入）。西文走 base14 标准字体零嵌入。
+// WithPDFFont sets the CJK embedded font for PDF export (a single TrueType
+// font file path): required when the document contains non-Latin text,
+// otherwise export fails. Export embeds a dense subset of the used glyphs
+// (including composite glyph dependencies, rebuilding cmap/metrics; fonts
+// without a glyf table fall back to full-font embedding). Latin text uses
+// base14 standard fonts with zero embedding.
 func WithPDFFont(path string) Option {
 	return func(o *options) { o.pdfFontPath = path }
 }
 
-// WithMediaSource 设置写出方向（EPUB/DOCX/PDF 导出）的媒体字节读取
-// 源：按 Media.Ref 返回内容。缺省从磁盘路径读（WithMediaDir 模式下
-// Ref 即文件路径）；自定义存储（S3 等）注入此函数。
+// WithMediaSource sets the media byte source for the export direction
+// (EPUB/DOCX/PDF export): returns content by Media.Ref. Default reads from
+// disk paths (in WithMediaDir mode Ref is the file path); custom storage
+// (S3, etc.) injects this function.
 func WithMediaSource(fn func(ref string) ([]byte, error)) Option {
 	return func(o *options) { o.mediaSource = fn }
 }
 
-// WithPages 设置 PDF 页码选择（仅 PDF 后端生效）："1,3-5"（1 基原
-// 文档页码，逗号分隔，段可用连字符）。选中的页整页解析、未选中的页
-// 连同 OCR 推理一并跳过；IR 页码保持原文档页码不重排（RAG 溯源口
-// 径），书签与结构树页定位不受影响。非法表达式返回错误。
+// WithPages sets PDF page selection (PDF backend only): "1,3-5" (1-based
+// original document page numbers, comma-separated, ranges hyphenated). Selected
+// pages are parsed fully; unselected pages are skipped along with OCR
+// inference; IR page numbers keep original document page numbers without
+// renumbering (RAG provenance criterion), and outline/structure-tree page
+// locations are unaffected. Invalid expressions return an error.
 func WithPages(spec string) Option {
 	return func(o *options) { o.pages = spec }
 }
 
-// WithRenderDPI 设置 PDF 扫描页栅格化（图文混排/多图页渲染）的 OCR
-// 分辨率，单位 DPI；缺省 200（OCR 级 150–200 DPI）。
-// 仅对需要整页渲染的页面生效——规整的整页单图仍直接使用原始像素。
+// WithRenderDPI sets the OCR resolution for PDF scanned-page rasterization
+// (mixed text/image or multi-image pages), in DPI; default 200 (OCR range
+// 150-200 DPI). Only applies to pages needing full-page rendering -- clean
+// single full-page images still use their original pixels.
 func WithRenderDPI(dpi int) Option {
 	return func(o *options) {
 		if dpi > 0 {
@@ -151,52 +176,61 @@ func WithRenderDPI(dpi int) Option {
 	}
 }
 
-// WithMediaDir 设置媒体根目录（友好模式）：库在其下按文档托管子
-// 目录 "<root>/<净化文档名>-<内容摘要前8位>/"——多文档并发解析互
-// 不干扰，同一文件重复解析落同一子目录（幂等）。与 WithResourceStore
-// 同时设置时后者优先（更明确的意图）。PDF 图片提取（WithPDFMedia）
-// 与 DOCX/PPTX 图片落盘均经此目录。
+// WithMediaDir sets the media root directory (friendly mode): under it the
+// library manages per-document subdirectories
+// "<root>/<sanitized-document-name>-<first 8 hex of content digest>/" --
+// concurrent parsing of multiple documents does not interfere, and repeated
+// parses of the same file land in the same subdirectory (idempotent). When set
+// together with WithResourceStore, the latter takes precedence (clearer
+// intent). PDF image extraction (WithPDFMedia) and DOCX/PPTX image persistence
+// both go through this directory.
 func WithMediaDir(root string) Option {
 	return func(o *options) { o.mediaDir = root }
 }
 
-// WithPassword 设置加密文档的密码（空密码文档传空串即可自动处理）。
+// WithPassword sets the password for encrypted documents (pass an empty string
+// for empty-password documents to handle them automatically).
 func WithPassword(password string) Option {
 	return func(o *options) { o.password = password }
 }
 
-// WithOCR 设置扫描页文字识别引擎：PDF 页面无文本层且存在整页图像
-// 时，对该页图像做 OCR 并把识别出的文本行作为页面正文产出（数字版
-// 页面不受影响）。引擎由 ocr 子包的 Engine 实现。
+// WithOCR sets the scanned-page text recognition engine: when a PDF page has no
+// text layer and contains a full-page image, OCR runs on the page image and the
+// recognized text lines are emitted as page body content (digital pages are
+// unaffected). The engine is implemented by the ocr subpackage's Engine.
 func WithOCR(engine OCR) Option {
 	return func(o *options) { o.ocr = engine }
 }
 
-// WithAltText 控制 Tagged PDF /Alt 替代文本（图像/公式的可读描述，
-// 如 Word 导出的公式图片 Alt）是否作为正文文本产出：缺省开启——
-// pdftotext 类纯文本工具不提取替代文本，但对 RAG 检索它是目标内容；
-// 对文本保真敏感的下游可关闭。
+// WithAltText controls whether Tagged PDF /Alt alternate text (readable
+// descriptions of images/formulas, e.g. formula images exported by Word) is
+// emitted as body text: enabled by default -- plain-text tools like pdftotext
+// do not extract alternate text, but it is the target content for RAG
+// retrieval; downstream consumers sensitive to text fidelity can disable it.
 func WithAltText(enabled bool) Option {
 	return func(o *options) { o.noAltText = !enabled }
 }
 
-// WithPDFMedia 控制 PDF 内嵌图片的提取（缺省关）：图像 XObject 经
-// ResourceStore 落盘（JPEG 字节透传，其余已解滤镜位图转 PNG），按
-// 放置位置产出图片节点参与阅读序，紧贴下缘的正文行关联为说明文本
-// （Attrs pdf.caption，content_list 的 image_caption 读取）。须与
-// WithResourceStore 一同注入，未设置存储时不提取。对齐 MinerU 的
-// img_path 形态（content_list 的 image 块）。
+// WithPDFMedia controls extraction of PDF embedded images (disabled by
+// default): image XObjects are persisted through ResourceStore (JPEG bytes
+// passed through; other decoded-filter bitmaps converted to PNG), emitted as
+// image nodes at their placement positions in reading order, and body lines
+// directly below are associated as caption text (Attrs pdf.caption, read by
+// content_list's image_caption). Must be injected together with
+// WithResourceStore; without a store, nothing is extracted. Aligns with
+// MinerU's img_path form (content_list image block).
 func WithPDFMedia(enabled bool) Option {
 	return func(o *options) { o.pdfMedia = enabled }
 }
 
-// DirStore 为基于目录的 ResourceStore：Put 把内容写入 <dir>/<name>
-// （取 name 基名防路径穿越），返回该路径作为引用名。
+// DirStore is a directory-based ResourceStore: Put writes content to
+// <dir>/<name> (using the base name of name to prevent path traversal) and
+// returns that path as the reference name.
 type DirStore struct {
 	Dir string
 }
 
-// Put 实现 ResourceStore：内容写入目录文件。
+// Put implements ResourceStore: writes content to a file in the directory.
 func (s *DirStore) Put(ctx context.Context, name string, r ReadSeeker) (string, error) {
 	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
 		return "", err
@@ -213,17 +247,18 @@ func (s *DirStore) Put(ctx context.Context, name string, r ReadSeeker) (string, 
 	return path, nil
 }
 
-// OCRLine 为 OCR 识别出的一行文本。Poly 为四角点（原图像素坐标），
-// Text 为行文本。
+// OCRLine is a line of text recognized by OCR. Poly is the four corner points
+// (source-image pixel coordinates); Text is the line text.
 type OCRLine struct {
 	Poly [4][2]float64
 	Text string
 }
 
-// OCR 为扫描件文字识别引擎接口，由可选的 ocr 子包提供实现，核心包
-// 不绑定任何具体实现。
+// OCR is the scanned-page text recognition engine interface, implemented by the
+// optional ocr subpackage; the core package binds no concrete implementation.
 type OCR interface {
-	// RecognizePage 识别整页图像并返回按阅读顺序排列的文本行。rgb
-	// 为 8 位 RGB，行优先 H×W×3，坐标与 w/h 同一像素坐标系。
+	// RecognizePage recognizes a full-page image and returns text lines in
+	// reading order. rgb is 8-bit RGB, row-major H*W*3; coordinates use the
+	// same pixel coordinate system as w/h.
 	RecognizePage(w, h int, rgb []uint8) ([]OCRLine, error)
 }

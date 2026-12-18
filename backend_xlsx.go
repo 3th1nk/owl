@@ -10,14 +10,16 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml/xlsx"
 )
 
-// maxSheetTextChars 为文档级输出字符总量守卫：共享字符串的单值
-// 放大（poc-shared-strings.xlsx：单 1MB 字符串被 1.2 万单元格引用，
-// 输出 12.6GB）会合法但荒谬地撑爆内存与下游。超限后剩余表格降级
-// 为占位节点（文档仍可解析出前面内容）。
-const maxSheetTextChars = 64 << 20 // 64M 字符（约 128MB UTF-16）
+// maxSheetTextChars is the document-level total output character guard:
+// single-value amplification of shared strings (poc-shared-strings.xlsx: a
+// single 1MB string referenced by 12k cells, producing 12.6GB output) legally
+// but absurdly exhausts memory and downstream. Once exceeded, remaining tables
+// degrade to placeholder nodes (the document still parses earlier content).
+const maxSheetTextChars = 64 << 20 // 64M characters (~128MB UTF-16)
 
-// parseXLSX 把工作簿投影为 IR：每个工作表一个容器节点，其下挂表格节点。
-// 合并单元格转为左上格跨度；首行全为文本时标记表头。
+// parseXLSX projects a workbook into IR: one container node per worksheet, with
+// a table node under it. Merged cells become top-left spans; the first row is
+// marked as header when all text.
 func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 	pkg, err := ooxml.Open(data, ooxml.DefaultLimits())
 	if err != nil {
@@ -37,10 +39,11 @@ func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 		}
 		sh, err := xlsx.ReadSheet(pkg, entry, shared, styles)
 		if err != nil {
-			// 单表失败不拖垮整簿：跳过并记录。
+			// Single-sheet failure does not bring down the workbook: skip and record.
 			continue
 		}
-		// 输出总量守卫：累计字符超限的表格截断（保留首行表头样貌）。
+		// Output total guard: tables whose cumulative characters exceed the limit
+		// are truncated (preserving first-row header appearance).
 		if cut := truncateSheet(sh, maxSheetTextChars-chars); cut {
 			chars = maxSheetTextChars
 		} else {
@@ -61,7 +64,7 @@ func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 		group.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorSheet, Value: entry.Name}}}}
 		doc.AddChild(doc.Root, groupID)
 
-		// 单元格超链接（Cell.Links）存在性标记。
+		// Cell hyperlink (Cell.Links) presence marker.
 		hasLink := false
 		for _, row := range sh.Rows {
 			for _, c := range row.Cells {
@@ -104,7 +107,7 @@ func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 		}
 		doc.AddChild(groupID, tableID)
 
-		// 批注 → 备注层（定位到 sheet + 单元格）。
+		// Comments -> notes layer (located to sheet + cell).
 		if comments := xlsx.ReadComments(pkg, commentsPartName(pkg, entry.Path)); comments != nil {
 			for _, c := range comments {
 				noteID := doc.NewNode()
@@ -124,8 +127,8 @@ func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 	return nil
 }
 
-// truncateSheet 把表格截断到 maxChars 字符以内（按行裁剪，保留尽量
-// 多的完整行）；发生截断返回 true。
+// truncateSheet truncates a table to at most maxChars characters (cropping by
+// row, keeping as many complete rows as possible); returns true if truncated.
 func truncateSheet(sh *xlsx.Sheet, maxChars int) bool {
 	if maxChars < 0 {
 		maxChars = 0
@@ -156,8 +159,8 @@ func truncateSheet(sh *xlsx.Sheet, maxChars int) bool {
 	return cut == 1
 }
 
-// commentsPartName 定位 sheet 关联的批注部件（sheet 的 rels 中
-// comments 关系的目标）。
+// commentsPartName locates the comments part associated with a sheet (the
+// target of the comments relationship in the sheet's rels).
 func commentsPartName(pkg *ooxml.Package, sheetPath string) string {
 	if rel, ok := pkg.RelsOf(sheetPath).First("comments"); ok && !rel.External {
 		return rel.Target
@@ -165,7 +168,7 @@ func commentsPartName(pkg *ooxml.Package, sheetPath string) string {
 	return ""
 }
 
-// mustPart 读部件，缺失或超限返回 nil（styles 缺失时无日期判定）。
+// mustPart reads a part, returning nil if missing or over limit (no date detection when styles are missing).
 func mustPart(pkg *ooxml.Package, name string) []byte {
 	data, err := pkg.Part(name)
 	if err != nil {
@@ -174,13 +177,14 @@ func mustPart(pkg *ooxml.Package, name string) []byte {
 	return data
 }
 
-// buildSheetTable 把工作表转换为表格数据：补齐稀疏列、填充单元格字体样式、
-// 应用合并跨度、做表头标记（含独立表格部件显式表头行）。
+// buildSheetTable converts a worksheet to table data: pads sparse columns, fills
+// cell font styles, applies merge spans, and marks headers (including explicit
+// header rows from independent table parts).
 func buildSheetTable(sh *xlsx.Sheet, styles *xlsx.Styles) *TableData {
 	td := &TableData{}
 	styleCache := map[*xlsx.FontStyle]*Style{}
 
-	// 行按记录序放置，列补齐到全局最大列宽。
+	// Rows placed in record order, columns padded to the global max column count.
 	for _, row := range sh.Rows {
 		cells := make([]Cell, len(row.Cells))
 		for i, c := range row.Cells {
@@ -199,7 +203,7 @@ func buildSheetTable(sh *xlsx.Sheet, styles *xlsx.Styles) *TableData {
 				oc.Style = st
 			}
 			oc.Formula = c.Formula
-			oc.Value = c.Raw // 显示文本经数字格式缩放或舍入，原始值留档
+			oc.Value = c.Raw // display text is scaled/rounded by number format; keep raw value for record
 			if c.Hyperlink != "" {
 				oc.Links = []string{c.Hyperlink}
 			}
@@ -219,21 +223,23 @@ func buildSheetTable(sh *xlsx.Sheet, styles *xlsx.Styles) *TableData {
 		}
 	}
 
-	// 先做表头启发式（基于原始数据），再应用独立表格部件显式表头行与合并补位。
+	// Run header heuristic first (based on raw data), then apply explicit header
+	// rows from independent table parts and merge padding.
 	var firstRow []xlsx.Cell
 	if len(sh.Rows) > 0 {
 		firstRow = sh.Rows[0].Cells
 	}
-	// 数值与日期按单元格类型判定，不看文本形态：显示文本可能是
-	// "6.2%"、"$1,234.50" 这类按数字格式渲染的结果。
+	// Values and dates are determined by cell type, not text form: display text
+	// may be number-format-rendered results like "6.2%" or "$1,234.50".
 	markHeaderRowUnless(td, func(j int) bool { return j < len(firstRow) && firstRow[j].IsValue() })
 	applyTablePartHeaders(td, sh)
 	applyMerges(td, sh.Merges)
 	return td
 }
 
-// applyTablePartHeaders 按独立表格部件（ListObject）声明的 ref 与 headerRowCount
-// 标记显式表头单元格（按真实行号/列号对齐，兼容稀疏行工作表）。
+// applyTablePartHeaders marks explicit header cells from independent table part
+// (ListObject) ref and headerRowCount (aligned by real row/column numbers,
+// supporting sparse-row worksheets).
 func applyTablePartHeaders(td *TableData, sh *xlsx.Sheet) {
 	if len(sh.Tables) == 0 {
 		return
@@ -268,8 +274,8 @@ func applyTablePartHeaders(td *TableData, sh *xlsx.Sheet) {
 	}
 }
 
-// applyMerges 把合并区域转换为左上格跨度，覆盖格置空占位。
-// 区域重叠或越界时忽略后到者。
+// applyMerges converts merged regions to top-left cell spans, clearing covered
+// cells to placeholders. Overlapping or out-of-range regions ignore later ones.
 func applyMerges(td *TableData, merges []string) {
 	covered := map[[2]int]bool{}
 	for _, ref := range merges {
@@ -277,7 +283,7 @@ func applyMerges(td *TableData, merges []string) {
 		if !ok {
 			continue
 		}
-		// 转为 0 基下标并检查范围。
+		// Convert to 0-based indices and check bounds.
 		top, left, bottom, right := r0-1, c0-1, r1-1, c1-1
 		if top < 0 || left < 0 || top > bottom || left > right ||
 			bottom >= td.Rows || right >= td.Cols || (top == bottom && left == right) {
@@ -308,14 +314,16 @@ func applyMerges(td *TableData, merges []string) {
 	}
 }
 
-// markHeaderRow 做表头启发式：首行的非空格全部为文本（非数字、日期、
-// 布尔）时，把这些格标记为表头。补齐的空格与较窄的表头行不受影响。
+// markHeaderRow runs the header heuristic: when all non-empty cells of the first
+// row are text (not numbers, dates, booleans), mark those cells as header. Padded
+// empty cells and narrower header rows are unaffected.
 func markHeaderRow(td *TableData) {
 	markHeaderRowUnless(td, nil)
 }
 
-// markHeaderRowUnless 同 markHeaderRow；isValue 非空时先问它：首行第 j 格
-// 是否为数据值（XLSX 传入单元格类型判定）。
+// markHeaderRowUnless is the same as markHeaderRow; when isValue is non-nil it is
+// asked first whether the first row's j-th cell is a data value (XLSX passes
+// cell-type detection).
 func markHeaderRowUnless(td *TableData, isValue func(j int) bool) {
 	if td.Rows < 2 || td.Cols == 0 {
 		return
@@ -343,13 +351,13 @@ func markHeaderRowUnless(td *TableData, isValue func(j int) bool) {
 	}
 }
 
-// isNumericStr 判断文本是否形如数据值（数字、日期、布尔不作表头）。
+// isNumericStr reports whether text looks like a data value (numbers, dates, booleans are not headers).
 func isNumericStr(s string) bool {
 	s = strings.TrimSpace(s)
 	if _, err := strconv.ParseFloat(s, 64); err == nil {
 		return true
 	}
-	// 日期文本（解析层产出 "2006-01-02[ 15:04:05]"）与布尔视为数据。
+	// Date text (parse layer produces "2006-01-02[ 15:04:05]") and booleans count as data.
 	for _, layout := range []string{"2006-01-02", "2006-01-02 15:04:05"} {
 		if _, err := time.Parse(layout, s); err == nil {
 			return true
@@ -358,13 +366,13 @@ func isNumericStr(s string) bool {
 	return s == "true" || s == "false"
 }
 
-// parseRange 解析 "A1:D4" → (c0, r0, c1, r1)，1 基。
+// parseRange parses "A1:D4" -> (c0, r0, c1, r1), 1-based.
 func parseRange(ref string) (c0, r0, c1, r1 int, ok bool) {
 	i := strings.IndexByte(ref, ':')
 	if i < 0 {
 		return 0, 0, 0, 0, false
 	}
-	// 复用 xlsx 包的引用解析语义：字母段为列、数字段为行。
+	// Reuse xlsx package ref parsing semantics: letter part is column, digit part is row.
 	if c0, r0, ok = parseA1(ref[:i]); !ok {
 		return 0, 0, 0, 0, false
 	}
@@ -374,7 +382,7 @@ func parseRange(ref string) (c0, r0, c1, r1 int, ok bool) {
 	return c0, r0, c1, r1, true
 }
 
-// parseA1 解析单个 A1 引用。
+// parseA1 parses a single A1 reference.
 func parseA1(ref string) (col, row int, ok bool) {
 	i := 0
 	for ; i < len(ref); i++ {

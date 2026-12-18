@@ -10,13 +10,16 @@ import (
 	"github.com/gomlx/gomlx/ml/model"
 )
 
-// CompileFormulaEncoder 编译公式识别模型（PP-FormulaNet）的 encoder 部分。
+// CompileFormulaEncoder compiles the encoder part of the formula recognition
+// model (PP-FormulaNet).
 //
-// 模型顶层 = PPHGNetV2 backbone + projection + cross-attention K/V 预计算，
-// decoder 是单个 ONNX Loop 子图（MBart 自回归 + KV cache，cache 长度每步 +1，
-// 静态图不可表达）。本函数把 Loop 子图捕获的全部顶层节点输出（cross K/V 组
-// 与 encoder 状态）作为编译输出，一次前向全部产出；decoder 由 pipeline 侧
-// 按 Loop 载荷手写（SLANet 先例同款）。
+// The model top level = PPHGNetV2 backbone + projection + cross-attention K/V
+// precomputation; the decoder is a single ONNX Loop subgraph (MBart
+// autoregression + KV cache, cache length +1 per step, not expressible as a
+// static graph). This function compiles all top-level node outputs captured by
+// the Loop subgraph (cross K/V groups and encoder state) as compile outputs,
+// producing them all in one forward pass; the decoder is hand-written on the
+// pipeline side from Loop payloads (same pattern as the SLANet precedent).
 func CompileFormulaEncoder(backend compute.Backend, m *onnx.Model, opts Options) (*FormulaCompiled, error) {
 	loop := findLoop(m.Graph)
 	if loop == nil {
@@ -30,7 +33,7 @@ func CompileFormulaEncoder(backend compute.Backend, m *onnx.Model, opts Options)
 	if len(captured) == 0 {
 		return nil, fmt.Errorf("ocr: Loop subgraph has no outer capture")
 	}
-	// 以捕获名集合为输出闭包编译（浅拷贝 Graph 换 Outputs，节点集共享只读）
+	// Compile with the captured-name set as output closure (shallow-copy Graph with replaced Outputs; node set is shared read-only)
 	var outInfos []onnx.ValueInfo
 	byName := map[string]onnx.ValueInfo{}
 	for _, vi := range m.Graph.ValueInfos {
@@ -39,7 +42,7 @@ func CompileFormulaEncoder(backend compute.Backend, m *onnx.Model, opts Options)
 	for _, name := range captured {
 		vi, ok := byName[name]
 		if !ok {
-			vi = onnx.ValueInfo{Name: name} // 缺声明：仅名字（builder.run 以名为出口）
+			vi = onnx.ValueInfo{Name: name} // missing declaration: name only (builder.run uses the name as output)
 		}
 		outInfos = append(outInfos, vi)
 	}
@@ -56,14 +59,14 @@ func CompileFormulaEncoder(backend compute.Backend, m *onnx.Model, opts Options)
 		b.g = x.Graph()
 		outs, err := b.run([]*graph.Node{x})
 		if err != nil {
-			panic(err) // 回调以 panic 传播建图错误
+			panic(err) // callback propagates graph-build errors via panic
 		}
 		return outs
 	})
 	return &FormulaCompiled{exec: exec, outs: captured}, nil
 }
 
-// findLoop 返回图中第一个 Loop 节点。
+// findLoop returns the first Loop node in the graph.
 func findLoop(g *onnx.Graph) *onnx.Node {
 	for _, n := range g.Nodes {
 		if n.OpType == "Loop" {
@@ -73,8 +76,9 @@ func findLoop(g *onnx.Graph) *onnx.Node {
 	return nil
 }
 
-// capturedOutputs 返回子图引用且由顶层节点产出的名字（排除 initializer 与
-// 子图内部可见名），拓扑无关按图节点序返回。
+// capturedOutputs returns names referenced by the subgraph and produced by
+// top-level nodes (excluding initializers and names visible inside the
+// subgraph), in graph node order regardless of topology.
 func capturedOutputs(g *onnx.Graph, body *onnx.Graph) []string {
 	visible := map[string]bool{}
 	for _, in := range body.Inputs {
@@ -117,7 +121,8 @@ func capturedOutputs(g *onnx.Graph, body *onnx.Graph) []string {
 	return out
 }
 
-// closureMulti 收集多个输出名的依赖节点闭包（拓扑序，无重复）。
+// closureMulti collects the dependency node closure of multiple output names
+// (topological order, no duplicates).
 func closureMulti(m *onnx.Model, outNames []string) []*onnx.Node {
 	prod := map[string]*onnx.Node{}
 	for _, n := range m.Graph.Nodes {
@@ -143,20 +148,21 @@ func closureMulti(m *onnx.Model, outNames []string) []*onnx.Node {
 	return out
 }
 
-// FormulaCompiled 为公式 encoder 编译产物：单输入 [B,1,384,384]（物理 NHWC
-// 单通道），多输出（捕获名序）。
+// FormulaCompiled is the formula encoder build artifact: single input
+// [B,1,384,384] (physically NHWC with one channel), multiple outputs (in
+// captured-name order).
 type FormulaCompiled struct {
 	exec *model.Exec
 	outs []string
 }
 
-// MustRunFormula 执行 encoder 前向，输出与 CapturedNames 同序。
+// MustRunFormula runs the encoder forward pass; outputs are in CapturedNames order.
 func (c *FormulaCompiled) MustRunFormula(in *tensors.Tensor) []*tensors.Tensor {
 	return c.exec.MustCall(in)
 }
 
-// CapturedNames 返回输出名（诊断与 decoder 对位用）。
+// CapturedNames returns the output names (for diagnostics and decoder alignment).
 func (c *FormulaCompiled) CapturedNames() []string { return c.outs }
 
-// Finalize 释放编译产物。
+// Finalize releases the compiled artifact.
 func (c *FormulaCompiled) Finalize() { c.exec.Finalize() }

@@ -1,6 +1,8 @@
-// 大尺寸 1x1 卷积的正确性取证：把随机输入、权重与 gomlx 的输出落盘，交给 numpy 做逐元素比对
-// （见同目录 bigcheck.py）。只计时不看结果的基准，大尺寸下若少算了输出，吞吐会虚高。
-// 用法：go run ./bigcheck <输出目录>
+// Correctness evidence for large 1x1 convolution: dump random input, weights,
+// and gomlx output to disk for element-wise comparison by numpy (see
+// bigcheck.py alongside). A timing-only benchmark that ignores results can
+// overstate throughput if output is under-computed at large sizes.
+// Usage: go run ./bigcheck <output-dir>
 package main
 
 import (
@@ -38,7 +40,7 @@ func flat(t *tensors.Tensor) []float32 {
 	return out
 }
 
-// dump 以 float32 小端字节序写盘，供 numpy 读取。
+// dump writes data as little-endian float32 bytes for numpy to read.
 func dump(dir, name string, data []float32) {
 	buf := make([]byte, 4*len(data))
 	for i, v := range data {
@@ -52,7 +54,7 @@ func dump(dir, name string, data []float32) {
 
 func main() {
 	if len(os.Args) < 2 {
-		panic("用法：bigcheck <输出目录>")
+		panic("usage: bigcheck <output-dir>")
 	}
 	dir := os.Args[1]
 	r := rand.New(rand.NewSource(7))

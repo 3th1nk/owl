@@ -1,16 +1,18 @@
 package owl
 
-// Provenance 为节点的溯源信息，容纳页码、页内矩形、文本偏移与格式内定位符，
-// 后端按自身能力填写。切片存在多个元素表示节点内容分布在多处。
+// Provenance holds per-node provenance: page number, page rectangle, text
+// offset, and format-internal locators, populated by each backend according to
+// its capabilities. Multiple slice elements mean the node's content spans
+// multiple locations.
 type Provenance struct {
-	Page     int       `json:"page,omitempty"`   // 页码，从 1 开始；不分页格式为 0
-	BBox     *Rect     `json:"bbox,omitempty"`   // 页内矩形，坐标原点在左上角
-	Offset   int       `json:"offset,omitempty"` // 在源文本流中的起始偏移
-	Length   int       `json:"length,omitempty"` // 源文本流中的长度
+	Page     int       `json:"page,omitempty"`   // page number starting at 1; 0 for non-paginated formats
+	BBox     *Rect     `json:"bbox,omitempty"`   // page-local rectangle, origin at top-left
+	Offset   int       `json:"offset,omitempty"` // start offset in the source text stream
+	Length   int       `json:"length,omitempty"` // length in the source text stream
 	Locators []Locator `json:"locators,omitempty"`
 }
 
-// Rect 为页内矩形，单位 pt。
+// Rect is a page-local rectangle in pt.
 type Rect struct {
 	X0 float64 `json:"x0"`
 	Y0 float64 `json:"y0"`
@@ -18,19 +20,20 @@ type Rect struct {
 	Y1 float64 `json:"y1"`
 }
 
-// LocatorKind 为格式内定位符的类型，开放枚举。
+// LocatorKind is the format-internal locator type; an open enum.
 type LocatorKind string
 
-// 内置的定位符类型。
+// Built-in locator kinds.
 const (
-	LocatorSheet  LocatorKind = "sheet"  // 值为工作表名
-	LocatorRange  LocatorKind = "range"  // 值为单元格范围，如 "A1:D4"
-	LocatorLine   LocatorKind = "line"   // 值为行号或行范围，如 "12" 或 "12-15"
-	LocatorDOM    LocatorKind = "dom"    // 值为 DOM 路径
-	LocatorAnchor LocatorKind = "anchor" // 值为格式内置锚点，如 DOCX 书签
+	LocatorSheet  LocatorKind = "sheet"  // value is the worksheet name
+	LocatorRange  LocatorKind = "range"  // value is a cell range, e.g. "A1:D4"
+	LocatorLine   LocatorKind = "line"   // value is a line number or range, e.g. "12" or "12-15"
+	LocatorDOM    LocatorKind = "dom"    // value is a DOM path
+	LocatorAnchor LocatorKind = "anchor" // value is a format-internal anchor, e.g. a DOCX bookmark
 )
 
-// Locator 为格式内的定位符，与页码矩形无关的另一套定位体系。
+// Locator is a format-internal locator, a separate location system independent
+// of page number and rectangle.
 type Locator struct {
 	Kind  LocatorKind `json:"kind"`
 	Value string      `json:"value"`

@@ -2,18 +2,21 @@ package syntax
 
 import "strings"
 
-// OutlineItem 为解析后的书签条目。
+// OutlineItem is a parsed bookmark entry.
 type OutlineItem struct {
 	Title string
-	Level int // 1 基深度（/First 子链嵌套层级）
-	Page  int // 1 基目标页码；目标不可解析为 0
+	Level int // 1-based depth (/First child chain nesting)
+	Page  int // 1-based target page number; 0 if the target cannot be resolved
 }
 
-// Outline 解析目录的 /Outlines 书签树（ISO 32000 12.3.3）：/First
-// 进入子链、/Next 平移；/Count 只表折叠状态不影响遍历。名字目标
-// （hyperref 的 "section.1" 形态）经 /Names/Dests 名字树或旧式
-// /Dests 字典解析。pageIdx 为页字典指针 → 1 基页码（文档序，对象
-// 缓存保证同物同指针）；目标页不在其中时记 0。环剪枝按字典指针。
+// Outline parses the catalog's /Outlines bookmark tree (ISO 32000 12.3.3):
+// /First enters the child chain, /Next advances; /Count only reflects
+// collapsed state and does not affect traversal. Named destinations (hyperref
+// "section.1" form) resolve through the /Names/Dests name tree or legacy
+// /Dests dict. pageIdx maps page dict pointers -> 1-based page number
+// (document order; the object cache guarantees identical pointers for
+// identical objects); targets not in it are recorded as 0. Cycles are pruned
+// by dict pointer.
 func (d *Document) Outline(pageIdx map[*Dict]int) []OutlineItem {
 	root := d.Root()
 	if root == nil {
@@ -30,7 +33,7 @@ func (d *Document) Outline(pageIdx map[*Dict]int) []OutlineItem {
 		for it := item; it != nil && !seen[it] && len(out) < 100_000; {
 			seen[it] = true
 			title := ""
-			// /Title 可为间接引用（arXiv hyperref 语料实测），须先解引用。
+			// /Title may be an indirect reference (observed in arXiv hyperref corpus); dereference first.
 			if s, ok := d.Resolve(it.Get("Title")).(String); ok {
 				title = strings.TrimSpace(TextString(s))
 			}
@@ -54,7 +57,7 @@ func (d *Document) Outline(pageIdx map[*Dict]int) []OutlineItem {
 	return out
 }
 
-// destPage 取书签条目的目标页：/Dest 优先，/A /GoTo 兜底。
+// destPage returns a bookmark entry's target page: /Dest first, /A /GoTo fallback.
 func destPage(d *Document, item *Dict, pageIdx map[*Dict]int) int {
 	if p := destTargetPage(d, d.Resolve(item.Get("Dest")), pageIdx); p > 0 {
 		return p
@@ -65,8 +68,8 @@ func destPage(d *Document, item *Dict, pageIdx map[*Dict]int) int {
 	return 0
 }
 
-// destTargetPage 解析目标形态：目标数组 [page /Fit …]、或名字
-// （Name/String，经名字树与旧式 /Dests 解析；值可为数组或含 /D 字典）。
+// destTargetPage resolves a destination: target array [page /Fit ...] or a
+// name (Name/String, via name tree and legacy /Dests; value may be an array or a dict with /D).
 func destTargetPage(d *Document, v Object, pageIdx map[*Dict]int) int {
 	switch t := v.(type) {
 	case Array:
@@ -79,7 +82,7 @@ func destTargetPage(d *Document, v Object, pageIdx map[*Dict]int) int {
 	return 0
 }
 
-// destArrayPage 取目标数组首元素（页引用）的页码。
+// destArrayPage returns the page number of the target array's first element (page reference).
 func destArrayPage(d *Document, arr Array, pageIdx map[*Dict]int) int {
 	if len(arr) == 0 {
 		return 0
@@ -90,7 +93,7 @@ func destArrayPage(d *Document, arr Array, pageIdx map[*Dict]int) int {
 	return 0
 }
 
-// namedDestPage 解析名字目标并取页码。
+// namedDestPage resolves a named destination and returns its page number.
 func namedDestPage(d *Document, name string, pageIdx map[*Dict]int) int {
 	v := d.Resolve(lookupNamedDest(d, name))
 	if dd, ok := v.(*Dict); ok {
@@ -102,8 +105,8 @@ func namedDestPage(d *Document, name string, pageIdx map[*Dict]int) int {
 	return 0
 }
 
-// lookupNamedDest 查名字目标：/Names/Dests 名字树（现行）优先，
-// 旧式 /Dests 字典兜底；未命中返回 nil。
+// lookupNamedDest looks up a named destination: /Names/Dests name tree
+// (current) first, legacy /Dests dict fallback; nil if not found.
 func lookupNamedDest(d *Document, name string) Object {
 	if names, ok := d.Resolve(d.Root().Get("Names")).(*Dict); ok {
 		if tree, ok := d.Resolve(names.Get("Dests")).(*Dict); ok {
@@ -118,8 +121,8 @@ func lookupNamedDest(d *Document, name string) Object {
 	return nil
 }
 
-// nameTreeLookup 名字树查找：/Kids 分枝按 /Limits 区间下钻，
-// /Names 平铺数组 [key, value, …] 线性匹配（树规模小，不求二分）。
+// nameTreeLookup searches a name tree: descend /Kids branches by /Limits
+// range; linearly match /Names flat array [key, value, ...] (trees are small, no binary search).
 func nameTreeLookup(d *Document, node *Dict, name string, depth int) Object {
 	if depth > 32 {
 		return nil
@@ -131,9 +134,10 @@ func nameTreeLookup(d *Document, node *Dict, name string, depth int) Object {
 				continue
 			}
 			lo, hi := treeLimits(d, kid)
-			// /Limits 双端含端（7.9.3：子树内的最小与最大键），上界取
-			// name > hi 才跳——arXiv 语料实测存在叶子 hi 与目标键相等
-			//（["section*.2","section.2"]），按半开区间会漏最后一叶。
+			// /Limits is inclusive on both ends (7.9.3: min and max keys in
+			// the subtree), so skip only when name > hi -- arXiv corpus has a
+			// leaf hi equal to the target key (["section*.2","section.2"]),
+			// and a half-open range would miss the last leaf.
 			if lo == "" || name < lo || (hi != "" && name > hi) {
 				continue
 			}
@@ -151,7 +155,7 @@ func nameTreeLookup(d *Document, node *Dict, name string, depth int) Object {
 	return nil
 }
 
-// treeLimits 取子节点 /Limits [lo, hi]（键字节序区间）。
+// treeLimits returns a child's /Limits [lo, hi] (key byte-order range).
 func treeLimits(d *Document, kid *Dict) (lo, hi string) {
 	lim, ok := d.Resolve(kid.Get("Limits")).(Array)
 	if !ok || len(lim) != 2 {

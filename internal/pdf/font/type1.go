@@ -2,15 +2,17 @@ package font
 
 import "bytes"
 
-// Type 1 字体程序（/FontFile，PFB 或裸 PS）的内建编码解析：文本提取
-// 只需明文段的 /Encoding 数组（code → glyph 名 → Rune）。加密段
-//（eexec，/Private 与 /CharStrings）不涉及。明文段以 "eexec" 为界
-//（issue6231_1 的 TeX CMR10/CMMI10 子集：/Encoding 为 `256 array`
-// + `dup N /name put` 序列，只列实际用到的码位）。
+// Built-in encoding parsing for Type 1 font programs (/FontFile, PFB or raw
+// PS): text extraction only needs the plaintext /Encoding array (code ->
+// glyph name -> rune). The encrypted section (eexec, /Private and
+// /CharStrings) is not involved. The plaintext section ends at "eexec"
+// (TeX CMR10/CMMI10 subsets in issue6231_1: /Encoding is a `256 array` +
+// `dup N /name put` sequence listing only the codes actually used).
 
-// type1BuiltinEncoding 解析 Type 1 明文段的 /Encoding，返回码位 →
-// Rune（未映射为 0）。/Encoding 引用 StandardEncoding 时返回 nil
-// （调用方的 Standard 缺省即正确）。解析失败返回 nil。
+// type1BuiltinEncoding parses the Type 1 plaintext section's /Encoding and
+// returns code -> rune (unmapped is 0). Returns nil when /Encoding refers
+// to StandardEncoding (the caller's Standard default is already correct),
+// and nil on parse failure.
 func type1BuiltinEncoding(data []byte) *[256]rune {
 	end := bytes.Index(data, []byte("eexec"))
 	if end < 0 {
@@ -23,8 +25,8 @@ func type1BuiltinEncoding(data []byte) *[256]rune {
 	}
 	rest := plain[enc+len("/Encoding"):]
 
-	// /Encoding StandardEncoding def：引用标准编码（Standard 缺省
-	// 已覆盖），返回 nil 让调用方走缺省。
+	// /Encoding StandardEncoding def: references the standard encoding
+	// (covered by the Standard default); return nil so the caller uses it.
 	std := bytes.Index(rest, []byte("StandardEncoding"))
 	arr := bytes.Index(rest, []byte("array"))
 	if arr < 0 {
@@ -36,8 +38,8 @@ func type1BuiltinEncoding(data []byte) *[256]rune {
 	body := rest[arr+len("array"):]
 
 	out := &[256]rune{}
-	// 逐条 `dup N /name put`。初始化 for 循环（/.notdef put）、
-	// readonly def 等其他 token 天然跳过。
+	// One `dup N /name put` per entry. Other tokens such as the init for
+	// loop (/.notdef put) and readonly def are skipped naturally.
 	i := 0
 	for i+4 < len(body) {
 		d := bytes.Index(body[i:], []byte("dup"))
@@ -64,7 +66,7 @@ func type1BuiltinEncoding(data []byte) *[256]rune {
 	return out
 }
 
-// scanInt 从 pos 起读一个十进制整数字面量，返回数值与消耗长度。
+// scanInt reads a decimal integer literal from pos, returning its value and consumed length.
 func scanInt(b []byte) (int, int) {
 	i := 0
 	for i < len(b) && b[i] == ' ' {
@@ -82,8 +84,8 @@ func scanInt(b []byte) (int, int) {
 	return n, i
 }
 
-// scanName 从 pos 起读一个 /Name（PostScript 字面名），返回名字
-// 内容与消耗长度。
+// scanName reads a /Name (PostScript literal name) from pos, returning the
+// name and consumed length.
 func scanName(b []byte) (string, int) {
 	i := 0
 	for i < len(b) && b[i] == ' ' {

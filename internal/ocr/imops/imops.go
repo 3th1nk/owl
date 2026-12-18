@@ -1,14 +1,15 @@
-// Package imops 提供文本管线所需的图像操作:双线性缩放、透视变换
-// (双三次 + 边界复制)、旋转,语义对齐 OpenCV(cv2.resize INTER_LINEAR、
-// cv2.warpPerspective INTER_CUBIC + BORDER_REPLICATE、cv2.rotate)。
+// Package imops provides image operations for the text pipeline: bilinear
+// resize, perspective warp (bicubic + border replicate), rotation; semantics
+// align with OpenCV (cv2.resize INTER_LINEAR, cv2.warpPerspective INTER_CUBIC +
+// BORDER_REPLICATE, cv2.rotate).
 package imops
 
 import "math"
 
-// Image 为 8 位 RGB 图(解码后即 RGB,无需 BGR 转换)。
+// Image is an 8-bit RGB image (decoded as RGB already, no BGR conversion).
 type Image struct {
 	W, H int
-	RGB  []uint8 // H×W×3,行优先
+	RGB  []uint8 // HxWx3, row-major
 }
 
 func (im *Image) At(x, y int) (uint8, uint8, uint8) {
@@ -21,11 +22,12 @@ func (im *Image) Set(x, y int, r, g, b uint8) {
 	im.RGB[o], im.RGB[o+1], im.RGB[o+2] = r, g, b
 }
 
-// ResizeF32 把图像缩放到 (dw, dh),返回 HWC float32(RGB 序,0–255)。
-// 双线性、半像素中心、边缘 clamp,输出取整(语义对应 cv2.resize INTER_LINEAR
-// 的 uint8 输出;不取整会在归一化域留 ±0.5/255 的残差,经模型放大改变 det
-// 概率图的边缘像素)。
-// resizeCoefScale 为 OpenCV INTER_RESIZE_COEF_SCALE(2^11)。
+// ResizeF32 scales the image to (dw, dh) and returns HWC float32 (RGB order,
+// 0-255). Bilinear, half-pixel centers, edge clamp, rounded output (matches
+// cv2.resize INTER_LINEAR uint8 output; without rounding, a +/-0.5/255 residual
+// remains in the normalized domain and scales through the model to alter edge
+// pixels of the det probability map).
+// resizeCoefScale is OpenCV's INTER_RESIZE_COEF_SCALE (2^11).
 const resizeCoefScale = 2048
 
 func ResizeF32(im *Image, dw, dh int) []float32 {
@@ -80,8 +82,9 @@ func ResizeF32(im *Image, dw, dh int) []float32 {
 	return out
 }
 
-// cubic 权重(OpenCV 的 a=-0.75)。采样点 = ix+t(t∈[0,1)),四邻域
-// ix-1/ix/ix+1/ix+2 的距离分别为 t+1/t/1-t/2-t,权重下标与之一一对应。
+// cubicW returns bicubic weights (OpenCV a=-0.75). Sample point = ix+t
+// (t in [0,1)); distances to the four neighbors ix-1/ix/ix+1/ix+2 are
+// t+1/t/1-t/2-t, matching the weight indices one-to-one.
 func cubicW(t float64) [4]float64 {
 	t = math.Abs(t)
 	return [4]float64{poly7(t + 1), poly7(t), poly7(1 - t), poly7(2 - t)}
@@ -98,7 +101,7 @@ func poly7(x float64) float64 {
 	return 0
 }
 
-// sampleClamp 双三次采样(坐标 clamp 到边缘,对应 BORDER_REPLICATE)。
+// sampleCubic samples bicubically (coordinates clamped to edges, matching BORDER_REPLICATE).
 func (im *Image) sampleCubic(fx, fy float64, ch int) float64 {
 	ix := int(math.Floor(fx))
 	iy := int(math.Floor(fy))
@@ -127,9 +130,9 @@ func (im *Image) sampleCubic(fx, fy float64, ch int) float64 {
 	return acc
 }
 
-// WarpPerspective 透视变换到 (dw, dh),双三次插值 + 边界复制。
-// M 为 3×3(输出→输入的逆映射由调用方传入 src→dst 的矩阵求逆后使用,
-// 此处直接收逆映射)。
+// WarpPerspective warps to (dw, dh) with bicubic interpolation and border
+// replication. inv is the 3x3 inverse mapping (the caller inverts the src->dst
+// matrix; this function takes the inverse directly).
 func WarpPerspective(im *Image, inv [9]float64, dw, dh int) *Image {
 	out := &Image{W: dw, H: dh, RGB: make([]uint8, dw*dh*3)}
 	for y := 0; y < dh; y++ {
@@ -160,7 +163,7 @@ func WarpPerspective(im *Image, inv [9]float64, dw, dh int) *Image {
 	return out
 }
 
-// Invert3x3 求 3×3 矩阵逆;奇异返回 false。
+// Invert3x3 computes the inverse of a 3x3 matrix; returns false if singular.
 func Invert3x3(m [9]float64) ([9]float64, bool) {
 	a, b, c := m[0], m[1], m[2]
 	d, e, f := m[3], m[4], m[5]
@@ -177,9 +180,10 @@ func Invert3x3(m [9]float64) ([9]float64, bool) {
 	return inv, true
 }
 
-// CropAffine 对应 get_rotate_crop_image:四点(逻辑 NCHW 域顺序为
-// 规范化后的 box)透视裁剪到轴对齐矩形,双三次 + 边界复制;
-// 高宽比 ≥1.5 时逆时针旋转 90°(np.rot90)。
+// CropAffine matches get_rotate_crop_image: perspective-crop the four points
+// (logical NCHW-domain order is the normalized box) to an axis-aligned
+// rectangle, bicubic + border replication; rotates 90 degrees counter-clockwise
+// (np.rot90) when height/width >= 1.5.
 func CropAffine(im *Image, box [4][2]float64) *Image {
 	cw := int(math.Max(dist(box[0], box[1]), dist(box[2], box[3])))
 	ch := int(math.Max(dist(box[0], box[3]), dist(box[1], box[2])))
@@ -189,7 +193,7 @@ func CropAffine(im *Image, box [4][2]float64) *Image {
 	if ch < 1 {
 		ch = 1
 	}
-	// src→dst 透视矩阵(4 点对,8 自由度),语义对应 cv2.getPerspectiveTransform
+	// src->dst perspective matrix (4 point pairs, 8 DOF), matching cv2.getPerspectiveTransform
 	dst := [4][2]float64{{0, 0}, {float64(cw), 0}, {float64(cw), float64(ch)}, {0, float64(ch)}}
 	m, ok := perspectiveMatrix(box, dst)
 	if !ok {
@@ -206,7 +210,7 @@ func CropAffine(im *Image, box [4][2]float64) *Image {
 	return out
 }
 
-// perspectiveMatrix 解 4 点对的透视变换矩阵(src→dst),高斯消元。
+// perspectiveMatrix solves the 4-point-pair perspective transform (src->dst) via Gaussian elimination.
 func perspectiveMatrix(src, dst [4][2]float64) ([9]float64, bool) {
 	var A [8][9]float64
 	for i := 0; i < 4; i++ {
@@ -222,7 +226,7 @@ func perspectiveMatrix(src, dst [4][2]float64) ([9]float64, bool) {
 	return [9]float64{x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], 1}, true
 }
 
-// gaussSolve 解 n 元线性方程组(部分主元高斯消元)。
+// gaussSolve solves an n-variable linear system (partial-pivot Gaussian elimination).
 func gaussSolve(a [][9]float64) []float64 {
 	n := len(a)
 	for col := 0; col < n; col++ {
@@ -258,7 +262,7 @@ func dist(a, b [2]float64) float64 {
 	return math.Sqrt(dx*dx + dy*dy)
 }
 
-// Rot90 逆时针旋转 90°(np.rot90 语义:新第 0 行 = 原第 0 列)。
+// Rot90 rotates 90 degrees counter-clockwise (np.rot90 semantics: new row 0 = original column 0).
 func Rot90(im *Image) *Image {
 	out := &Image{W: im.H, H: im.W, RGB: make([]uint8, len(im.RGB))}
 	for y := 0; y < im.H; y++ {
@@ -272,7 +276,7 @@ func Rot90(im *Image) *Image {
 	return out
 }
 
-// Rot180 旋转 180°(按像素,通道顺序不变)。
+// Rot180 rotates 180 degrees (per pixel, channel order unchanged).
 func Rot180(im *Image) *Image {
 	out := &Image{W: im.W, H: im.H, RGB: make([]uint8, len(im.RGB))}
 	np := im.W * im.H

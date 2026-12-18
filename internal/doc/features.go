@@ -6,9 +6,9 @@ import (
 	"strings"
 )
 
-// walkSprms 顺序遍历 Word 二进制 grpprl 中的 sprm（[MS-DOC] 2.2.4.1）：
-// 操作码 2 字节 + 操作数长度由 spra（高 3 位）决定；spra=6 为变长
-// （首字节加一；sprmTDefTable 0xD608 取前 2 字节长度加一）。
+// walkSprms sequentially walks sprms in a Word binary grpprl ([MS-DOC] 2.2.4.1):
+// 2-byte opcode + operand length determined by spra (top 3 bits); spra=6 is
+// variable-length (first byte + 1; sprmTDefTable 0xD608 uses the first 2 bytes + 1).
 func walkSprms(grpprl []byte, fn func(op uint16, operand []byte)) {
 	for i := 0; i+2 <= len(grpprl); {
 		op := binary.LittleEndian.Uint16(grpprl[i:])
@@ -23,7 +23,7 @@ func walkSprms(grpprl []byte, fn func(op uint16, operand []byte)) {
 			n = 4
 		case 7:
 			n = 3
-		default: // spra == 6：变长
+		default: // spra == 6: variable length
 			if op == 0xD608 {
 				if i+2 > len(grpprl) {
 					return
@@ -44,7 +44,7 @@ func walkSprms(grpprl []byte, fn func(op uint16, operand []byte)) {
 	}
 }
 
-// tableCellFmt 为 TDefTable 单元格的横/纵向合并标志。
+// tableCellFmt holds horizontal/vertical merge flags for a TDefTable cell.
 type tableCellFmt struct {
 	horizontalFirst    bool
 	horizontalContinue bool
@@ -52,15 +52,16 @@ type tableCellFmt struct {
 	verticalContinue   bool
 }
 
-// rowTableFormat 为 PAPX 中表格行属性（sprmTDefTable 与表头标志）。
+// rowTableFormat holds table-row properties from PAPX (sprmTDefTable and header flag).
 type rowTableFormat struct {
 	boundaries []int
 	cells      []tableCellFmt
 	header     bool
 }
 
-// parseTDefTable 解析 sprmTDefTable 操作数：前 2 字节长度前缀之后为
-// 列数、列边界数组（i16）与每格 20 字节的属性（首 u16 为合并标志）。
+// parseTDefTable parses the sprmTDefTable operand: after the 2-byte length
+// prefix come the column count, column boundary array (i16), and 20-byte
+// per-cell properties (first u16 is the merge flags).
 func parseTDefTable(operand []byte) *rowTableFormat {
 	if len(operand) < 3 {
 		return nil
@@ -96,7 +97,7 @@ func parseTDefTable(operand []byte) *rowTableFormat {
 	return f
 }
 
-// applyPapxSprms 把 PAPX grpprl（istd 之后的字节）中的段落属性写入 run。
+// applyPapxSprms applies paragraph properties from a PAPX grpprl (bytes after istd) to run.
 func applyPapxSprms(grpprl []byte, run *papxRun) {
 	walkSprms(grpprl, func(op uint16, operand []byte) {
 		switch op {
@@ -104,11 +105,11 @@ func applyPapxSprms(grpprl []byte, run *papxRun) {
 			if len(operand) > 0 {
 				run.inTable = operand[0] != 0
 			}
-		case 0x2417: // sprmPFTtp（行结束标记）
+		case 0x2417: // sprmPFTtp (row-end mark)
 			if len(operand) > 0 {
 				run.rowMark = operand[0] != 0
 			}
-		case 0x2640: // sprmPOutLvl（0 基大纲级别，9 表示正文）
+		case 0x2640: // sprmPOutLvl (0-based outline level; 9 = body text)
 			if len(operand) > 0 {
 				run.outlineSet = true
 				if operand[0] < 9 {
@@ -158,7 +159,7 @@ func applyPapxSprms(grpprl []byte, run *papxRun) {
 					run.tfmt.header = run.tableHeader
 				}
 			}
-		case 0xD62B: // sprmTCellMerge（指定单元格纵向合并标志）
+		case 0xD62B: // sprmTCellMerge (sets vertical merge flag of a specific cell)
 			if len(operand) >= 3 && run.tfmt != nil {
 				idx := int(operand[1])
 				flag := operand[2]
@@ -171,8 +172,8 @@ func applyPapxSprms(grpprl []byte, run *papxRun) {
 	})
 }
 
-// fibPair 读取 FIB FibRgFcLcb97 第 idx 对（fc, lcb）；FibRgFcLcb97 从
-// 0x9A 开始（FibBase 32 + csw/rgw 30 + cslw/rglw 90 + cbRgFcLcb 2）。
+// fibPair reads pair idx (fc, lcb) from FIB FibRgFcLcb97; FibRgFcLcb97 starts
+// at 0x9A (FibBase 32 + csw/rgw 30 + cslw/rglw 90 + cbRgFcLcb 2).
 func fibPair(wordDoc []byte, idx int) (int, int) {
 	off := 0x9A + idx*8
 	if off < 0 || off+8 > len(wordDoc) {
@@ -181,7 +182,7 @@ func fibPair(wordDoc []byte, idx int) (int, int) {
 	return int(binary.LittleEndian.Uint32(wordDoc[off:])), int(binary.LittleEndian.Uint32(wordDoc[off+4:]))
 }
 
-// para 为扫描出的段落及其段落属性。
+// para is a scanned paragraph and its paragraph properties.
 type para struct {
 	text       string
 	cpStart    int
@@ -198,25 +199,25 @@ type para struct {
 	tfmt       *rowTableFormat
 }
 
-// charProps 为 CHPX 解析出的字符属性（对齐 DocVortex apply_character_sprms
-// 的可见集子集）。
+// charProps holds character properties parsed from CHPX (a visible-set subset
+// aligned with DocVortex apply_character_sprms).
 type charProps struct {
 	bold      bool
 	italic    bool
 	hidden    bool
 	deleted   bool
-	picOffset int  // sprmCPicLocation：Data 流中的 PICF 偏移
-	hasPic    bool // 是否设置了 sprmCPicLocation
+	picOffset int  // sprmCPicLocation: PICF offset in the Data stream
+	hasPic    bool // whether sprmCPicLocation was set
 }
 
-// charRun 为 CHPX FKP 中的一段 FC 区间与字符属性。
+// charRun is an FC range and its character properties in a CHPX FKP.
 type charRun struct {
 	fcStart, fcEnd int
 	props          charProps
 }
 
-// chpxToggle 解析 Word ToggleOperand（0 关、1 开、0x80 随基值、0x81 反转）；
-// 未继承字符样式时基值为 false。
+// chpxToggle interprets a Word ToggleOperand (0 off, 1 on, 0x80 inherit base,
+// 0x81 invert); the base is false when no character style is inherited.
 func chpxToggle(v byte) bool {
 	switch v {
 	case 1, 0x81:
@@ -236,11 +237,11 @@ func parseCharProps(grpprl []byte) charProps {
 			p.bold = chpxToggle(operand[0])
 		case 0x0836: // sprmCFItalic
 			p.italic = chpxToggle(operand[0])
-		case 0x0800: // sprmCFRMarkDel（修订删除）
+		case 0x0800: // sprmCFRMarkDel (revision-deleted)
 			p.deleted = chpxToggle(operand[0])
-		case 0x083C: // sprmCFVanish（隐藏文本）
+		case 0x083C: // sprmCFVanish (hidden text)
 			p.hidden = chpxToggle(operand[0])
-		case 0x6A03: // sprmCPicLocation（内联图片在 Data 流中的偏移）
+		case 0x6A03: // sprmCPicLocation (inline picture offset in Data stream)
 			if len(operand) >= 4 {
 				p.picOffset = int(binary.LittleEndian.Uint32(operand))
 				p.hasPic = true
@@ -250,9 +251,9 @@ func parseCharProps(grpprl []byte) charProps {
 	return p
 }
 
-// parseChpxRuns 解析 PlcfBteChpx（FIB 第 12 对）指向的 CHPX FKP 页面：
-// 页尾 count，前 (count+1) 个 u32 FC 边界，随后 count 个 u8 偏移
-// （*2 指向 [长度字节][grpprl]）。
+// parseChpxRuns parses CHPX FKP pages referenced by PlcfBteChpx (FIB pair 12):
+// count at page end, first (count+1) u32 FC boundaries, then count u8 offsets
+// (*2 points to [length byte][grpprl]).
 func parseChpxRuns(wordDoc, table []byte) []charRun {
 	fc, lcb := fibPair(wordDoc, 12)
 	if lcb < 12 || fc < 0 || fc+lcb > len(table) {
@@ -305,18 +306,21 @@ func lookupCharRun(runs []charRun, fc int) (charProps, bool) {
 	return charProps{}, false
 }
 
-// docField 为解析中的 Word 域：inResult 之前为指令区，HYPERLINK 域在
-// 分隔符处解析出目标并绑定到域结果所在段落。
+// docField is a Word field being parsed: before inResult is the instruction
+// area; HYPERLINK fields resolve the target at the separator and bind it to
+// the paragraph containing the field result.
 type docField struct {
 	instr    strings.Builder
 	inResult bool
 	link     string
 }
 
-// scanParas 解析指定 CP 范围内的段落：处理域代码（跳过指令仅保留
-// 结果，HYPERLINK 域抽取链接目标）、段落/行/分页/单元格标记与特殊
-// 字符，并按 PAPX 与样式链解析标题、列表与表格属性。main 为 false 时
-// 跳过全部属性查询（脚注/页眉页脚 story 仅取文本）。
+// scanParas parses paragraphs in the given CP range: handles field codes
+// (skip instructions, keep only results; HYPERLINK fields extract link
+// targets), paragraph/line/page/cell marks, and special characters, and
+// resolves heading, list, and table properties from PAPX and the style chain.
+// When main is false all property lookups are skipped (footnote/header/footer
+// stories only extract text).
 func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, styleLevels map[int]int, styleProps map[int]papxRun, startCP, endCP int, lists *listTables, main bool, data []byte) []para {
 	var (
 		out         []para
@@ -377,7 +381,7 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 		if hasProp {
 			istd = prop.istd
 		}
-		// 样式链属性为基底，段落 PAPX 显式属性覆盖（大纲/列表）。
+		// Style-chain properties form the base; explicit paragraph PAPX properties override (outline/list).
 		merged := papxRun{outline: -1}
 		if main {
 			if base, ok := styleProps[istd]; ok {
@@ -413,8 +417,9 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 			p.tfmt = merged.tfmt
 			p.tableDepth = merged.tableDepth
 		}
-		// 顶层单元格以 0x07 终止；嵌套表（inner cell）的单元格段落以
-		// sprmPFInnerTableCell 标记，段落正文本身即格内容（对齐 DocVortex）。
+		// Top-level cells end with 0x07; cell paragraphs of nested tables (inner
+		// cell) are marked by sprmPFInnerTableCell, and the paragraph text itself
+		// is the cell content (aligned with DocVortex).
 		if term == 0x07 || (main && merged.innerCell) {
 			p.cellMark = true
 			p.inTable = true
@@ -442,7 +447,7 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 	for _, r := range raw {
 		step := 1
 		if r > 0xFFFF {
-			step = 2 // 增补平面字在 Word CP 空间占两个 UTF-16 码元
+			step = 2 // supplementary-plane characters occupy two UTF-16 code units in Word CP space
 		}
 		nextCP := cp + step
 		if cp < startCP {
@@ -454,15 +459,15 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 			break
 		}
 		switch r {
-		case 0x13: // 域开始
+		case 0x13: // field begin
 			fields = append(fields, &docField{})
-		case 0x14: // 域分隔符 → 进入域结果并解析域指令
+		case 0x14: // field separator -> enter field result and parse instruction
 			if n := len(fields); n > 0 {
 				f := fields[n-1]
 				f.inResult = true
 				f.link = fieldHyperlinkTarget(f.instr.String())
 			}
-		case 0x15: // 域结束：HYPERLINK 目标绑定到当前段落
+		case 0x15: // field end: bind HYPERLINK target to current paragraph
 			if n := len(fields); n > 0 {
 				f := fields[n-1]
 				fields = fields[:n-1]
@@ -480,12 +485,12 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 					}
 				}
 			}
-		case 0x0D, 0x0C, 0x07: // 段落 / 分页 / 单元格与行标记：结束段落
+		case 0x0D, 0x0C, 0x07: // paragraph / page break / cell and row marks: end paragraph
 			finish(r)
 			cp = nextCP
 			paraStart = cp
 			continue
-		case 0x0B: // 软换行
+		case 0x0B: // soft line break
 			if instrActive() {
 				fields[len(fields)-1].instr.WriteByte(' ')
 			} else if !skip() {
@@ -493,7 +498,7 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 					cur.WriteByte('\n')
 				}
 			}
-		case 0x09: // 制表
+		case 0x09: // tab
 			if instrActive() {
 				fields[len(fields)-1].instr.WriteByte(' ')
 			} else if !skip() {
@@ -501,13 +506,13 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 					cur.WriteByte('\t')
 				}
 			}
-		case 0x1E: // 不间断连字符
+		case 0x1E: // non-breaking hyphen
 			if !skip() {
 				if cp0 := charAt(cp); !cp0.hidden && !cp0.deleted {
 					cur.WriteByte('-')
 				}
 			}
-		case 0x01: // 图形/内联图片占位：按 CHPX 的 sprmCPicLocation 解码
+		case 0x01: // graphic/inline-picture placeholder: decode via CHPX sprmCPicLocation
 			if !skip() && main && data != nil {
 				cp0 := charAt(cp)
 				if cp0.hasPic && !cp0.hidden && !cp0.deleted {
@@ -516,8 +521,8 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 					}
 				}
 			}
-		case 0x1F, 0x02, 0x05, 0x08: // 可选连字符/脚注引用/批注
-			// 丢弃
+		case 0x1F, 0x02, 0x05, 0x08: // optional hyphen / footnote ref / annotation
+			// discard
 		default:
 			if instrActive() {
 				if r >= 0x20 {
@@ -552,8 +557,9 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 	return out
 }
 
-// fieldHyperlinkTarget 从 HYPERLINK 域指令解析链接目标（URL 与可选
-// \l 书签），对齐 DocVortex fields.hyperlink_target 的宽松分词。
+// fieldHyperlinkTarget parses the link target (URL and optional \l bookmark)
+// from a HYPERLINK field instruction, aligned with DocVortex
+// fields.hyperlink_target's lenient tokenization.
 func fieldHyperlinkTarget(instruction string) string {
 	tokens := tokenizeFieldInstruction(instruction)
 	if len(tokens) == 0 || !strings.EqualFold(unquoteFieldToken(tokens[0]), "hyperlink") {
@@ -585,7 +591,7 @@ func fieldHyperlinkTarget(instruction string) string {
 	return ""
 }
 
-// tokenizeFieldInstruction 按引号串 / 反斜线开关 / 空白分词。
+// tokenizeFieldInstruction tokenizes by quoted strings / backslash switches / whitespace.
 func tokenizeFieldInstruction(s string) []string {
 	var out []string
 	i := 0
@@ -631,7 +637,7 @@ func tokenizeFieldInstruction(s string) []string {
 	return out
 }
 
-// unquoteFieldToken 去掉引号并解码 \" 与 \\ 转义。
+// unquoteFieldToken strips surrounding quotes and decodes \" and \\ escapes.
 func unquoteFieldToken(tok string) string {
 	if len(tok) >= 2 && tok[0] == '"' && tok[len(tok)-1] == '"' {
 		tok = tok[1 : len(tok)-1]
@@ -639,24 +645,26 @@ func unquoteFieldToken(tok string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(tok, `\"`, `"`), `\\`, `\`)
 }
 
-// rawCellContent 为单元格内容：段落列表与格内嵌套表格（更深 tableDepth）。
+// rawCellContent is cell content: paragraph list and nested tables (greater tableDepth).
 type rawCellContent struct {
 	paras  []para
 	nested []Table
 }
 
-// rawTableRow 为应用全表统一列边界之前的一行单元格。
+// rawTableRow is one row of cells before unifying column boundaries across the table.
 type rawTableRow struct {
 	cells  []rawCellContent
 	format *rowTableFormat
 }
 
-// buildMainBlocks 把主文档段落组装为块：表格段落按 tableDepth 递归收敛
-// 为表格（更深深度为格内嵌套表），其余为段落；图片（段落内联与按 CP
-// 锚定的浮动）挂到对应块上，表格内图片挂到表格块。
+// buildMainBlocks assembles main-document paragraphs into blocks: table
+// paragraphs recursively collapse into tables by tableDepth (deeper depths are
+// nested tables inside cells), others become paragraphs; images (inline in
+// paragraphs and floating anchored by CP) attach to the corresponding block,
+// with in-table images attached to the table block.
 func buildMainBlocks(paras []para, floating []positionedImage) []Block {
 	var blocks []Block
-	var parasCP []int // 与 blocks 平行：非表格块起始 CP（表格块 -1）
+	var parasCP []int // parallel to blocks: starting CP of non-table blocks (-1 for table blocks)
 	for i := 0; i < len(paras); {
 		p := paras[i]
 		if p.inTable && p.tableDepth > 0 {
@@ -683,8 +691,9 @@ func buildMainBlocks(paras []para, floating []positionedImage) []Block {
 		parasCP = append(parasCP, p.cpStart)
 		i++
 	}
-	// 浮动图片按锚点 CP 挂到最近的前序正文块；无前序取首个正文块；
-	// 无正文块时追加纯图片块。
+	// Floating images attach to the nearest preceding text block by anchor CP;
+	// if none, the first text block; if there are no text blocks, append an
+	// image-only block.
 	for _, fi := range floating {
 		target := -1
 		for i, cp := range parasCP {
@@ -710,9 +719,10 @@ func buildMainBlocks(paras []para, floating []positionedImage) []Block {
 	return blocks
 }
 
-// parseDocTable 从 paras[start:] 按指定 tableDepth 递归组装表格：更深深度
-// 的表格段落成为当前格的嵌套表（对齐 DocVortex _parse_table）。返回
-// 表格与下一个未消费段落下标；表格图片收集到 images。
+// parseDocTable recursively assembles a table from paras[start:] at the given
+// tableDepth: deeper-depth table paragraphs become nested tables in the
+// current cell (aligned with DocVortex _parse_table). Returns the table and
+// the next unconsumed paragraph index; table images are collected into images.
 func parseDocTable(paras []para, start, depth int, images *[]Image) (*Table, int) {
 	if depth > 16 {
 		return nil, start
@@ -784,7 +794,7 @@ func parseDocTable(paras []para, start, depth int, images *[]Image) (*Table, int
 	return buildTable(rows), i
 }
 
-// joinCellParas 把单元格内多段落文本以换行连接。
+// joinCellParas joins multiple paragraph texts in a cell with newlines.
 func joinCellParas(ps []para) string {
 	var parts []string
 	for _, p := range ps {
@@ -795,9 +805,10 @@ func joinCellParas(ps []para) string {
 	return strings.Join(parts, "\n")
 }
 
-// buildTable 把原始表格行按 TDefTable 的列边界统一为逻辑网格：横/纵向
-// 合并转为跨度，被跨度覆盖的位置保留零值占位（格下标即列下标，与
-// ODF/RTF/DOCX 的网格口径一致）。
+// buildTable unifies raw table rows into a logical grid using TDefTable column
+// boundaries: horizontal/vertical merges become spans, and span-covered
+// positions keep zero-value placeholders (cell index = column index, consistent
+// with the ODF/RTF/DOCX grid convention).
 func buildTable(rows []rawTableRow) *Table {
 	type rowView struct {
 		boundaries []int
@@ -837,7 +848,7 @@ func buildTable(rows []rawTableRow) *Table {
 	if cols < 1 {
 		cols = 1
 	}
-	// 行内边界缺失的退化表：按最大单元格数定宽。
+	// Degenerate table with missing in-row boundaries: width is the max cell count.
 	for _, row := range rows {
 		if len(row.cells) > cols {
 			cols = len(row.cells)
@@ -922,8 +933,9 @@ func buildTable(rows []rawTableRow) *Table {
 	return &Table{Rows: grid}
 }
 
-// headerStoryRanges 读取 PlcfHdd（FIB 第 11 对）的 CP 数组并切分为
-// 各 header/footer story 的相对区间（保持索引对齐，空区间保留）。
+// headerStoryRanges reads the PlcfHdd (FIB pair 11) CP array and splits it
+// into relative ranges for each header/footer story (index alignment kept;
+// empty ranges retained).
 func headerStoryRanges(wordDoc, table []byte) [][2]int {
 	fc, lcb := fibPair(wordDoc, 11)
 	if lcb < 8 || lcb%4 != 0 || fc < 0 || fc+lcb > len(table) {
@@ -943,8 +955,8 @@ func headerStoryRanges(wordDoc, table []byte) [][2]int {
 	return out
 }
 
-// headerFooterTexts 把 header/footer story 的段落按 story 类型分开：
-// PlcfHdd 前 6 项保留，之后每节 6 种（0/1/4 为页眉，2/3/5 为页脚）。
+// headerFooterTexts groups header/footer story paragraphs by story type: the
+// first 6 PlcfHdd entries are reserved, then 6 per section (0/1/4 headers, 2/3/5 footers).
 func headerFooterTexts(raw string, pieces []piece, wordDoc, table []byte, base, ccpHdd int) (headers, footers []string) {
 	ranges := headerStoryRanges(wordDoc, table)
 	if len(ranges) == 0 {
@@ -979,8 +991,9 @@ func headerFooterTexts(raw string, pieces []piece, wordDoc, table []byte, base, 
 	return
 }
 
-// noteTexts 按脚注/尾注文本 PLC（pairIdx: 3=PlcffndTxt，47=PlcfendTxt）的
-// CP 分界提取各注释文本；分界缺失时回退为整段 story 逐段输出。
+// noteTexts extracts each note's text by the CP boundaries of the footnote/endnote
+// text PLC (pairIdx: 3=PlcffndTxt, 47=PlcfendTxt); if boundaries are missing,
+// falls back to emitting the whole story paragraph by paragraph.
 func noteTexts(raw string, pieces []piece, wordDoc, table []byte, pairIdx int, base, storyLen int) []string {
 	var out []string
 	fc, lcb := fibPair(wordDoc, pairIdx)

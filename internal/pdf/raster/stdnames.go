@@ -1,8 +1,9 @@
 package raster
 
-// standardEncodingNames 为 Adobe StandardEncoding 的 256 个码位到字形名
-// （空串表示未映射），供 Type 1/Type 2 的 seac 复合字形取组件名。
-// 数据取自 pdf.js src/core/encodings.js 的 StandardEncoding（Apache-2.0）。
+// standardEncodingNames maps the 256 code points of Adobe StandardEncoding to
+// glyph names (empty string means unmapped), used by Type 1/Type 2 seac
+// composite glyphs to look up component names. Data from pdf.js
+// src/core/encodings.js StandardEncoding (Apache-2.0).
 var standardEncodingNames = [256]string{
 	"", "", "", "", "", "", "", "",
 	"", "", "", "", "", "", "", "",

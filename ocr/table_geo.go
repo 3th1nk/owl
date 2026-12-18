@@ -1,16 +1,22 @@
 package ocr
 
-// 表格几何兜底（wire-less 表）：SLANet 是**有线框**结构模型，遇到没有
-// 格线、靠点线/空白分列的表（报纸行情表、汇率表典型）只给得出列、切不
-// 出行——整表退化成 1 行。这类表的行信息其实散在几何里：检测器把一行
-// 拆成左右多个框（wire-less 表行内空白宽，检测器不合并），按 y 聚类即
-// 可还原行；列边界取各行相邻框间隙的中点并按行投票。
+// Table geometry fallback (wire-less tables): SLANet is a **ruled-line**
+// structure model; for tables without grid lines that split columns by dotted
+// lines or whitespace (typical of newspaper quote tables and exchange-rate
+// tables) it yields only columns and cannot split rows -- the whole table
+// degrades to 1 row. Row information for such tables is actually in the
+// geometry: the detector splits a row into multiple left/right boxes (wide
+// whitespace inside a wire-less row prevents merging), so clustering by y
+// restores rows; column boundaries use the midpoint of gaps between adjacent
+// boxes in each row, voted across rows.
 //
-// 触发条件保守：仅当 SLANet 结果退化（行数 ≤2）而几何行数 ≥4 且几何
-// 列数 ≥2 时启用——有线框表走原路径，不受影响。
+// Trigger is conservative: only when SLANet degrades (rows <= 2) while
+// geometric rows >= 4 and geometric columns >= 2 -- ruled tables keep the
+// original path and are unaffected.
 //
-// 参照：数字版 PDF 路径的对偶实现是 internal/pdf/assemble/tables_stream.go
-// （行=行、列=空白走廊）；本文件是其在扫描件/图像侧的对应物。
+// Reference: the dual implementation on the digital PDF path is
+// internal/pdf/assemble/tables_stream.go (rows=rows, columns=whitespace
+// corridors); this file is its counterpart for scans/images.
 
 import (
 	"math"
@@ -18,19 +24,20 @@ import (
 	"strings"
 )
 
-// geoBox 为一个 OCR 文本框的轴对齐包围盒与文本。
+// geoBox is the axis-aligned bounding box and text of one OCR text box.
 type geoBox struct {
 	x0, y0, x1, y1 float64
 	text           string
 }
 
-// geoCell 为几何网格的一格：文本片段与包围盒。
+// geoCell is one cell of the geometric grid: text pieces and bounding box.
 type geoCell struct {
 	texts          []string
 	x0, y0, x1, y1 float64
 }
 
-// geoBoxesOf 取行框的轴对齐包围盒（OCR 框是四点多边形）。
+// geoBoxesOf computes the axis-aligned bounding box of line boxes (OCR boxes
+// are four-point polygons).
 func geoBoxesOf(lines []Line) []geoBox {
 	out := make([]geoBox, 0, len(lines))
 	for _, l := range lines {
@@ -49,8 +56,10 @@ func geoBoxesOf(lines []Line) []geoBox {
 	return out
 }
 
-// geoRowClusters 把框按 y 聚类成行（返回每行的框下标）。判据：框的 y
-// 区间与当前行的 y 区间重叠 ≥40% 较小高度即同行；行内框按 x 升序。
+// geoRowClusters clusters boxes into rows by y (returns box indices per row).
+// Criterion: a box's y interval overlapping the current row's y interval by
+// >= 40% of the smaller height joins the row; boxes within a row are sorted by
+// x ascending.
 func geoRowClusters(boxes []geoBox) [][]int {
 	ord := make([]int, len(boxes))
 	for i := range ord {
@@ -89,10 +98,12 @@ func geoRowClusters(boxes []geoBox) [][]int {
 	return rows
 }
 
-// geoColumnBounds 由各行相邻框的间隙求列边界：间隙中点为候选，按位置
-// 聚类（容差 = 中位框宽的 15%），保留被 ≥半数多框行支持的边界。
+// geoColumnBounds derives column boundaries from gaps between adjacent boxes
+// in each row: gap midpoints are candidates, clustered by position (tolerance
+// = 15% of median box width), keeping boundaries supported by >= half of the
+// multi-box rows.
 func geoColumnBounds(rows [][]int, boxes []geoBox) []float64 {
-	// 多框行数与中位框宽
+	// Count multi-box rows and median box width
 	multi := 0
 	var widths []float64
 	for _, r := range rows {
@@ -154,9 +165,9 @@ func geoColumnBounds(rows [][]int, boxes []geoBox) []float64 {
 	return bounds
 }
 
-// geoHasNumericColumn 判据：网格内至少一列以数值为主（数字字符占比
-// ≥ 0.3，且该列文字量足够）。列内文字量下限避免"一格一个数字"凑出
-// 假信号。
+// geoHasNumericColumn criterion: at least one grid column is numeric-dominant
+// (digit character ratio >= 0.3, with enough text in that column). The
+// per-column text minimum avoids false signals from "one digit per cell".
 func geoHasNumericColumn(grid [][]*geoCell, cols int) bool {
 	const minRatio = 0.15
 	const minRunes = 4
@@ -183,8 +194,9 @@ func geoHasNumericColumn(grid [][]*geoCell, cols int) bool {
 	return false
 }
 
-// geoFallback 由 OCR 框几何重建表格网格。SLANet 结果退化（行数 ≤2）
-// 且几何行数 ≥4、几何列数 ≥2 时启用；否则返回 nil 走原路径。
+// geoFallback rebuilds the table grid from OCR box geometry. Enabled when
+// SLANet degrades (rows <= 2) and geometric rows >= 4, geometric columns >= 2;
+// otherwise returns nil to keep the original path.
 func geoFallback(lines []Line) *TableResult {
 	boxes := geoBoxesOf(lines)
 	if len(boxes) < 4 {
@@ -198,7 +210,7 @@ func geoFallback(lines []Line) *TableResult {
 	if len(bounds) == 0 {
 		return nil
 	}
-	// 列区间：左沿、各边界、右沿
+	// Column intervals: left edge, boundaries, right edge
 	left := math.Inf(1)
 	right := math.Inf(-1)
 	for _, b := range boxes {
@@ -209,7 +221,7 @@ func geoFallback(lines []Line) *TableResult {
 	edges = append(edges, right)
 	cols := len(edges) - 1
 
-	// 格文本与包围盒
+	// Cell text and bounding boxes
 	grid := make([][]*geoCell, len(rows))
 	for i := range grid {
 		grid[i] = make([]*geoCell, cols)
@@ -246,28 +258,33 @@ func geoFallback(lines []Line) *TableResult {
 			multiRows++
 		}
 	}
-	// 多数行应分布到 ≥2 列（否则是单栏文本块而非表格）
+	// Most rows must span >= 2 columns (otherwise it is a single-column text block, not a table)
 	if multiRows*2 < len(rows) {
 		return nil
 	}
-	// 格文本长度守卫：布局误判（两端对齐的正文被拆成多框）时格内是整段
-	// 正文，真表格格通常很短。对齐数字版 stream 路径的同类守卫
-	// （internal/pdf/assemble/tables_stream.go 的 maxCellLen=300）。
+	// Cell text length guard: on layout misclassification (justified body text
+	// split into multiple boxes) cells contain whole paragraphs, while real
+	// table cells are usually short. Matches the analogous guard in the digital
+	// stream path (internal/pdf/assemble/tables_stream.go maxCellLen=300).
 	const maxCellRunes = 300
 	for _, b := range boxes {
 		if len([]rune(b.text)) > maxCellRunes {
 			return nil
 		}
 	}
-	// 列数上限：正常表格列数在个位到几十，逾百视为误判
+	// Column count cap: normal tables have single-digit to tens of columns; over 100 is treated as misclassification
 	if cols > 100 {
 		return nil
 	}
-	// 数值列信号：wire-less **数据表**（报纸行情表、汇率表、统计表）含
-	// 数值列，行的对应关系成立，几何网格即真网格；而并列文本列表（教材
-	// 词汇表、双栏正文块）GT 标注为"1 行 + 格内换行"，此时几何网格会把
-	// 格内换行误拆成行、破坏原有结果——这类表不含数值列。
-	// 判据：网格内至少一列以数值为主（数字字符占比 ≥ 阈值）。
+	// Numeric column signal: wire-less **data tables** (newspaper quote tables,
+	// exchange-rate tables, statistics tables) contain numeric columns, row
+	// correspondences hold, and the geometric grid is the true grid; whereas
+	// juxtaposed text lists (textbook vocabulary lists, two-column body blocks)
+	// have GT annotated as "1 row + in-cell line breaks", and the geometric grid
+	// would wrongly split in-cell line breaks into rows and break the original
+	// result -- such tables contain no numeric columns.
+	// Criterion: at least one grid column is numeric-dominant (digit character
+	// ratio >= threshold).
 	if !geoHasNumericColumn(grid, cols) {
 		return nil
 	}

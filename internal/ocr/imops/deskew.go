@@ -2,28 +2,31 @@ package imops
 
 import "math"
 
-// 扫描件 deskew（小角度倾斜矫正，投影法）：灰度降采样二值化后按候选
-// 角度做行剪切投影，投影方差最大的角度即页面倾斜角（文本行对齐时行
-// 内墨迹在投影直方图上聚峰）；|角度| 达阈值才对全分辨率图做双线性旋
-// 转。范围 ±MaxDeskewAngle——更大角度属 90/180/270° 页面方向问题，
-// 归方向分类与 EXIF 处理，不在此矫正。
+// Scanned-page deskew (small-angle skew correction, projection method):
+// grayscale downsample and binarize, then shear-project rows at candidate
+// angles; the angle with the highest projection variance is the page skew
+// (aligned text lines concentrate ink into peaks in the row histogram). Only
+// when |angle| reaches the threshold is the full-resolution image bilinearly
+// rotated. Range +/-MaxDeskewAngle -- larger angles are 90/180/270-degree page
+// orientation issues handled by orientation classification and EXIF, not here.
 
 const (
-	// MaxDeskewAngle 为矫正角度上限（度）。
+	// MaxDeskewAngle is the upper bound of the correction angle (degrees).
 	MaxDeskewAngle = 5.0
-	// DeskewMinAngle 为触发旋转的最小角度（度）：更小的倾斜对 det 无益。
+	// DeskewMinAngle is the minimum angle to trigger rotation (degrees): smaller skew does not help det.
 	DeskewMinAngle = 0.3
-	// deskewDetectWidth 为角度检测用的降采样宽度（像素）。
+	// deskewDetectWidth is the downsampled width for angle detection (pixels).
 	deskewDetectWidth = 400
-	// deskewStep / deskewFineStep 为粗扫与细化步长（度）。
+	// deskewStep / deskewFineStep are coarse and fine sweep steps (degrees).
 	deskewStep     = 0.5
 	deskewFineStep = 0.1
 )
 
-// DetectSkew 检测页面倾斜角度（度，正值=文本行顺时针倾斜、右端下
-// 沉，矫正需逆时针旋回）。基于二值墨迹的行剪切投影集中度。
+// DetectSkew detects the page skew angle (degrees; positive = text lines tilted
+// clockwise with the right end lower, so correction rotates counter-clockwise).
+// Based on row shear-projection concentration of binary ink.
 func DetectSkew(im *Image) float64 {
-	// 灰度降采样（保持纵横比，宽度封顶 deskewDetectWidth）。
+	// grayscale downsample (keeps aspect ratio, width capped at deskewDetectWidth).
 	scale := 1.0
 	dw := im.W
 	if im.W > deskewDetectWidth {
@@ -49,19 +52,19 @@ func DetectSkew(im *Image) float64 {
 			gray[y*dw+x] = uint8((int(r)*299 + int(g)*587 + int(b)*114) / 1000)
 		}
 	}
-	// Otsu 二值化：墨迹 = 1（gray 原地改写为 0/1 掩码）。
+	// Otsu binarization: ink = 1 (gray rewritten in place as a 0/1 mask).
 	if binarizeInk(gray, dw, dh) == 0 {
-		return 0 // 空白页
+		return 0 // blank page
 	}
 
-	// 粗扫：剪切投影的行直方图，方差最大处为对齐角。
+	// coarse sweep: row histogram of the shear projection; maximum variance is the alignment angle.
 	best, bestScore := 0.0, math.Inf(-1)
 	for ang := -MaxDeskewAngle; ang <= MaxDeskewAngle+1e-9; ang += deskewStep {
 		if s := skewScore(gray, dw, dh, ang); s > bestScore {
 			bestScore, best = s, ang
 		}
 	}
-	// 细化：峰值 ±1 步长内按细步长重扫。
+	// refine: rescan within +/-1 step of the peak at the fine step.
 	lo := math.Max(best-deskewStep, -MaxDeskewAngle)
 	hi := math.Min(best+deskewStep, MaxDeskewAngle)
 	for ang := lo; ang <= hi+1e-9; ang += deskewFineStep {
@@ -72,9 +75,11 @@ func DetectSkew(im *Image) float64 {
 	return best
 }
 
-// skewScore 计算角度 ang 下的行剪切投影集中度：内容倾斜 ang 度时
-// 逐行加剪切量补偿，使同行文本落入同一直方图位，对齐时直方图呈尖峰
-// （正角=内容顺时针倾斜，y 向下栅格下低行右移）。
+// skewScore computes row shear-projection concentration at angle ang: when
+// content is tilted by ang degrees, add a per-row shear compensation so text on
+// the same line lands in the same histogram bin; aligned text forms a sharp
+// peak (positive = content tilted clockwise; lower rows shift right in a y-down
+// raster).
 func skewScore(ink []uint8, w, h int, ang float64) float64 {
 	t := math.Tan(ang * math.Pi / 180)
 	shift := int(math.Ceil(float64(h)/2*math.Abs(t))) + 1
@@ -88,8 +93,9 @@ func skewScore(ink []uint8, w, h int, ang float64) float64 {
 			}
 		}
 	}
-	// 墨迹集中度 Σv²/Σv（与直方图宽度无关——剪切会改变 bins 数，
-	// 带均值项的方差公式会系统性偏好大角度，实测打满 ±5° 量程边界）。
+	// ink concentration sum(v^2)/sum(v) (independent of histogram width -- shear
+	// changes the bin count, and a variance formula with a mean term systematically
+	// favors large angles, measured hitting the +/-5 degree range boundary).
 	sum, sq := 0, 0.0
 	for _, v := range bins {
 		sum += v
@@ -101,7 +107,7 @@ func skewScore(ink []uint8, w, h int, ang float64) float64 {
 	return sq / float64(sum)
 }
 
-// binarizeInk 以 Otsu 阈值二值化灰度图，返回墨迹（暗）像素数。
+// binarizeInk binarizes grayscale with an Otsu threshold and returns the ink (dark) pixel count.
 func binarizeInk(gray []uint8, w, h int) int {
 	hist := [256]int{}
 	for _, v := range gray {
@@ -141,9 +147,10 @@ func binarizeInk(gray []uint8, w, h int) int {
 	return count
 }
 
-// Deskew 检测并矫正小角度倾斜：|角度| < DeskewMinAngle 时原样返回
-// （零拷贝），否则全分辨率双线性旋转旋回水平（正检测角逆时针旋回），
-// 空白填充白色。
+// Deskew detects and corrects small-angle skew: returns im as-is (zero-copy)
+// when |angle| < DeskewMinAngle; otherwise rotates the full-resolution image
+// bilinearly back to horizontal (a positive detected angle rotates
+// counter-clockwise), filling empty areas with white.
 func Deskew(im *Image) (*Image, float64) {
 	ang := DetectSkew(im)
 	if math.Abs(ang) < DeskewMinAngle {
@@ -152,13 +159,14 @@ func Deskew(im *Image) (*Image, float64) {
 	return RotateBilinear(im, -ang), ang
 }
 
-// RotateBilinear 旋转图像：正角=内容顺时针（右端下沉，y 向下栅格），
-// 输出尺寸扩大到容下旋转后的整图，角落空白填白。dst(x,y) 反映射回
-// src 采样，双线性插值。
+// RotateBilinear rotates the image: positive angle = content clockwise (right
+// end lowers, y-down raster); output size expands to fit the rotated image and
+// empty corners are white. dst(x,y) is inverse-mapped back to src and sampled
+// bilinearly.
 func RotateBilinear(im *Image, ang float64) *Image {
 	rad := ang * math.Pi / 180
 	sin, cos := math.Sin(rad), math.Cos(rad)
-	// 输出尺寸：四角变换后的包围盒。
+	// output size: bounding box of the transformed corners.
 	corners := [4][2]float64{
 		rotatePt(0, 0, cos, sin), rotatePt(float64(im.W), 0, cos, sin),
 		rotatePt(0, float64(im.H), cos, sin), rotatePt(float64(im.W), float64(im.H), cos, sin),
@@ -174,10 +182,10 @@ func RotateBilinear(im *Image, ang float64) *Image {
 	for i := 0; i < len(out.RGB); i += 3 {
 		out.RGB[i], out.RGB[i+1], out.RGB[i+2] = 0xff, 0xff, 0xff
 	}
-	// dst 中心对应 src 中心：反映射取源像素，越界保持白底。
+	// dst center maps to src center: inverse-map source pixels; out-of-bounds stays white.
 	cxD, cyD := float64(dw)/2, float64(dh)/2
 	cxS, cyS := float64(im.W)/2, float64(im.H)/2
-	// 反向旋转矩阵（角度取负）。
+	// inverse rotation matrix (negated angle).
 	rsin, rcos := math.Sin(-rad), math.Cos(-rad)
 	for y := 0; y < dh; y++ {
 		fy := float64(y) - cyD
@@ -212,7 +220,7 @@ func RotateBilinear(im *Image, ang float64) *Image {
 	return out
 }
 
-// rotatePt 逆时针旋转点（用于输出包围盒计算）。
+// rotatePt rotates a point counter-clockwise (used for output bounding-box calculation).
 func rotatePt(x, y float64, cos, sin float64) [2]float64 {
 	return [2]float64{x*cos - y*sin, x*sin + y*cos}
 }

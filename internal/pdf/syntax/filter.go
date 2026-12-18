@@ -9,8 +9,9 @@ import (
 	"strings"
 )
 
-// DecodeFilterData 对内存中的编码数据按字典的 /Filter 链与预测器解码
-// （供内联图像等非间接流使用；resolve 可为 nil，默认原样解引用）。
+// DecodeFilterData decodes in-memory encoded data through the dictionary's
+// /Filter chain and predictors (for inline images and other non-indirect
+// streams; resolve may be nil for identity dereference).
 func DecodeFilterData(raw []byte, dict *Dict, resolve func(Object) Object, limits Limits) []byte {
 	if resolve == nil {
 		resolve = func(v Object) Object { return v }
@@ -18,13 +19,15 @@ func DecodeFilterData(raw []byte, dict *Dict, resolve func(Object) Object, limit
 	return decodeFiltersStream(raw, dict, resolve, limits, nil)
 }
 
-// decodeFilters 按 /Filter 链解码流数据（无外部流读取回调）。
+// decodeFilters decodes stream data through the /Filter chain with no
+// external stream reader callback.
 func decodeFilters(raw []byte, dict *Dict, resolve func(Object) Object, limits Limits) []byte {
 	return decodeFiltersStream(raw, dict, resolve, limits, nil)
 }
 
-// decodeFiltersStream 同 decodeFilters，readStream 用于读取
-// /JBIG2Globals 等外部参照流的解码数据（nil 时此类滤镜跳过）。
+// decodeFiltersStream is like decodeFilters, with readStream reading decoded
+// data of externally referenced streams such as /JBIG2Globals (such filters
+// are skipped when nil).
 func decodeFiltersStream(raw []byte, dict *Dict, resolve func(Object) Object, limits Limits, readStream func(Object) []byte) []byte {
 	maxOut := limits.MaxStream
 	if maxOut <= 0 {
@@ -56,33 +59,33 @@ func decodeFiltersStream(raw []byte, dict *Dict, resolve func(Object) Object, li
 			}
 			out = jbig2Decode(out, globals, maxOut)
 		case "DCTDecode", "DCT":
-			// JPEG 数据：文本路径不解码像素，原样保留供渲染层使用。
+			// JPEG data: the text path does not decode pixels; keep as-is for rendering.
 			return out
 		default:
-			// 未知滤镜：返回当前结果，消费方按内容自行降级。
+			// Unknown filter: return the current result; callers fall back by content.
 			return out
 		}
 		out = applyPredictor(out, dict, resolve, i)
 		if int64(len(out)) > maxOut {
-			return out[:maxOut] // 超限截断：滤波链后续步不再有意义
+			return out[:maxOut] // truncated at limit; later chain steps are moot
 		}
 	}
 	return out
 }
 
-// ascii85Decode 解码 ASCII85（'~>' 结束、'z' 简写零组）。
+// ascii85Decode decodes ASCII85 ('~>' terminator, 'z' shorthand for a zero group).
 func ascii85Decode(raw []byte) []byte {
 	var out []byte
 	group := make([]byte, 0, 5)
 	for i := 0; i < len(raw); i++ {
 		c := raw[i]
 		switch {
-		case c == '~': // 结束标记
+		case c == '~': // end marker
 			if len(group) > 0 {
 				out = append(out, finalizeA85(group)...)
 			}
 			return out
-		case c == 'z' && len(group) == 0: // 四个零字节
+		case c == 'z' && len(group) == 0: // four zero bytes
 			out = append(out, 0, 0, 0, 0)
 		case c >= '!' && c <= 'u':
 			group = append(group, c-'!')
@@ -102,7 +105,7 @@ func ascii85Decode(raw []byte) []byte {
 	return out
 }
 
-// finalizeA85 处理尾部不完整的组（补 'u' 后取前 n-1 字节）。
+// finalizeA85 handles a trailing partial group (pad with 'u', keep first n-1 bytes).
 func finalizeA85(group []byte) []byte {
 	n := len(group)
 	if n == 1 {
@@ -116,8 +119,8 @@ func finalizeA85(group []byte) []byte {
 	return []byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}[:n-1]
 }
 
-// runLengthDecode 解码 RunLength（257 长度值：0–127 字面、129–255 重复、
-// 128 EOD）。maxOut 为输出上限，超限截断。
+// runLengthDecode decodes RunLength (length byte: 0-127 literal, 129-255
+// repeat, 128 EOD). maxOut caps the output; excess is truncated.
 func runLengthDecode(raw []byte, maxOut int64) []byte {
 	var out []byte
 	for i := 0; i < len(raw); {
@@ -149,7 +152,7 @@ func runLengthDecode(raw []byte, maxOut int64) []byte {
 	return out
 }
 
-// filterNames 取 /Filter 为单一名字或数组的情况，按应用顺序。
+// filterNames returns /Filter, either a single name or an array, in application order.
 func filterNames(dict *Dict, resolve func(Object) Object) []string {
 	v := dict.Get("Filter")
 	if resolve != nil {
@@ -170,11 +173,13 @@ func filterNames(dict *Dict, resolve func(Object) Object) []string {
 	return nil
 }
 
-// flateDecode 解压 zlib 流；损坏时返回已解出的前缀。zlib 失败时
-// 回退裸 deflate（非规范生成器漏写 0x78 包装，poppler 同款容错；
-// 全量语料 ArabicCIDTrueType/issue7101 实测——deflate 自终结特性
-// 使 /Length 偏大的尾部垃圾被自然忽略）。maxOut 为解压输出上限
-// （压缩炸弹防御，超限截断——解压输出 1000 倍膨胀很常见）。
+// flateDecode inflates zlib streams, returning the decoded prefix when
+// corrupt. When zlib fails it falls back to raw deflate (non-conforming
+// generators omit the 0x78 wrapper; same tolerance as poppler; verified on
+// ArabicCIDTrueType/issue7101 in the full corpus -- deflate's self-terminating
+// property naturally ignores trailing garbage from an oversized /Length).
+// maxOut caps decompressed output (decompression-bomb defense, truncating at
+// the limit; 1000x expansion is common).
 func flateDecode(raw []byte, maxOut int64) []byte {
 	if out := inflateZlib(raw, maxOut); len(out) > 0 {
 		return out
@@ -188,7 +193,7 @@ func inflateZlib(raw []byte, maxOut int64) []byte {
 		return nil
 	}
 	defer zr.Close()
-	out, _ := copyCapped(zr, maxOut) // 截断容错：保留已解出部分
+	out, _ := copyCapped(zr, maxOut) // tolerant of truncation: keep decoded prefix
 	return out
 }
 
@@ -199,10 +204,10 @@ func inflateRaw(raw []byte, maxOut int64) []byte {
 	return out
 }
 
-// copyCapped 拷贝至多 maxOut 字节；超限截断。
+// copyCapped copies at most maxOut bytes, truncating excess.
 func copyCapped(r io.Reader, maxOut int64) ([]byte, bool) {
 	var buf bytes.Buffer
-	_, _ = io.CopyN(&buf, r, maxOut+1) // 多读一字节探测超限
+	_, _ = io.CopyN(&buf, r, maxOut+1) // read one extra byte to detect overflow
 	truncated := int64(buf.Len()) > maxOut
 	if truncated {
 		buf.Truncate(int(maxOut))
@@ -210,7 +215,7 @@ func copyCapped(r io.Reader, maxOut int64) ([]byte, bool) {
 	return buf.Bytes(), truncated
 }
 
-// asciiHexDecode 解码十六进制流（'>' 结束，空白忽略，尾半字节补 0）。
+// asciiHexDecode decodes hex streams ('>' terminates, whitespace ignored, trailing odd nibble padded with 0).
 func asciiHexDecode(raw []byte) []byte {
 	end := bytes.IndexByte(raw, '>')
 	if end >= 0 {
@@ -232,9 +237,10 @@ func asciiHexDecode(raw []byte) []byte {
 	return out
 }
 
-// filterParmDict 取滤镜链第 idx 个滤镜对应的 /DecodeParms 字典：单滤镜
-// 可为单字典，多滤镜时数组按位置对齐。resolve 为 nil 时间接引用解不出，
-// 返回 nil（消费方按缺省参数处理）。
+// filterParmDict returns the /DecodeParms dict for the idx-th filter in the
+// chain: a lone filter may use a single dict, and multiple filters use an array
+// aligned by position. With a nil resolve, indirect references cannot be
+// resolved and nil is returned (callers use default parameters).
 func filterParmDict(dict *Dict, resolve func(Object) Object, idx int) *Dict {
 	v := dict.Get("DecodeParms")
 	if resolve != nil {
@@ -258,14 +264,14 @@ func filterParmDict(dict *Dict, resolve func(Object) Object, idx int) *Dict {
 	return nil
 }
 
-// boolOf 宽容取布尔值。
+// boolOf tolerantly reads a boolean.
 func boolOf(v Object) bool {
 	b, _ := v.(bool)
 	return b
 }
 
-// applyPredictor 按 /DecodeParms 的 Predictor 字段对解压后的数据做
-// 差分还原。支持 Predictor 2（TIFF）与 10–15（PNG 子集）。
+// applyPredictor applies inverse differencing to decompressed data per the
+// /DecodeParms Predictor field. Supports Predictor 2 (TIFF) and 10-15 (PNG subset).
 func applyPredictor(data []byte, dict *Dict, resolve func(Object) Object, idx int) []byte {
 	predictor := 1
 	colors, bpc, columns := 1, 8, 1
@@ -288,10 +294,10 @@ func applyPredictor(data []byte, dict *Dict, resolve func(Object) Object, idx in
 	return data
 }
 
-// tiffPredictor 实现 Predictor 2（按分量通道累加，BitsPerComponent=8）。
+// tiffPredictor implements Predictor 2 (per-component accumulation, BitsPerComponent=8).
 func tiffPredictor(data []byte, colors, bpc, columns int) []byte {
 	if bpc != 8 {
-		return data // 非字节对齐的 TIFF 预测不支持，原样返回
+		return data // non-byte-aligned TIFF prediction unsupported; return as-is
 	}
 	if colors <= 0 || columns <= 0 {
 		return data
@@ -314,7 +320,7 @@ func tiffPredictor(data []byte, colors, bpc, columns int) []byte {
 	return out
 }
 
-// pngPredictor 实现 Predictor 10–15（PNG 过滤，每行首字节为过滤类型）。
+// pngPredictor implements Predictor 10-15 (PNG filtering, each row prefixed by its filter type byte).
 func pngPredictor(data []byte, colors, bpc, columns int) []byte {
 	if bpc != 8 {
 		return data
@@ -364,7 +370,7 @@ func pngPredictor(data []byte, colors, bpc, columns int) []byte {
 	return out
 }
 
-// paeth 计算 PNG Paeth 预测值。
+// paeth computes the PNG Paeth predictor.
 func paeth(a, b, c byte) byte {
 	p := int(a) + int(b) - int(c)
 	pa, pb, pc := abs(p-int(a)), abs(p-int(b)), abs(p-int(c))
@@ -384,7 +390,7 @@ func abs(v int) int {
 	return v
 }
 
-// toInt 宽容取整数。
+// toInt tolerantly reads an integer.
 func toInt(v Object) int64 {
 	switch t := v.(type) {
 	case Int:
@@ -395,7 +401,7 @@ func toInt(v Object) int64 {
 	return 0
 }
 
-// intOrDefault 取整数属性，缺失返回缺省。
+// intOrDefault reads an integer attribute, returning def if missing.
 func intOrDefault(v Object, def int) int {
 	if n := toInt(v); n != 0 {
 		return int(n)
@@ -403,8 +409,8 @@ func intOrDefault(v Object, def int) int {
 	return def
 }
 
-// lzwDecode 解码 LZW（PDF 变体：12 位上限、码 256 ClearTable、
-// 257 EOD、earlyChange 使每 4096 后提前 1 位换码长）。
+// lzwDecode decodes LZW (PDF variant: 12-bit max, code 256 ClearTable,
+// 257 EOD, earlyChange advances the code width one code early around 4096).
 func lzwDecode(raw []byte, earlyChange bool, maxOut int64) []byte {
 	const (
 		clearCode = 256
@@ -464,12 +470,12 @@ func lzwDecode(raw []byte, earlyChange bool, maxOut int64) []byte {
 		}
 		out = append(out, entry...)
 		if int64(len(out)) >= maxOut {
-			return out // 超限截断
+			return out // truncated at limit
 		}
 		if prev != "" && nextCode < 4096 {
 			table[nextCode] = prev + entry[:1]
 			nextCode++
-			// earlyChange：条目数达到 4096-1 时提前扩位（PDF 变体）。
+			// earlyChange: widen the code one step early at 4096-1 entries (PDF variant).
 			if nextCode+early >= 1<<codeLen && codeLen < 12 {
 				codeLen++
 			}

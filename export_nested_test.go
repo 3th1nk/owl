@@ -1,8 +1,9 @@
 package owl
 
-// 嵌套表格（真嵌套语义）全链路测试：DOCX 读侧格内 w:tbl 拆出为
-// Cell.NestedTables（格 Text 不再含嵌套文本）、HTML/EPUB 导出真嵌套、
-// md/text 平铺兼容、content_list table_body 嵌套、DOCX 导出往返。
+// End-to-end nested table (true nesting semantics) tests: DOCX read side
+// extracts in-cell w:tbl into Cell.NestedTables (cell Text no longer
+// includes nested content), HTML/EPUB export true nesting, md/text flatten
+// compatibility, content_list table_body nesting, DOCX export round-trip.
 
 import (
 	"archive/zip"
@@ -11,8 +12,8 @@ import (
 	"testing"
 )
 
-// buildNestedTableDOCX 构造含真嵌套表的 DOCX：外层 2×2 表，格 (1,0)
-// 内嵌 2×1 子表（Word 原生形态）。
+// buildNestedTableDOCX builds a DOCX with a true nested table: outer 2x2
+// table, cell (1,0) embeds a 2x1 child table (native Word shape).
 func buildNestedTableDOCX(t *testing.T) []byte {
 	t.Helper()
 	files := map[string]string{
@@ -52,8 +53,9 @@ func buildNestedTableDOCX(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// TestNestedTableRead 嵌套表拆出：宿主格 NestedTables 持子表（2 行
-// 1 行），宿主格 Text 不含嵌套内容。
+// TestNestedTableRead: nested table extraction -- the host cell's
+// NestedTables holds the child table (2 rows, 1 row), and host cell Text
+// excludes nested content.
 func TestNestedTableRead(t *testing.T) {
 	doc, err := Parse(t.Context(), NewSource("nested.docx", bytes.NewReader(buildNestedTableDOCX(t))))
 	if err != nil {
@@ -67,52 +69,52 @@ func TestNestedTableRead(t *testing.T) {
 		sawNested++
 		td := n.Table
 		if td.Rows != 2 || td.Cols != 2 {
-			t.Errorf("外层网格 %dx%d，期望 2x2", td.Rows, td.Cols)
+			t.Errorf("outer grid %dx%d, want 2x2", td.Rows, td.Cols)
 			return true
 		}
 		host := td.Cells[1][0]
 		if host.Text != "host cell" {
-			t.Errorf("宿主格文本含嵌套内容泄漏: %q", host.Text)
+			t.Errorf("host cell text leaks nested content: %q", host.Text)
 		}
 		if len(host.NestedTables) != 1 {
-			t.Fatalf("宿主格嵌套表 %d 个，期望 1", len(host.NestedTables))
+			t.Fatalf("host cell nested tables = %d, want 1", len(host.NestedTables))
 		}
 		nt := host.NestedTables[0]
 		if nt.Rows != 1 || nt.Cols != 2 {
-			t.Errorf("嵌套网格 %dx%d，期望 1x2", nt.Rows, nt.Cols)
+			t.Errorf("nested grid %dx%d, want 1x2", nt.Rows, nt.Cols)
 		} else {
 			if nt.Cells[0][0].Text != "inner-1" || nt.Cells[0][1].Text != "inner-2" {
-				t.Errorf("嵌套格文本不符: %q/%q", nt.Cells[0][0].Text, nt.Cells[0][1].Text)
+				t.Errorf("nested cell text mismatch: %q/%q", nt.Cells[0][0].Text, nt.Cells[0][1].Text)
 			}
 		}
 		if td.Cells[1][1].Text != "outer-C" {
-			t.Errorf("vMerge 同行格文本不符: %q", td.Cells[1][1].Text)
+			t.Errorf("vMerge same-row cell text mismatch: %q", td.Cells[1][1].Text)
 		}
 		return true
 	})
 	if sawNested != 1 {
-		t.Fatalf("外层表 %d 个，期望 1", sawNested)
+		t.Fatalf("outer tables = %d, want 1", sawNested)
 	}
 }
 
-// TestNestedTableExports 四后端嵌套形态：HTML/EPUB 真 <table> 嵌套、
-// md/text 平铺兼容（内容不丢失）。
+// TestNestedTableExports: nested shapes across backends -- HTML/EPUB true
+// <table> nesting, md/text flatten compatibility (no content loss).
 func TestNestedTableExports(t *testing.T) {
 	doc, err := Parse(t.Context(), NewSource("nested.docx", bytes.NewReader(buildNestedTableDOCX(t))))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
 
-	// HTML：真嵌套 <td>…<table>。
+	// HTML: true nesting <td>...<table>.
 	html := HTML(doc)
 	if !strings.Contains(html, "<td>host cell\n<table>") && !strings.Contains(html, "<td>host cell<table>") {
-		t.Errorf("HTML 缺少格内嵌套表:\n%s", html)
+		t.Errorf("HTML missing nested table in cell:\n%s", html)
 	}
 	if !strings.Contains(html, "inner-1") || !strings.Contains(html, "inner-2") {
-		t.Errorf("HTML 嵌套内容丢失")
+		t.Errorf("HTML lost nested content")
 	}
 
-	// EPUB 同通道。
+	// EPUB same channel.
 	var epubBuf bytes.Buffer
 	if err := EPUB(doc, &epubBuf); err != nil {
 		t.Fatalf("EPUB: %v", err)
@@ -123,46 +125,46 @@ func TestNestedTableExports(t *testing.T) {
 	}
 	content := string(mustZipFile(zr, "OEBPS/content.xhtml"))
 	if !strings.Contains(content, "<table>") || !strings.Contains(content, "inner-1") {
-		t.Errorf("EPUB 嵌套表丢失")
+		t.Errorf("EPUB lost nested table")
 	}
 
-	// md：平铺兼容——嵌套内容不丢失（<br/> 连接）。
+	// md: flatten compatibility -- nested content not lost (joined with <br/>).
 	md := Markdown(doc)
 	if !strings.Contains(md, "inner-1") || !strings.Contains(md, "inner-2") {
-		t.Errorf("md 嵌套内容丢失:\n%s", md)
+		t.Errorf("md lost nested content:\n%s", md)
 	}
 
-	// text：平铺兼容。
+	// text: flatten compatibility.
 	txt := Text(doc)
 	if !strings.Contains(txt, "inner-1") || !strings.Contains(txt, "inner-2") {
-		t.Errorf("text 嵌套内容丢失:\n%s", txt)
+		t.Errorf("text lost nested content:\n%s", txt)
 	}
 
-	// content_list：table_body 经 tableHTML 嵌套。
+	// content_list: table_body nests through tableHTML.
 	data, err := ContentList(doc)
 	if err != nil {
 		t.Fatalf("ContentList: %v", err)
 	}
 	if !strings.Contains(string(data), "inner-1") {
-		t.Errorf("content_list 嵌套内容丢失")
+		t.Errorf("content_list lost nested content")
 	}
 
-	// PDF 导出：表格降级文本平铺含嵌套。
+	// PDF export: table degrades to flattened text that includes nested content.
 	var pdfBuf bytes.Buffer
 	if err := PDF(doc, &pdfBuf); err != nil {
 		t.Fatalf("PDF: %v", err)
 	}
 	back, err := Parse(t.Context(), NewSource("out.pdf", bytes.NewReader(pdfBuf.Bytes())))
 	if err != nil {
-		t.Fatalf("PDF 往返解析: %v", err)
+		t.Fatalf("PDF readback parse: %v", err)
 	}
 	if !strings.Contains(Text(back), "inner-1") {
-		t.Errorf("PDF 导出嵌套内容丢失:\n%s", Text(back))
+		t.Errorf("PDF export lost nested content:\n%s", Text(back))
 	}
 }
 
-// TestNestedTableDOCXRoundTrip DOCX 导出往返：真嵌套 w:tbl 回读后
-// 嵌套结构保持。
+// TestNestedTableDOCXRoundTrip: DOCX export round-trip -- nested structure
+// is preserved after reading back true nested w:tbl.
 func TestNestedTableDOCXRoundTrip(t *testing.T) {
 	doc, err := Parse(t.Context(), NewSource("nested.docx", bytes.NewReader(buildNestedTableDOCX(t))))
 	if err != nil {
@@ -174,22 +176,23 @@ func TestNestedTableDOCXRoundTrip(t *testing.T) {
 	}
 	back, err := Parse(t.Context(), NewSource("out.docx", bytes.NewReader(buf.Bytes())))
 	if err != nil {
-		t.Fatalf("往返解析: %v", err)
+		t.Fatalf("readback parse: %v", err)
 	}
 	Walk(back, func(n *Node) bool {
 		if n.Type == LabelTable && n.Table != nil && n.Table.Rows == 2 {
 			host := n.Table.Cells[1][0]
 			if len(host.NestedTables) != 1 {
-				t.Fatalf("DOCX 往返嵌套表 %d 个，期望 1", len(host.NestedTables))
+				t.Fatalf("DOCX round-trip nested tables = %d, want 1", len(host.NestedTables))
 			}
 			nt := host.NestedTables[0]
 			if nt.Cells[0][0].Text != "inner-1" || nt.Cells[0][1].Text != "inner-2" {
-				t.Errorf("DOCX 往返嵌套文本不符: %q/%q", nt.Cells[0][0].Text, nt.Cells[0][1].Text)
+				t.Errorf("DOCX round-trip nested text mismatch: %q/%q", nt.Cells[0][0].Text, nt.Cells[0][1].Text)
 			}
-			// 嵌套表后的空 w:p 是 Word 结构要求（格不能以表收尾），
-			// 读侧以 \n 分段产生的尾空段为结构噪声。
+			// The empty w:p after a nested table is a Word structural
+			// requirement (a cell cannot end with a table); the trailing empty
+			// paragraph produced by \n splitting on the read side is structural noise.
 			if strings.TrimRight(host.Text, "\n") != "host cell" {
-				t.Errorf("DOCX 往返宿主格文本不符: %q", host.Text)
+				t.Errorf("DOCX round-trip host cell text mismatch: %q", host.Text)
 			}
 		}
 		return true

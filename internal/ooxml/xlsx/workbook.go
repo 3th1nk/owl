@@ -1,6 +1,7 @@
-// Package xlsx 提供 XLSX 工作簿读取器：workbook、sharedStrings、worksheet、
-// 单元格值与格式、批注、超链接与独立表格部件。移植语义参照
-// craft-libs/craft-xlsx（MIT OR Apache-2.0），见 NOTICE。
+// Package xlsx provides an XLSX workbook reader: workbook, sharedStrings,
+// worksheet, cell values and formats, comments, hyperlinks and standalone table
+// parts. Porting semantics reference craft-libs/craft-xlsx (MIT OR Apache-2.0);
+// see NOTICE.
 package xlsx
 
 import (
@@ -11,21 +12,23 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// SheetEntry 为工作簿中的一个表条目。
+// SheetEntry is a sheet entry in the workbook.
 type SheetEntry struct {
-	Name  string // 表名
-	State string // 空或 "visible" 为可见，"hidden"/"veryHidden" 为隐藏
-	Path  string // 部件路径
+	Name  string // sheet name
+	State string // "" or "visible" is visible; "hidden"/"veryHidden" is hidden
+	Path  string // part path
 }
 
-// Workbook 为工作簿级信息。
+// Workbook holds workbook-level info.
 type Workbook struct {
 	Sheets   []*SheetEntry
-	Date1904 bool // 日期使用 1904 纪元
+	Date1904 bool // dates use the 1904 epoch
 }
 
-// Read 打开工作簿：解析 workbook.xml 并经关系解析各表部件路径。
-// 主部件按包根关系的 officeDocument kind 定位，缺失时回退默认路径。
+// Read opens a workbook: parses workbook.xml and resolves each sheet's part
+// path via relationships. The main part is located by the package root
+// relationship's officeDocument kind, falling back to the default path when
+// missing.
 func Read(p *ooxml.Package) (*Workbook, error) {
 	main := "xl/workbook.xml"
 	if target, ok := p.ByKind(p.RootRels(), "officeDocument"); ok {
@@ -70,8 +73,9 @@ func Read(p *ooxml.Package) (*Workbook, error) {
 	return wb, nil
 }
 
-// SharedStrings 读取 sharedStrings 部件，每个条目拼接纯文本。
-// 富文本 run 的字体样式忽略。部件缺失返回 nil。
+// SharedStrings reads the sharedStrings part, concatenating each entry's plain
+// text. Rich-text run font styles are ignored; returns nil when the part is
+// missing.
 func SharedStrings(p *ooxml.Package) []string {
 	data, err := p.Part("xl/sharedStrings.xml")
 	if err != nil {
@@ -87,7 +91,7 @@ func SharedStrings(p *ooxml.Package) []string {
 			case "si":
 				inItem = true
 				cur.Reset()
-			case "rPh": // 注音文本不计入
+			case "rPh": // phonetic text excluded
 				inPhonetic = true
 			}
 		case xml.EndElement:

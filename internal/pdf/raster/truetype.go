@@ -7,10 +7,11 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/font"
 )
 
-// ttFont 为轻量 TrueType 轮廓读取器：在 x/image/font/sfnt 无法解析
-// （典型：CID 子集字体缺 /cmap 或 cmap 表异常）时按 glyf/loca/head/
-// maxp 直接取字形轮廓——CIDFontType2 的 GID 由 CIDToGIDMap 给出，
-// 不需要 cmap。简单字体无 cmap 时由调用方按 GID=码位兜底。
+// ttFont is a lightweight TrueType outline reader: when x/image/font/sfnt
+// cannot parse a font (typically a CID subset font missing /cmap or with a
+// malformed cmap table), it reads glyph outlines directly from glyf/loca/head/
+// maxp -- CIDFontType2 GIDs come from CIDToGIDMap, so cmap is not needed.
+// Simple fonts without cmap fall back to GID = code point at the caller.
 type ttFont struct {
 	data       []byte
 	unitsPerEm float64
@@ -23,8 +24,8 @@ type ttFont struct {
 
 	cmapParsed bool
 	cmapMap    map[rune]int
-	macMap     map[int]int // (1,0) MacRoman 原始码 → GID
-	symMap     map[int]int // (3,0) Symbol 原始码（含 0xF000+code）→ GID
+	macMap     map[int]int // (1,0) MacRoman raw code -> GID
+	symMap     map[int]int // (3,0) Symbol raw code (including 0xF000+code) -> GID
 	postParsed bool
 	gidNames   []string
 	nameToGID  map[string]int
@@ -117,7 +118,7 @@ func parseTT(data []byte) (*ttFont, error) {
 			loca[i] = binary.BigEndian.Uint32(data[int(locaOff)+4*i : int(locaOff)+4*i+4])
 		}
 	}
-	// loca 截断的字体（PDF 样本常见）容忍：缺失条目保持 0 → 该字形为空。
+	// Tolerate truncated loca (common in PDF samples): missing entries stay 0 -> empty glyph.
 	return &ttFont{
 		data:       data,
 		unitsPerEm: float64(upem),
@@ -130,9 +131,10 @@ func parseTT(data []byte) (*ttFont, error) {
 	}, nil
 }
 
-// parseCmap 解析 cmap（format 4/12/6/0）：Unicode 子表建 rune→GID 映射；
-// (1,0) MacRoman 与 (3,0) Symbol 子表另存原始码→GID（无字形名的子集
-// TrueType 简单字体按 PDF 编码码位直接查这两张表）。
+// parseCmap parses cmap (formats 4/12/6/0): Unicode subtables build rune -> GID;
+// (1,0) MacRoman and (3,0) Symbol subtables store raw code -> GID separately
+// (subset TrueType simple fonts without glyph names look up these two tables
+// directly by PDF encoding code).
 func (t *ttFont) parseCmap() {
 	if t.cmapParsed {
 		return
@@ -181,14 +183,15 @@ func (t *ttFont) parseCmap() {
 					t.cmapMap[rune(code)] = gid
 				}
 			case 1, 2:
-				// MacRoman/Symbol 表保留 GID0 条目：cmap 显式映射到
-				// .notdef 位的含轮廓字形（issue8234 类子集字体藏字形于
-				// 空格码）需与"键不存在"区分，glyphForPDFCode 据此绘制。
+				// Keep GID0 entries in MacRoman/Symbol tables: issue8234-type
+				// subset fonts hide a glyph with contours at the .notdef slot
+				// (the space code); an explicit cmap mapping must be distinguished
+				// from a missing key, and glyphForPDFCode draws accordingly.
 				if target == 2 {
 					if _, dup := t.symMap[code]; !dup {
 						t.symMap[code] = gid
 					}
-					// 符号字体常见 0xF000+code 约定：同时收低字节码位
+					// Common 0xF000+code convention for symbol fonts: also record the low-byte code
 					if code >= 0xF000 && code <= 0xF0FF {
 						if _, dup := t.symMap[code&0xFF]; !dup {
 							t.symMap[code&0xFF] = gid
@@ -295,7 +298,7 @@ func (t *ttFont) parseCmap12(d []byte, off int, add func(code, gid int)) {
 	}
 }
 
-// parsePost 惰性解析 post 表（format 1/2）为 GID→名字与名字/rune→GID。
+// parsePost lazily parses the post table (format 1/2) into GID -> name and name/rune -> GID.
 func (t *ttFont) parsePost() {
 	if t.postParsed {
 		return
@@ -386,13 +389,14 @@ func (t *ttFont) glyphForRune(r rune) int {
 	return 0
 }
 
-// glyphForPDFCode 按 PDF 字符码直接查 MacRoman(1,0) / Symbol(3,0) cmap。
-// 第二个返回值表示 cmap 显式命中（含映射到 GID0 的字形——issue8234
-// 类子集字体把空格码映射到含轮廓字形；与"查不到返回 0"区分）。
+// glyphForPDFCode looks up a PDF character code directly in MacRoman(1,0) / Symbol(3,0) cmap.
+// The second return value reports an explicit cmap hit (including glyphs mapped to
+// GID0: issue8234-type subset fonts map the space code to a glyph with contours),
+// distinguishing it from "not found, return 0".
 func (t *ttFont) glyphForPDFCode(code int) (int, bool) {
 	if code <= 0 {
-		// 码 0 不绘制（与文本路径控制码不产出同口径；cmap 常以
-		// 0→GID0 段收尾，不视为显式命中）。
+		// Code 0 is not drawn (same convention as text-path control codes producing
+		// no output; cmap often ends with a 0 -> GID0 segment, not an explicit hit).
 		return 0, false
 	}
 	t.parseCmap()
@@ -426,7 +430,7 @@ type ttPoint struct {
 	on   bool
 }
 
-// glyphContours 返回字形轮廓（字体单位、Y 向上）。
+// glyphContours returns glyph contours (font units, Y up).
 func (t *ttFont) glyphContours(gid int) [][]ttPoint {
 	if gid < 0 || gid >= t.numGlyphs {
 		return nil
@@ -522,7 +526,7 @@ func (t *ttFont) simpleGlyph(g []byte, nContours int, xf matrix) [][]ttPoint {
 			}
 			x += d
 		} else if f&0x10 != 0 { // X_IS_SAME_OR_POSITIVE
-			// 增量为 0
+			// zero delta
 		} else {
 			if pos+2 > len(g) {
 				return nil
@@ -641,7 +645,7 @@ func (t *ttFont) compositeGlyph(g []byte, xf matrix, depth int, active map[int]b
 		}
 		dx, dy := arg1, arg2
 		if flags&flagArgsAreXY == 0 {
-			dx, dy = 0, 0 // 点匹配参数：近似按原点偏移
+			dx, dy = 0, 0 // point-matching args: approximate as origin offset
 		}
 		compM := matrix{a, b, c, d, dx, dy}
 		child := mul(compM, xf)
@@ -653,8 +657,8 @@ func (t *ttFont) compositeGlyph(g []byte, xf matrix, depth int, active map[int]b
 	return out
 }
 
-// appendTTContours 将轮廓按 Trm（em 坐标 Y 向上 → 设备）转为设备路径
-// 子路径（闭合）。
+// appendTTContours converts contours via Trm (em coordinates, Y up -> device)
+// into closed device-path subpaths.
 func appendTTContours(p *path, contours [][]ttPoint, trm matrix, upem float64) {
 	if upem <= 0 {
 		upem = 1000
@@ -667,7 +671,8 @@ func appendTTContours(p *path, contours [][]ttPoint, trm matrix, upem float64) {
 		if len(c) == 0 {
 			continue
 		}
-		// 找起点：优先首个在曲线上的点；全离线时取末点与首点中点为起点。
+		// Find a start point: prefer the first on-curve point; if all are off-curve,
+		// use the midpoint of the last and first points.
 		startIdx := -1
 		for i, pt := range c {
 			if pt.on {

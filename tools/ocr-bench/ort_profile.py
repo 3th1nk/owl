@@ -1,5 +1,5 @@
-# onnxruntime 按算子类别的耗时分解：开内置 profiling 跑若干次，按类别汇总节点耗时；卷积类另算有效算力。
-# 用法：python3 ort_profile.py <模型文件> <输入形状，如 1,3,1248,1760> [线程数，缺省不限]
+# onnxruntime per-operator-category time breakdown: run with built-in profiling, aggregate node time by category; compute effective throughput for conv categories.
+# Usage: python3 ort_profile.py <model file> <input shape, e.g. 1,3,1248,1760> [thread count, default unlimited]
 import collections
 import json
 import os
@@ -15,7 +15,7 @@ threads = int(sys.argv[3]) if len(sys.argv) > 3 else 0
 iters = 5
 so = ort.SessionOptions()
 so.enable_profiling = True
-# profiling 结果缺省写到当前目录；改写到临时目录，读完即删，不在工作目录里留文件。
+# Profiling writes to the current directory by default; redirect to a temp dir, read then delete, leaving no files in the working dir.
 tmp = tempfile.TemporaryDirectory()
 so.profile_file_prefix = os.path.join(tmp.name, "ort_profile")
 so.log_severity_level = 3
@@ -31,16 +31,16 @@ tmp.cleanup()
 
 
 def dims(t):
-    # 类型与形状的表示形如 {"float": [1, 3, 1248, 1760]}
+    # Type and shape are represented as {"float": [1, 3, 1248, 1760]}
     try:
         return list(list(t.values())[0])
     except Exception:
         return []
 
 
-spent = collections.defaultdict(float)  # 类别 -> 累计微秒
-flops = collections.defaultdict(float)  # 类别 -> 单次前向的浮点运算次数
-layers = collections.Counter()  # 类别 -> 层数
+spent = collections.defaultdict(float)  # category -> cumulative microseconds
+flops = collections.defaultdict(float)  # category -> FLOPs per single forward
+layers = collections.Counter()  # category -> layer count
 runs = 0
 run_us = 0.0
 for e in events:
@@ -52,14 +52,14 @@ for e in events:
         continue
     a = e.get("args") or {}
     op = a.get("op_name", "?")
-    # onnxruntime 的图优化把卷积与其后的激活融合成 FusedConv，两者都按卷积归类
+    # onnxruntime graph optimization fuses Conv with the following activation into FusedConv; both count as conv
     conv = op in ("Conv", "FusedConv")
     ins = [dims(t) for t in a.get("input_type_shape") or []]
     outs = [dims(t) for t in a.get("output_type_shape") or []]
     cat = op
     if conv and len(ins) >= 2 and len(ins[1]) == 4 and outs and len(outs[0]) == 4:
         w, o = ins[1], outs[0]
-        kind = "深度卷积" if w[1] == 1 and w[0] > 1 and w[0] == o[1] and w[2] * w[3] > 1 else "标准卷积"
+        kind = "depthwise conv" if w[1] == 1 and w[0] > 1 and w[0] == o[1] and w[2] * w[3] > 1 else "standard conv"
         cat = "%s %dx%d" % (kind, w[2], w[3])
         flops[cat] += o[1] * o[2] * o[3] * w[1] * w[2] * w[3] * 2
     spent[cat] += e["dur"]
@@ -67,14 +67,14 @@ for e in events:
 
 n = runs or iters
 all_us = sum(spent.values())
-print("%s | %s | onnxruntime %s | 输入 %s | 线程 %s" % (model.rsplit("/", 1)[-1], "全核" if not threads else threads,
-      ort.__version__, shape, "不限" if not threads else threads))
-print("%-20s %5s %9s %7s %10s" % ("类别", "层数", "ms/次", "占比", "GFLOP/s"))
+print("%s | %s | onnxruntime %s | input %s | threads %s" % (model.rsplit("/", 1)[-1], "all cores" if not threads else threads,
+      ort.__version__, shape, "unlimited" if not threads else threads))
+print("%-20s %5s %9s %7s %10s" % ("category", "layers", "ms/iter", "share", "GFLOP/s"))
 for cat, us in sorted(spent.items(), key=lambda kv: -kv[1])[:14]:
     ms = us / n / 1000
     f = flops.get(cat, 0) / n / 1e9
     print("%-20s %5d %9.1f %6.1f%% %10s" % (cat, layers[cat] / n, ms, 100 * us / all_us,
                                       "%.1f" % (f / (ms / 1000)) if f and ms else "-"))
-print("节点合计 %.1f ms/次；卷积合计 %.1f GFLOP（深度卷积 %.2f）" % (
+print("node total %.1f ms/iter; conv total %.1f GFLOP (depthwise %.2f)" % (
     all_us / n / 1000, sum(flops.values()) / n / 1e9,
-    sum(v for k, v in flops.items() if k.startswith("深度")) / n / 1e9))
+    sum(v for k, v in flops.items() if k.startswith("depthwise")) / n / 1e9))

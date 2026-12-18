@@ -4,7 +4,7 @@ import (
 	"testing"
 )
 
-// parseNumberingForTest 从最小 numbering.xml 构造 Numbering。
+// parseNumberingForTest constructs Numbering from a minimal numbering.xml.
 const numberingXML = `<?xml version="1.0"?><numbering xmlns:w="urn:test">
 <w:abstractNum w:abstractNumId="0">
   <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
@@ -39,7 +39,7 @@ func testNumbering(t *testing.T) *Numbering {
 	return parseNumbering([]byte(numberingXML))
 }
 
-// TestNumberingMarkers 多级模板替换、深层复位、bullet/none 与各计数格式。
+// TestNumberingMarkers: multi-level template substitution, deeper reset, bullet/none, and all counter formats.
 func TestNumberingMarkers(t *testing.T) {
 	n := testNumbering(t)
 	cases := []struct {
@@ -48,10 +48,10 @@ func TestNumberingMarkers(t *testing.T) {
 	}{
 		{1, 0, "1."},
 		{1, 0, "2."},
-		{1, 1, "a)"}, // 更深层级从 start 重新开始
+		{1, 1, "a)"}, // deeper level restarts from start
 		{1, 1, "b)"},
-		{1, 0, "3."}, // 切回浅层
-		{1, 1, "a)"}, // 深层已复位
+		{1, 0, "3."}, // return to shallow level
+		{1, 1, "a)"}, // deeper level was reset
 		{1, 2, "(i)"},
 		{1, 2, "(ii)"},
 		{2, 0, "5."}, // start=5
@@ -59,24 +59,24 @@ func TestNumberingMarkers(t *testing.T) {
 		{2, 1, "5.2."},
 		{2, 0, "6."},
 		{2, 1, "6.1."},
-		{3, 0, ""},  // bullet：无标签
-		{3, 1, ""},  // none：无标签
-		{4, 0, "I"}, // upperRoman、无点的字面模板
+		{3, 0, ""},  // bullet: no label
+		{3, 1, ""},  // none: no label
+		{4, 0, "I"}, // upperRoman, literal template without dot
 		{4, 0, "II"},
 		{5, 0, "10."}, // startOverride=10
 		{5, 0, "11."},
-		{6, 1, "5.C)"}, // lvlOverride 整级替换：upperLetter、模板带父级
-		{6, 1, "5.D)"}, // 父级未使用时 %1 取其起始值（abstract 1 的 start=5）
-		{99, 0, ""},    // 未定义的 numId
+		{6, 1, "5.C)"}, // lvlOverride full-level replacement: upperLetter, template includes parent level
+		{6, 1, "5.D)"}, // %1 takes its start value when parent level unused (abstract 1 start=5)
+		{99, 0, ""},    // undefined numId
 	}
 	for _, c := range cases {
 		if got := n.Marker(c.numId, c.ilvl); got != c.want {
-			t.Errorf("Marker(%d,%d) = %q, 期望 %q", c.numId, c.ilvl, got, c.want)
+			t.Errorf("Marker(%d,%d) = %q, want %q", c.numId, c.ilvl, got, c.want)
 		}
 	}
 }
 
-// TestFormatCounter 各编号格式的计数转写。
+// TestFormatCounter: counter rendering for each numbering format.
 func TestFormatCounter(t *testing.T) {
 	cases := []struct {
 		v    int
@@ -101,19 +101,19 @@ func TestFormatCounter(t *testing.T) {
 		{3, "japaneseCounting", "三"},
 		{21, "japaneseCounting", "二十一"},
 		{1, "decimalEnclosedCircle", "①"},
-		{21, "decimalEnclosedCircle", "21"},      // 超出符号表落回十进制
-		{1000000, "chineseCountingThousand", ""}, // Word：百万起为空
+		{21, "decimalEnclosedCircle", "21"},      // beyond symbol table falls back to decimal
+		{1000000, "chineseCountingThousand", ""}, // Word: empty from one million
 		{3, "ordinal", "3"},
 		{7, "custom", "7"},
 	}
 	for _, c := range cases {
 		if got := formatCounter(c.v, c.kind); got != c.want {
-			t.Errorf("formatCounter(%d,%q) = %q, 期望 %q", c.v, c.kind, got, c.want)
+			t.Errorf("formatCounter(%d,%q) = %q, want %q", c.v, c.kind, got, c.want)
 		}
 	}
 }
 
-// TestStyleNumbering 样式链的编号继承：numId 与 ilvl 独立、numId=0 显式清除。
+// TestStyleNumbering: numbering inheritance along the style chain: numId and ilvl inherit independently, numId=0 clears explicitly.
 func TestStyleNumbering(t *testing.T) {
 	const xml = `<?xml version="1.0"?><styles xmlns:w="urn:test">
 <w:style w:type="paragraph" w:styleId="Base" w:customStyle="1"><w:pPr><w:numPr><w:numId w:val="9"/></w:numPr></w:pPr></w:style>
@@ -124,15 +124,15 @@ func TestStyleNumbering(t *testing.T) {
 	s := &Styles{outline: map[string]int{}, defs: map[string]styleDef{}}
 	s.parse([]byte(xml))
 	if id, lvl := s.StyleNumbering("Mid"); id != 9 || lvl != 0 {
-		t.Errorf("Mid = (%d,%d), 期望 (9,0)", id, lvl)
+		t.Errorf("Mid = (%d,%d), want (9,0)", id, lvl)
 	}
 	if id, lvl := s.StyleNumbering("Leaf"); id != 9 || lvl != 2 {
-		t.Errorf("Leaf = (%d,%d), 期望 (9,2)（ilvl 独立继承）", id, lvl)
+		t.Errorf("Leaf = (%d,%d), want (9,2) (ilvl inherited independently)", id, lvl)
 	}
 	if id, _ := s.StyleNumbering("NoNum"); id != 0 {
-		t.Errorf("NoNum 应显式清除编号, 得到 %d", id)
+		t.Errorf("NoNum should explicitly clear numbering, got %d", id)
 	}
-	if id, _ := s.StyleNumbering("未知样式"); id != -1 {
-		t.Errorf("未知样式应无编号, 得到 %d", id)
+	if id, _ := s.StyleNumbering("UnknownStyle"); id != -1 {
+		t.Errorf("unknown style should have no numbering, got %d", id)
 	}
 }

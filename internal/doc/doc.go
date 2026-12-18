@@ -1,5 +1,6 @@
-// Package doc 解析 Word 97-2003 二进制文档（[MS-DOC]）的 WordDocument
-// 流：FIB + 片段表（CLX/PlcPcd）还原主文档文本，处理字段代码与特殊字符。
+// Package doc parses the WordDocument stream of Word 97-2003 binary documents
+// ([MS-DOC]): FIB + piece table (CLX/PlcPcd) reconstruct main-document text,
+// handling field codes and special characters.
 package doc
 
 import (
@@ -15,9 +16,10 @@ import (
 	"golang.org/x/text/transform"
 )
 
-// Block 为解析后的段落或表格：Text 为正文，Level 为标题层级（0 正文，
-// 1–9 标题），Bold/Italic 为段落统一字符样式，List 非 nil 表示列表项，
-// Links 为 HYPERLINK 域目标列表，Table 非 nil 表示表格块。
+// Block is a parsed paragraph or table: Text is the body text, Level is the
+// heading level (0 body, 1-9 heading), Bold/Italic are uniform paragraph
+// character styles, List non-nil marks a list item, Links lists HYPERLINK
+// field targets, and Table non-nil marks a table block.
 type Block struct {
 	Text   string
 	Level  int
@@ -29,16 +31,17 @@ type Block struct {
 	Table  *Table
 }
 
-// ListInfo 为列表项的编号信息。Marker 为可见编号文本（如 "1."），
-// 项目符号列表为空。
+// ListInfo is numbering info for a list item. Marker is the visible label
+// text (e.g. "1."), empty for bullet lists.
 type ListInfo struct {
 	Ordered bool
 	Level   int
 	Marker  string
 }
 
-// Cell 为表格单元格（网格口径：行内下标即列下标，跨度覆盖位以零值
-// 占位）；Nested 为格内嵌套表格（tableDepth 更深的表格段落）。
+// Cell is a table cell (grid convention: row index is column index, span-covered
+// positions are zero-value placeholders); Nested holds nested tables inside the
+// cell (table paragraphs with greater tableDepth).
 type Cell struct {
 	Text    string
 	RowSpan int
@@ -47,12 +50,12 @@ type Cell struct {
 	Nested  []Table
 }
 
-// Table 为表格块的逻辑网格。
+// Table is the logical grid of a table block.
 type Table struct {
 	Rows [][]Cell
 }
 
-// Result 为 DOC 文档解析结果：主文档块与页眉/页脚/脚注文本。
+// Result is the parsed DOC document: main-document blocks plus header/footer/footnote text.
 type Result struct {
 	Blocks    []Block
 	Headers   []string
@@ -60,8 +63,9 @@ type Result struct {
 	Footnotes []string
 }
 
-// Parse 解析 WordDocument、表流（0Table/1Table）与 Data 流（图片），
-// 返回带标题层级、列表、表格、图片、页眉页脚/脚注的解析结果。
+// Parse parses the WordDocument, table stream (0Table/1Table), and Data stream
+// (images), returning results with heading levels, lists, tables, images,
+// headers/footers, and footnotes.
 func Parse(wordDoc, table, data []byte) (*Result, error) {
 	if len(wordDoc) < 0x1AA {
 		return nil, errors.New("doc: WordDocument stream too short")
@@ -116,8 +120,9 @@ func Parse(wordDoc, table, data []byte) (*Result, error) {
 	return res, nil
 }
 
-// ParseSimple 解析 Word 6/95 文档（无 0Table/1Table 流）：正文直接位于
-// WordDocument 流的 fcMin..fcMac（单字节字符），按 lid 选代码页解码。
+// ParseSimple parses Word 6/95 documents (no 0Table/1Table stream): the body
+// sits directly in the WordDocument stream at fcMin..fcMac (single-byte
+// characters), decoded using the code page selected by lid.
 func ParseSimple(wordDoc []byte) (*Result, error) {
 	if len(wordDoc) < 0x20 {
 		return nil, errors.New("doc: WordDocument stream too short")
@@ -136,19 +141,20 @@ func ParseSimple(wordDoc []byte) (*Result, error) {
 	return &Result{Blocks: blocks}, nil
 }
 
-// piece 为主文档片段：CP 区间与 WordDocument 中的 FC 起点。
+// piece is a main-document piece: CP range and starting FC in WordDocument.
 type piece struct {
 	cpStart, cpEnd int
 	fc             int
 	compressed     bool
 }
 
-// pieceTableText 解析 CLX 并拼接主文档 CP 范围内文本，同时返回片段映射。
+// pieceTableText parses CLX and concatenates main-document text within the CP
+// range, also returning the piece mapping.
 func pieceTableText(wordDoc, clx []byte, totalCP int) (string, []piece, error) {
 	pos := 0
 	for pos < len(clx) {
 		switch clx[pos] {
-		case 0x01: // Prc：跳过
+		case 0x01: // Prc: skip
 			if pos+3 > len(clx) {
 				return "", nil, errors.New("doc: truncated CLX")
 			}
@@ -221,7 +227,7 @@ func pieceTableText(wordDoc, clx []byte, totalCP int) (string, []piece, error) {
 	return "", nil, errors.New("doc: CLX has no piece table")
 }
 
-// cpToFC 把主文档 CP 映射到 WordDocument 中的 FC。
+// cpToFC maps a main-document CP to an FC in WordDocument.
 func cpToFC(pieces []piece, cp int) (int, bool) {
 	for _, p := range pieces {
 		if cp >= p.cpStart && cp < p.cpEnd {
@@ -235,15 +241,15 @@ func cpToFC(pieces []piece, cp int) (int, bool) {
 	return 0, false
 }
 
-// styleDef 为 STSH 样式定义中的关键字段。
+// styleDef holds key fields of an STSH style definition.
 type styleDef struct {
 	name   string
-	sti    int    // 内置样式索引（1–9 为 Heading 1–9，15 为 Title）
-	base   int    // 基准样式 istd（0xFFF 表示无）
-	grpprl []byte // 段落样式的 UPX[0] 属性（istd 之后）
+	sti    int    // built-in style index (1-9 = Heading 1-9, 15 = Title)
+	base   int    // base style istd (0xFFF = none)
+	grpprl []byte // paragraph style UPX[0] properties (after istd)
 }
 
-// parseStyleDefs 解析样式表（STSH）的 istd → 样式定义。
+// parseStyleDefs parses the style sheet (STSH) into istd -> style definitions.
 func parseStyleDefs(wordDoc, table []byte) map[int]styleDef {
 	if len(wordDoc) < 0xAA {
 		return nil
@@ -282,7 +288,7 @@ func parseStyleDefs(wordDoc, table []byte) map[int]styleDef {
 		info1 := int(binary.LittleEndian.Uint16(std))
 		info2 := int(binary.LittleEndian.Uint16(std[2:]))
 		upxCount := int(binary.LittleEndian.Uint16(std[4:]) & 0x000F)
-		kind := info2 & 0x000F // 1 段落样式
+		kind := info2 & 0x000F // 1 = paragraph style
 		d := styleDef{
 			sti:  info1 & 0x0FFF,
 			base: (info2 >> 4) & 0x0FFF,
@@ -303,7 +309,7 @@ func parseStyleDefs(wordDoc, table []byte) map[int]styleDef {
 			}
 			cursor = nameOff + 2 + cch*2 + 2
 		}
-		// UPX 数组：首项（段落样式）为 PAPX（前 2 字节 istd + sprms）。
+		// UPX array: the first entry (paragraph style) is PAPX (2-byte istd + sprms).
 		for k := 0; k < upxCount; k++ {
 			if cursor%2 != 0 {
 				cursor++
@@ -327,8 +333,9 @@ func parseStyleDefs(wordDoc, table []byte) map[int]styleDef {
 	return defs
 }
 
-// resolveStyleLevels 把样式定义解析为 istd → 标题层级（1–9；0 非标题），
-// 自身 sti/名称优先，其次沿基准样式链继承。
+// resolveStyleLevels maps style definitions to istd -> heading level (1-9;
+// 0 = not a heading), preferring the style's own sti/name, then inheriting
+// along the base-style chain.
 func resolveStyleLevels(defs map[int]styleDef) map[int]int {
 	out := map[int]int{}
 	if len(defs) == 0 {
@@ -346,7 +353,7 @@ func resolveStyleLevels(defs map[int]styleDef) map[int]int {
 		lv := 0
 		if d.sti >= 1 && d.sti <= 9 {
 			lv = d.sti
-		} else if d.sti == 15 { // 内建 Title 样式
+		} else if d.sti == 15 { // built-in Title style
 			lv = 1
 		} else if l := headingLevelFromName(d.name); l > 0 {
 			lv = l
@@ -364,8 +371,9 @@ func resolveStyleLevels(defs map[int]styleDef) map[int]int {
 	return out
 }
 
-// resolveStyleRuns 沿 based-on 链解析段落样式的 UPX 属性（大纲级别/
-// 列表索引与层级），作为段落 PAPX 的基底（对齐 DocVortex Stylesheet）。
+// resolveStyleRuns resolves paragraph style UPX properties (outline level /
+// list index and level) along the based-on chain, as the base for paragraph
+// PAPX (aligned with DocVortex Stylesheet).
 func resolveStyleRuns(defs map[int]styleDef) map[int]papxRun {
 	out := map[int]papxRun{}
 	if len(defs) == 0 {
@@ -416,20 +424,21 @@ func headingLevelFromName(name string) int {
 	return 0
 }
 
-// papxRun 为 PAPX FKP 中的一段字符区间与段落属性：样式索引与从
-// grpprl 解析出的表格/列表/大纲属性。Set 字段区分"显式设置"与缺省，
-// 供样式继承与段落覆盖合并。
+// papxRun is a character range and its paragraph properties in a PAPX FKP:
+// style index plus table/list/outline properties parsed from grpprl. The Set
+// fields distinguish explicit settings from defaults for merging style
+// inheritance and paragraph overrides.
 type papxRun struct {
 	fcStart, fcEnd int
 	istd           int
-	outline        int // sprmPOutLvl：0 基大纲级别，-1 未设置
+	outline        int // sprmPOutLvl: 0-based outline level, -1 unset
 	outlineSet     bool
-	ilfo           int // sprmPIlfo：列表索引（0 无）
+	ilfo           int // sprmPIlfo: list index (0 = none)
 	ilfoSet        bool
-	ilvl           int // sprmPIlvl：列表层级（0 基）
+	ilvl           int // sprmPIlvl: list level (0-based)
 	ilvlSet        bool
 	inTable        bool
-	rowMark        bool // fTtp（行结束标记段落）
+	rowMark        bool // fTtp (row-end mark paragraph)
 	innerCell      bool
 	innerRow       bool
 	tableDepth     int
@@ -437,12 +446,12 @@ type papxRun struct {
 	tfmt           *rowTableFormat
 }
 
-// parsePapxRuns 解析 PlcfBtePapx 指向的 PAPX FKP 页面，得到 FC 区间 → istd。
+// parsePapxRuns parses PAPX FKP pages referenced by PlcfBtePapx into FC ranges -> istd.
 func parsePapxRuns(wordDoc, table []byte) []papxRun {
 	if len(wordDoc) < 0x10A {
 		return nil
 	}
-	// FIB FibRgFcLcb97 第 13 对：fcPlcfBtePapx / lcbPlcfBtePapx。
+	// FIB FibRgFcLcb97 pair 13: fcPlcfBtePapx / lcbPlcfBtePapx.
 	fc := int(binary.LittleEndian.Uint32(wordDoc[0x102:]))
 	lcb := int(binary.LittleEndian.Uint32(wordDoc[0x106:]))
 	if lcb < 12 || fc < 0 || fc+lcb > len(table) {
@@ -513,7 +522,8 @@ func lookupPapx(runs []papxRun, fc int) (papxRun, bool) {
 	return papxRun{}, false
 }
 
-// decodeLegacyBytes 按 Word 6/95 语言标识 lid 选择 ANSI 代码页解码正文。
+// decodeLegacyBytes decodes the body using the ANSI code page selected by the
+// Word 6/95 language ID lid.
 func decodeLegacyBytes(data []byte, lid int) string {
 	label := legacyCodepageLabel(lid)
 	if enc, err := htmlindex.Get(label); err == nil {
@@ -556,7 +566,7 @@ func legacyCodepageLabel(lid int) string {
 	return "windows-1252"
 }
 
-// win1252Rune 把 8 位压缩片段字节映射为 Unicode（Windows-1252）。
+// win1252Rune maps a compressed 8-bit piece byte to Unicode (Windows-1252).
 func win1252Rune(b byte) rune {
 	if b < 0x80 {
 		return rune(b)

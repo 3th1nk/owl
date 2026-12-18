@@ -10,8 +10,9 @@ import (
 	"unicode/utf16"
 )
 
-// zipPackage 为 EPUB/ODF/OFD 共用的 zip 读取封装：路径归一、大小上限与
-// 累计读取上限（对齐 OOXML 包读取的防护口径）。
+// zipPackage is the shared zip reader wrapper for EPUB/ODF/OFD: path
+// normalization, size caps, and cumulative read caps (aligned with the OOXML
+// package reader's protection criteria).
 type zipPackage struct {
 	files    map[string]*zip.File
 	lower    map[string]string
@@ -21,7 +22,7 @@ type zipPackage struct {
 	read     int64
 }
 
-// openZipPackage 打开 zip 字节流。maxEntries 超限拒绝。
+// openZipPackage opens a zip byte stream. Rejects when maxEntries is exceeded.
 func openZipPackage(data []byte, maxEntries int, maxPart, maxTotal int64) (*zipPackage, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -48,7 +49,8 @@ func openZipPackage(data []byte, maxEntries int, maxPart, maxTotal int64) (*zipP
 	return z, nil
 }
 
-// normalizeZipName 归一 zip 路径：反斜杠转斜杠、去前导斜杠、path.Clean。
+// normalizeZipName normalizes a zip path: backslashes to slashes, leading
+// slash removed, path.Clean.
 func normalizeZipName(name string) string {
 	name = strings.ReplaceAll(name, "\\", "/")
 	name = strings.TrimPrefix(name, "/")
@@ -58,8 +60,9 @@ func normalizeZipName(name string) string {
 	return path.Clean(name)
 }
 
-// lookup 先精确后不区分大小写查找条目（EPUB 规范大小写敏感，但实际
-// 生成器大小写不一的样本常见，兜底容错）。
+// lookup looks up an entry by exact match first, then case-insensitive (the
+// EPUB spec is case-sensitive, but real generators commonly produce mixed-case
+// samples; tolerant fallback).
 func (z *zipPackage) lookup(name string) *zip.File {
 	key := normalizeZipName(name)
 	if f, ok := z.files[key]; ok {
@@ -71,10 +74,10 @@ func (z *zipPackage) lookup(name string) *zip.File {
 	return nil
 }
 
-// Has 报告条目是否存在。
+// Has reports whether an entry exists.
 func (z *zipPackage) Has(name string) bool { return z.lookup(name) != nil }
 
-// Read 读取条目字节，受单部件与累计上限约束。
+// Read reads entry bytes, bounded by per-part and cumulative caps.
 func (z *zipPackage) Read(name string) ([]byte, error) {
 	f := z.lookup(name)
 	if f == nil {
@@ -100,11 +103,12 @@ func (z *zipPackage) Read(name string) ([]byte, error) {
 	return data, nil
 }
 
-// Names 返回归一条目名列表。
+// Names returns the normalized entry name list.
 func (z *zipPackage) Names() []string { return z.order }
 
-// decodeXMLCharset 按 UTF-8/BOM 处理 XML 字节；非 UTF-8 时按 UTF-16 BOM
-// 或回退 UTF-8（EPUB/ODF 规范要求 UTF-8/UTF-16）。
+// decodeXMLCharset handles XML bytes as UTF-8/BOM; for non-UTF-8 input it
+// decodes per UTF-16 BOM or falls back to UTF-8 (EPUB/ODF specs require
+// UTF-8/UTF-16).
 func decodeXMLCharset(data []byte) []byte {
 	if len(data) >= 2 && ((data[0] == 0xFF && data[1] == 0xFE) || (data[0] == 0xFE && data[1] == 0xFF)) {
 		if out := decodeUTF16(data); out != nil {
@@ -114,7 +118,7 @@ func decodeXMLCharset(data []byte) []byte {
 	return bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 }
 
-// decodeUTF16 解码带 BOM 的 UTF-16 LE/BE。
+// decodeUTF16 decodes BOM-prefixed UTF-16 LE/BE.
 func decodeUTF16(data []byte) []byte {
 	if len(data) < 2 {
 		return nil

@@ -1,7 +1,8 @@
 package owl
 
-// Walk 从根开始深度优先遍历文档节点。fn 对每个节点调用，
-// 返回 false 时跳过其子树。已访问的节点不重复进入。
+// Walk traverses document nodes depth-first from the root. fn is called for
+// each node; returning false skips its subtree. Already visited nodes are not
+// entered again.
 func Walk(doc *Document, fn func(n *Node) bool) {
 	walkFrom(doc, doc.Root, map[NodeID]bool{}, fn)
 }

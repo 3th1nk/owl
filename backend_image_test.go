@@ -1,7 +1,7 @@
 package owl
 
-// 图片格式后端测试：探测→解码→OCR 投影的装配与守卫（stubOCR 复用
-// backend_pdf_ocr_test.go 的实现）。
+// Image format backend tests: assembly and guards for detection -> decode -> OCR
+// projection (stubOCR reuses the implementation in backend_pdf_ocr_test.go).
 
 import (
 	"bytes"
@@ -18,7 +18,7 @@ import (
 	"golang.org/x/image/bmp"
 )
 
-// buildTestImage 构造 8×4 白底测试图并按格式编码。
+// buildTestImage builds an 8x4 white-background test image and encodes it in the given format.
 func buildTestImage(t *testing.T, encode func(*bytes.Buffer, image.Image) error) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 8, 4))
@@ -30,7 +30,7 @@ func buildTestImage(t *testing.T, encode func(*bytes.Buffer, image.Image) error)
 	img.Set(3, 2, color.Black)
 	var buf bytes.Buffer
 	if err := encode(&buf, img); err != nil {
-		t.Fatalf("编码: %v", err)
+		t.Fatalf("encode: %v", err)
 	}
 	return buf.Bytes()
 }
@@ -46,16 +46,16 @@ func TestParseImage(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 	if doc.Format != FormatImage {
-		t.Errorf("Format = %q, 期望 image", doc.Format)
+		t.Errorf("Format = %q, want image", doc.Format)
 	}
 	if doc.Source.MIME != "image/png" {
-		t.Errorf("MIME = %q, 期望 image/png", doc.Source.MIME)
+		t.Errorf("MIME = %q, want image/png", doc.Source.MIME)
 	}
 	if stub.calls != 1 || stub.imgW != 8 || stub.imgH != 4 {
-		t.Fatalf("OCR 触发不符: calls=%d img=%dx%d, 期望 1 次 8x4", stub.calls, stub.imgW, stub.imgH)
+		t.Fatalf("OCR call mismatch: calls=%d img=%dx%d, want 1 call at 8x4", stub.calls, stub.imgW, stub.imgH)
 	}
 	if len(doc.Pages) != 1 || doc.Pages[0].Width != 8 || doc.Pages[0].Height != 4 {
-		t.Fatalf("页面不符: %+v", doc.Pages)
+		t.Fatalf("pages = %+v", doc.Pages)
 	}
 
 	var got *Node
@@ -66,24 +66,24 @@ func TestParseImage(t *testing.T) {
 		return true
 	})
 	if got == nil {
-		t.Fatal("缺少 image.part=ocr 节点")
+		t.Fatal("missing image.part=ocr node")
 	}
 	if got.Text != "hello image" || got.Layer != LayerBody {
-		t.Errorf("节点不符: text=%q layer=%v", got.Text, got.Layer)
+		t.Errorf("node mismatch: text=%q layer=%v", got.Text, got.Layer)
 	}
 	if got.Prov == nil || got.Prov[0].BBox == nil {
-		t.Fatalf("溯源缺失: %+v", got.Prov)
+		t.Fatalf("provenance missing: %+v", got.Prov)
 	}
 	bb := got.Prov[0].BBox
 	if bb.X0 != 1 || bb.Y0 != 1 || bb.X1 != 7 || bb.Y1 != 3 {
-		t.Errorf("BBox 不符(像素坐标): %v", bb)
+		t.Errorf("BBox mismatch (pixel coords): %v", bb)
 	}
 	if got.Prov[0].Page != 1 {
-		t.Errorf("Page = %d, 期望 1", got.Prov[0].Page)
+		t.Errorf("Page = %d, want 1", got.Prov[0].Page)
 	}
 }
 
-// MIME 按实际子格式回填:BMP 编码的输入报 image/bmp。
+// MIME is filled from the actual subformat: a BMP-encoded input reports image/bmp.
 func TestParseImageMIMEBMP(t *testing.T) {
 	stub := &stubOCR{}
 	data := buildTestImage(t, func(b *bytes.Buffer, img image.Image) error { return bmp.Encode(b, img) })
@@ -92,26 +92,26 @@ func TestParseImageMIMEBMP(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 	if doc.Source.MIME != "image/bmp" {
-		t.Errorf("MIME = %q, 期望 image/bmp", doc.Source.MIME)
+		t.Errorf("MIME = %q, want image/bmp", doc.Source.MIME)
 	}
 }
 
-// 未注入 OCR 引擎:整份内容即图像,报错而非静默空文档。
+// OCR engine not injected: the whole content is an image, so return an error rather than silently producing an empty document.
 func TestParseImageNotConfigured(t *testing.T) {
 	data := buildTestImage(t, func(b *bytes.Buffer, img image.Image) error { return png.Encode(b, img) })
 	if _, err := Parse(t.Context(), NewSource("scan.png", bytes.NewReader(data))); err == nil {
-		t.Fatal("未注入 OCR 应报错")
+		t.Fatal("expected error without OCR")
 	}
 }
 
-// 扩展名是图片但内容解码失败:报解码错误。
+// Extension is an image but content fails to decode: return a decode error.
 func TestParseImageBadData(t *testing.T) {
-	if _, err := Parse(t.Context(), NewSource("x.png", bytes.NewReader([]byte("这不是图片"))), WithOCR(&stubOCR{})); err == nil {
-		t.Fatal("解码失败应报错")
+	if _, err := Parse(t.Context(), NewSource("x.png", bytes.NewReader([]byte("not an image"))), WithOCR(&stubOCR{})); err == nil {
+		t.Fatal("expected decode error")
 	}
 }
 
-// GIF 格式支持（魔数探测 + image/gif MIME + OCR 投影）。
+// GIF format support (magic detection + image/gif MIME + OCR projection).
 func TestParseImageGIF(t *testing.T) {
 	stub := &stubOCR{lines: []OCRLine{{
 		Poly: [4][2]float64{{0, 0}, {8, 0}, {8, 4}, {0, 4}},
@@ -125,16 +125,16 @@ func TestParseImageGIF(t *testing.T) {
 		t.Fatalf("Parse GIF: %v", err)
 	}
 	if doc.Format != FormatImage || doc.Source.MIME != "image/gif" {
-		t.Fatalf("Format=%q MIME=%q, 期望 image / image/gif", doc.Format, doc.Source.MIME)
+		t.Fatalf("Format=%q MIME=%q, want image / image/gif", doc.Format, doc.Source.MIME)
 	}
 	if stub.calls != 1 || stub.imgW != 8 || stub.imgH != 4 {
-		t.Fatalf("OCR 调用不符: calls=%d %dx%d", stub.calls, stub.imgW, stub.imgH)
+		t.Fatalf("OCR call mismatch: calls=%d %dx%d", stub.calls, stub.imgW, stub.imgH)
 	}
 }
 
-// orientRGB 8 种 EXIF/TIFF 方向全覆盖检验（3×2 非对称像素矩阵 A..F）。
+// orientRGB covers all 8 EXIF/TIFF orientations (3x2 asymmetric pixel matrix A..F).
 func TestOrientRGBAll8(t *testing.T) {
-	// 源 3×2:
+	// source 3x2:
 	//   A(1) B(2) C(3)
 	//   D(4) E(5) F(6)
 	src := []uint8{
@@ -147,18 +147,18 @@ func TestOrientRGBAll8(t *testing.T) {
 		wantR  []uint8
 	}{
 		{1, 3, 2, []uint8{1, 2, 3, 4, 5, 6}},
-		{2, 3, 2, []uint8{3, 2, 1, 6, 5, 4}}, // 水平翻转
-		{3, 3, 2, []uint8{6, 5, 4, 3, 2, 1}}, // 180°
-		{4, 3, 2, []uint8{4, 5, 6, 1, 2, 3}}, // 垂直翻转
-		{5, 2, 3, []uint8{1, 4, 2, 5, 3, 6}}, // 主对角转置
-		{6, 2, 3, []uint8{4, 1, 5, 2, 6, 3}}, // 顺时针 90°
-		{7, 2, 3, []uint8{6, 3, 5, 2, 4, 1}}, // 反对角转置
-		{8, 2, 3, []uint8{3, 6, 2, 5, 1, 4}}, // 逆时针 90°
+		{2, 3, 2, []uint8{3, 2, 1, 6, 5, 4}}, // horizontal flip
+		{3, 3, 2, []uint8{6, 5, 4, 3, 2, 1}}, // 180 deg
+		{4, 3, 2, []uint8{4, 5, 6, 1, 2, 3}}, // vertical flip
+		{5, 2, 3, []uint8{1, 4, 2, 5, 3, 6}}, // main-diagonal transpose
+		{6, 2, 3, []uint8{4, 1, 5, 2, 6, 3}}, // 90 deg clockwise
+		{7, 2, 3, []uint8{6, 3, 5, 2, 4, 1}}, // anti-diagonal transpose
+		{8, 2, 3, []uint8{3, 6, 2, 5, 1, 4}}, // 90 deg counter-clockwise
 	}
 	for _, tc := range cases {
 		gw, gh, got := orientRGB(3, 2, src, tc.orient)
 		if gw != tc.w || gh != tc.h {
-			t.Errorf("orient %d: 尺寸=%dx%d, 期望 %dx%d", tc.orient, gw, gh, tc.w, tc.h)
+			t.Errorf("orient %d: size=%dx%d, want %dx%d", tc.orient, gw, gh, tc.w, tc.h)
 			continue
 		}
 		var gotR []uint8
@@ -166,12 +166,13 @@ func TestOrientRGBAll8(t *testing.T) {
 			gotR = append(gotR, got[i])
 		}
 		if !bytes.Equal(gotR, tc.wantR) {
-			t.Errorf("orient %d: 像素 R=%v, 期望 %v", tc.orient, gotR, tc.wantR)
+			t.Errorf("orient %d: pixels R=%v, want %v", tc.orient, gotR, tc.wantR)
 		}
 	}
 }
 
-// recordOCR 捕获每次 RecognizePage 收到的尺寸与 RGB 像素副本，用于验证旋转与多页。
+// recordOCR captures the dimensions and a copy of the RGB pixels received by each
+// RecognizePage call, for verifying rotation and multiple pages.
 type recordOCR struct {
 	frames []struct {
 		w, h int
@@ -196,8 +197,9 @@ func (r *recordOCR) RecognizePage(w, h int, rgb []uint8) ([]OCRLine, error) {
 	}}, nil
 }
 
-// injectEXIFOrientation 在 JPEG SOI 后插入包含指定 Orientation 的 APP1 Exif 段
-// （可选前置非 Exif APP1 段以验证多 APP1 遍历）。
+// injectEXIFOrientation inserts an APP1 Exif segment carrying the given Orientation
+// after the JPEG SOI (optionally prepending a non-Exif APP1 segment to exercise
+// multiple APP1 traversal).
 func injectEXIFOrientation(jpegData []byte, bo binary.ByteOrder, orient uint16, prependXMP bool) []byte {
 	var tiffBuf bytes.Buffer
 	if bo == binary.LittleEndian {
@@ -207,9 +209,9 @@ func injectEXIFOrientation(jpegData []byte, bo binary.ByteOrder, orient uint16, 
 	}
 	var u32 [4]byte
 	var u16 [2]byte
-	bo.PutUint32(u32[:], 8) // IFD0 偏移 8
+	bo.PutUint32(u32[:], 8) // IFD0 offset 8
 	tiffBuf.Write(u32[:])
-	bo.PutUint16(u16[:], 1) // 1 条目
+	bo.PutUint16(u16[:], 1) // 1 entry
 	tiffBuf.Write(u16[:])
 	// Tag 0x0112 (Orientation), Type 3 (SHORT), Count 1, Value left-justified
 	bo.PutUint16(u16[:], 0x0112)
@@ -240,9 +242,10 @@ func injectEXIFOrientation(jpegData []byte, bo binary.ByteOrder, orient uint16, 
 	return out.Bytes()
 }
 
-// JPEG EXIF Orientation 端到端测试：验证小端/大端、多 APP1、宽高互换与像素旋转。
+// JPEG EXIF Orientation end-to-end test: verifies little/big endian, multiple
+// APP1 segments, dimension swap, and pixel rotation.
 func TestParseImageJPEGEXIFOrientation(t *testing.T) {
-	// 构造 16×8 非对称纯色块图（左半红、右半蓝，8×8 块避免 4:2:0 子采样串色）。
+	// Build a 16x8 asymmetric solid-color image (left half red, right half blue; 8x8 blocks avoid 4:2:0 subsampling color bleed).
 	img := image.NewRGBA(image.Rect(0, 0, 16, 8))
 	for y := 0; y < 8; y++ {
 		for x := 0; x < 16; x++ {
@@ -258,7 +261,7 @@ func TestParseImageJPEGEXIFOrientation(t *testing.T) {
 		t.Fatalf("jpeg.Encode: %v", err)
 	}
 
-	// Orient=6（顺时针 90°）：16×8 变为 8×16；原左半红转到上半，原右半蓝转到下半。
+	// Orient=6 (90 deg clockwise): 16x8 becomes 8x16; the original left red half moves to the top and the right blue half to the bottom.
 	for _, tc := range []struct {
 		name string
 		bo   binary.ByteOrder
@@ -275,42 +278,42 @@ func TestParseImageJPEGEXIFOrientation(t *testing.T) {
 				t.Fatalf("Parse JPEG: %v", err)
 			}
 			if doc.Source.MIME != "image/jpeg" {
-				t.Errorf("MIME = %q, 期望 image/jpeg", doc.Source.MIME)
+				t.Errorf("MIME = %q, want image/jpeg", doc.Source.MIME)
 			}
 			if len(doc.Pages) != 1 || doc.Pages[0].Width != 8 || doc.Pages[0].Height != 16 {
-				t.Fatalf("旋转后页面尺寸不符: %+v, 期望 8×16", doc.Pages)
+				t.Fatalf("rotated page size = %+v, want 8x16", doc.Pages)
 			}
 			fr := rec.frames[0]
 			if fr.w != 8 || fr.h != 16 {
-				t.Fatalf("OCR 收到尺寸=%dx%d, 期望 8x16", fr.w, fr.h)
+				t.Fatalf("OCR received size=%dx%d, want 8x16", fr.w, fr.h)
 			}
-			// 上半中心 (4, 4) 应偏红，下半中心 (4, 12) 应偏蓝。
+			// Top center (4, 4) should be reddish and bottom center (4, 12) bluish.
 			topOff := (4*fr.w + 4) * 3
 			botOff := (12*fr.w + 4) * 3
 			if fr.rgb[topOff] < 180 || fr.rgb[topOff+2] > 80 {
-				t.Errorf("上半像素期望红色, 实际 RGB=(%d,%d,%d)", fr.rgb[topOff], fr.rgb[topOff+1], fr.rgb[topOff+2])
+				t.Errorf("top pixel should be red, got RGB=(%d,%d,%d)", fr.rgb[topOff], fr.rgb[topOff+1], fr.rgb[topOff+2])
 			}
 			if fr.rgb[botOff+2] < 180 || fr.rgb[botOff] > 80 {
-				t.Errorf("下半像素期望蓝色, 实际 RGB=(%d,%d,%d)", fr.rgb[botOff], fr.rgb[botOff+1], fr.rgb[botOff+2])
+				t.Errorf("bottom pixel should be blue, got RGB=(%d,%d,%d)", fr.rgb[botOff], fr.rgb[botOff+1], fr.rgb[botOff+2])
 			}
 		})
 	}
 
-	// 畸形/无 EXIF 回退为 1，不报错。
+	// Malformed/missing EXIF falls back to 1 without error.
 	if got := jpegEXIFOrientation([]byte("\xff\xd8\xff\xe1\x00\x04xx")); got != 1 {
-		t.Errorf("畸形 APP1 应回退 1, 实际 %d", got)
+		t.Errorf("malformed APP1 orientation = %d, want 1", got)
 	}
 }
 
 type tiffTestFrame struct {
 	w, h    int
 	rgb     []uint8 // len = w*h*3
-	orient  uint16  // 0 表示不写 Orientation tag
-	isThumb bool    // true 时写 NewSubfileType=1
+	orient  uint16  // 0 means do not write an Orientation tag
+	isThumb bool    // when true, writes NewSubfileType=1
 }
 
-// buildMultiPageTIFF 构造标准未压缩 RGB24 多帧 TIFF（支持小端与大端），
-// 所有 IFD 标签按规范升序排列。
+// buildMultiPageTIFF builds a standard uncompressed RGB24 multi-frame TIFF
+// (supports little and big endian); all IFD tags are in ascending spec order.
 func buildMultiPageTIFF(bo binary.ByteOrder, frames []tiffTestFrame) []byte {
 	var buf bytes.Buffer
 	if bo == binary.LittleEndian {
@@ -320,18 +323,18 @@ func buildMultiPageTIFF(bo binary.ByteOrder, frames []tiffTestFrame) []byte {
 	}
 	var u32 [4]byte
 	var u16 [2]byte
-	buf.Write(u32[:]) // 占位 firstIFDOffset
+	buf.Write(u32[:]) // placeholder firstIFDOffset
 
 	type entry struct {
 		tag uint16
 		typ uint16
 		cnt uint32
-		val uint32 // 对 SHORT count==1 存数值，写出时左对齐
+		val uint32 // for SHORT count==1 stores the value, left-aligned on write
 	}
 
 	var prevNextPos int = 4
 	for _, fr := range frames {
-		// 先写 BitsPerSample [8,8,8]（6 字节，>4 字节须放外部）与像素数据。
+		// Write BitsPerSample [8,8,8] first (6 bytes; >4 bytes must be stored externally) and pixel data.
 		bpsOff := uint32(buf.Len())
 		for i := 0; i < 3; i++ {
 			bo.PutUint16(u16[:], 8)
@@ -340,12 +343,12 @@ func buildMultiPageTIFF(bo binary.ByteOrder, frames []tiffTestFrame) []byte {
 		pixOff := uint32(buf.Len())
 		buf.Write(fr.rgb)
 
-		// IFD 对齐偶数偏移（规范建议）。
+		// Align the IFD to an even offset (recommended by the spec).
 		if buf.Len()%2 != 0 {
 			buf.WriteByte(0)
 		}
 		ifdOff := uint32(buf.Len())
-		// 回填前一个 nextIFD / firstIFD 指针。
+		// Back-fill the previous nextIFD / firstIFD pointer.
 		bo.PutUint32(buf.Bytes()[prevNextPos:prevNextPos+4], ifdOff)
 
 		var entries []entry
@@ -388,14 +391,15 @@ func buildMultiPageTIFF(bo binary.ByteOrder, frames []tiffTestFrame) []byte {
 			}
 		}
 		prevNextPos = buf.Len()
-		buf.Write([]byte{0, 0, 0, 0}) // 占位 nextIFDOffset（末帧保持 0）
+		buf.Write([]byte{0, 0, 0, 0}) // placeholder nextIFDOffset (stays 0 for the last frame)
 	}
 	return buf.Bytes()
 }
 
-// 多帧 TIFF：跳过缩略图子帧，每主帧独立成页并应用 TIFF Orientation。
+// Multi-frame TIFF: skip thumbnail subframes; each main frame becomes its own
+// page and applies TIFF Orientation.
 func TestParseImageMultiFrameTIFF(t *testing.T) {
-	// 帧 1：4×2 纯灰；帧 2：2×2 缩略图（应跳过）；帧 3：3×2 带 Orientation=6（旋转后 2×3）。
+	// Frame 1: 4x2 solid gray; frame 2: 2x2 thumbnail (should be skipped); frame 3: 3x2 with Orientation=6 (becomes 2x3 after rotation).
 	p1 := make([]uint8, 4*2*3)
 	for i := range p1 {
 		p1[i] = 128
@@ -426,27 +430,27 @@ func TestParseImageMultiFrameTIFF(t *testing.T) {
 				t.Fatalf("Parse multi TIFF: %v", err)
 			}
 			if doc.Source.MIME != "image/tiff" {
-				t.Errorf("MIME = %q, 期望 image/tiff", doc.Source.MIME)
+				t.Errorf("MIME = %q, want image/tiff", doc.Source.MIME)
 			}
 			if len(doc.Pages) != 2 {
-				t.Fatalf("页数 = %d, 期望 2（缩略图应跳过）", len(doc.Pages))
+				t.Fatalf("page count = %d, want 2 (thumbnail skipped)", len(doc.Pages))
 			}
 			if doc.Pages[0].Width != 4 || doc.Pages[0].Height != 2 {
-				t.Errorf("第 1 页尺寸 = %+v, 期望 4×2", doc.Pages[0])
+				t.Errorf("page 1 size = %+v, want 4x2", doc.Pages[0])
 			}
 			if doc.Pages[1].Width != 2 || doc.Pages[1].Height != 3 {
-				t.Errorf("第 2 页尺寸 = %+v, 期望 2×3（Orient=6 旋转后）", doc.Pages[1])
+				t.Errorf("page 2 size = %+v, want 2x3 (after Orientation=6 rotation)", doc.Pages[1])
 			}
-			// 验证第 2 页顺时针 90° 后的 R 通道序：[40,10, 50,20, 60,30]。
+			// Verify the R channel order of page 2 after 90 deg clockwise rotation: [40,10, 50,20, 60,30].
 			var gotR []uint8
 			for i := 0; i < len(rec.frames[1].rgb); i += 3 {
 				gotR = append(gotR, rec.frames[1].rgb[i])
 			}
 			wantR := []uint8{40, 10, 50, 20, 60, 30}
 			if !bytes.Equal(gotR, wantR) {
-				t.Errorf("第 2 页旋转像素 R=%v, 期望 %v", gotR, wantR)
+				t.Errorf("page 2 rotated pixels R=%v, want %v", gotR, wantR)
 			}
-			// 验证节点溯源页号 1、2。
+			// Verify node provenance page numbers 1 and 2.
 			var pages []int
 			Walk(doc, func(n *Node) bool {
 				if n.Attrs["image.part"] == "ocr" && len(n.Prov) > 0 {
@@ -455,13 +459,13 @@ func TestParseImageMultiFrameTIFF(t *testing.T) {
 				return true
 			})
 			if len(pages) != 2 || pages[0] != 1 || pages[1] != 2 {
-				t.Errorf("节点页号 = %v, 期望 [1 2]", pages)
+				t.Errorf("node pages = %v, want [1 2]", pages)
 			}
 		})
 	}
 }
 
-// 多帧 TIFF 在页间响应 context 取消。
+// Multi-frame TIFF responds to context cancellation between pages.
 func TestParseImageMultiFrameTIFFCancel(t *testing.T) {
 	p := make([]uint8, 2*2*3)
 	data := buildMultiPageTIFF(binary.LittleEndian, []tiffTestFrame{
@@ -476,9 +480,9 @@ func TestParseImageMultiFrameTIFFCancel(t *testing.T) {
 	}}
 	_, err := Parse(ctx, NewSource("multi.tif", bytes.NewReader(data)), WithOCR(rec))
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("期望 context.Canceled, 实际 %v", err)
+		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 	if len(rec.frames) != 1 {
-		t.Errorf("取消后不应继续处理第 2 页, 实际调用 %d 次", len(rec.frames))
+		t.Errorf("calls after cancel = %d, want no second page", len(rec.frames))
 	}
 }

@@ -9,12 +9,14 @@ import (
 	"github.com/gomlx/gomlx/ml/model"
 )
 
-// CompileTableEncoder 编译表格结构识别模型（SLANet）的编码器。解码头是
-// ONNX Loop（自回归 GRU），静态图不可表达，故只编译 encoder 部分：以
-// outName（encoder 特征序列张量 [N,HW,96]）截断依赖闭包，并在尾部追加
-// 解码头注意力的公共线性投影（feat·W_proj），单次前向输出 [N,HW,352]——
-// 前 256 列为投影特征，后 96 列为原始特征（注意力的上下文聚合需要它）。
-// GRU 循环在 pipeline 侧按 Loop 载荷权重手写解码。
+// CompileTableEncoder compiles the encoder of the table-structure model (SLANet).
+// The decoder head is an ONNX Loop (autoregressive GRU) that a static graph
+// cannot express, so only the encoder is compiled: cut the dependency closure at
+// outName (encoder feature sequence tensor [N,HW,96]), then append the shared
+// linear projection of the decoder-head attention (feat*W_proj) at the tail.
+// One forward pass outputs [N,HW,352] -- first 256 columns are projected
+// features, last 96 are raw features (needed by attention context aggregation).
+// The GRU loop is hand-decoded in the pipeline using the Loop-carried weights.
 func CompileTableEncoder(backend compute.Backend, m *onnx.Model, opts Options, outName, projName string) (*Compiled, error) {
 	nodes := closure(m, outName)
 	if err := checkOpsNodes(nodes); err != nil {
@@ -30,7 +32,7 @@ func CompileTableEncoder(backend compute.Backend, m *onnx.Model, opts Options, o
 		b.g = x.Graph()
 		outs, err := b.run([]*graph.Node{x})
 		if err != nil {
-			panic(err) // MustNewExec 的回调以 panic 传播建图错误
+			panic(err) // MustNewExec callback propagates graph-build errors via panic
 		}
 		feat := outs[0]
 		wn, err := b.constNode(projW)
@@ -46,7 +48,7 @@ func CompileTableEncoder(backend compute.Backend, m *onnx.Model, opts Options, o
 	return &Compiled{exec: exec}, nil
 }
 
-// closure 收集 outName 的依赖节点闭包（拓扑序）。
+// closure collects the dependency node closure of outName (topological order).
 func closure(m *onnx.Model, outName string) []*onnx.Node {
 	prod := map[string]*onnx.Node{}
 	for _, n := range m.Graph.Nodes {

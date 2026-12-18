@@ -1,38 +1,42 @@
 package ocr
 
-// OCR 路径的 RTL 归一：识别模型按**视觉序**输出 RTL 脚本的行文本
-// （图像自左向右的字符顺序，即"م ل ا ع ل ا ب ..."），而逻辑序应为
-// 原文顺序（"مرحبا بالعالم"）。PDF 文本路径已有 RTL 归一（装配层的
-// isRTLText/bidiLine），图像/扫描件路径此前没有——多语种识别接入后
-// 阿拉伯文等 RTL 脚本的输出是倒的。
+// RTL normalization on the OCR path: recognition models output line text for
+// RTL scripts in **visual order** (character order left-to-right as seen in the
+// image, i.e. "م ل ا ع ل ا ب ..."), while logical order should follow the
+// original text ("مرحبا بالعالم"). The PDF text path already had RTL
+// normalization (assembly layer's isRTLText/bidiLine); the image/scan path did
+// not -- after multilingual recognition was added, Arabic and other RTL script
+// output came out reversed.
 //
-// 口径：以行为单位判定（RTL 字符过半即判 RTL），整行按 rune 反转。
-// 混合行（数字/拉丁夹在 RTL 文本中）不做 run 级切分——简化处理，
-// 与 PDF 路径的行级判定同层级。
+// Criterion: decide per line (RTL characters over half -> RTL) and reverse the
+// whole line by rune. Mixed lines (digits/Latin inside RTL text) are not split
+// at run level -- a simplification at the same line-level granularity as the
+// PDF path.
 
-// isRTLChar 判是否为双向 RTL 字符（主要文种：希伯来、阿拉伯、叙利亚、
-// 塔阿那、NKo、萨马利亚、曼达亚）。
+// isRTLChar reports whether r is a bidirectional RTL character (major scripts:
+// Hebrew, Arabic, Syriac, Thaana, NKo, Samaritan, Mandaic).
 func isRTLChar(r rune) bool {
 	switch {
-	case r >= 0x0590 && r <= 0x05FF: // 希伯来
+	case r >= 0x0590 && r <= 0x05FF: // Hebrew
 		return true
-	case r >= 0x0600 && r <= 0x07BF: // 阿拉伯、叙利亚、阿拉伯补充
+	case r >= 0x0600 && r <= 0x07BF: // Arabic, Syriac, Arabic Supplement
 		return true
-	case r >= 0x0800 && r <= 0x083F: // 萨马利亚
+	case r >= 0x0800 && r <= 0x083F: // Samaritan
 		return true
-	case r >= 0x0840 && r <= 0x085F: // 曼达亚
+	case r >= 0x0840 && r <= 0x085F: // Mandaic
 		return true
-	case r >= 0x08A0 && r <= 0x08FF: // 阿拉伯扩展-A
+	case r >= 0x08A0 && r <= 0x08FF: // Arabic Extended-A
 		return true
-	case r >= 0xFB1D && r <= 0xFDFF: // 希伯来/阿拉伯呈现形式
+	case r >= 0xFB1D && r <= 0xFDFF: // Hebrew/Arabic presentation forms
 		return true
-	case r >= 0xFE70 && r <= 0xFEFF: // 阿拉伯补充-B
+	case r >= 0xFE70 && r <= 0xFEFF: // Arabic Supplement-B
 		return true
 	}
 	return false
 }
 
-// rtlNormalize 把视觉序的 RTL 行文本转为逻辑序；非 RTL 行原样返回。
+// rtlNormalize converts visual-order RTL line text to logical order; non-RTL
+// lines are returned unchanged.
 func rtlNormalize(s string) string {
 	if s == "" {
 		return s
@@ -57,7 +61,7 @@ func rtlNormalize(s string) string {
 	return string(rs)
 }
 
-// rtlNormalizeAll 批量归一（保持顺序）。
+// rtlNormalizeAll normalizes a batch in place, preserving order.
 func rtlNormalizeAll(texts []string) {
 	for i, t := range texts {
 		texts[i] = rtlNormalize(t)

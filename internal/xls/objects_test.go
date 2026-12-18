@@ -39,19 +39,21 @@ func objPayload(objType, id uint16, checked *bool) []byte {
 	return out
 }
 
-// TestParseXLSObject 验证 OBJ subrecords 的对象类型/复选状态解析。
+// TestParseXLSObject verifies parsing of object type and check state from OBJ
+// subrecords.
 func TestParseXLSObject(t *testing.T) {
 	checked := true
 	obj, ok := parseXLSObject(objPayload(0x000B, 3, &checked))
 	if !ok {
-		t.Fatal("parseXLSObject 失败")
+		t.Fatal("parseXLSObject failed")
 	}
 	if obj.objType != objTypeCheckbox || obj.id != 3 || obj.checked == nil || !*obj.checked {
-		t.Errorf("对象解析不符: %+v", obj)
+		t.Errorf("object parse mismatch: %+v", obj)
 	}
 }
 
-// TestReadXLSTxoText 验证 TXO 文本的宽字符/窄字符 CONTINUE 解码。
+// TestReadXLSTxoText verifies wide/narrow character CONTINUE decoding of TXO
+// text.
 func TestReadXLSTxoText(t *testing.T) {
 	base := make([]byte, 14)
 	binary.LittleEndian.PutUint16(base[10:], 5)
@@ -62,17 +64,18 @@ func TestReadXLSTxoText(t *testing.T) {
 	}
 	got, ok := readXLSTxoText(base, [][]byte{cont})
 	if !ok || got != "Hello" {
-		t.Fatalf("宽字符 TXO = %q, ok=%v", got, ok)
+		t.Fatalf("wide-char TXO = %q, ok=%v", got, ok)
 	}
 	narrow := append([]byte{0x00}, []byte("abcde")...)
 	binary.LittleEndian.PutUint16(base[10:], 5)
 	got, ok = readXLSTxoText(base, [][]byte{narrow})
 	if !ok || got != "abcde" {
-		t.Fatalf("窄字符 TXO = %q, ok=%v", got, ok)
+		t.Fatalf("narrow-char TXO = %q, ok=%v", got, ok)
 	}
 }
 
-// excelAnchorPayload 构造 XLS OfficeArtClientAnchor（start_col@2/start_row@6）。
+// excelAnchorPayload builds an XLS OfficeArtClientAnchor
+// (start_col@2/start_row@6).
 func excelAnchorPayload(startRow, startCol, endRow, endCol int) []byte {
 	b := make([]byte, 18)
 	binary.LittleEndian.PutUint16(b[2:], uint16(startCol))
@@ -109,41 +112,42 @@ func excelShapeRec(shapeID uint32, startRow, startCol int, pib int, hidden bool)
 	return oaRec(0xF, 0, 0xF004, payload)
 }
 
-// TestBindXLSObjects 验证形状/OBJ 按序绑定：文本框并入单元格、复选框
-// 标记、图片锚点与隐藏形状跳过。
+// TestBindXLSObjects verifies ordered shape/OBJ binding: text boxes merged into
+// cells, checkbox markers, picture anchors, and hidden shapes skipped.
 func TestBindXLSObjects(t *testing.T) {
 	drawing := append(excelShapeRec(1, 0, 1, 0, false), excelShapeRec(2, 1, 0, 1, false)...)
 	drawing = append(drawing, excelShapeRec(3, 2, 2, 0, false)...)
 	drawing = append(drawing, excelShapeRec(4, 3, 0, 0, true)...)
 	checked := true
 	objects := []xlsObject{
-		{objType: objTypeTextbox, text: "提示文本"},
+		{objType: objTypeTextbox, text: "Hint text"},
 		{objType: objTypePicture},
-		{objType: objTypeCheckbox, checked: &checked, text: " 勾选 "},
-		{objType: objTypeTextbox, text: "隐藏形状不应出现"},
+		{objType: objTypeCheckbox, checked: &checked, text: " Check "},
+		{objType: objTypeTextbox, text: "hidden shape should not appear"},
 	}
 	bstore := map[int]Image{1: {Data: []byte{0x89, 'P', 'N', 'G'}, Ext: "png", MIME: "image/png"}}
 	sb := &sheetBuilder{cells: map[int]map[int]rawCell{}}
 	bindXLSObjects(sb, objects, drawing, bstore, nil, 0, nil)
 
-	if got := sb.cells[0][1].text; got != "提示文本" {
-		t.Errorf("文本框文本未并入锚点格: %q", got)
+	if got := sb.cells[0][1].text; got != "Hint text" {
+		t.Errorf("text box text not merged into anchor cell: %q", got)
 	}
-	if got := sb.cells[2][2].text; got != "[x] 勾选" {
-		t.Errorf("复选框标记不符: %q", got)
+	if got := sb.cells[2][2].text; got != "[x] Check" {
+		t.Errorf("checkbox marker mismatch: %q", got)
 	}
 	if cells, ok := sb.cells[3]; ok && cells[0].text != "" {
-		t.Errorf("隐藏形状未跳过: %q", cells[0].text)
+		t.Errorf("hidden shape not skipped: %q", cells[0].text)
 	}
 	if len(sb.images) != 1 || sb.images[0].Row != 1 || sb.images[0].Col != 0 || sb.images[0].Ext != "png" {
-		t.Errorf("图片锚点/载荷不符: %+v", sb.images)
+		t.Errorf("picture anchor/payload mismatch: %+v", sb.images)
 	}
 }
 
-// TestDecodeExcelBStore 验证 MSODRAWINGGROUP 内 BSE 按 1 基序号解码。
+// TestDecodeExcelBStore verifies decoding of BSE entries in MSODRAWINGGROUP by
+// 1-based index.
 func TestDecodeExcelBStore(t *testing.T) {
-	// 构造最小 FBSE：偏移 28 指向内嵌 BLIP 记录；DecodeBSE 按 36+nameLen
-	// 找内嵌记录。
+	// Build a minimal FBSE: offset 28 points to the embedded BLIP record;
+	// DecodeBSE locates the embedded record at 36+nameLen.
 	blip := oaRec(0, 0x6E0, 0xF01E, append(bytesRepeat(0x00, 16), append([]byte{0}, []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}...)...))
 	bse := make([]byte, 36)
 	binary.LittleEndian.PutUint32(bse[28:], 0)
@@ -151,10 +155,10 @@ func TestDecodeExcelBStore(t *testing.T) {
 	group := oaRec(0xF, 0, 0xF001, oaRec(0, 0, 0xF007, bse))
 	imgs := decodeExcelBStore(group)
 	if len(imgs) != 1 {
-		t.Fatalf("BStore 解码图片数 = %d, 期望 1", len(imgs))
+		t.Fatalf("BStore decoded images = %d, want 1", len(imgs))
 	}
 	if img := imgs[1]; img.Ext != "png" || len(img.Data) == 0 {
-		t.Errorf("BStore 图片解码不符: ext=%q len=%d", img.Ext, len(img.Data))
+		t.Errorf("BStore image decode mismatch: ext=%q len=%d", img.Ext, len(img.Data))
 	}
 }
 

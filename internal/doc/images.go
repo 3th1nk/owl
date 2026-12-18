@@ -1,12 +1,13 @@
 package doc
 
-// DOC 图片解析（对照 DocVortex doc/images.py）：
-// 内联图片：CHPX sprmCPicLocation 指向 Data 流中的 PICFAndOfficeArtData
-// （u32 总长 + u16 头长 + OfficeArt 数据），深度优先取首个 BLIP；老格式
-// 无 OfficeArt 时按图片魔数扫描 PICF 尾部的原始位图。
-// 浮动图片：FIB 第 40 对（PlcfSpaMom，CP↔shapeId 锚点）与第 50 对
-// （DggInfo，OfficeArt 绘图含 BStore 图片资源）→ 按 shape 的 pib 取出
-// 图片并锚定到正文 CP。
+// DOC image parsing (cf. DocVortex doc/images.py):
+// Inline pictures: CHPX sprmCPicLocation points into the Data stream at
+// PICFAndOfficeArtData (u32 total length + u16 header length + OfficeArt
+// data), taking the first BLIP depth-first; for old formats without OfficeArt,
+// scan the PICF tail for raw bitmaps by image magic.
+// Floating pictures: FIB pair 40 (PlcfSpaMom, CP<->shapeId anchors) and pair
+// 50 (DggInfo, OfficeArt drawing with BStore image assets) -> fetch the
+// picture via the shape's pib and anchor it to a body CP.
 
 import (
 	"bytes"
@@ -16,14 +17,14 @@ import (
 	"github.com/3th1nk/owl/internal/officeart"
 )
 
-// Box 为浮动形状矩形（pt，页面左上原点，[MS-DOC] Rca）。
+// Box is a floating shape rectangle (pt, page top-left origin, [MS-DOC] Rca).
 type Box struct {
 	X0, Y0 float64
 	X1, Y1 float64
 }
 
-// Image 为 DOC 内嵌/浮动图片载荷。Box 为浮动图片的 SPA 形状矩形
-// （pt；内联图片与无量纲形状为 nil）。
+// Image is a DOC embedded/floating picture payload. Box is the SPA shape
+// rectangle for floating pictures (pt; nil for inline pictures and dimensionless shapes).
 type Image struct {
 	Data []byte
 	Ext  string
@@ -31,13 +32,13 @@ type Image struct {
 	Box  *Box
 }
 
-// positionedImage 为按正文 CP 锚定的浮动图片。
+// positionedImage is a floating picture anchored by body CP.
 type positionedImage struct {
 	cp  int
 	img Image
 }
 
-// inlinePicture 从 Data 流 offset 处的 PICFAndOfficeArtData 解码图片。
+// inlinePicture decodes a picture from PICFAndOfficeArtData at offset in the Data stream.
 func inlinePicture(data []byte, offset int) (Image, bool) {
 	if data == nil || offset < 0 || offset+6 > len(data) {
 		return Image{}, false
@@ -52,7 +53,7 @@ func inlinePicture(data []byte, offset int) (Image, bool) {
 	if img, ok := officeart.FirstBLIP(art, nil); ok {
 		return Image{Data: img.Data, Ext: img.Ext, MIME: img.MIME}, true
 	}
-	// 少量旧文件把原始位图直接放在 PICF 尾部：按魔数尽力保留。
+	// A few old files place raw bitmaps directly in the PICF tail: best-effort preserve by magic number.
 	sigs := []struct {
 		magic     []byte
 		ext, mime string
@@ -73,7 +74,7 @@ func inlinePicture(data []byte, offset int) (Image, bool) {
 	return Image{}, false
 }
 
-// decodeBStore 按 1 基 BSE 序号解码绘图（DggInfo）中的图片资源。
+// decodeBStore decodes picture assets in the drawing (DggInfo) keyed by 1-based BSE index.
 func decodeBStore(drawing, delayStream []byte) map[int]Image {
 	assets := map[int]Image{}
 	idx := 0
@@ -89,19 +90,20 @@ func decodeBStore(drawing, delayStream []byte) map[int]Image {
 	return assets
 }
 
-// spaAnchor 为 PlcfSpaMom 中一项：锚点 CP、shape id 与形状矩形。
+// spaAnchor is one PlcfSpaMom entry: anchor CP, shape id, and shape rectangle.
 type spaAnchor struct {
 	shapeID int
 	cp      int
 	box     *Box
 }
 
-// parseSpaAnchors 解析 PlcfSpaMom（FIB 第 40 对）的 CP 数组与 26 字节
-// SPA 项（[MS-DOC] 2.8.27 PlcfSpa / 2.9.227 Spa）：lid 4 + Rca 16
-// （left/top/right/bottom，twips）+ 位标志 2（bx/by/wr/wrk…）+ cTxbx 4。
-// 矩形原点由 bx/by 决定：页边直接取 rca；页边距/栏首按节左边距、
-// 上边距/段落顶按节上边距近似（DOC 无排版引擎，栏首与段落顶无法
-// 精确定位），twips→pt 除以 20。
+// parseSpaAnchors parses the CP array and 26-byte SPA items of PlcfSpaMom
+// (FIB pair 40) ([MS-DOC] 2.8.27 PlcfSpa / 2.9.227 Spa): lid 4 + Rca 16
+// (left/top/right/bottom, twips) + flags 2 (bx/by/wr/wrk...) + cTxbx 4.
+// Rectangle origin depends on bx/by: page edges use rca directly; margin and
+// column-first approximate with section left margin, page-top and paragraph-top
+// with section top margin (DOC has no layout engine, so column-first and
+// paragraph-top cannot be located exactly); twips -> pt divides by 20.
 func parseSpaAnchors(wordDoc, table []byte) []spaAnchor {
 	shapeFC, shapeLCB := fibPair(wordDoc, 40)
 	if shapeLCB < 34 || shapeFC < 0 || shapeFC+shapeLCB > len(table) {
@@ -127,7 +129,7 @@ func parseSpaAnchors(wordDoc, table []byte) []spaAnchor {
 	return out
 }
 
-// spaBox 把单个 SPA 项的 rca 换算为页面矩形（pt）；空矩形返回 nil。
+// spaBox converts a single SPA item's rca to a page rectangle (pt); empty rectangles return nil.
 func spaBox(item []byte, cp int, secs []sectionMargin) *Box {
 	left := int(int32(binary.LittleEndian.Uint32(item[4:])))
 	top := int(int32(binary.LittleEndian.Uint32(item[8:])))
@@ -142,11 +144,11 @@ func spaBox(item []byte, cp int, secs []sectionMargin) *Box {
 	leftMargin, topMargin := marginsAt(secs, cp)
 	var ox, oy float64
 	switch bx {
-	case 0, 2: // 页边距 / 栏首（按节左边距近似）
+	case 0, 2: // margin / column-first (approximated by section left margin)
 		ox = float64(leftMargin) / 20
 	}
 	switch by {
-	case 0, 2: // 页上边距 / 段落顶（按节上边距近似）
+	case 0, 2: // page top margin / paragraph top (approximated by section top margin)
 		oy = float64(topMargin) / 20
 	}
 	return &Box{
@@ -157,14 +159,14 @@ func spaBox(item []byte, cp int, secs []sectionMargin) *Box {
 	}
 }
 
-// sectionMargin 为节（PlcfSed，FIB 第 6 对）的页面左/上边距（twips）。
+// sectionMargin is a section's (PlcfSed, FIB pair 6) page left/top margins (twips).
 type sectionMargin struct {
 	cp        int
 	left, top int
 }
 
-// sectionMargins 解析 PlcfSed 与各节 SEPX（WordDocument 流）中的
-// sprmSDxaLeft/sprmSDyaTop 页面边距。
+// sectionMargins parses page margins from PlcfSed and each section's SEPX
+// (WordDocument stream) via sprmSDxaLeft/sprmSDyaTop.
 func sectionMargins(wordDoc, table []byte) []sectionMargin {
 	fc, lcb := fibPair(wordDoc, 6)
 	if lcb < 16 || fc < 0 || fc+lcb > len(table) {
@@ -184,11 +186,11 @@ func sectionMargins(wordDoc, table []byte) []sectionMargin {
 			if end := fcSepx + 2 + cb; end <= len(wordDoc) {
 				walkSprms(wordDoc[fcSepx+2:end], func(op uint16, operand []byte) {
 					switch op {
-					case 0xB021: // sprmSDxaLeft：节左边距
+					case 0xB021: // sprmSDxaLeft: section left margin
 						if len(operand) >= 2 {
 							m.left = int(binary.LittleEndian.Uint16(operand))
 						}
-					case 0x9023: // sprmSDyaTop：节上边距（负值为固定边距，取绝对值）
+					case 0x9023: // sprmSDyaTop: section top margin (negative = fixed margin, take abs)
 						if len(operand) >= 2 {
 							v := int(int16(binary.LittleEndian.Uint16(operand)))
 							if v < 0 {
@@ -205,7 +207,7 @@ func sectionMargins(wordDoc, table []byte) []sectionMargin {
 	return out
 }
 
-// marginsAt 取包含 CP 的节边距（PlcfSed CP 为节起始）。
+// marginsAt returns the margins of the section containing CP (PlcfSed CP is the section start).
 func marginsAt(secs []sectionMargin, cp int) (left, top int) {
 	for _, s := range secs {
 		if s.cp <= cp {
@@ -215,7 +217,7 @@ func marginsAt(secs []sectionMargin, cp int) (left, top int) {
 	return
 }
 
-// floatingPictures 解析 DOC 浮动图片并按锚点 CP 返回（隐藏形状跳过）。
+// floatingPictures parses DOC floating pictures and returns them by anchor CP (hidden shapes skipped).
 func floatingPictures(wordDoc, table []byte) []positionedImage {
 	dggFC, dggLCB := fibPair(wordDoc, 50)
 	if dggLCB <= 0 || dggFC < 0 || dggFC+dggLCB > len(table) {
@@ -237,7 +239,7 @@ func floatingPictures(wordDoc, table []byte) []positionedImage {
 		cursor = first.Off + 8 + len(first.Payload)
 	}
 	for cursor < len(drawing) {
-		cursor++ // OfficeArtWordDrawing 在 DgContainer 前有主/标签字节
+		cursor++ // OfficeArtWordDrawing has a leading marker byte before DgContainer
 		container, ok := officeart.ReadRecord(drawing, cursor)
 		if !ok {
 			break

@@ -1,10 +1,11 @@
 package owl
 
-// MathML 渲染（HTML/EPUB 导出的公式显示通道）：LaTeX 数学子集 →
-// MathML Presentation。解析器与 OMML 写出同源（internal/ooxml/docx
-// 的 ParseLatex，结构方言对齐 omml.go 读方向）；符号宏经 ommlRuneMap
-// 正向展开为 Unicode。HTML 导出与 EPUB 的公式节点用它替换 $$..$$
-// 文本占位；解析失败降级为原文文本。
+// MathML rendering (formula display channel for HTML/EPUB export): LaTeX
+// math subset -> MathML Presentation. The parser shares its source with the
+// OMML writer (ParseLatex in internal/ooxml/docx; structural dialect
+// mirrors the omml.go read direction); symbol macros expand forward to
+// Unicode via ommlRuneMap. Formula nodes in HTML export and EPUB use it to
+// replace $$..$$ text placeholders; on parse failure fall back to raw text.
 
 import (
 	"strings"
@@ -13,10 +14,11 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml/docx"
 )
 
-// latexToMathML 把 LaTeX 数学子集渲染为 MathML Presentation 片段
-// （<math>…</math>，含 xmlns 声明）。解析失败返回空串（调用方降级
-// 为文本）。仅服务 HTML/EPUB 导出：方言与 OMML 读方向严格镜像，
-// 不是通用 LaTeX 转换器，不对外公开。
+// latexToMathML renders a LaTeX math subset into a MathML Presentation
+// fragment (<math>...</math> with xmlns declaration). Returns empty string
+// on parse failure (callers fall back to text). Serves HTML/EPUB export
+// only: the dialect strictly mirrors the OMML read direction; not a general
+// LaTeX converter and not exported.
 func latexToMathML(latex string) string {
 	root, err := docx.ParseLatex(latex)
 	if err != nil || root == nil {
@@ -53,7 +55,7 @@ func mathmlChildren(nodes []*docx.MathNode) string {
 	return b.String()
 }
 
-// mathmlNode 渲染单个节点。
+// mathmlNode renders a single node.
 func mathmlNode(n *docx.MathNode) string {
 	if n == nil {
 		return ""
@@ -61,7 +63,7 @@ func mathmlNode(n *docx.MathNode) string {
 	switch n.Kind {
 	case "row":
 		if len(n.Children) == 1 {
-			return mathmlNode(n.Children[0]) // 单原子不包 mrow
+			return mathmlNode(n.Children[0]) // single atom not wrapped in mrow
 		}
 		return "<mrow>" + mathmlChildren(n.Children) + "</mrow>"
 	case "sym":
@@ -80,7 +82,7 @@ func mathmlNode(n *docx.MathNode) string {
 			mathmlChild(n, 1) + "</mrow><mrow>" +
 			mathmlChild(n, 2) + "</mrow></msubsup>"
 	case "sqrt":
-		// 带次数的根在 MathML 无原生形态，v1 丢弃次数（仅底数）。
+		// MathML has no native indexed radical; v1 drops the index (radicand only).
 		body := n.Children
 		if len(n.Children) == 2 {
 			body = n.Children[1:]
@@ -155,7 +157,7 @@ func mathmlNode(n *docx.MathNode) string {
 	return ""
 }
 
-// mathmlSym 文本按字符类型分标签（数字 mn / 运算符 mo / 其余 mi）。
+// mathmlSym tags text by character type (digits mn / operators mo / others mi).
 func mathmlSym(text string) string {
 	if text == "" {
 		return ""
@@ -214,7 +216,7 @@ func mathmlBarChar(cmd string) string {
 	return "_"
 }
 
-// escapeMathML 转义 XML 敏感字符。
+// escapeMathML escapes XML-sensitive characters.
 func escapeMathML(s string) string {
 	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
 	return r.Replace(s)

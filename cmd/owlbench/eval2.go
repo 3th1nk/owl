@@ -1,7 +1,7 @@
 package main
 
-// owlbench 评测器第二部分：baseline / format / footnote / table 判定
-// 与 RepeatDetector 移植（对齐 tests.py + repeatdetect.py）。
+// owlbench evaluator part two: baseline / format / footnote / table judgments
+// and the RepeatDetector port (matching tests.py + repeatdetect.py).
 
 import (
 	"fmt"
@@ -13,9 +13,10 @@ import (
 
 func normNFCImpl(s string) string { return norm.NFC.String(s) }
 
-// runBaseline 对齐 BaselineTest：非空白页长度检查、非空、尾部重复
-// ngram、禁用字符集（CJK/Emoji——基准为英文语料，owl 输出 CJK 即失败，
-// 这正是该类测试想抓的幻觉/乱码）。
+// runBaseline matches BaselineTest: blank-page length check, non-empty, trailing
+// repeated ngrams, disallowed character set (CJK/Emoji -- the benchmark is an
+// English corpus, so owl outputting CJK fails; this targets the hallucinations
+// and mojibake these tests aim to catch).
 func runBaseline(tc *testcase, md string) (bool, string) {
 	alnum := func(s string) int {
 		n := 0
@@ -74,8 +75,8 @@ func stripImageTags(s string) string {
 	return b.String()
 }
 
-// repeatDetector 移植 repeatdetect.py（maxNgramSize=5：尾部 size-gram
-// 连续重复计数，步进为 size）。
+// repeatDetector ports repeatdetect.py (maxNgramSize=5: count consecutive
+// repeats of the trailing size-gram, stepping by size).
 type repeatDetector struct {
 	maxN int
 	data string
@@ -107,7 +108,7 @@ func (r *repeatDetector) repeats() []int {
 	return out
 }
 
-// disallowedChars 返回首个禁用字符（CJK/Emoji——英文基准的幻觉探针）。
+// disallowedChars returns the first disallowed character (CJK/Emoji -- hallucination probe for the English benchmark).
 func disallowedChars(s string) string {
 	for _, r := range s {
 		switch {
@@ -124,8 +125,8 @@ func disallowedChars(s string) string {
 	return ""
 }
 
-// runFormat 对齐 FormatTest：从原文抽取指定格式的片段，规范化后模糊
-// 包含目标文本。
+// runFormat matches FormatTest: extract fragments of the specified format from
+// raw text, normalize, then fuzzy-contain the target text.
 func runFormat(tc *testcase, md string) (bool, string) {
 	query := normalizeText(tc.Text)
 	threshold := presenceThreshold(query, tc.MaxDiffs)
@@ -152,7 +153,7 @@ func runFormat(tc *testcase, md string) (bool, string) {
 	return false, fmt.Sprintf("format %s did not match %q (threshold %.3f, best %.1f, candidates %d)", tc.Format, trunc(query, 40), threshold, best, len(extracted))
 }
 
-// extractHeadings 抽取 markdown # 标题与 <h1-6> 标题。
+// extractHeadings extracts markdown # headings and <h1-6> headings.
 func extractHeadings(md string) []string {
 	var out []string
 	for _, line := range strings.Split(md, "\n") {
@@ -185,7 +186,7 @@ func extractHeadings(md string) []string {
 	return out
 }
 
-// extractMarked 抽取成对标记内容（markdown **/* 等 + HTML 标签对）。
+// extractMarked extracts content between paired markers (markdown **/* etc. + HTML tag pairs).
 func extractMarked(md string, marks ...string) []string {
 	var out []string
 	for i := 0; i < len(md); i++ {
@@ -202,8 +203,9 @@ func extractMarked(md string, marks ...string) []string {
 	return out
 }
 
-// runFootnote 对齐 FootnoteTest：marker 以 [^m]（非定义）、<sup>m</sup>
-// 或上标数字形态出现；可选前后文（200 字符窗，去符号后模糊包含）。
+// runFootnote matches FootnoteTest: marker appears as [^m] (not a definition),
+// <sup>m</sup> or superscript digits; optional before/after context (200-char
+// window, fuzzy containment after stripping symbols).
 func runFootnote(tc *testcase, md string) (bool, string) {
 	type pos struct{ start int }
 	var positions []pos
@@ -300,8 +302,9 @@ func runFootnote(tc *testcase, md string) (bool, string) {
 	return false, fmt.Sprintf("footnote %q before/after anchor not satisfied (before=%v after=%v)", tc.Marker, beforeOK, afterOK)
 }
 
-// runTable 对齐 TableTest：markdown 管道表 + HTML 表格的网格提取，
-// 目标格模糊命中后按方向关系（上下左右/表头）模糊校验。
+// runTable matches TableTest: extract grids from markdown pipe tables + HTML
+// tables; after a fuzzy target-cell hit, fuzzy-check directional relations
+// (up/down/left/right/headers).
 func runTable(tc *testcase, md string) (bool, string) {
 	threshold := presenceThreshold(tc.Cell, tc.MaxDiffs)
 	if threshold < 0.5 {
@@ -354,12 +357,12 @@ func runTable(tc *testcase, md string) (bool, string) {
 	return false, fmt.Sprintf("target cell %q satisfying the grid relation not found in the table", trunc(tc.Cell, 40))
 }
 
-// parseMarkdownTables 提取全部管道表为网格。
+// parseMarkdownTables extracts all pipe tables as grids.
 func parseMarkdownTables(md string) [][][]string {
 	var grids [][][]string
 	var cur [][]string
 	flush := func() {
-		if len(cur) > 1 { // 数据行至少 1 行（分隔行不计）
+		if len(cur) > 1 { // at least 1 data row (divider rows not counted)
 			grids = append(grids, cur)
 		}
 		cur = nil
@@ -380,7 +383,7 @@ func parseMarkdownTables(md string) [][][]string {
 	return grids
 }
 
-// splitPipeRow 切分一行管道单元格（容忍首尾管道与转义 \|）。
+// splitPipeRow splits one pipe row into cells (tolerates leading/trailing pipes and escaped \|).
 func splitPipeRow(line string) []string {
 	t := strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(line), "|"), "|")
 	var cells []string
@@ -405,7 +408,7 @@ func splitPipeRow(line string) []string {
 	return cells
 }
 
-// isDividerRow 判定 md 表分隔行（---|---）。
+// isDividerRow reports whether cells form an md table divider row (---|---).
 func isDividerRow(cells []string) bool {
 	div := true
 	for _, c := range cells {
@@ -417,7 +420,7 @@ func isDividerRow(cells []string) bool {
 	return div && len(cells) > 0
 }
 
-// parseHTMLTables 提取全部 <table> 网格（不含嵌套子表——子表独立提取）。
+// parseHTMLTables extracts all <table> grids (excluding nested sub-tables -- they are extracted separately).
 func parseHTMLTables(md string) [][][]string {
 	var grids [][][]string
 	low := strings.ToLower(md)
@@ -438,7 +441,7 @@ func parseHTMLTables(md string) [][][]string {
 	return grids
 }
 
-// htmlTableGrid 从单个 <table> 块提取网格（tr/td/th 直系层级）。
+// htmlTableGrid extracts a grid from a single <table> block (direct tr/td/th levels).
 func htmlTableGrid(block string) [][]string {
 	low := strings.ToLower(block)
 	var grid [][]string
@@ -486,7 +489,7 @@ func htmlTableGrid(block string) [][]string {
 	return grid
 }
 
-// stripHTMLTags 剥内联标签。
+// stripHTMLTags strips inline tags.
 func stripHTMLTags(s string) string {
 	var b strings.Builder
 	inTag := false

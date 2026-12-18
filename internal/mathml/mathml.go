@@ -1,5 +1,5 @@
-// Package mathml 把常用 Presentation MathML 转换为 LaTeX（参照
-// DocVortex content/mathml.py 的常用结构子集）。
+// Package mathml converts common Presentation MathML to LaTeX, following the
+// common-structure subset of DocVortex content/mathml.py.
 package mathml
 
 import (
@@ -48,7 +48,8 @@ func escapeMathToken(s string) string {
 	return b.String()
 }
 
-// ToLaTeX 转换 MathML 根节点；优先采用生产者保留的 TeX annotation。
+// ToLaTeX converts a MathML root node, preferring the TeX annotation preserved
+// by the producer.
 func ToLaTeX(root *ooxml.TreeNode) string {
 	if root == nil {
 		return ""

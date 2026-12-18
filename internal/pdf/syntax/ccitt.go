@@ -1,9 +1,10 @@
 package syntax
 
-// CCITTFaxDecode 滤镜（ITU-T T.4/T.6 传真压缩，G3 一维/二维与 G4）。
-// 解码流程与容错语义对齐 pdf.js 的 CCITTFaxDecoder（xpdf 同源移植，
-// Apache-2.0，见 NOTICE）：极性缺省 1=白 0=黑（BlackIs1 才取反）、
-// EndOfBlock 缺省 true、输出行按 (Columns+7)/8 字节补齐且 MSB 在前。
+// CCITTFaxDecode filter (ITU-T T.4/T.6 fax compression, G3 1D/2D and G4).
+// Decoding flow and tolerance semantics align with pdf.js's CCITTFaxDecoder
+// (ported from xpdf, Apache-2.0, see NOTICE): polarity defaults to 1=white 0=black
+// (inverted only with BlackIs1), EndOfBlock defaults to true, output rows are
+// byte-padded to (Columns+7)/8 bytes with MSB first.
 
 const (
 	ccittEOL     = -2
@@ -19,8 +20,9 @@ const (
 	twoDimVertL3 = 8
 )
 
-// ccittParms 为 /DecodeParms 中 CCITTFaxDecode 的参数（缺省随 ISO 32000
-// Table 10；Columns 上限 65536、Rows 上限 1<<24 防病态声明，超限按缺省）。
+// ccittParms holds CCITTFaxDecode parameters from /DecodeParms (defaults follow
+// ISO 32000 Table 10; Columns capped at 65536 and Rows at 1<<24 against
+// pathological declarations, out-of-range values fall back to defaults).
 type ccittParms struct {
 	k, columns, rows int
 	endOfLine        bool
@@ -29,8 +31,9 @@ type ccittParms struct {
 	blackIs1         bool
 }
 
-// BlackIs1 报告滤镜链中第一个 CCITTFaxDecode 滤镜的 /BlackIs1 参数
-// （1bpp 位图展开时的样本极性：缺省 0=黑 1=白）。链中无 CCITT 返回 false。
+// BlackIs1 reports the /BlackIs1 parameter of the first CCITTFaxDecode filter in the
+// filter chain (sample polarity for expanding 1bpp bitmaps: default 0=black 1=white).
+// Returns false if the chain contains no CCITT filter.
 func BlackIs1(dict *Dict, resolve func(Object) Object) bool {
 	for i, f := range filterNames(dict, resolve) {
 		if f == "CCITTFaxDecode" || f == "CCF" {
@@ -40,7 +43,7 @@ func BlackIs1(dict *Dict, resolve func(Object) Object) bool {
 	return false
 }
 
-// ccittParmsOf 取滤镜链第 idx 个滤镜的 CCITT 参数。
+// ccittParmsOf returns the CCITT parameters of the idx-th filter in the chain.
 func ccittParmsOf(dict *Dict, resolve func(Object) Object, idx int) ccittParms {
 	p := ccittParms{columns: 1728, endOfBlock: true}
 	d := filterParmDict(dict, resolve, idx)
@@ -66,8 +69,9 @@ func ccittParmsOf(dict *Dict, resolve func(Object) Object, idx int) ccittParms {
 	return p
 }
 
-// ccittFaxDecode 解码为 1bpp 位图字节（行补齐到字节边界）。Rows 非 0 时
-// 按声明行数封顶；输出在 maxOut 处截断。流尾数据不足时保留已解出的行。
+// ccittFaxDecode decodes to 1bpp bitmap bytes (rows padded to byte boundaries).
+// Non-zero Rows caps the row count; output is truncated at maxOut. Partial rows
+// decoded before a short stream end are kept.
 func ccittFaxDecode(raw []byte, p ccittParms, maxOut int64) []byte {
 	d := newCCITTDecoder(raw, p)
 	limit := maxOut
@@ -87,8 +91,9 @@ func ccittFaxDecode(raw []byte, p ccittParms, maxOut int64) []byte {
 	return out
 }
 
-// ccittDecoder 为逐字节产出的传真位图解码器。codingLine 保存当前行游程
-// 端点（下标即游程序号，偶数白奇数黑，行恒以白游程起头）。
+// ccittDecoder produces a fax bitmap one byte at a time. codingLine stores the
+// current row's run endpoints (index is the run number, even=white odd=black,
+// rows always start with a white run).
 type ccittDecoder struct {
 	src []byte
 	pos int
@@ -113,8 +118,9 @@ type ccittDecoder struct {
 	err        bool
 }
 
-// 余量 8：pdf.js 的定型数组对越界写入静默丢弃，Go 需显式余量+钳制
-// 防垃圾数据越界 panic（见 addPixels/addPixelsNeg）。
+// Margin 8: pdf.js typed arrays silently drop out-of-bounds writes, while Go needs
+// an explicit margin plus clamping to avoid out-of-bounds panics on garbage data
+// (see addPixels/addPixelsNeg).
 func newCCITTDecoder(src []byte, p ccittParms) *ccittDecoder {
 	d := &ccittDecoder{
 		src: src,
@@ -126,14 +132,14 @@ func newCCITTDecoder(src []byte, p ccittParms) *ccittDecoder {
 	}
 	d.codingLine[0] = d.columns
 	d.nextLine2D = d.k < 0
-	// 跳过行首零填充；紧随的 1 若是 12 位 EOL 则吃掉。
+	// Skip leading zero padding; if the following 1 starts a 12-bit EOL, eat it.
 	for code := d.lookBits(12); code == 0; code = d.lookBits(12) {
 		d.eatBits(1)
 	}
 	if d.lookBits(12) == 1 {
 		d.eatBits(12)
 	}
-	if d.k > 0 { // G3 混合模式：EOL 后的标记位区分一维/二维行
+	if d.k > 0 { // G3 mixed mode: tag bit after EOL selects 1D/2D rows
 		d.nextLine2D = d.lookBits(1) == 0
 		d.eatBits(1)
 	}
@@ -146,7 +152,7 @@ func (d *ccittDecoder) lookBits(n int) int {
 			if d.inputBits == 0 {
 				return ccittEOF
 			}
-			// 流尾按零补齐（pdf.js 同款），不足一个码字也照常解码。
+			// Pad with zeros at stream end (same as pdf.js); decode even with less than one codeword left.
 			return int((d.inputBuf << uint(n-d.inputBits)) & uint32(0xffff>>uint(16-n)))
 		}
 		d.inputBuf = d.inputBuf<<8 | uint32(d.src[d.pos])
@@ -163,8 +169,8 @@ func (d *ccittDecoder) eatBits(n int) {
 	}
 }
 
-// findTableCode 逐长度试探码字（EndOfBlock=false 时的前缀码搜索路径），
-// 对齐 pdf.js _findTableCode：返回 (有效, 码值, 完整匹配)。
+// findTableCode probes codewords by length (the prefix-code search path for
+// EndOfBlock=false), aligning with pdf.js _findTableCode: returns (valid, value, full match).
 func (d *ccittDecoder) findTableCode(start, end int, table [][2]int, limit int) (bool, int, bool) {
 	for i := start; i <= end; i++ {
 		code := d.lookBits(i)
@@ -310,10 +316,11 @@ func (d *ccittDecoder) addPixelsNeg(a1 int, blackPixels int) {
 	d.codingPos = cp
 }
 
-// nextChar 产出一行位图的下一字节（MSB 在前），流尽或行数用尽返回 -1。
+// nextChar produces the next bitmap byte (MSB first), returning -1 when the stream or rows are exhausted.
 func (d *ccittDecoder) nextChar() int {
-	// eof 后仍须冲刷当前行挂起的 outputBits（行尾吃零到流尾即置 eof，
-	// pdf.js 纯 JS 版此处会截断最后一行的剩余字节，owl 不沿用该缺陷）。
+	// After eof, pending outputBits of the current row must still be flushed (trailing
+	// zero padding reaching stream end sets eof; the pure-JS pdf.js build truncates the
+	// last row's remaining bytes here, owl does not copy that defect).
 	if d.eof && d.outputBits == 0 {
 		return -1
 	}
@@ -441,7 +448,7 @@ func (d *ccittDecoder) nextChar() int {
 				case ccittEOF:
 					d.addPixels(columns, 0)
 					d.eof = true
-				default: // 坏二维码：行收尾容错（pdf.js 同款）
+				default: // bad 2D code: finish row tolerantly (same as pdf.js)
 					d.addPixels(columns, 0)
 					d.err = true
 				}
@@ -505,7 +512,7 @@ func (d *ccittDecoder) nextChar() int {
 			d.eatBits(1)
 		}
 		if d.eoblock && gotEOL && d.byteAlign {
-			// RTC（返回控制）：6 连 EOL 即流尾，其后不再有数据。
+			// RTC (return to control): 6 consecutive EOLs mark stream end; no data follows.
 			if code1 := d.lookBits(12); code1 == 1 {
 				d.eatBits(12)
 				if d.k > 0 {
@@ -524,7 +531,7 @@ func (d *ccittDecoder) nextChar() int {
 				d.eof = true
 			}
 		} else if d.err && d.endOfLine {
-			// 行出错后重新同步到 EOL，并按标记位恢复一维/二维状态。
+			// After a row error, resync to EOL and restore 1D/2D state from the tag bit.
 			code1 := d.lookBits(13)
 			for code1 != ccittEOF && code1>>1 != 1 {
 				d.eatBits(1)
@@ -554,7 +561,7 @@ func (d *ccittDecoder) nextChar() int {
 	var c int
 	if d.outputBits >= 8 {
 		if d.codingPos&1 == 0 {
-			c = 0xff // 偶数游程序号为白段：1 位=白
+			c = 0xff // even run index is white: 1 bit = white
 		}
 		d.outputBits -= 8
 		if d.outputBits == 0 && cl[d.codingPos] < columns {
@@ -577,8 +584,8 @@ func (d *ccittDecoder) nextChar() int {
 					c |= 0xff >> uint(8-d.outputBits)
 				}
 				bits -= d.outputBits
-				d.outputBits = 0 // 当前游程已消费（pdf.js 同款清零，漏写则同段重复产出）
-				// 跳过零长游程推进到下一游程（死循环守卫，见上）。
+				d.outputBits = 0 // current run consumed (cleared as in pdf.js; missing this repeats the segment)
+				// Skip zero-length runs to advance (infinite-loop guard, see above).
 				for cl[d.codingPos] < columns {
 					d.codingPos++
 					d.outputBits = cl[d.codingPos] - cl[d.codingPos-1]
@@ -587,7 +594,7 @@ func (d *ccittDecoder) nextChar() int {
 					}
 				}
 				if d.outputBits == 0 && bits > 0 {
-					c <<= uint(bits) // 行尾零填充
+					c <<= uint(bits) // end-of-row zero padding
 					bits = 0
 				}
 			}

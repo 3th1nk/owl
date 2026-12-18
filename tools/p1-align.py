@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""P1 口径对齐：对 owl 文本（owlcmp -dump 产出）与 docling 参照文本
-应用同一组口径归一化规则，产出两侧孪生目录——指标用 owlcmp 计算
-（指标实现零漂移）：
+"""P1 criterion alignment: apply the same normalization rules to owl text
+(owlcmp -dump output) and docling reference text, producing twin directories --
+metrics are computed by owlcmp (zero metric implementation drift):
 
-  owlcmp -refdir <归一化参照目录> -ext .txt <归一化 owl 目录> [-full]
+  owlcmp -refdir <normalized reference dir> -ext .txt <normalized owl dir> [-full]
 
-口径规则（两侧同规则）：
-  1. 去行首列表符号（"- " / "* " / "• "）：docling 文本导出给无序列
-     表加前缀，owl 纯文本投影不加；
-  2. 含制表符的行按单元格处理：去空单元格、合并连续重复值——docling
-     对合并单元格逐格重复文本，owl 左上格持值 + 覆盖格留空。
-（owlcmp 的 normalize 已做空白压缩，两侧无条件应用，无需在此重复。）
+Criterion rules (same on both sides):
+  1. Strip leading list markers ("- " / "* " / "• "): the docling text export
+     prefixes unordered lists, owl's plain-text projection does not;
+  2. Lines containing tabs are treated as cells: drop empty cells and merge
+     consecutive duplicate values -- docling repeats text per merged cell, owl
+     puts the value in the top-left cell and leaves covered cells empty.
+(owlcmp's normalize already collapses whitespace, applied unconditionally on
+both sides, no need to repeat here.)
 
-用法：
-  python3 -I tools/p1-align.py <owl 文本目录> <参照目录> <归一 owl 目录> <归一 参照目录>
+Usage:
+  python3 -I tools/p1-align.py <owl text dir> <reference dir> <normalized owl dir> <normalized reference dir>
 """
 
 import os
@@ -24,8 +26,8 @@ SUFFIXES = [".txt", ".xlsx", ".xlsm", ".docx", ".pptx", ".md", ".markdown", ".ht
 
 
 def key(fn):
-    """文件名基键：逐级剥掉已知扩展名（dump 的 xxx.xlsx.txt 与参照的
-    xxx.txt 归一）。"""
+    """Filename base key: strip known extensions repeatedly (dump's xxx.xlsx.txt
+    and reference's xxx.txt normalize together)."""
     low = fn.lower()
     changed = True
     while changed:
@@ -88,8 +90,8 @@ def main():
 
     with ThreadPoolExecutor(max_workers=12) as ex:
         list(ex.map(one, sorted(common)))
-    print(f"共同样本 {len(common)}（owl 有而参照无 {len(set(owl_files) - set(ref_files))}），"
-          f"归一化产出 {out_owl} 与 {out_ref}")
+    print(f"common samples {len(common)} (in owl but not reference: {len(set(owl_files) - set(ref_files))}), "
+          f"normalized output {out_owl} and {out_ref}")
     return 0
 
 

@@ -1,14 +1,16 @@
 package owl
 
-// PDF 导出：IR → PDF 1.7。按文档是否带版面几何
-// （正文/表格节点的 Prov.BBox）自动选择排版路径：带几何走行框
-// 版面保真（正文节点按 Prov 包围盒放置文本）；无几何（DOCX/HTML/
-// Markdown/EPUB 等解析结果）走 reflow 排版（见 export_pdf_reflow.go）。
-// 西文走 base14 标准字体（零嵌入，度量复用 font.Base14Widths；代码块
-// 用 Courier）；CJK 经 WithPDFFont 注入 TrueType 字体后按用到的字形
-// 做稠密子集嵌入（Type0/CIDFontType2 + Identity-H + CIDToGIDMap +
-// ToUnicode）；图片 JPEG 直嵌（DCTDecode）、PNG 解码转 Flate。
-// 输出字节确定（固定 ID 与对象序）。
+// PDF export: IR to PDF 1.7. Automatically selects the layout path based on
+// whether the document carries page geometry (Prov.BBox on body/table
+// nodes): with geometry, uses line-box layout fidelity (body nodes placed by
+// their Prov bounding box); without geometry (DOCX/HTML/Markdown/EPUB parse
+// results), uses reflow layout (see export_pdf_reflow.go). Latin text uses
+// base14 standard fonts (zero embedding, metrics reused from
+// font.Base14Widths; code blocks use Courier); CJK embeds a TrueType font
+// injected via WithPDFFont as a dense subset of used glyphs
+// (Type0/CIDFontType2 + Identity-H + CIDToGIDMap + ToUnicode); images: JPEG
+// embedded directly (DCTDecode), PNG decoded and re-encoded as Flate. Output
+// bytes are deterministic (fixed ID and object order).
 
 import (
 	"bytes"
@@ -16,7 +18,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
-	// PNG 解码注册（图片嵌入 Flate 通道）。
+	// Register PNG decoding (image embedding Flate path).
 	"image/jpeg"
 	_ "image/png"
 	"io"
@@ -32,15 +34,16 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/font"
 )
 
-// pdfEpoch 不需要：PDF 无 zip 时间戳问题，确定性由对象序与定长小数保证。
+// No pdfEpoch needed: PDF has no zip timestamp issue; determinism comes from
+// object order and fixed-precision decimals.
 
-// pdfCJK 为嵌入的 TrueType 字体及其用量。
+// pdfCJK is the embedded TrueType font and its usage.
 type pdfCJK struct {
 	font   *sfnt.Font
-	raw    []byte // 原始 TTF 字节（子集化的输入；无 glyf 表时整字体回退）
+	raw    []byte // raw TTF bytes (subset input; falls back to whole font when no glyf table)
 	buf    sfnt.Buffer
 	units  float64
-	used   map[rune]int // rune → 字形序号（写出阶段汇总 W/ToUnicode）
+	used   map[rune]int // rune -> glyph ID (aggregated at write time for W/ToUnicode)
 	misses int
 }
 
@@ -58,9 +61,9 @@ func (c *pdfCJK) glyphID(r rune) int {
 	return int(g)
 }
 
-// advance 取 rune 的千分比宽度（相对字号 1000 单位）。ppem 传
-// unitsPerEm 时 sfnt.GlyphAdvance 的结果即字体单位的 advance
-// （ppem=0 返回 0，不能用于取字体单位宽度）。
+// advance returns the rune's width in 1/1000 units relative to font size.
+// Passing unitsPerEm as ppem makes sfnt.GlyphAdvance return the advance in
+// font units (ppem=0 returns 0 and cannot be used for font-unit widths).
 func (c *pdfCJK) advance(r rune) float64 {
 	g := c.glyphID(r)
 	if g == 0 {
@@ -73,27 +76,29 @@ func (c *pdfCJK) advance(r rune) float64 {
 	return float64(adv) / c.units * 1000
 }
 
-// pdfRunCtx 为文本放置的度量上下文。
+// pdfRunCtx is the metrics context for text placement.
 type pdfRunCtx struct {
 	latin   *font.Widths
 	bold    *font.Widths
 	mono    *font.Widths
 	cjk     *pdfCJK
-	encByte map[rune]byte // rune → WinAnsi 字节（西文运行）
+	encByte map[rune]byte // rune -> WinAnsi byte (Latin runs)
 }
 
-// canLatin 判断 rune 能否经 WinAnsi 编码由 base14 字体输出。
+// canLatin reports whether the rune can be output by base14 fonts via
+// WinAnsi encoding.
 func (c *pdfRunCtx) canLatin(r rune) bool {
 	_, ok := c.encByte[r]
 	return ok
 }
 
-// useCJK 判断 rune 是否走 CJK 嵌入字体（Latin-1 外的非 WinAnsi 字符）。
+// useCJK reports whether the rune uses the embedded CJK font (non-WinAnsi
+// characters outside Latin-1).
 func (c *pdfRunCtx) useCJK(r rune) bool {
 	return c.cjk != nil && r > 0xFF && !c.canLatin(r)
 }
 
-// runWidth 量测一段文本在指定字体/字号下的宽度（pt）。
+// runWidth measures the width (pt) of text at the given font/size.
 func (c *pdfRunCtx) runWidth(runes []rune, lat *font.Widths, size float64) float64 {
 	var units float64
 	i := 0
@@ -121,9 +126,10 @@ func (c *pdfRunCtx) runWidth(runes []rune, lat *font.Widths, size float64) float
 	return units / 1000 * size
 }
 
-// placeText 输出一行文本：按脚本分段，每段一个绝对定位的 BT/ET
-// 块（x 依前段宽度推进）。返回结束 x。fontRes 为西文字体资源名
-// （/F1 / /F2 / /F4），lat 为对应度量表。
+// placeText emits one line of text: split into script segments, each an
+// absolutely positioned BT/ET block (x advances by the previous segment
+// width). Returns the ending x. fontRes is the Latin font resource name
+// (/F1 /F2 /F4), and lat is the corresponding metrics table.
 func (c *pdfRunCtx) placeText(b *strings.Builder, text, fontRes string, lat *font.Widths, size, x, y float64) float64 {
 	runes := []rune(text)
 	i := 0
@@ -160,7 +166,7 @@ func (c *pdfRunCtx) placeText(b *strings.Builder, text, fontRes string, lat *fon
 	return cur
 }
 
-// pdfImage 为内嵌图片载荷。
+// pdfImage is an embedded image payload.
 type pdfImage struct {
 	name string
 	data []byte
@@ -168,17 +174,19 @@ type pdfImage struct {
 	jpeg bool
 }
 
-// pdfPage 为一页渲染载荷。
+// pdfPage is a page render payload.
 type pdfPage struct {
 	w, h    float64
 	content strings.Builder
 }
 
-// PDF 把文档投影为 PDF 写入 w。按文档是否带版面几何自动选排版：
-// 带几何（正文/表格节点的 Prov.BBox）走行框版面保真（页面尺寸取
-// doc.Pages，节点按 Prov 包围盒放置，无包围盒按序排在页尾文本流）；
-// 无几何走 reflow（A4 或首页尺寸，自动分页与换行）。含非拉丁文本
-// 而未注入 WithPDFFont 时返回错误。
+// PDF projects the document into PDF written to w. Automatically selects
+// layout: with geometry (Prov.BBox on body/table nodes) uses line-box
+// layout fidelity (page sizes from doc.Pages, nodes placed by Prov bounding
+// box, nodes without a box placed sequentially in a trailing text flow);
+// without geometry uses reflow (A4 or first-page size, automatic pagination
+// and line wrapping). Returns an error if the document contains non-Latin
+// text without WithPDFFont injected.
 func PDF(doc *Document, w io.Writer, opts ...Option) error {
 	if doc == nil {
 		return ErrEmptySource
@@ -194,7 +202,7 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 		return os.ReadFile(ref)
 	}
 
-	// 嵌入字体。
+	// Embedded font.
 	var cjk *pdfCJK
 	if o.pdfFontPath != "" {
 		data, err := os.ReadFile(o.pdfFontPath)
@@ -208,7 +216,7 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 		cjk = &pdfCJK{font: f, raw: data, units: float64(f.UnitsPerEm()), used: map[rune]int{}}
 	}
 
-	// 西文度量与编码桥（先建表，供非拉丁判定与排版量测）。
+	// Latin metrics and encoding bridge (build tables first for non-Latin checks and layout measurement).
 	latin := font.Base14Widths("Helvetica", "WinAnsiEncoding", nil)
 	bold := font.Base14Widths("Helvetica-Bold", "WinAnsiEncoding", nil)
 	mono := font.Base14Widths("Courier", "WinAnsiEncoding", nil)
@@ -221,14 +229,15 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 			}
 		}
 	}
-	// WinAnsi 读取表把弯引号归一为 ASCII 直引号；写出方向补回弯引号→
-	// WinAnsi 码位（DOCX/HTML 文本常见），避免误判需嵌入 CJK 字体。
+	// WinAnsi read tables normalize curly quotes to ASCII straight quotes;
+	// the write direction restores curly quote -> WinAnsi code points (common
+	// in DOCX/HTML text) to avoid falsely requiring the embedded CJK font.
 	for r, code := range map[rune]byte{0x2018: 0x91, 0x2019: 0x92, 0x201C: 0x93, 0x201D: 0x94} {
 		encByte[r] = code
 	}
 	rc := &pdfRunCtx{latin: latin, bold: bold, mono: mono, cjk: cjk, encByte: encByte}
 
-	// 图片收集（JPEG 直嵌 / PNG 解码转 Flate；其余族跳过）。
+	// Image collection (JPEG embedded directly / PNG decoded to Flate; other formats skipped).
 	var imgs []pdfImage
 	imgName := map[int]string{}
 	imgSize := map[int][2]int{}
@@ -269,24 +278,24 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 		}
 	}
 
-	// 非拉丁检查（fail fast；覆盖正文文本、表格单元格与降级显示的替代文本）。
+	// Non-Latin check (fail fast; covers body text, table cells, and alt text shown on fallback).
 	if pdfDocNeedsFont(doc, rc.canLatin, imgName) && cjk == nil {
 		return fmt.Errorf("pdf: document contains non-Latin text; provide a CJK font via WithPDFFont")
 	}
 
-	// 页面。
+	// Pages.
 	pages := doc.Pages
 	if len(pages) == 0 {
 		pages = []Page{{Width: 595, Height: 842}}
 	}
 	var pp []pdfPage
 	if pdfHasGeometry(doc) {
-		// 行框版面保真。
+		// Line-box layout fidelity.
 		pp = make([]pdfPage, len(pages))
 		for i, p := range pages {
 			pp[i].w, pp[i].h = p.Width, p.Height
 		}
-		// 节点归页（保阅读序；非分页文档全部进首页）。
+		// Assign nodes to pages (preserving reading order; non-paginated documents put everything on the first page).
 		paginated := len(doc.Pages) > 0
 		var perPage [][]*Node
 		Walk(doc, func(n *Node) bool {
@@ -310,7 +319,7 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 			perPage[pi] = append(perPage[pi], n)
 			return true
 		})
-		// 逐页渲染内容流。
+		// Render content streams page by page.
 		for pi := range pp {
 			pageH := pp[pi].h
 			fallbackY := 60.0
@@ -366,7 +375,7 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 						size = 14
 					}
 					x = bb.X0
-					y = pageH - bb.Y1 + 0.8*h // 基线（prov 构造的镜像）
+					y = pageH - bb.Y1 + 0.8*h // baseline (mirror of prov construction)
 					if y < 8 {
 						y = 8
 					}
@@ -386,9 +395,10 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 	return pdfWrite(w, doc, pp, rc.cjk, imgs)
 }
 
-// pdfHasGeometry 判断文档是否带可用版面几何（正文/表格节点的
-// Prov.BBox）：带几何走行框版面保真，否则走 reflow。图片节点的
-// BBox 只用于宽高（如 DOCX 导出夹具），不算版面几何。
+// pdfHasGeometry reports whether the document has usable page geometry
+// (Prov.BBox on body/table nodes): with geometry uses line-box layout
+// fidelity, otherwise reflow. Picture node BBox is used only for width and
+// height (e.g. DOCX export fixture) and does not count as page geometry.
 func pdfHasGeometry(doc *Document) bool {
 	found := false
 	Walk(doc, func(n *Node) bool {
@@ -409,9 +419,10 @@ func pdfHasGeometry(doc *Document) bool {
 	return found
 }
 
-// pdfDocNeedsFont 判断投影文本里是否有 base14/WinAnsi 无法表示的
-// rune（正文、表格单元格与未内嵌媒体的替代文本；文档标题走 Info
-// 字符串不在此列）。
+// pdfDocNeedsFont reports whether projected text contains runes base14/
+// WinAnsi cannot represent (body text, table cells, and alt text of
+// non-embedded media; the document title goes through the Info string and
+// is not included).
 func pdfDocNeedsFont(doc *Document, canLatin func(rune) bool, imgName map[int]string) bool {
 	need := false
 	check := func(s string) {
@@ -455,14 +466,15 @@ func pdfDocNeedsFont(doc *Document, canLatin func(rune) bool, imgName map[int]st
 			checkTable(n.Table)
 		}
 		if n.Media != nil && imgName[n.Media.Index] == "" {
-			check(n.Media.Desc) // 仅媒体未内嵌（降级为文本）时检查
+			check(n.Media.Desc) // only check when media is not embedded (degraded to text)
 		}
 		return true
 	})
 	return need
 }
 
-// placeLine 放置一行（按行内换行拆多段基线，行距 1.25）。
+// placeLine places one line (splits inline newlines into multiple
+// baselines, line spacing 1.25).
 func (c *pdfRunCtx) placeLine(b *strings.Builder, text string, bold bool, size, x, y float64) {
 	lines := strings.Split(text, "\n")
 	cur := y
@@ -481,7 +493,8 @@ func (c *pdfRunCtx) placeLine(b *strings.Builder, text string, bold bool, size, 
 	}
 }
 
-// pdfTableText 表格降级为行文本（格内换行转空格，行内格用空格连接）。
+// pdfTableText degrades a table to row text (in-cell newlines become spaces,
+// cells in a row joined by spaces).
 func pdfTableText(n *Node) string {
 	td := n.Table
 	if td == nil {
@@ -494,7 +507,7 @@ func pdfTableText(n *Node) string {
 			cells := make([]string, len(row))
 			for j, cell := range row {
 				cells[j] = strings.ReplaceAll(cell.Text, "\n", " ")
-				for _, nt := range cell.NestedTables { // 嵌套平铺保持文本形态
+				for _, nt := range cell.NestedTables { // flatten nested tables to preserve text form
 					walk(nt)
 				}
 			}
@@ -517,13 +530,13 @@ func picMediaIdx(n *Node) int {
 	return -1
 }
 
-// imageRGB 为解码后的原始 RGB 行。
+// imageRGB is a decoded raw RGB buffer.
 type imageRGB struct {
 	w, h int
 	raw  []byte
 }
 
-// decodeImageRGB 解码 PNG（标准库注册族）为 RGB 行。
+// decodeImageRGB decodes PNG (standard library registered formats) into RGB rows.
 func decodeImageRGB(data []byte) (imageRGB, error) {
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -542,15 +555,17 @@ func decodeImageRGB(data []byte) (imageRGB, error) {
 	return imageRGB{w: b.Dx(), h: b.Dy(), raw: out}, nil
 }
 
-// num2s 定长两位小数（避免浮点尾数破坏确定性）。
+// num2s formats fixed two-decimal numbers (avoiding float noise breaking determinism).
 func num2s(v float64) string {
 	return strconv.FormatFloat(v, 'f', 2, 64)
 }
 
-// pdfWrite 组装对象、xref 与 trailer。对象号分配（写前算好保证引用
-// 一致）：1 Catalog，2 Pages，3.. 每页内容流+页对象，随后西文字体 ×3
-// （Helvetica/Helvetica-Bold/Courier）、CJK 对象组（Type0/Descendant/
-// FontDescriptor/FontFile2/ToUnicode/CIDToGIDMap）、图片、Info。
+// pdfWrite assembles objects, xref, and trailer. Object number allocation
+// (computed before writing to keep references consistent): 1 Catalog,
+// 2 Pages, 3.. per-page content stream + page object, then 3 Latin fonts
+// (Helvetica/Helvetica-Bold/Courier), the CJK object group
+// (Type0/Descendant/FontDescriptor/FontFile2/ToUnicode/CIDToGIDMap),
+// images, Info.
 func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, cjk *pdfCJK, imgs []pdfImage) error {
 	var out bytes.Buffer
 	out.WriteString("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
@@ -562,7 +577,7 @@ func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, cjk *pdfCJK, imgs []pdfI
 	}
 	endObj := func() { out.WriteString("endobj\n") }
 
-	// CJK 字形清单与稠密子集（写前一次性算好，对象账本依赖它）。
+	// CJK glyph list and dense subset (computed once before writing; the object ledger depends on it).
 	var glyphs []pdfGlyph
 	embedCJK := cjk != nil && len(cjk.used) > 0
 	var fontData []byte
@@ -593,7 +608,7 @@ func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, cjk *pdfCJK, imgs []pdfI
 	}
 	cjkBase := "Owl"
 	if cidToGid != nil {
-		cjkBase = "OWLSUB+Owl" // 子集字体名：6 位大写前缀 + "+"
+		cjkBase = "OWLSUB+Owl" // subset font name: 6 uppercase letters prefix + "+"
 	}
 
 	firstPageObj := 3
@@ -624,7 +639,7 @@ func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, cjk *pdfCJK, imgs []pdfI
 	infoObj := nextObj
 	nextObj++
 
-	// 1 Catalog / 2 Pages。
+	// 1 Catalog / 2 Pages.
 	startObj()
 	out.WriteString("<< /Type /Catalog /Pages 2 0 R >>\n")
 	endObj()
@@ -636,7 +651,7 @@ func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, cjk *pdfCJK, imgs []pdfI
 	fmt.Fprintf(&out, "<< /Type /Pages /Kids [%s] /Count %d >>\n", strings.Join(kids, " "), len(pp))
 	endObj()
 
-	// 页（资源字典引用后置对象号——对象账本已定）。
+	// Pages (resource dictionary references object numbers assigned later -- object ledger already fixed).
 	for pi := range pp {
 		startObj()
 		stream := pp[pi].content.String()
@@ -661,7 +676,7 @@ func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, cjk *pdfCJK, imgs []pdfI
 		endObj()
 	}
 
-	// 西文字体（base14 零嵌入）。
+	// Latin fonts (base14, zero embedding).
 	startObj()
 	out.WriteString("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\n")
 	endObj()
@@ -672,7 +687,7 @@ func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, cjk *pdfCJK, imgs []pdfI
 	out.WriteString("<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>\n")
 	endObj()
 
-	// CJK Type0 对象组。
+	// CJK Type0 object group.
 	if embedCJK {
 		var wArr strings.Builder
 		wArr.WriteString("[")
@@ -699,7 +714,7 @@ func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, cjk *pdfCJK, imgs []pdfI
 		startObj()
 		fmt.Fprintf(&out, "<< /Type /FontDescriptor /FontName /%s /Flags 4 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 %d 0 R >>\n", cjkBase, cjkFile)
 		endObj()
-		// FontFile2（子集或整字体，Flate 压缩）。
+		// FontFile2 (subset or whole font, Flate compressed).
 		var zf bytes.Buffer
 		zw := zlib.NewWriter(&zf)
 		zw.Write(fontData)
@@ -721,7 +736,7 @@ func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, cjk *pdfCJK, imgs []pdfI
 		}
 	}
 
-	// 图片。
+	// Images.
 	for i, im := range imgs {
 		startObj()
 		if im.jpeg {
@@ -741,7 +756,7 @@ func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, cjk *pdfCJK, imgs []pdfI
 		_ = imgObjs[i]
 	}
 
-	// Info。
+	// Info.
 	startObj()
 	fmt.Fprintf(&out, "<< /Producer (owl) /Title %s >>\n", pdfTextString(firstTitle(doc)))
 	endObj()
@@ -758,14 +773,14 @@ func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, cjk *pdfCJK, imgs []pdfI
 	return err
 }
 
-// pdfGlyph 为 ToUnicode/W 数组条目。
+// pdfGlyph is a ToUnicode/W array entry.
 type pdfGlyph struct {
 	gid int
 	r   rune
 	w   float64
 }
 
-// pdfToUnicode 生成 ToUnicode CMap 流对象体。
+// pdfToUnicode generates the ToUnicode CMap stream object body.
 func pdfToUnicode(glyphs []pdfGlyph) string {
 	var b strings.Builder
 	b.WriteString("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n")
@@ -781,7 +796,7 @@ func pdfToUnicode(glyphs []pdfGlyph) string {
 		fmt.Fprintf(&b, "%d beginbfchar\n", end-start)
 		for _, g := range glyphs[start:end] {
 			if g.r > 0xFFFF {
-				// 代理对（增补平面）。
+				// Surrogate pair (supplementary planes).
 				r := g.r - 0x10000
 				fmt.Fprintf(&b, "<%04X> <D%03X DC%03X>\n", g.gid, 0x800|(r>>10), 0xDC00|(r&0x3FF))
 				continue
@@ -794,13 +809,13 @@ func pdfToUnicode(glyphs []pdfGlyph) string {
 	return "<< /Length " + strconv.Itoa(b.Len()) + " >>\nstream\n" + b.String() + "\nendstream\n"
 }
 
-// pdfEscapeText 转义 Info 字典字符串（括号与反斜杠）。
+// pdfEscapeText escapes Info dictionary strings (parentheses and backslash).
 func pdfEscapeText(s string) string {
 	return strings.NewReplacer("\\", "\\\\", "(", "\\(", ")", "\\)", "\r", " ").Replace(s)
 }
 
-// pdfTextString 将文本编码为 PDF 文本串：ASCII 用字面串，非 ASCII 用
-// UTF-16BE 十六进制串（带 BOM；ISO 32000 7.9.2.2）。
+// pdfTextString encodes text as a PDF text string: ASCII uses a literal
+// string, non-ASCII uses UTF-16BE hex string (with BOM; ISO 32000 7.9.2.2).
 func pdfTextString(s string) string {
 	ascii := true
 	for _, r := range s {

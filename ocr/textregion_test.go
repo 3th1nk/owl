@@ -1,7 +1,8 @@
 package ocr_test
 
-// 区域二次识别（RecognizeTextRegion）：行内公式定位用的能力——对页面中的
-// 一个矩形区域单独再识别一次文字。用内嵌权重，无需外部环境。
+// Second-pass region recognition (RecognizeTextRegion): capability used for
+// inline formula localization -- re-recognize text in one rectangular region
+// of a page. Uses embedded weights, no external environment needed.
 
 import (
 	"image"
@@ -31,18 +32,18 @@ func TestRecognizeTextRegion(t *testing.T) {
 	d.DrawString("REGION TEXT CHECK")
 
 	rgb := rgbaToRGB(img)
-	// 区域取文字所在的一段（x 10~200, y 25~55）
+	// Region covering the text segment (x 10..200, y 25..55)
 	text, err := eng.RecognizeTextRegion(w, h, rgb, [4]float64{10, 25, 200, 55})
 	if err != nil {
 		t.Fatalf("RecognizeTextRegion: %v", err)
 	}
 	if text == "" {
-		t.Fatal("区域二次识别未产出文本")
+		t.Fatal("region second-pass recognition produced no text")
 	}
-	t.Logf("区域识别文本: %q", text)
+	t.Logf("region recognized text: %q", text)
 
-	// 过小的区域应返回空串而不报错
+	// Too-small regions return an empty string without error
 	if s, err := eng.RecognizeTextRegion(w, h, rgb, [4]float64{0, 0, 2, 2}); err != nil || s != "" {
-		t.Errorf("过小区域应返回空串且无错误: %q %v", s, err)
+		t.Errorf("too-small region should return empty string without error: %q %v", s, err)
 	}
 }

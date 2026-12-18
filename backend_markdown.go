@@ -13,8 +13,8 @@ import (
 	"github.com/yuin/goldmark/text"
 )
 
-// parseMarkdown 把 Markdown 解析为 IR：goldmark 语法树转换为节点树，
-// 标题与列表层级精确保留，行内样式（加粗、斜体等）不进 IR。
+// parseMarkdown parses Markdown into the IR: converts the goldmark AST to the
+// node tree, preserving heading and list hierarchy; inline styles (bold, italic, etc.) are dropped.
 func parseMarkdown(ctx context.Context, doc *Document, data []byte) error {
 	if err := ctxErr(ctx); err != nil {
 		return err
@@ -30,16 +30,16 @@ func parseMarkdown(ctx context.Context, doc *Document, data []byte) error {
 	return m.err
 }
 
-// mdParser 持有单次解析的上下文。
+// mdParser holds the state of a single parse.
 type mdParser struct {
 	doc        *Document
 	src        []byte
-	lineStarts []int // 每行起始偏移，用于把字符偏移换算为行号
+	lineStarts []int // per-line start offsets, used to map byte offsets to line numbers
 	ctx        context.Context
-	err        error // 取消错误（首个）
+	err        error // first cancellation error
 }
 
-// block 遍历块级子节点，逐一挂到 parent 下。
+// block walks block-level children and attaches each under parent.
 func (m *mdParser) block(n ast.Node, parent NodeID) {
 	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
 		if m.err == nil {
@@ -52,7 +52,7 @@ func (m *mdParser) block(n ast.Node, parent NodeID) {
 	}
 }
 
-// blockNode 把单个块级 AST 节点转换为 IR 节点并挂到 parent 下。
+// blockNode converts a single block-level AST node to an IR node under parent.
 func (m *mdParser) blockNode(n ast.Node, parent NodeID) {
 	switch n := n.(type) {
 	case *ast.Heading:
@@ -79,7 +79,7 @@ func (m *mdParser) blockNode(n ast.Node, parent NodeID) {
 	case *ast.ListItem:
 		node := m.newBlockNode(parent, n, 0)
 		node.Type = LabelListItem
-		// 首个文本块作为列表项正文；其余子块（嵌套列表等）挂为其子节点。
+		// The first text block is the list item body; remaining child blocks (nested lists, etc.) become its children.
 		for c := n.FirstChild(); c != nil; c = c.NextSibling() {
 			switch c.(type) {
 			case *ast.TextBlock, *ast.Paragraph:
@@ -105,23 +105,23 @@ func (m *mdParser) blockNode(n ast.Node, parent NodeID) {
 		node.Text = m.linesText(n)
 
 	case *ast.HTMLBlock:
-		// 对未知透明：HTML 块原样携带文本。
+		// Transparent for unknown content: HTML blocks carry their text as-is.
 		node := m.newBlockNode(parent, n, 0)
 		node.Type = LabelUnknown
 		node.Text = m.linesText(n)
 
 	case *ast.Blockquote:
-		// 引用块无独立语义，内部块提升到上一层。
+		// Blockquotes have no standalone semantics; inner blocks are promoted to the parent level.
 		m.block(n, parent)
 
 	case *ast.ThematicBreak:
-		// 分隔线无内容语义。
+		// Thematic breaks have no content semantics.
 
 	case *extast.Table:
 		m.table(n, parent)
 
 	default:
-		// 未知块类型以 unknown 原样携带。
+		// Unknown block types are carried as-is as unknown.
 		node := m.newBlockNode(parent, n, 0)
 		node.Type = LabelUnknown
 		if n.Lines() != nil {
@@ -130,7 +130,7 @@ func (m *mdParser) blockNode(n ast.Node, parent NodeID) {
 	}
 }
 
-// table 把表格 AST 转换为 IR 表格节点，表头行做标记。
+// table converts a table AST to an IR table node, marking header cells.
 func (m *mdParser) table(n *extast.Table, parent NodeID) {
 	node := m.newBlockNode(parent, n, 0)
 	node.Type = LabelTable
@@ -139,7 +139,7 @@ func (m *mdParser) table(n *extast.Table, parent NodeID) {
 	for row := n.FirstChild(); row != nil; row = row.NextSibling() {
 		switch r := row.(type) {
 		case *extast.TableHeader:
-			// 表头单元格直接挂在 TableHeader 下，没有行中间层。
+			// Header cells hang directly under TableHeader, with no intermediate row.
 			td.Cells = append(td.Cells, m.tableCells(r, true))
 		case *extast.TableRow:
 			td.Cells = append(td.Cells, m.tableCells(r, false))
@@ -154,7 +154,7 @@ func (m *mdParser) table(n *extast.Table, parent NodeID) {
 	node.Table = td
 }
 
-// tableCells 把一行（或表头）的子单元格转换为 Cell 切片。
+// tableCells converts the child cells of a row (or header) to a Cell slice.
 func (m *mdParser) tableCells(row ast.Node, header bool) []Cell {
 	var cells []Cell
 	for c := row.FirstChild(); c != nil; c = c.NextSibling() {
@@ -163,7 +163,7 @@ func (m *mdParser) tableCells(row ast.Node, header bool) []Cell {
 	return cells
 }
 
-// newBlockNode 创建块级 IR 节点，填内容层与首行溯源。
+// newBlockNode creates a block-level IR node with body layer and first-line provenance.
 func (m *mdParser) newBlockNode(parent NodeID, n ast.Node, level int) *Node {
 	id := m.doc.NewNode()
 	node := m.doc.Node(id)
@@ -177,7 +177,7 @@ func (m *mdParser) newBlockNode(parent NodeID, n ast.Node, level int) *Node {
 	return node
 }
 
-// linesText 拼接块节点的全部文本行。
+// linesText concatenates all text lines of a block node.
 func (m *mdParser) linesText(n ast.Node) string {
 	var b strings.Builder
 	if lines := n.Lines(); lines != nil {
@@ -189,19 +189,19 @@ func (m *mdParser) linesText(n ast.Node) string {
 	return b.String()
 }
 
-// inlineText 提取行内内容的纯文本。
+// inlineText extracts the plain text of inline content.
 func (m *mdParser) inlineText(n ast.Node) string {
 	return m.inlineTextFor(n, -1)
 }
 
-// inlineTextFor 提取行内文本并把链接/图片挂到指定节点。
+// inlineTextFor extracts inline text and records links/images under owner.
 func (m *mdParser) inlineTextFor(n ast.Node, owner NodeID) string {
 	var b strings.Builder
 	m.writeInline(&b, n, owner)
 	return b.String()
 }
 
-// inlineWithMedia 提取行内文本，图片节点另建 picture 子节点挂到 owner 下。
+// inlineWithMedia extracts inline text and creates picture children under owner for image nodes.
 func (m *mdParser) inlineWithMedia(n ast.Node, owner NodeID) string {
 	var b strings.Builder
 	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
@@ -214,8 +214,8 @@ func (m *mdParser) inlineWithMedia(n ast.Node, owner NodeID) string {
 	return b.String()
 }
 
-// writeInline 递归拼接行内节点的文本（owner 为所在块节点，链接
-// 地址记入其属性）。
+// writeInline recursively concatenates inline node text (owner is the enclosing
+// block node; link destinations are recorded on it).
 func (m *mdParser) writeInline(b *strings.Builder, n ast.Node, owner NodeID) {
 	switch n := n.(type) {
 	case *ast.Text:
@@ -245,7 +245,7 @@ func (m *mdParser) writeInline(b *strings.Builder, n ast.Node, owner NodeID) {
 	}
 }
 
-// recordLink 把链接地址追加到所在节点的 Links。
+// recordLink appends a link destination to the owning node's Links.
 func (m *mdParser) recordLink(href string, owner NodeID) {
 	if href == "" || owner < 0 {
 		return
@@ -257,7 +257,7 @@ func (m *mdParser) recordLink(href string, owner NodeID) {
 	node.Links = append(node.Links, href)
 }
 
-// addPicture 把图片 AST 节点登记为媒体引用并建 picture 子节点。
+// addPicture registers an image AST node as a media reference and creates a picture child.
 func (m *mdParser) addPicture(img *ast.Image, parent NodeID) {
 	idx := len(m.doc.Media)
 	m.doc.Media = append(m.doc.Media, Media{Ref: string(img.Destination)})
@@ -270,13 +270,13 @@ func (m *mdParser) addPicture(img *ast.Image, parent NodeID) {
 	m.doc.AddChild(parent, id)
 }
 
-// lineAt 把字符偏移换算为行号（1 起）。
+// lineAt maps a byte offset to a 1-based line number.
 func (m *mdParser) lineAt(offset int) int {
 	i := sort.Search(len(m.lineStarts), func(i int) bool { return m.lineStarts[i] > offset })
 	return i
 }
 
-// lineStarts 计算每行的起始偏移。
+// lineStarts computes the start offset of each line.
 func lineStarts(data []byte) []int {
 	starts := []int{0}
 	for i, b := range data {

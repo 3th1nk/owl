@@ -7,9 +7,10 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
-// 网格渐变着色（ShadingType 4–7）：自由/格点 Gouraud 三角网与 Coons/
-// 张量积 Bezier 面片。解码与细分参照 pdf.js（pattern.js MeshShading），
-// 渲染把三角网逐三角形按重心插值颜色累积后一次混合。
+// Mesh shading (ShadingType 4-7): free/lattice Gouraud triangle meshes and
+// Coons/tensor-product Bezier patches. Decoding and subdivision follow pdf.js
+// (pattern.js MeshShading); rendering accumulates per-triangle barycentric
+// color interpolation into the mesh and blends once.
 
 type meshVertex struct {
 	x, y float64
@@ -25,7 +26,7 @@ type meshData struct {
 
 type meshCoord struct{ x, y float64 }
 
-// meshBitReader 为大端位读取器（坐标/分量/标志字段）。
+// meshBitReader is a big-endian bit reader (coordinates/components/flag fields).
 type meshBitReader struct {
 	data []byte
 	pos  int
@@ -132,7 +133,7 @@ func (mp *meshParser) readColor() (rgbColor, bool) {
 	return csValsToRGB(mp.cs, comps), true
 }
 
-// parseMeshShading 解码 ShadingType 4–7 流数据到 sh.mesh。
+// parseMeshShading decodes ShadingType 4-7 stream data into sh.mesh.
 func (r *renderer) parseMeshShading(sh *shading, stm *syntax.Stream, st int) error {
 	dict := stm.Dict
 	bpc := int(intOf(r.resolve(dict.Get("BitsPerCoordinate"))))
@@ -420,7 +421,7 @@ func (mp *meshParser) parsePatches(st, bpf int) ([]meshCoord, []rgbColor, []patc
 			cs[1] = ci + 1
 		}
 		if st == 6 {
-			// 由四条边界曲线按 Coons 公式合成内部 4 个控制点
+			// Synthesize the 4 interior control points from the four boundary curves via the Coons formula
 			c11 := func() meshCoord {
 				a0, a15, a4, a1 := at(ps[0]), at(ps[15]), at(ps[4]), at(ps[1])
 				a12, a3, a13, a7 := at(ps[12]), at(ps[3]), at(ps[13]), at(ps[7])
@@ -604,12 +605,12 @@ func buildPatchMesh(coords []meshCoord, colors []rgbColor, patches []patchRef) *
 	return out
 }
 
-// meshAccum 为像素在 2×2 子采样下的颜色/覆盖累积器。
+// meshAccum accumulates color/coverage per pixel under 2x2 subsampling.
 type meshAccum struct {
 	w, r, g, b float32
 }
 
-// paintMeshShading 将网格渐变三角网栅格化到当前裁剪区并按一次混合写入。
+// paintMeshShading rasterizes the mesh shading triangle net into the current clip region and blends it in one pass.
 func (r *renderer) paintMeshShading(sh *shading, shadeToDev matrix, clip *clipMask, pathCov *coverage, alpha float64, mode blendMode) {
 	if sh == nil || sh.mesh == nil || alpha <= 0 || len(sh.mesh.tris) == 0 {
 		return
@@ -658,7 +659,7 @@ func (r *renderer) paintMeshShading(sh *shading, shadeToDev matrix, clip *clipMa
 	if x1 <= x0 || y1 <= y0 {
 		return
 	}
-	// 背景色（可选）：先铺满可见区域，再叠加网格。
+	// Optional background color: fill the visible region first, then overlay the mesh.
 	if sh.background != nil {
 		for y := y0; y < y1; y++ {
 			for x := x0; x < x1; x++ {
@@ -689,7 +690,7 @@ func (r *renderer) paintMeshShading(sh *shading, shadeToDev matrix, clip *clipMa
 		dx, dy := shadeToDev.apply(v.x, v.y)
 		dev[i] = meshVertex{x: dx, y: dy, c: v.c}
 	}
-	// 三角网设备包围盒，进一步缩窄扫描范围。
+	// Mesh device bounding box, narrowing the scan range further.
 	meshMinX, meshMinY := math.Inf(1), math.Inf(1)
 	meshMaxX, meshMaxY := math.Inf(-1), math.Inf(-1)
 	for _, v := range dev {
@@ -772,7 +773,7 @@ func (r *renderer) paintMeshShading(sh *shading, shadeToDev matrix, clip *clipMa
 						for sx := 0.25; sx < 1; sx += 0.5 {
 							sxf := float64(x) + sx
 							dx0 := sxf - p0.x
-							// 重心权重：w0 对应 p0，w1 对应 p1，w2 对应 p2
+							// Barycentric weights: w0 for p0, w1 for p1, w2 for p2
 							w1 := (dx0*(p2.y-p0.y) - (p2.x-p0.x)*dy1) * invArea
 							w2 := ((p1.x-p0.x)*dy1 - dx0*(p1.y-p0.y)) * invArea
 							w0 := 1 - w1 - w2

@@ -10,17 +10,17 @@ func TestParseRTFParagraphs(t *testing.T) {
 	data := `{\rtf1\ansi\deff0{\fonttbl{\f0\fnil\fcharset0 Arial;}}Hello world\par Second paragraph\par}`
 	doc := parseSource(t, "a.rtf", data)
 	if doc.Format != FormatRTF {
-		t.Fatalf("Format = %q, 期望 rtf", doc.Format)
+		t.Fatalf("Format = %q, want rtf", doc.Format)
 	}
 	nodes := bodyNodes(t, doc)
 	if len(nodes) != 2 {
-		t.Fatalf("节点数 = %d, 期望 2: %+v", len(nodes), nodes)
+		t.Fatalf("node count = %d, want 2: %+v", len(nodes), nodes)
 	}
 	if nodes[0].Type != LabelText || nodes[0].Text != "Hello world" {
-		t.Errorf("段落 1 不符: %+v", nodes[0])
+		t.Errorf("paragraph 1 mismatch: %+v", nodes[0])
 	}
 	if nodes[1].Text != "Second paragraph" {
-		t.Errorf("段落 2 不符: %q", nodes[1].Text)
+		t.Errorf("paragraph 2 mismatch: %q", nodes[1].Text)
 	}
 }
 
@@ -29,17 +29,17 @@ func TestParseRTFHeadingAndStyle(t *testing.T) {
 	doc := parseSource(t, "h.rtf", data)
 	nodes := bodyNodes(t, doc)
 	if len(nodes) != 2 {
-		t.Fatalf("节点数 = %d, 期望 2: %+v", len(nodes), nodes)
+		t.Fatalf("node count = %d, want 2: %+v", len(nodes), nodes)
 	}
 	h := nodes[0]
 	if h.Type != LabelTitle || h.Level != 1 || h.Text != "Heading One" {
-		t.Errorf("标题不符: %+v", h)
+		t.Errorf("heading mismatch: %+v", h)
 	}
 	if h.Style == nil || !h.Style.Bold || h.Style.FontName != "Times New Roman" || h.Style.FontSize != 16 {
-		t.Errorf("标题样式不符: %+v", h.Style)
+		t.Errorf("heading style mismatch: %+v", h.Style)
 	}
 	if nodes[1].Type != LabelText || nodes[1].Text != "Body text" {
-		t.Errorf("正文不符: %+v", nodes[1])
+		t.Errorf("body text mismatch: %+v", nodes[1])
 	}
 }
 
@@ -48,10 +48,10 @@ func TestParseRTFUnicodeAndCodepage(t *testing.T) {
 	doc := parseSource(t, "u.rtf", data)
 	nodes := bodyNodes(t, doc)
 	if len(nodes) != 2 {
-		t.Fatalf("节点数 = %d, 期望 2: %+v", len(nodes), nodes)
+		t.Fatalf("node count = %d, want 2: %+v", len(nodes), nodes)
 	}
 	if nodes[0].Text != "你好" || nodes[1].Text != "你好" {
-		t.Errorf("编码解码不符: %q / %q", nodes[0].Text, nodes[1].Text)
+		t.Errorf("codepage decoding mismatch: %q / %q", nodes[0].Text, nodes[1].Text)
 	}
 }
 
@@ -60,24 +60,24 @@ func TestParseRTFTable(t *testing.T) {
 	doc := parseSource(t, "t.rtf", data)
 	root := doc.Node(doc.Root)
 	if len(root.Children) != 2 {
-		t.Fatalf("顶层节点数 = %d, 期望 2", len(root.Children))
+		t.Fatalf("top-level node count = %d, want 2", len(root.Children))
 	}
 	tbl := doc.Node(root.Children[0])
 	if tbl.Type != LabelTable || tbl.Table == nil {
-		t.Fatalf("首个节点应为表格: %+v", tbl)
+		t.Fatalf("first node should be a table: %+v", tbl)
 	}
 	td := tbl.Table
 	if td.Rows != 2 || td.Cols != 2 {
-		t.Fatalf("表格规模 = %dx%d, 期望 2x2: %+v", td.Rows, td.Cols, td.Cells)
+		t.Fatalf("table size = %dx%d, want 2x2: %+v", td.Rows, td.Cols, td.Cells)
 	}
 	if td.Cells[0][0].Text != "合并" || td.Cells[0][0].ColSpan != 2 || len(td.Cells[0]) != 2 || td.Cells[0][1].Text != "" {
-		t.Errorf("水平合并格不符: %+v", td.Cells[0])
+		t.Errorf("horizontal merge cell mismatch: %+v", td.Cells[0])
 	}
 	if td.Cells[1][0].Text != "A2" || td.Cells[1][1].Text != "B2" {
-		t.Errorf("第二行不符: %+v", td.Cells[1])
+		t.Errorf("second row mismatch: %+v", td.Cells[1])
 	}
 	if after := doc.Node(root.Children[1]); after.Type != LabelText || after.Text != "After" {
-		t.Errorf("表后段落不符: %+v", after)
+		t.Errorf("paragraph after table mismatch: %+v", after)
 	}
 }
 
@@ -93,16 +93,16 @@ func TestParseRTFVerticalMerge(t *testing.T) {
 		return true
 	})
 	if td == nil {
-		t.Fatal("未找到表格")
+		t.Fatal("table not found")
 	}
 	if td.Rows != 2 || td.Cols != 2 {
-		t.Fatalf("表格规模 = %dx%d: %+v", td.Rows, td.Cols, td.Cells)
+		t.Fatalf("table size = %dx%d: %+v", td.Rows, td.Cols, td.Cells)
 	}
 	if td.Cells[0][0].RowSpan != 2 || td.Cells[0][0].Text != "A" {
-		t.Errorf("垂直合并首格不符: %+v", td.Cells[0][0])
+		t.Errorf("vertical merge first cell mismatch: %+v", td.Cells[0][0])
 	}
 	if td.Cells[1][0].Text != "" || td.Cells[1][1].Text != "C" {
-		t.Errorf("垂直合并覆盖格/邻格不符: %+v", td.Cells[1])
+		t.Errorf("vertical merge covered/adjacent cell mismatch: %+v", td.Cells[1])
 	}
 }
 
@@ -125,13 +125,13 @@ func TestParseRTFLayers(t *testing.T) {
 		return true
 	})
 	if len(body) != 2 || body[len(body)-1] != "More" || body[0] != "Body" {
-		t.Errorf("正文不符: %q", body)
+		t.Errorf("body mismatch: %q", body)
 	}
 	if len(notes) != 1 || notes[0] != "Note text" {
-		t.Errorf("脚注层不符: %q", notes)
+		t.Errorf("footnote layer mismatch: %q", notes)
 	}
 	if len(furniture) != 1 || furniture[0] != "Head text" {
-		t.Errorf("页眉页脚层不符: %q", furniture)
+		t.Errorf("header/footer layer mismatch: %q", furniture)
 	}
 }
 
@@ -140,25 +140,26 @@ func TestParseRTFList(t *testing.T) {
 	doc := parseSource(t, "l.rtf", data)
 	root := doc.Node(doc.Root)
 	if len(root.Children) != 1 {
-		t.Fatalf("顶层节点数 = %d, 期望 1: %+v", len(root.Children), root.Children)
+		t.Fatalf("top-level node count = %d, want 1: %+v", len(root.Children), root.Children)
 	}
 	g := doc.Node(root.Children[0])
 	if g.Type != LabelGroup || g.Group.Kind != GroupList {
-		t.Fatalf("列表容器不符: %+v", g)
+		t.Fatalf("list container mismatch: %+v", g)
 	}
 	if got := g.Attrs["rtf.ordered"]; got != false {
-		t.Errorf("项目符号列表应为无序: %v", got)
+		t.Errorf("bullet list should be unordered: %v", got)
 	}
 	if len(g.Children) != 2 {
-		t.Fatalf("列表项数 = %d, 期望 2", len(g.Children))
+		t.Fatalf("list item count = %d, want 2", len(g.Children))
 	}
 	if it := doc.Node(g.Children[0]); it.Type != LabelListItem || !strings.Contains(it.Text, "Item one") {
-		t.Errorf("列表项不符: %+v", it)
+		t.Errorf("list item mismatch: %+v", it)
 	}
 }
 
-// TestParseRTFListNumbering 无 \listtext 时按 listtable/listoverridetable
-// 定义生成编号标记（含 \lfolevel 起始值覆盖）。
+// TestParseRTFListNumbering checks that without \listtext, markers are generated
+// from listtable/listoverridetable definitions (including \lfolevel start value
+// override).
 func TestParseRTFListNumbering(t *testing.T) {
 	data := `{\rtf1\ansi{\*\listtable{\list\listid123\listtemplateid1{\listlevel\levelnfc0\levelstartat1}{\listlevel\levelnfc23\levelstartat1}}}` +
 		`{\*\listoverridetable{\listoverride\listid123\ls1\listoverridecount0}` +
@@ -176,12 +177,12 @@ func TestParseRTFListNumbering(t *testing.T) {
 	})
 	got := strings.Join(markers, ",")
 	if got != "1.,2.,5." {
-		t.Errorf("列表标记 = %q, 期望 1.,2.,5.", got)
+		t.Errorf("list markers = %q, want 1.,2.,5.", got)
 	}
 }
 
-// TestParseRTFPictAndLink 验证 RTF HYPERLINK 域（Node.Links）与 \pict
-// 图片（Media/ResourceStore 与 picture 节点）。
+// TestParseRTFPictAndLink verifies RTF HYPERLINK fields (Node.Links) and \pict
+// images (Media/ResourceStore and picture nodes).
 func TestParseRTFPictAndLink(t *testing.T) {
 	png := testPNG(t)
 	hexStr := hex.EncodeToString(png)
@@ -207,20 +208,20 @@ func TestParseRTFPictAndLink(t *testing.T) {
 		return true
 	})
 	if !linkOK {
-		t.Error("RTF HYPERLINK 域链接未落到 Node.Links")
+		t.Error("RTF HYPERLINK field link missing from Node.Links")
 	}
 	if len(doc.Media) != 1 || doc.Media[0].MIMEType != "image/png" || doc.Media[0].Name != "pict-0.png" {
-		t.Fatalf("RTF 图片媒体不符: %+v", doc.Media)
+		t.Fatalf("RTF picture media mismatch: %+v", doc.Media)
 	}
 	if store.written["pict-0.png"] == nil || len(store.written["pict-0.png"]) != len(png) {
-		t.Errorf("RTF 图片字节未写入存储: %d 字节", len(store.written["pict-0.png"]))
+		t.Errorf("RTF picture bytes not written to store: %d bytes", len(store.written["pict-0.png"]))
 	}
 	if pics != 1 {
-		t.Errorf("RTF picture 节点数 = %d, 期望 1", pics)
+		t.Errorf("RTF picture node count = %d, want 1", pics)
 	}
 }
 
-// TestParseRTFMetadata 验证 \info 元数据（title/author/.../日期）进根属性。
+// TestParseRTFMetadata verifies \info metadata (title/author/.../dates) goes to root attributes.
 func TestParseRTFMetadata(t *testing.T) {
 	data := `{\rtf1\ansi{\info{\title My Title}{\author Alice}{\subject Subject}{\keywords k1;k2}{\doccomm A note}{\company ACME}{\creatim\yr2024\mo3\dy5\hr10\min20\sec30}{\revtim\yr2024\mo4\dy6}}Body\par}`
 	doc := parseSource(t, "meta.rtf", data)
@@ -237,16 +238,17 @@ func TestParseRTFMetadata(t *testing.T) {
 	}
 	for k, v := range want {
 		if got, _ := root.Attrs[k].(string); got != v {
-			t.Errorf("%s = %q, 期望 %q", k, got, v)
+			t.Errorf("%s = %q, want %q", k, got, v)
 		}
 	}
 	if !strings.Contains(collectText(doc), "Body") {
-		t.Error("元数据捕获影响正文段落")
+		t.Error("metadata capture affected body paragraphs")
 	}
 }
 
-// TestParseRTFMathAndObject 验证 RTF Office Math（\mmath→OMML→LaTeX）、
-// 纯公式段提升为公式块与 \object \result 缓存文本保留。
+// TestParseRTFMathAndObject verifies RTF Office Math (\mmath->OMML->LaTeX),
+// pure formula paragraphs promoted to formula blocks, and \object \result
+// cached text preserved.
 func TestParseRTFMathAndObject(t *testing.T) {
 	data := `{\rtf1\ansi pre{\mmath {\*\moMath {\mr{\mt x}}{\mr +}{\mf {\mnum {\mr 1}}{\mden {\mr 2}}}}}post\par` +
 		`{\mmath {\*\moMathPara {\moMath {\mr{\mt y}}}}}` +
@@ -260,19 +262,20 @@ func TestParseRTFMathAndObject(t *testing.T) {
 		return true
 	})
 	if len(formulas) != 1 || !strings.Contains(formulas[0], `y`) {
-		t.Fatalf("行间公式节点不符: %q", formulas)
+		t.Fatalf("display formula node mismatch: %q", formulas)
 	}
 	txt := collectText(doc)
 	if !strings.Contains(txt, `pre$x+\frac{1}{2}$post`) {
-		t.Errorf("行内公式未进入段落文本: %q", txt)
+		t.Errorf("inline formula missing from paragraph text: %q", txt)
 	}
 	if !strings.Contains(txt, "cached text") {
-		t.Errorf("\\object \\result 缓存文本丢失: %q", txt)
+		t.Errorf("\\object \\result cached text lost: %q", txt)
 	}
 }
 
-// TestSampleRTFMath 验证 LibreOffice 导出的 \mmath 公式夹具（含 fallback pict，
-// 公式解析成功时不应泄漏为图片）。
+// TestSampleRTFMath verifies a LibreOffice-exported \mmath formula fixture
+// (including fallback pict; it must not leak as a picture when formula parsing
+// succeeds).
 func TestSampleRTFMath(t *testing.T) {
 	doc := parseFile(t, "testdata/rtf/sample-rtf-math.rtf")
 	var formulas []string
@@ -283,19 +286,20 @@ func TestSampleRTFMath(t *testing.T) {
 		return true
 	})
 	if len(formulas) != 1 || !strings.Contains(formulas[0], `\sqrt{a}`) {
-		t.Fatalf("公式节点不符: %q", formulas)
+		t.Fatalf("formula node mismatch: %q", formulas)
 	}
 	txt := collectText(doc)
 	if !strings.Contains(txt, `$\begin{aligned}x \\ +\frac{1}{2}\end{aligned}$`) {
-		t.Errorf("行内公式文本不符: %q", txt)
+		t.Errorf("inline formula text mismatch: %q", txt)
 	}
 	if len(doc.Media) != 0 {
-		t.Errorf("mmath fallback pict 不应泄漏为图片: %+v", doc.Media)
+		t.Errorf("mmath fallback pict should not leak as a picture: %+v", doc.Media)
 	}
 }
 
-// TestParseRTFNonShppictAndMathPictFallback 验证 nonshppict 不重复提图，
-// 以及 \mmath 解析失败时回退组内 pict。
+// TestParseRTFNonShppictAndMathPictFallback verifies nonshppict does not
+// extract duplicate pictures, and \mmath falls back to the pict inside the group
+// when parsing fails.
 func TestParseRTFNonShppictAndMathPictFallback(t *testing.T) {
 	data := `{\rtf1\ansi {\*\shppict{\pict\pngblip 89504e47}}{\nonshppict{\pict\pngblip 89504e47}}\par` +
 		`{\mmath {\pict\pngblip 89504e47}}\par}`
@@ -305,7 +309,7 @@ func TestParseRTFNonShppictAndMathPictFallback(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 	if len(doc.Media) != 2 {
-		t.Fatalf("媒体数 = %d, 期望 2（shppict 一张 + 公式失败 fallback 一张）: %+v", len(doc.Media), doc.Media)
+		t.Fatalf("media count = %d, want 2 (one shppict + one formula fallback): %+v", len(doc.Media), doc.Media)
 	}
 	pics := 0
 	Walk(doc, func(n *Node) bool {
@@ -315,6 +319,6 @@ func TestParseRTFNonShppictAndMathPictFallback(t *testing.T) {
 		return true
 	})
 	if pics != 2 {
-		t.Errorf("picture 节点数 = %d, 期望 2", pics)
+		t.Errorf("picture node count = %d, want 2", pics)
 	}
 }

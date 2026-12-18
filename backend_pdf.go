@@ -15,10 +15,12 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
-// parsePDF 把 PDF 的文本层投影为 IR：页树展开为页面事实，内容流
-// 解释为字符事实并聚合成行，按栏排出阅读顺序，再经结构装配区分
-// 页眉页脚、标题层级、列表与线框表格。注入 OCR 引擎后，无文本层的
-// 扫描页另行识别并接入版面/表格/公式装配。
+// parsePDF projects the PDF text layer into IR: expands the page tree into
+// page facts, interprets content streams into glyph facts grouped into lines,
+// orders reading by column, then runs structural assembly to distinguish
+// header/footer, heading levels, lists, and ruled tables. With an OCR engine
+// injected, scanned pages without a text layer are recognized separately and
+// fed into layout/table/formula assembly.
 func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions) error {
 	pdf, err := syntax.OpenWithContext(ctx, data, syntax.DefaultLimits(), opts.password)
 	if err != nil {
@@ -36,9 +38,10 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	if len(pages) == 0 {
 		return fmt.Errorf("pdf: no pages")
 	}
-	// 页码选择（WithPages）：只解析选中的页（含跳过其 OCR 推理），
-	// IR 页码保持原文档页码不重排（RAG 溯源口径）。书签与结构树
-	// /Pg 的页定位索引按原始页序构建，须在过滤前留底。
+	// Page selection (WithPages): parse only selected pages (including skipping
+	// their OCR inference); IR page numbers keep the original document page
+	// numbers (RAG provenance convention). Outline and structure-tree /Pg page
+	// indices are built from the original page order and must be captured before filtering.
 	origPages := pages
 	pageNums := make([]int, len(pages))
 	for i := range pageNums {
@@ -62,11 +65,11 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		}
 		pages = filtered
 	}
-	// Tagged PDF 结构树（若有）：结构标题标记供装配层锚定层级，
-	// 解释器同步开启标记内容追踪（Glyph 携带 SP/MCID）。
+	// Tagged PDF structure tree (if any): structure heading marks let assembly
+	// anchor levels, and the interpreter enables marked-content tracking (Glyphs carry SP/MCID).
 	structData := pdf.StructTree()
 	spOf, propsOf := structParentResolvers(pdf)
-	// /Alt 几何收集:图像放置(对象号 → 包围盒)按页累积。
+	// /Alt geometry collection: image placements (object number -> bbox) accumulated per page.
 	pageAltGeom := make([]map[int][4]float64, len(pages))
 	altHook := func(pi int) func(int, [4]float64) {
 		if structData == nil || len(structData.AltItems) == 0 {
@@ -80,9 +83,11 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			}
 		}
 	}
-	// PDF 内嵌图片提取（WithPDFMedia + ResourceStore 注入时启用）：
-	// 图像 Do 放置（对象号 → 包围盒）按页收集，第二遍投影时提取落盘
-	// 并按阅读序产出图片节点。同对象同页去重（平铺水印类只记首处）。
+	// PDF embedded image extraction (enabled with WithPDFMedia + ResourceStore):
+	// image Do placements (object number -> bbox) are collected per page; the
+	// second pass extracts and stores them and emits picture nodes in reading
+	// order. Same object on the same page is deduplicated (tiled watermarks record
+	// only the first placement).
 	pageMediaPlacements := make([][]mediaPlacement, len(pages))
 	mediaHook := func(pi int) func(int, [4]float64) {
 		if !opts.pdfMedia || opts.store == nil {
@@ -97,8 +102,9 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			pageMediaPlacements[pi] = append(pageMediaPlacements[pi], mediaPlacement{refNum: refNum, bbox: bbox})
 		}
 	}
-	// 结构树表格过滤：1×1 单格与多列单内容列布局表（如 LO/Word 的
-	// "空白 spacer 列 + 正文列"版面块）对 RAG 无表格增益，降回文本流。
+	// Structure-tree table filter: 1x1 single-cell and multi-column single-content
+	// layout tables (e.g. LO/Word "empty spacer column + body column" layout blocks)
+	// give no table benefit for RAG and fall back to text flow.
 	var structTables []*syntax.StructTable
 	if structData != nil {
 		for _, tbl := range structData.Tables {
@@ -108,7 +114,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			structTables = append(structTables, tbl)
 		}
 	}
-	// 结构树表格的内容项键集：命中行从线框检测与文本流中排除。
+	// Content-item key set of structure-tree tables: matching lines are excluded from ruled-table detection and text flow.
 	var tableMarks map[int64]bool
 	if len(structTables) > 0 {
 		tableMarks = map[int64]bool{}
@@ -123,7 +129,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		}
 	}
 
-	// 第一遍：逐页解释内容流，聚合行事实并检测线框表格。
+	// First pass: interpret content streams page by page, group line facts, and detect ruled tables.
 	var allLines [][]assemble.Line
 	pageSizes := make([]Page, len(pages))
 	pageTables := make([][]*assemble.Table, len(pages))
@@ -135,38 +141,39 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	ocrLines := make([][]assemble.Line, len(pages))
 	ocrClasses := make([][]string, len(pages))
 	ocrRegion := make([][]int, len(pages))
-	ocrLineOls := make([][]int, len(pages))         // 每个装配行对应的原始 OCR 行下标
-	ocrTableSkip := make([][]bool, len(pages))      // 版面表格区域已出表的行：文本流剔除
-	ocrFormulas := make([][]ocrFormula, len(pages)) // 版面公式区域识别结果
-	ocrFormulaSkip := make([][]bool, len(pages))    // 公式区域内的行：文本流剔除
-	pageIW := make([]int, len(pages))               // OCR 页的整页图尺寸（公式区域换算用）
+	ocrLineOls := make([][]int, len(pages))         // original OCR line index for each assembled line
+	ocrTableSkip := make([][]bool, len(pages))      // lines emitted by layout table regions: excluded from text flow
+	ocrFormulas := make([][]ocrFormula, len(pages)) // layout formula region recognition results
+	ocrFormulaSkip := make([][]bool, len(pages))    // lines inside formula regions: excluded from text flow
+	pageIW := make([]int, len(pages))               // full-page image size of OCR pages (for formula region scaling)
 	pageIH := make([]int, len(pages))
 	ocrTables := make([][]*assemble.Table, len(pages))
 	var ag []interpret.Glyph
 	for pi, pageDict := range pages {
 		if err := pdf.Context().Err(); err != nil {
-			return err // G4：页间检查点，病态文档按时中止
+			return err // G4: inter-page checkpoint; pathological documents abort on time
 		}
 		w, h := pageBox(pdf, pageDict)
 		pageSizes[pi] = Page{Width: w, Height: h}
 		fonts := pageFonts(pdf, pageDict, opts)
 		glyphs, paths := pageGlyphs(pdf, pageDict, fonts, opts, structData != nil, spOf, propsOf, altHook(pi), mediaHook(pi))
-		// /ActualText 替换文本在注释字形合并前应用（注释字形不带标记）。
+		// /ActualText replacement text is applied before annotation glyphs are merged (annotation glyphs carry no marks).
 		if structData != nil && len(structData.ActualTexts) > 0 {
 			applyActualText(glyphs, structData.ActualTexts)
 		}
 		annotTexts[pi], ag = pageAnnotations(pdf, pageDict, fonts, opts)
 		glyphs = append(glyphs, ag...)
-		// OCR：无文本层的扫描页（WithOCR 注入时启用）。单张整页图像走
-		// 原生像素快路径（既有行为）；多图/图文混排/Form 包裹图像/JBIG2/
-		// JPX/旋转裁切页先整页栅格化再 OCR。
+		// OCR: scanned pages without a text layer (enabled when WithOCR is injected).
+		// A single full-page image takes the native pixel fast path (existing
+		// behavior); multi-image/mixed text-image/Form-wrapped image/JBIG2/JPX/
+		// rotated or cropped pages are first rasterized as a full page, then OCR'd.
 		if len(glyphs) == 0 && opts.ocr != nil {
 			if iw, ih, rgb, ok := selectOCRPageImage(pdf, pageDict, opts, &w, &h, &pageSizes[pi]); ok {
 				ols, err := opts.ocr.RecognizePage(iw, ih, rgb)
 				if err != nil {
 					return fmt.Errorf("pdf: OCR page %d: %w", pageNums[pi], err)
 				}
-				// 版面模型（WithLayout 注入）：区域路由与阅读序
+				// Layout model (WithLayout injected): region routing and reading order
 				var regions []LayoutRegion
 				if opts.layout != nil {
 					regions, err = opts.layout.RecognizeLayoutPage(iw, ih, rgb)
@@ -176,7 +183,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 				}
 				pageIW[pi], pageIH[pi] = iw, ih
 				ocrLines[pi], ocrClasses[pi], ocrRegion[pi], ocrLineOls[pi] = ocrAssembleRegions(ols, regions, w, h, iw, ih, pageNums[pi])
-				// 版面表格区域 → SLANet 逻辑网格（owl.TableRecognizer 可选接口）
+				// Layout table regions -> SLANet logical grid (optional owl.TableRecognizer interface)
 				if tr, ok := opts.layout.(TableRecognizer); ok {
 					sx0, sy0 := w/float64(iw), h/float64(ih)
 					emitted := map[int]bool{}
@@ -185,11 +192,11 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 							continue
 						}
 						if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
-							fmt.Println("[dbg] 表格区域触发", r.Box, "ols", len(ols))
+							fmt.Println("[dbg] table region triggered", r.Box, "ols", len(ols))
 						}
 						cells, err := tr.RecognizeTableRegion(iw, ih, rgb, r.Box, ols)
 						if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
-							fmt.Println("[dbg] 表格识别 cells", len(cells), "err", err)
+							fmt.Println("[dbg] table recognize cells", len(cells), "err", err)
 						}
 						if err != nil || len(cells) == 0 {
 							continue
@@ -227,20 +234,20 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 							if ri >= 0 && emitted[ri] {
 								skip[li] = true
 							} else if li < len(ocrClasses[pi]) && ocrClasses[pi][li] == "table" {
-								ocrClasses[pi][li] = "" // 表格区域未出表：行回退正文
+								ocrClasses[pi][li] = "" // table region produced no table: line falls back to body
 							}
 						}
 						ocrTableSkip[pi] = skip
 					}
 				}
-				// 版面公式区域 → 公式识别（owl.FormulaRecognizer 可选接口）：
-				// LaTeX 文本按区域 bbox 生成 LabelFormula 节点，区域内行剔除
+				// Layout formula regions -> formula recognition (optional owl.FormulaRecognizer interface):
+				// LaTeX text generates LabelFormula nodes at the region bbox; lines in the region are dropped
 				if _, ok := opts.formula.(FormulaRecognizer); ok && opts.formula != nil {
 					fSkip := make([]bool, len(ocrLines[pi]))
 					anyF := false
 					for ri, r := range regions {
 						if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
-							fmt.Println("[dbg] 公式候选", r.Class, r.Score, r.Box)
+							fmt.Println("[dbg] formula candidate", r.Class, r.Score, r.Box)
 						}
 						if r.Class != "display_formula" || r.Score < 0.4 {
 							continue
@@ -255,19 +262,19 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 							if len(latexShort) > 60 {
 								latexShort = latexShort[:60] + ".."
 							}
-							fmt.Println("[dbg] 公式识别", err, len(latex), latexShort)
+							fmt.Println("[dbg] formula recognize", err, len(latex), latexShort)
 						}
 						if err != nil || latex == "" {
-							continue // 识别失败：区域行保留正文兜底
+							continue // recognition failed: region lines stay as body fallback
 						}
-						// 相容性守卫：公式模型对过小/被截断的裁剪图会幻觉出与
-						// 画面无关的 LaTeX（实测 "BC" → "\frac{12}{5}=..."），
-						// 此时保留原 OCR 文本更稳（区域二次识别作参照）。
+						// Compatibility guard: the formula model hallucinates LaTeX unrelated to the
+						// image on too-small/truncated crops (observed "BC" -> "\frac{12}{5}=...");
+						// keeping the original OCR text is safer (a second region recognition serves as reference).
 						if tr, ok := opts.ocr.(TextRegionRecognizer); ok {
 							if ftext, terr := tr.RecognizeTextRegion(iw, ih, rgb, r.Box); terr == nil && ftext != "" {
 								if !formulaConsistent(ftext, latex) {
 									if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
-										fmt.Println("[dbg] 公式否决 画面:", ftext, "| 识别:", latex)
+										fmt.Println("[dbg] formula rejected visual:", ftext, "| recognized:", latex)
 									}
 									continue
 								}
@@ -275,9 +282,9 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 						}
 						ocrFormulas[pi] = append(ocrFormulas[pi], ocrFormula{box: r.Box, latex: latex})
 						anyF = true
-						// 行剔除只针对本区域：此前按区域类别扫全表，任一公式
-						// 识别成功即剔除全部 display_formula 区域行，与上面的
-						// "识别失败：区域行保留正文兜底"自相矛盾。
+						// Line removal applies only to this region: previously it scanned all regions
+						// by class, so any successful formula recognition dropped lines of every
+						// display_formula region, contradicting "recognition failed: region lines stay as body fallback" above.
 						for li, rIdx := range ocrRegion[pi] {
 							if rIdx == ri {
 								fSkip[li] = true
@@ -287,9 +294,10 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 					if anyF {
 						ocrFormulaSkip[pi] = fSkip
 					}
-					// 版面 inline_formula 区域 → 行内公式：公式 LaTeX 写回行
-					// 文本中该区域的字符（"$LaTeX$"，与真值/评测契约同款）。
-					// 需区域二次识别能力（TextRegionRecognizer）定位字符区间。
+					// Layout inline_formula regions -> inline formulas: formula LaTeX is written
+					// back into the line text for the characters of that region ("$LaTeX$", same
+					// form as ground truth/evaluation contract). Requires a second region
+					// recognition capability (TextRegionRecognizer) to locate the character span.
 					if tr, ok := opts.ocr.(TextRegionRecognizer); ok {
 						n := ocrInlineFormula(inlineFormulaCtx{
 							ols: ols, olsIdx: ocrLineOls[pi], lines: ocrLines[pi],
@@ -297,14 +305,14 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 							formula: opts.formula, text: tr,
 						})
 						if os.Getenv("OWL_LAYOUT_DEBUG") != "" && n > 0 {
-							fmt.Println("[dbg] 行内公式改写行数", n)
+							fmt.Println("[dbg] inline formula rewritten lines", n)
 						}
 					}
 				}
 			}
 		}
 		lines := assemble.OrderColumns(assemble.GroupLines(glyphs, pageNums[pi], w, h), w)
-		// 结构树表格行先行认领（≥半覆盖）：不进线框检测与文本流。
+		// Structure-tree table lines are claimed first (>= half coverage): excluded from ruled-table detection and text flow.
 		var unclaimed []assemble.Line
 		if tableMarks != nil {
 			for _, ln := range lines {
@@ -324,8 +332,9 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			unclaimed = lines
 		}
 		pageTables[pi], consumed[pi] = assemble.DetectTables(paths, glyphs, unclaimed, w, h)
-		// 无线框表格（stream 对齐）：线框未消耗的行做列对齐检测
-		//（保守护栏见 assemble/tables_stream.go；语义变更随攒批量化）。
+		// Borderless tables (stream alignment): run column-alignment detection on lines
+		// not consumed by ruled tables (conservative guards in assemble/tables_stream.go;
+		// semantic changes are batched).
 		{
 			var remaining []assemble.Line
 			remIdx := map[int]int{}
@@ -345,10 +354,11 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 				pageTables[pi] = append(pageTables[pi], streamTables...)
 			}
 		}
-		// OCR 版面表格区域块不进 pageTables：扫描页无矢量路径，DetectTables
-		// 恒空；表格块与文本行的混排在 OCR 投影段按顶边完成（此前排在全文
-		// 正文之后，读序错位）。
-		// 表格消耗的行不参与后续分类。
+		// OCR layout table region blocks do not go into pageTables: scanned pages have
+		// no vector paths, so DetectTables is always empty; table blocks and text lines
+		// interleave by top edge in the OCR projection section (previously they sat
+		// after all body text, breaking reading order).
+		// Lines consumed by tables do not participate in later classification.
 		var rest []assemble.Line
 		for i, ln := range unclaimed {
 			if !consumed[pi][i] {
@@ -356,18 +366,19 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			}
 		}
 		allLines = append(allLines, rest)
-		// 页内标记字形索引：结构树表格的行级页归属依赖它（跨页续表）。
+		// Per-page marked glyph index: structure-tree table row page attribution relies on it (cross-page continued tables).
 		if structTables != nil {
 			pageMarkGlyphs[pi] = markGlyphIndex(glyphs)
 		}
 	}
 	doc.Pages = pageSizes
-	// 结构树表格：行按其字形所在页归属，连续同页行段各成一段（跨页
-	// 续表拆段输出），阅读序插入按段进行。
+	// Structure-tree tables: rows belong to the page of their glyphs; contiguous
+	// same-page row runs form separate segments (cross-page continued tables are
+	// split and emitted per segment), and reading-order insertion runs per segment.
 	if structTables != nil {
 		pageStructTables = buildStructTablesAll(pageMarkGlyphs, structTables, pageSizes)
 	}
-	// /Alt 几何：OBJR /Obj 对象号 ↔ 图像放置包围盒（页循环收集）。
+	// /Alt geometry: OBJR /Obj object number <-> image placement bbox (collected in the page loop).
 	if structData != nil {
 		for _, it := range structData.AltItems {
 			if !it.HasObj {
@@ -384,12 +395,13 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			}
 		}
 	}
-	// /Alt 替代文本按页归位（元素 /Pg → 页码）；WithAltText 关闭时
-	// 不投影。有几何（OBJR→图像放置包围盒）的参与阅读序插入，无几何
-	// 的保留页尾兜底。
+	// /Alt text is attributed to pages by element /Pg -> page number; not
+	// projected when WithAltText is disabled. Items with geometry (OBJR -> image
+	// placement bbox) participate in reading-order insertion; those without keep
+	// the page-end fallback.
 	type altNode struct {
 		text string
-		bbox *Rect // 顶原点坐标；nil 为无几何
+		bbox *Rect // top-origin coordinates; nil means no geometry
 	}
 	pageAltNodes := make([][]altNode, len(pages))
 	if structData != nil && !opts.noAltText {
@@ -410,13 +422,17 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			pageAltNodes[pi-1] = append(pageAltNodes[pi-1], an)
 		}
 	}
-	// 第二遍：全文档装配分类后投影（表格先于分类行）。标题层级锚定
-	// 三层：结构树先检出并给缺省层级（tagged 文档的规范答案，启发式
-	// 漏检的标题由此补齐）；书签随后照常锚定——同页强匹配的书签深度
-	// 校正标签层级，这是对 LibreOffice 类生成器"标签按样式名数字而非
-	// outline 层级映射"缺陷的按对改写（书签树来自 outline 层级，即
-	// 作者在导航窗格所见的意图结构；Word/Acrobat 导出两源一致时为
-	// no-op）；两者皆无时保持 Classify 的启发式档位。
+	// Second pass: project after whole-document assembly classification (tables
+	// before classified lines). Heading levels anchor in three layers: the
+	// structure tree is detected first and supplies default levels (the canonical
+	// answer for tagged documents, filling headings missed by heuristics);
+	// outlines then anchor as usual -- the depth of a strong same-page outline
+	// match corrects the label level, a per-pair rewrite for the LibreOffice-style
+	// generator defect of mapping labels by style-name number rather than outline
+	// level (the outline tree comes from outline levels, i.e. the intended
+	// structure the author sees in the navigation pane; it is a no-op when
+	// Word/Acrobat exports agree on both sources); with neither, the heuristic
+	// tier from Classify is kept.
 	classified := assemble.Classify(allLines)
 	if structData != nil {
 		assemble.ApplyStructLevels(classified, structData.Headings)
@@ -433,18 +449,19 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		proj.pageNum = pageNums[pi]
 		proj.curPage = pageSizes[pi]
 		proj.lineNum = 0
-		// OCR 路径的块（版面公式区域、版面表格区域）与文本行按顶边混排：
-		// 此前公式整体排在同页正文之前、表格排在全文正文之后，读序错位。
+		// OCR-path blocks (layout formula regions, layout table regions) interleave
+		// with text lines by top edge: previously formulas preceded all page body
+		// and tables followed all body text, breaking reading order.
 		blocks := ocrPageBlocks(ocrFormulas[pi], ocrTables[pi], pageSizes[pi].Height, pageIH[pi], false)
 		bi := 0
 		for li, ln := range ocrLines[pi] {
 			if li < len(ocrTableSkip[pi]) && ocrTableSkip[pi][li] {
-				continue // 已按表格块投影
+				continue // already projected as a table block
 			}
 			if li < len(ocrFormulaSkip[pi]) && ocrFormulaSkip[pi][li] {
-				continue // 已按公式块投影
+				continue // already projected as a formula block
 			}
-			// 当前行的顶边（Y 向下的页面坐标）之上的块先投影
+			// Project blocks above the current line's top edge (Y-down page coordinates) first
 			lineTop := 0.0
 			if page := proj.sizes[pi]; page.Height > 0 {
 				lineTop = page.Height - ln.Y - ln.Size*0.8
@@ -464,8 +481,8 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			proj.ocrBlock(blocks[bi], pageIW[pi], pageIH[pi])
 		}
 	}
-	// 图片提取预跑（WithPDFMedia）：解码/落盘并构造阅读序载荷；OCR
-	// 路径的页跳过（整页图已按文本行产出）。
+	// Image extraction pre-run (WithPDFMedia): decode/store and build reading-order
+	// payloads; OCR-path pages are skipped (full-page images are already emitted as text lines).
 	sharedMedia := map[int]mediaNode{}
 	pageMediaNodes := make([][]mediaNode, len(pages))
 	if opts.pdfMedia && opts.store != nil {
@@ -480,13 +497,14 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		proj.pageNum = pageNums[pi]
 		proj.curPage = pageSizes[pi]
 		proj.lineNum = 0
-		proj.list = 0 // 列表容器按页断开
+		proj.list = 0 // list container breaks at page boundaries
 		for _, tb := range pageTables[pi] {
 			proj.table(tb)
 		}
-		// 结构树表格与 Alt 图像按阅读序插入：当前行的顶边越过其顶边
-		// 时先投影（bug2014080 实测：表格上方的说明文字被后置，编辑
-		// 距离相似度 68%→17%）。顶边同用翻转后的页面坐标。
+		// Structure-tree tables and Alt images insert in reading order: project them
+		// when the current line's top edge passes theirs (observed on bug2014080:
+		// caption text above a table was moved after it, edit-distance similarity
+		// 68% -> 17%). Top edges use the same flipped page coordinates.
 		sti, ai, mi := 0, 0, 0
 		for _, cl := range lines {
 			lineTop := 0.0
@@ -524,12 +542,12 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			proj.dataTable(pageStructTables[pi][sti].td, pageStructTables[pi][sti].bbox)
 			sti++
 		}
-		// 图片节点尾部兜底（顶边低于最后一行的图）。
+		// Picture node tail fallback (images whose top edge is below the last line).
 		for mi < len(pageMediaNodes[pi]) {
 			proj.picture(pageMediaNodes[pi][mi])
 			mi++
 		}
-		// 无几何 Alt 页尾兜底（有几何的已在阅读序插入）。
+		// Geometry-less Alt page-end fallback (those with geometry were inserted in reading order).
 		for ai < len(pageAltNodes[pi]) {
 			if an := pageAltNodes[pi][ai]; an.bbox == nil {
 				proj.altText(an.text, pageNums[pi], nil)
@@ -537,14 +555,15 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			ai++
 		}
 	}
-	// 图表说明关联：图片 caption（WithPDFMedia 时有图片节点）与表格
-	// 表题（常开，纯元数据不动正文流）。
+	// Figure/table caption association: picture captions (when WithPDFMedia
+	// produced picture nodes) and table titles (always on; metadata only, body flow unchanged).
 	associateCaptions(doc)
 	return nil
 }
 
-// parsePageSpec 解析页码选择表达式 "1,3-5"（1 基原文档页码，逗号
-// 分隔，段可用连字符，允许乱序与重叠），返回选中页集合。
+// parsePageSpec parses a page selection expression "1,3-5" (1-based original
+// document pages, comma-separated, ranges with hyphens, unordered and
+// overlapping allowed) and returns the selected page set.
 func parsePageSpec(spec string) (map[int]bool, error) {
 	sel := map[int]bool{}
 	for _, part := range strings.Split(spec, ",") {
@@ -575,7 +594,7 @@ func parsePageSpec(spec string) (map[int]bool, error) {
 	return sel, nil
 }
 
-// pageIndexOf 构造页字典指针 → 1 基页码表（文档序），供书签目标解析。
+// pageIndexOf builds a page-dict pointer -> 1-based page number map (document order) for outline target resolution.
 func pageIndexOf(pages []*syntax.Dict) map[*syntax.Dict]int {
 	idx := make(map[*syntax.Dict]int, len(pages))
 	for pi, pd := range pages {
@@ -584,17 +603,17 @@ func pageIndexOf(pages []*syntax.Dict) map[*syntax.Dict]int {
 	return idx
 }
 
-// pdfProjector 持有第二遍投影的上下文。
+// pdfProjector holds the second-pass projection context.
 type pdfProjector struct {
 	doc     *Document
 	sizes   []Page
-	pageNum int  // IR 页码（WithPages 下为原文档页码，不重排）
-	curPage Page // 当前页尺寸（prov/table 翻 Y 用；页码选择下与 sizes 下标解耦）
+	pageNum int  // IR page number (original page number under WithPages, no renumbering)
+	curPage Page // current page size (for Y flips in prov/table; decoupled from sizes index under page selection)
 	lineNum int
-	list    NodeID // 当前连续列表容器，0 为无
+	list    NodeID // current contiguous list container, 0 means none
 }
 
-// prov 构造行的溯源：页码、翻转后的行矩形与行号。
+// prov builds line provenance: page number, flipped line rect, and line number.
 func (p *pdfProjector) prov(ln assemble.Line) []Provenance {
 	page := p.curPage
 	return []Provenance{{
@@ -609,7 +628,7 @@ func (p *pdfProjector) prov(ln assemble.Line) []Provenance {
 	}}
 }
 
-// furniture 投影页眉页脚行到家具层。
+// furniture projects a header/footer line into the furniture layer.
 func (p *pdfProjector) furniture(text, part string, ln assemble.Line) {
 	if strings.TrimSpace(text) == "" {
 		return
@@ -624,7 +643,7 @@ func (p *pdfProjector) furniture(text, part string, ln assemble.Line) {
 	p.doc.AddChild(p.doc.Root, id)
 }
 
-// annotation 投影注释文本到备注层。
+// annotation projects annotation text into the notes layer.
 func (p *pdfProjector) annotation(text string, pageNum int) {
 	id := p.doc.NewNode()
 	n := p.doc.Node(id)
@@ -636,7 +655,7 @@ func (p *pdfProjector) annotation(text string, pageNum int) {
 	p.doc.AddChild(p.doc.Root, id)
 }
 
-// heading 投影标题（首个最高档为文档标题）。
+// heading projects a heading (the first top-tier one is the document title).
 func (p *pdfProjector) heading(cl assemble.ClassifiedLine) {
 	p.list = 0
 	id := p.doc.NewNode()
@@ -652,7 +671,7 @@ func (p *pdfProjector) heading(cl assemble.ClassifiedLine) {
 	p.doc.AddChild(p.doc.Root, id)
 }
 
-// listItem 投影列表项：连续项归同一容器，页界断开。
+// listItem projects a list item: consecutive items share one container, broken at page boundaries.
 func (p *pdfProjector) listItem(cl assemble.ClassifiedLine) {
 	if p.list == 0 {
 		id := p.doc.NewNode()
@@ -675,15 +694,18 @@ func (p *pdfProjector) listItem(cl assemble.ClassifiedLine) {
 	p.doc.AddChild(p.list, id)
 }
 
-// structTableOut 为投影就绪的结构树表格。
+// structTableOut is a structure-tree table ready for projection.
 type structTableOut struct {
 	td   *TableData
 	bbox Rect
 }
 
-// tableIsLayoutLike 布局表判别：1×1 单格，或多列结构（至少一行 ≥2 格）中
-// 每一行至多 1 个带内容项的单元格（典型为"spacer 空列 + 正文列"布局表，
-// 降回文本流）。纯单列多行表与多列多内容真表（标签:值对、统计表）不命中。
+// tableIsLayoutLike detects layout tables: a 1x1 single cell, or a multi-column
+// structure (at least one row with >= 2 cells) where every row has at most 1
+// cell with content items (typically "empty spacer column + body column" layout
+// tables, which fall back to text flow). Pure single-column multi-row tables
+// and genuine multi-column multi-content tables (label:value pairs, data tables)
+// do not match.
 func tableIsLayoutLike(tbl *syntax.StructTable) bool {
 	if len(tbl.Rows) == 0 {
 		return true
@@ -709,7 +731,7 @@ func tableIsLayoutLike(tbl *syntax.StructTable) bool {
 	return multiCol
 }
 
-// markGlyphIndex 页内字形按 (SP,MCID) 键索引。
+// markGlyphIndex indexes page glyphs by (SP,MCID) key.
 func markGlyphIndex(glyphs []interpret.Glyph) map[int64][]interpret.Glyph {
 	m := make(map[int64][]interpret.Glyph)
 	for i := range glyphs {
@@ -722,10 +744,11 @@ func markGlyphIndex(glyphs []interpret.Glyph) map[int64][]interpret.Glyph {
 	return m
 }
 
-// applyActualText 把结构树 /ActualText 的替换文本写入内容项字形：
-// 键的首个字形承载替换文本、其余字形清空（几何推进保留——ActualText
-// 是权威读法，如连字展开、断词重组；字数与几何不再一一对应是有意
-// 行为）。
+// applyActualText writes structure-tree /ActualText replacement text into
+// content-item glyphs: the first glyph of a key carries the replacement text
+// and the rest are cleared (geometric advance is preserved -- ActualText is the
+// authoritative reading, e.g. ligature expansion or word re-segmentation;
+// glyph count no longer matching geometry one-to-one is intentional).
 func applyActualText(glyphs []interpret.Glyph, ats map[int64]string) {
 	done := map[int64]bool{}
 	for i := range glyphs {
@@ -746,9 +769,11 @@ func applyActualText(glyphs []interpret.Glyph, ats map[int64]string) {
 	}
 }
 
-// buildStructTablesAll 结构树表格 → IR 网格，支持跨页：行按其字形
-// 所在页归属，连续同页行段各成一段（跨页续表拆段输出，段内行序保
-// 持）；全空行丢弃（LO 布局间距空 TR）。
+// buildStructTablesAll converts structure-tree tables -> IR grids with
+// cross-page support: rows belong to the page of their glyphs, contiguous
+// same-page row runs form segments (cross-page continued tables are split and
+// emitted per segment, preserving row order within a segment); all-empty rows
+// are dropped (LO layout-spacing empty TRs).
 func buildStructTablesAll(pageMarks []map[int64][]interpret.Glyph, tables []*syntax.StructTable, sizes []Page) [][]structTableOut {
 	out := make([][]structTableOut, len(pageMarks))
 	for _, tbl := range tables {
@@ -794,17 +819,19 @@ func buildStructTablesAll(pageMarks []map[int64][]interpret.Glyph, tables []*syn
 			}
 		}
 	}
-	// 阅读序：顶边自上而下，供投影循环顺序插入。
+	// Reading order: top edge top-to-bottom, for sequential insertion by the projection loop.
 	for pi := range out {
 		sort.Slice(out[pi], func(i, j int) bool { return out[pi][i].bbox.Y0 < out[pi][j].bbox.Y0 })
 	}
 	return out
 }
 
-// structTableGrid 单张结构树表格的网格构建。先算各格文本，丢全空行
-// （LO 类生成器的标签树含大量布局间距用空 TR，bug65649 单表 949 空
-// 行实测），再占位放置：逐行扫描，列游标跳过上方 rowspan 占位；跨
-// 度封顶防病态值灌爆网格。
+// structTableGrid builds the grid for one structure-tree table. It first
+// computes each cell's text and drops all-empty rows (LO-style generator tag
+// trees contain many layout-spacing empty TRs; bug65649 measured 949 empty rows
+// in one table), then places cells with occupancy: scan rows, skip rowspan
+// slots above via a column cursor; spans are capped to prevent pathological
+// values from blowing up the grid.
 func structTableGrid(markGlyphs map[int64][]interpret.Glyph, rows []*syntax.StructTR, pageNum int, w, h float64) (*TableData, Rect, bool) {
 	const maxSpan, maxCols = 1024, 1024
 	minX, minY := math.Inf(1), math.Inf(1)
@@ -907,9 +934,11 @@ func structTableGrid(markGlyphs map[int64][]interpret.Glyph, rows []*syntax.Stru
 	return td, Rect{X0: minX, Y0: h - maxY, X1: maxX, Y1: h - minY}, true
 }
 
-// stripSpacerCols 裁剪贯穿全表的纯空 spacer 列（常见于排版器用空列做列间距）：
-// 若某列所有行既无文本起点、也未被局部合并格（1 < ColSpan < td.Cols）覆盖，
-// 且裁剪后仍保留 ≥2 列，则删除该列并按比例收缩全表宽合并格的 ColSpan。
+// stripSpacerCols removes entirely empty spacer columns running through the
+// table (typesetters commonly use empty columns for spacing): if a column has
+// no text start and is not covered by a partial merged cell (1 < ColSpan <
+// td.Cols) in any row, and at least 2 columns remain after removal, delete the
+// column and shrink full-table-width merged cells' ColSpan proportionally.
 func stripSpacerCols(td *TableData) {
 	if td == nil || td.Cols <= 2 || len(td.Cells) == 0 {
 		return
@@ -927,7 +956,7 @@ func stripSpacerCols(td *TableData) {
 			if cs > 1 {
 				drop[c] = false
 				if cs < td.Cols {
-					// 局部合并格覆盖的列保留，防破坏邻列对齐语义。
+					// keep columns covered by partial merged cells to avoid breaking neighbor alignment semantics
 					for k := c; k < c+cs && k < td.Cols; k++ {
 						drop[k] = false
 					}
@@ -969,7 +998,7 @@ func stripSpacerCols(td *TableData) {
 	td.Cols = keepCount
 }
 
-// table 投影线框表格：网格文本经坐标翻转到左上原点顺序填充。
+// table projects a ruled table: grid text is filled in order with coordinates flipped to top-left origin.
 func (p *pdfProjector) table(tb *assemble.Table) {
 	td := tableData(tb.Cells)
 	id := p.doc.NewNode()
@@ -990,8 +1019,9 @@ func (p *pdfProjector) table(tb *assemble.Table) {
 	p.doc.AddChild(p.doc.Root, id)
 }
 
-// altText 投影 /Alt 替代文本为正文节点：owl 未提取 PDF 图像，图像
-// 的可读描述（Word/Acrobat 导出常见）以此进入文本层供 RAG 检索。
+// altText projects /Alt text as a body node: owl does not extract PDF images,
+// so readable image descriptions (common in Word/Acrobat exports) enter the
+// text layer for RAG retrieval.
 func (p *pdfProjector) altText(text string, pageNum int, bbox *Rect) {
 	if strings.TrimSpace(text) == "" {
 		return
@@ -1010,8 +1040,9 @@ func (p *pdfProjector) altText(text string, pageNum int, bbox *Rect) {
 	p.doc.AddChild(p.doc.Root, id)
 }
 
-// dataTable 投影结构树表格：网格已含跨度与表头标记，BBox 由单元格
-// 字形累计（调用方页序下使用）。
+// dataTable projects a structure-tree table: the grid already contains spans
+// and header flags, and the bbox is accumulated from cell glyphs (used by
+// callers in page order).
 func (p *pdfProjector) dataTable(td *TableData, bbox Rect) {
 	id := p.doc.NewNode()
 	n := p.doc.Node(id)
@@ -1022,7 +1053,7 @@ func (p *pdfProjector) dataTable(td *TableData, bbox Rect) {
 	p.doc.AddChild(p.doc.Root, id)
 }
 
-// body 投影正文行。
+// body projects a body line.
 func (p *pdfProjector) body(text string, ln assemble.Line) {
 	p.list = 0
 	if strings.TrimSpace(text) == "" {
@@ -1037,8 +1068,9 @@ func (p *pdfProjector) body(text string, ln assemble.Line) {
 	p.doc.AddChild(p.doc.Root, id)
 }
 
-// collectPages 深度优先收集页树全部 /Page 字典，父级可继承属性
-// （MediaBox/Resources）回填到缺失处，depth 防页树环。
+// collectPages depth-first collects all /Page dictionaries in the page tree,
+// filling inherited parent attributes (MediaBox/Resources) into missing
+// entries; depth guards against page-tree cycles.
 func collectPages(pdf *syntax.Document, node *syntax.Dict, depth int) []*syntax.Dict {
 	if depth > 32 || node == nil {
 		return nil
@@ -1061,14 +1093,14 @@ func collectPages(pdf *syntax.Document, node *syntax.Dict, depth int) []*syntax.
 	return out
 }
 
-// inheritEntry 把父节点属性回填到子节点缺失处（页树继承语义）。
+// inheritEntry fills a parent attribute into a missing child entry (page-tree inheritance semantics).
 func inheritEntry(child, parent *syntax.Dict, name string) {
 	if !child.Has(name) {
 		child.Set(name, parent.Get(name))
 	}
 }
 
-// pageBox 取 MediaBox 的宽高（缺省 A4）。
+// pageBox returns the MediaBox width/height (default A4).
 func pageBox(pdf *syntax.Document, pageDict *syntax.Dict) (w, h float64) {
 	w, h = 595.28, 841.89
 	if box, ok := pdf.Resolve(pageDict.Get("MediaBox")).(syntax.Array); ok && len(box) == 4 {
@@ -1085,7 +1117,7 @@ func pageBox(pdf *syntax.Document, pageDict *syntax.Dict) (w, h float64) {
 	return w, h
 }
 
-// nameOf 取语法层对象的 Name 值。
+// nameOf returns the Name value of a syntax-layer object.
 func nameOf(v syntax.Object) string {
 	if n, ok := v.(syntax.Name); ok {
 		return string(n)
@@ -1093,7 +1125,7 @@ func nameOf(v syntax.Object) string {
 	return ""
 }
 
-// toFloat 宽容取数值。
+// toFloat leniently extracts a numeric value.
 func toFloat(v syntax.Object) float64 {
 	switch t := v.(type) {
 	case syntax.Int:
@@ -1104,7 +1136,7 @@ func toFloat(v syntax.Object) float64 {
 	return 0
 }
 
-// pageFonts 构造页资源字体表（资源名 → 字体）。
+// pageFonts builds the page resource font table (resource name -> font).
 func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions) interpret.FontResolver {
 	res, ok := pdf.Resolve(pageDict.Get("Resources")).(*syntax.Dict)
 	if !ok {
@@ -1139,19 +1171,20 @@ func pageFonts(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions) i
 	return func(name string) *font.Font { return table[name] }
 }
 
-// attachBase14Encoding 非嵌入 base14 特殊字体（Symbol/ZapfDingbats）
-// 的内建编码兜底：无 /Encoding 声明时按字体名取符号编码表——poppler
-// 对缺编码的非嵌入 Type1 取 builtinFonts 的 defaultBaseEnc，拉丁
-// base14 的缺省编码是 Standard（simpleRune 已处理），不在此列。
+// attachBase14Encoding is the built-in encoding fallback for non-embedded
+// base14 special fonts (Symbol/ZapfDingbats): without an /Encoding declaration
+// it takes the symbol encoding table by font name -- poppler uses
+// builtinFonts' defaultBaseEnc for non-embedded Type1 without encoding; Latin
+// base14 defaults to Standard (already handled by simpleRune), not covered here.
 func attachBase14Encoding(f *font.Font, encoding string) {
 	if f != nil && f.Builtin == nil {
 		f.Builtin = font.Base14BuiltinEncoding(f.Name, encoding)
 	}
 }
 
-// embeddedFontData 读嵌入的字体程序供内建编码解析：/FontFile3
-// （仅 /Subtype /Type1C，CFF）与 /FontFile（Type 1 裸 PS/PFB，
-// issue6231_1）；无嵌入或形态不符返回 nil。
+// embeddedFontData reads an embedded font program for built-in encoding
+// parsing: /FontFile3 (only /Subtype /Type1C, CFF) and /FontFile (raw Type 1
+// PS/PFB, issue6231_1); returns nil if not embedded or the form does not match.
 func embeddedFontData(pdf *syntax.Document, fd *syntax.Dict) []byte {
 	desc, ok := pdf.Resolve(fd.Get("FontDescriptor")).(*syntax.Dict)
 	if !ok {
@@ -1167,9 +1200,10 @@ func embeddedFontData(pdf *syntax.Document, fd *syntax.Dict) []byte {
 	return pdf.ReadStreamData(ff3)
 }
 
-// attachEncodingCMap 解析 Type0 的嵌入 CMap 流为通用解码结构
-// （codespace 最长匹配 + code→CID，PerfSansCMap 的 1+2 字节混合形态）
-// 挂到 f；恒等单宽与 UTF-8 变长形态走码宽标记路径，不重复挂。
+// attachEncodingCMap parses a Type0 embedded CMap stream into the generic
+// decoding structure (longest-match codespace + code->CID, PerfSansCMap's
+// mixed 1+2-byte form) and attaches it to f; identity single-byte and UTF-8
+// variable-width forms use the code-width marker path and are not attached again.
 func attachEncodingCMap(pdf *syntax.Document, fd *syntax.Dict, f *font.Font) {
 	if f == nil {
 		return
@@ -1187,10 +1221,10 @@ func attachEncodingCMap(pdf *syntax.Document, fd *syntax.Dict, f *font.Font) {
 	f.SetEncodingCMap(font.ParseEncodingCMap(data))
 }
 
-// attachType3Matrix 对 Type 3 字体读 /FontMatrix[0] 设宽度换算系数
-// ——Widths 为 glyph 空间单位，文本推进 = Widths × FontMatrix[0] ×
-// 字号（french_diacritics：曾按千分位算推进，字符位置全乱致误补
-// 词间空格）。
+// attachType3Matrix sets the width conversion factor for Type 3 fonts from
+// /FontMatrix[0] -- Widths are in glyph-space units, text advance = Widths x
+// FontMatrix[0] x font size (french_diacritics: advance was once computed in
+// thousandths, scrambling character positions and wrongly adding spaces between words).
 func attachType3Matrix(pdf *syntax.Document, fd *syntax.Dict, f *font.Font) {
 	if f == nil || nameOf(fd.Get("Subtype")) != "Type3" {
 		return
@@ -1200,8 +1234,8 @@ func attachType3Matrix(pdf *syntax.Document, fd *syntax.Dict, f *font.Font) {
 	}
 }
 
-// cidOrdering 读 Type0 字体 DescendantFonts[0] 的 /CIDSystemInfo
-// /Ordering（如 Adobe-GB1 → "GB1"）；缺失返回空串。
+// cidOrdering reads /CIDSystemInfo /Ordering of DescendantFonts[0] for Type0
+// fonts (e.g. Adobe-GB1 -> "GB1"); returns an empty string if missing.
 func cidOrdering(pdf *syntax.Document, fd *syntax.Dict) string {
 	dfs, ok := pdf.Resolve(fd.Get("DescendantFonts")).(syntax.Array)
 	if !ok || len(dfs) == 0 {
@@ -1215,7 +1249,7 @@ func cidOrdering(pdf *syntax.Document, fd *syntax.Dict) string {
 	if !ok {
 		return ""
 	}
-	// 规范里 Registry/Ordering 是 text string，也容忍 Name 写法。
+	// The spec defines Registry/Ordering as text strings; Name form is also tolerated.
 	switch v := ci.Get("Ordering").(type) {
 	case syntax.String:
 		return string(v)
@@ -1225,20 +1259,20 @@ func cidOrdering(pdf *syntax.Document, fd *syntax.Dict) string {
 	return ""
 }
 
-// parseFontEncoding 解析 /Encoding：名字直接返回；字典时取
-// /BaseEncoding 名并解析 /Differences 数组（锚点 + glyph 名序列）
-// 为字节 → Rune 映射。
+// parseFontEncoding parses /Encoding: a name is returned directly; a dict
+// takes the /BaseEncoding name and parses the /Differences array (anchors +
+// glyph name sequences) into a byte -> Rune map.
 func parseFontEncoding(pdf *syntax.Document, fd *syntax.Dict) (string, map[byte]rune) {
 	v := pdf.Resolve(fd.Get("Encoding"))
 	switch enc := v.(type) {
 	case syntax.Name:
 		return string(enc), nil
 	case *syntax.Stream:
-		// Type0 的嵌入 CMap 流：仅认 OneByteIdentityH（1 字节码宽、
-		// 恒等映射，issue13242/font_ascent_descent 的 Calibri 表单字
-		// 体）；其余 CMap 流读内容判定——codespace 单一宽度且
-		// code→CID 恒等线性（Prince 类生成器的 1 字节码 Type0，
-		// CMapName 任意，bug1019475_1）时同样按 1 字节码宽解码。
+		// Type0 embedded CMap streams: only OneByteIdentityH is recognized by name
+		// (1-byte code width, identity mapping; issue13242/font_ascent_descent Calibri
+		// form fonts); other CMap streams are judged by content -- a single codespace
+		// width with linear identity code->CID (Prince-style generator 1-byte-code
+		// Type0 with arbitrary CMapName, bug1019475_1) also decodes as 1-byte codes.
 		name := nameOf(enc.Dict.Get("CMapName"))
 		if strings.HasSuffix(name, "OneByteIdentityH") {
 			return name, nil
@@ -1278,11 +1312,13 @@ func parseFontEncoding(pdf *syntax.Document, fd *syntax.Dict) (string, map[byte]
 	return "", nil
 }
 
-// pageGlyphs 解释页内容流（/Contents 为流或流数组），返回字符事实
-// 与矢量线段。字体与 XObject 经页资源解析，Form XObject 递归。
-// track 为 true 时开启标记内容追踪（Tagged PDF：Glyph 携带 SP/MCID，
-// Form 进入由 FormProvider 的对象身份自动换装）。
-// 单页故障隔离：解释期 panic（语料坏内容触发）降级为空页，不炸整份文档。
+// pageGlyphs interprets the page content stream (/Contents as a stream or
+// stream array) and returns glyph facts and vector segments. Fonts and XObjects
+// resolve through page resources; Form XObjects recurse. When track is true,
+// marked-content tracking is enabled (Tagged PDF: Glyphs carry SP/MCID; Form
+// entry automatically switches by FormProvider object identity). Single-page
+// fault isolation: an interpreter panic (triggered by bad corpus content)
+// degrades to an empty page instead of failing the whole document.
 func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions, track bool, spOf func(any) int, propsOf func(any, string) *syntax.Dict, altHook func(refNum int, bbox [4]float64), mediaHook func(refNum int, bbox [4]float64)) (glyphs []interpret.Glyph, paths []interpret.Seg) {
 	defer func() {
 		if recover() != nil {
@@ -1308,10 +1344,12 @@ func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.Fon
 	in.SetContext(pdf.Context())
 	in.SetForms(formResolver(pdf, res, fonts, opts))
 	if altHook != nil || mediaHook != nil {
-		// 图像放置 → 对象号取流（/Alt 经 OBJR /Obj 关联；Media 提取按
-		// 对象号取流）。名字→对象号由解释器按当前流解析：页面级在此
-		// 注入，Form 内图像随 runForm 换装用 Form 自己的 XObject 字典
-		// （tracemonkey 类全图在 Form 内的版面，页面级字典解析不到）。
+		// Image placement -> object number for stream lookup (/Alt links via OBJR /Obj;
+		// Media extraction looks up streams by object number). Name -> object number is
+		// resolved by the interpreter against the current stream: page-level is
+		// injected here, while images inside Forms switch with runForm to the Form's
+		// own XObject dictionary (tracemonkey-style layouts with all images in a Form
+		// cannot resolve via the page-level dictionary).
 		if res != nil {
 			if xoDict, ok := pdf.Resolve(res.Get("XObject")).(*syntax.Dict); ok {
 				in.SetXObjectRefs(func(n string) (syntax.Ref, bool) {
@@ -1338,9 +1376,10 @@ func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.Fon
 	return in.Glyphs(), in.Paths()
 }
 
-// structParentResolvers 构造标记内容追踪的两个回调：对象身份（页面
-// 字典或 Form 流）→ /StructParents；同一身份的 /Properties 资源
-// （DP 与带名 BDC 的属性字典）。未标记返回 -1/nil。
+// structParentResolvers builds the two marked-content tracking callbacks:
+// object identity (page dictionary or Form stream) -> /StructParents; and the
+// /Properties resource of the same identity (DP and named BDC property dicts).
+// Returns -1/nil when untagged.
 func structParentResolvers(pdf *syntax.Document) (func(any) int, func(any, string) *syntax.Dict) {
 	spOf := func(id any) int {
 		switch t := id.(type) {
@@ -1375,8 +1414,9 @@ func structParentResolvers(pdf *syntax.Document) (func(any) int, func(any, strin
 	return spOf, propsOf
 }
 
-// formResolver 构造 Form XObject 解析回调：页 /Resources/XObject 的
-// 名字 → Form 流 + 局部字体表（/Resources 缺失继承页面字体）。
+// formResolver builds the Form XObject resolution callback: page
+// /Resources/XObject name -> Form stream + local font table (missing
+// /Resources inherits page fonts).
 func formResolver(pdf *syntax.Document, res *syntax.Dict, pageFonts interpret.FontResolver, opts parseOptions) interpret.FormProvider {
 	if res == nil {
 		return nil
@@ -1388,17 +1428,18 @@ func formResolver(pdf *syntax.Document, res *syntax.Dict, pageFonts interpret.Fo
 	return xobjectProvider(pdf, xoDict, pageFonts, opts)
 }
 
-// xobjectProvider 按 XObject 字典构造 Form 解析回调。返回的 child
-// 为该 Form 自身 /Resources/XObject 的解析器：嵌套 Do 用 Form 自己
-// 的资源解析（对齐 pdf.js 资源栈），否则同名嵌套链会错误回落到
-// 页面级名字（issue19484_1 的 Fm0 三层同名链即此）。
+// xobjectProvider builds a Form resolution callback from an XObject dictionary.
+// The returned child is the resolver for the Form's own /Resources/XObject:
+// nested Do resolves against the Form's own resources (matching pdf.js's
+// resource stack), otherwise same-name nested chains incorrectly fall back to
+// page-level names (issue19484_1's three-level same-name Fm0 chain).
 func xobjectProvider(pdf *syntax.Document, xoDict *syntax.Dict, pageFonts interpret.FontResolver, opts parseOptions) interpret.FormProvider {
 	return func(name string) ([]byte, [6]float64, interpret.FontProvider, interpret.FormProvider, func(name string) (syntax.Ref, bool), any, bool) {
 		stm, ok := pdf.Resolve(xoDict.Get(name)).(*syntax.Stream)
 		if !ok || stm.Subtype() != "Form" {
 			return nil, [6]float64{}, nil, nil, nil, nil, false
 		}
-		// /Matrix 缺省单位矩阵；/Resources 缺失继承页面字体与名字空间。
+		// /Matrix defaults to the identity matrix; missing /Resources inherits page fonts and name space.
 		matrix := [6]float64{1, 0, 0, 1, 0, 0}
 		if m, ok := pdf.Resolve(stm.Dict.Get("Matrix")).(syntax.Array); ok && len(m) == 6 {
 			for i := 0; i < 6; i++ {
@@ -1444,9 +1485,11 @@ func xobjectProvider(pdf *syntax.Document, xoDict *syntax.Dict, pageFonts interp
 	}
 }
 
-// pageAnnotations 提取页面 /Annots 的注释文本：优先 /AP/N 外观流
-// （渲染实际可见的来源，复用解释器），无外观流时用 /Contents。
-// 外观流无文本产出时回退 /Contents（对齐 poppler 的注释层提取）。
+// pageAnnotations extracts page /Annots annotation text: /AP/N appearance
+// streams are preferred (the actually rendered visible source, reusing the
+// interpreter), falling back to /Contents when there is no appearance stream.
+// If the appearance stream yields no text, fall back to /Contents (matching
+// poppler's annotation-layer extraction).
 func pageAnnotations(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions) ([]string, []interpret.Glyph) {
 	annots, ok := pdf.Resolve(pageDict.Get("Annots")).(syntax.Array)
 	if !ok {
@@ -1460,14 +1503,16 @@ func pageAnnotations(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpre
 			continue
 		}
 		subtype := nameOf(ann.Get("Subtype"))
-		// 弹出式与链接类注释无自身文本。
+		// Popup and Link annotations have no text of their own.
 		switch subtype {
 		case "Popup", "Link":
 			continue
 		}
 		if glyphs := annotGlyphsCTM(pdf, ann, fonts, opts); len(glyphs) > 0 {
-			// AP 外观流字形（已变换到页面坐标）并入页几何流，按位置
-			// 参与统一聚合与阅读排序（issue16500：独立块前置曾错序）。
+			// AP appearance stream glyphs (already transformed to page coordinates) merge
+			// into the page geometry stream and participate by position in unified
+			// grouping and reading sort (issue16500: separate blocks prepended wrongly
+			// broke order).
 			annotGlyphs = append(annotGlyphs, glyphs...)
 			continue
 		}
@@ -1479,8 +1524,9 @@ func pageAnnotations(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpre
 	return out, annotGlyphs
 }
 
-// annotGlyphsCTM 提取 AP/N 外观流字形并变换到页面坐标（ISO 32000
-// 12.5.5：BBox 映射到 /Rect，含 Form /Matrix 前乘）。
+// annotGlyphsCTM extracts AP/N appearance stream glyphs and transforms them to
+// page coordinates (ISO 32000 12.5.5: map BBox to /Rect, including Form
+// /Matrix premultiplication).
 func annotGlyphsCTM(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.FontResolver, opts parseOptions) []interpret.Glyph {
 	ap, ok := pdf.Resolve(ann.Get("AP")).(*syntax.Dict)
 	if !ok {
@@ -1520,7 +1566,7 @@ func annotGlyphsCTM(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.Font
 	return glyphs
 }
 
-// annotationText 提取单个注释的文本：/AP/N 外观流优先，/Contents 兜底。
+// annotationText extracts the text of one annotation: /AP/N appearance stream first, /Contents fallback.
 func annotationText(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.FontResolver, opts parseOptions) string {
 	if ap, ok := pdf.Resolve(ann.Get("AP")).(*syntax.Dict); ok {
 		n, ok := pdf.Resolve(ap.Get("N")).(*syntax.Stream)
@@ -1544,8 +1590,8 @@ func annotationText(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.Font
 	return ""
 }
 
-// annResources 解析外观流的字体资源：优先流自身 /Resources，
-// 缺失时继承页面的。
+// annResources resolves appearance stream font resources: prefer the stream's
+// own /Resources, inheriting page resources when missing.
 func annResources(pdf *syntax.Document, stm *syntax.Stream, opts parseOptions) interpret.FontResolver {
 	if res, ok := pdf.Resolve(stm.Dict.Get("Resources")).(*syntax.Dict); ok {
 		return fontsFromResources(pdf, res, opts)
@@ -1553,7 +1599,7 @@ func annResources(pdf *syntax.Document, stm *syntax.Stream, opts parseOptions) i
 	return nil
 }
 
-// fontsFromResources 由资源字典构造字体表。
+// fontsFromResources builds a font table from a resource dictionary.
 func fontsFromResources(pdf *syntax.Document, res *syntax.Dict, opts parseOptions) interpret.FontResolver {
 	fontDicts, ok := pdf.Resolve(res.Get("Font")).(*syntax.Dict)
 	if !ok {
@@ -1584,10 +1630,11 @@ func fontsFromResources(pdf *syntax.Document, res *syntax.Dict, opts parseOption
 	return func(name string) *font.Font { return table[name] }
 }
 
-// parseFontWidths 解析字体宽度度量：简单字体走 /Widths+/FirstChar
-// 与 /FontDescriptor /MissingWidth；Type0 走 DescendantFonts[0] 的
-// /DW 与 /W。无 /Widths 的非 Type3 简单字体以 base14 内置度量兜底
-// （poppler 同序：/Widths 存在即优先，缺失才落内置表）。
+// parseFontWidths parses font width metrics: simple fonts use /Widths +
+// /FirstChar and /FontDescriptor /MissingWidth; Type0 uses DescendantFonts[0]
+// /DW and /W. Non-Type3 simple fonts without /Widths fall back to base14
+// built-in metrics (same order as poppler: /Widths wins if present, built-in
+// table only when missing).
 func parseFontWidths(pdf *syntax.Document, fd *syntax.Dict, subtype, encoding string, differences map[byte]rune) *font.Widths {
 	if subtype == "Type0" {
 		dw := 1000.0
@@ -1613,18 +1660,20 @@ func parseFontWidths(pdf *syntax.Document, fd *syntax.Dict, subtype, encoding st
 			widths = append(widths, toFloat(item))
 		}
 	} else if subtype != "Type3" {
-		// 无 /Widths：非嵌入 base14 字体（或其度量兼容别名）用内置
-		// AFM 度量——估值 500 对大写字形（真实 722）少推进 22%，
-		// 行装配按间隙判词界时在大写后产生幻影空格（issue10175）。
+		// No /Widths: non-embedded base14 fonts (or metric-compatible aliases) use
+		// built-in AFM metrics -- the 500 estimate advances 22% less than uppercase
+		// glyphs (really 722), so line assembly judging word boundaries by gaps
+		// produces phantom spaces after uppercase letters (issue10175).
 		if w := font.Base14Widths(nameOf(pdf.Resolve(fd.Get("BaseFont"))), encoding, differences); w != nil {
 			return w
 		}
 	}
 	if subtype == "Type3" {
-		// Type 3 的真实宽度在 CharProc 首个 d0/d1（owl 不执行字形流），
-		// /Widths 的 0 值条目按缺省宽处理——按 0 推进会让 X1 不动、
-		// 行装配把后续 TJ 间距误判为词界补空格（french_diacritics
-		// 每字母间多一个空格）。
+		// Type 3 true widths live in the CharProc's first d0/d1 (owl does not execute
+		// glyph streams), so 0 entries in /Widths are treated as the default width --
+		// advancing by 0 leaves X1 stationary and line assembly mistakes subsequent TJ
+		// gaps for word boundaries, adding spaces (french_diacritics added a space
+		// between every letter).
 		for i := range widths {
 			if widths[i] == 0 {
 				widths[i] = 500
@@ -1640,15 +1689,15 @@ func parseFontWidths(pdf *syntax.Document, fd *syntax.Dict, subtype, encoding st
 	return font.ParseSimpleWidths(first, widths, missing)
 }
 
-// parseWArray 解析 Type0 /W 数组为条目列表：
-// `c [w1 …]` 与 `c1 c2 w` 两种格式。
+// parseWArray parses a Type0 /W array into a list of entries:
+// `c [w1 ...]` and `c1 c2 w` forms.
 func parseWArray(pdf *syntax.Document, v syntax.Object) []font.WidthEntry {
 	arr, ok := v.(syntax.Array)
 	if !ok {
 		return nil
 	}
 	var out []font.WidthEntry
-	var cids []int // 待定数字缓冲：1 个为列表格式的起始 CID，2 个为区间的 c1 c2
+	var cids []int // pending number buffer: 1 is the start CID of list form, 2 is c1 c2 of a range
 	flushRange := func(width float64) {
 		if len(cids) >= 2 {
 			out = append(out, font.RangeWidthEntry(cids[0], cids[1], width))
@@ -1677,9 +1726,9 @@ func parseWArray(pdf *syntax.Document, v syntax.Object) []font.WidthEntry {
 	return out
 }
 
-// pageGlyphsStream 解释任意 Form XObject 流。
+// pageGlyphsStream interprets an arbitrary Form XObject stream.
 func pageGlyphsStream(pdf *syntax.Document, stm *syntax.Stream, resources interpret.FontResolver, fallback interpret.FontResolver, initialCTM [6]float64) (glyphs []interpret.Glyph, paths []interpret.Seg) {
-	// 同 pageGlyphs：外观流解释的单页故障隔离。
+	// Same as pageGlyphs: single-page fault isolation for appearance stream interpretation.
 	defer func() {
 		if recover() != nil {
 			glyphs, paths = nil, nil

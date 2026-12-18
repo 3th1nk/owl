@@ -6,14 +6,14 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// Comment 为单元格批注：ref 为锚点引用（如 "B2"），text 为批注文本。
+// Comment is a cell comment: ref is the anchor reference (e.g. "B2"), text is the comment text.
 type Comment struct {
 	Ref  string
 	Text string
 }
 
-// ReadComments 读取批注部件（xl/comments*.xml 的 commentList）。
-// 部件缺失返回 nil。
+// ReadComments reads the comments part (commentList in xl/comments*.xml).
+// Returns nil if the part is missing.
 func ReadComments(p *ooxml.Package, name string) []Comment {
 	data, err := p.Part(name)
 	if err != nil {

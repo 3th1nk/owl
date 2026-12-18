@@ -1,8 +1,9 @@
 package owl
 
-// PDF 字体子集化测试：用系统 TrueType 字体验证子集可被 sfnt 解析、
-// 用到的 rune 经重建 cmap 映射到新 GID、字宽/字形边界与原字体一致、
-// 复合字形的组件被递归保留并重映射，以及输出字节确定性。
+// PDF font subsetting tests: with a system TrueType font, verify the subset
+// parses via sfnt, used runes map to new GIDs through the rebuilt cmap,
+// advance/glyph bounds match the original font, composite glyph components
+// are retained recursively and remapped, and output bytes are deterministic.
 
 import (
 	"bytes"
@@ -17,30 +18,30 @@ import (
 
 const pdfTestFontPath = "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"
 
-// loadPDFTestFont 读取并解析测试字体（不可用则跳过）。
+// loadPDFTestFont reads and parses the test font (skips if unavailable).
 func loadPDFTestFont(t *testing.T) ([]byte, *sfnt.Font) {
 	t.Helper()
 	if _, err := os.Stat(pdfTestFontPath); err != nil {
-		t.Skipf("系统字体不可用: %v", err)
+		t.Skipf("system font unavailable: %v", err)
 	}
 	raw, err := os.ReadFile(pdfTestFontPath)
 	if err != nil {
-		t.Fatalf("读字体: %v", err)
+		t.Fatalf("read font: %v", err)
 	}
 	f, err := sfnt.Parse(raw)
 	if err != nil {
-		t.Fatalf("解析字体: %v", err)
+		t.Fatalf("parse font: %v", err)
 	}
 	return raw, f
 }
 
-// testGlyphData 取某字形的原始 glyf 数据（测试辅助）。
+// testGlyphData returns the raw glyf data for a glyph (test helper).
 func testGlyphData(t *testing.T, raw []byte, gid int) []byte {
 	t.Helper()
 	tables := parseSfntTables(raw)
 	head, glyf, loca, maxp := tables["head"], tables["glyf"], tables["loca"], tables["maxp"]
 	if head == nil || glyf == nil || loca == nil || maxp == nil {
-		t.Fatalf("字体缺表")
+		t.Fatalf("font missing required table")
 	}
 	n := int(binary.BigEndian.Uint16(maxp[4:6]))
 	if gid < 0 || gid >= n {
@@ -68,44 +69,44 @@ func TestSubsetTrueTypeFont(t *testing.T) {
 	}
 	sub, oldToNew, ok := subsetTrueTypeFont(raw, used)
 	if !ok {
-		t.Fatalf("子集化失败")
+		t.Fatalf("subsetting failed")
 	}
 	if len(sub) >= len(raw)/10 {
-		t.Fatalf("子集体积 %d 未显著小于原字体 %d", len(sub), len(raw))
+		t.Fatalf("subset size %d not significantly smaller than original font %d", len(sub), len(raw))
 	}
 	sub2, oldToNew2, ok2 := subsetTrueTypeFont(raw, used)
 	if !ok2 || !bytes.Equal(sub, sub2) || len(oldToNew) != len(oldToNew2) {
-		t.Fatalf("子集化输出不确定")
+		t.Fatalf("subset output not deterministic")
 	}
 	subf, err := sfnt.Parse(sub)
 	if err != nil {
-		t.Fatalf("子集字体不可解析: %v", err)
+		t.Fatalf("subset font cannot be parsed: %v", err)
 	}
 	if subf.NumGlyphs() != len(oldToNew) {
-		t.Errorf("numGlyphs = %d, 期望 %d", subf.NumGlyphs(), len(oldToNew))
+		t.Errorf("numGlyphs = %d, want %d", subf.NumGlyphs(), len(oldToNew))
 	}
 	if subf.UnitsPerEm() != orig.UnitsPerEm() {
-		t.Errorf("unitsPerEm = %d, 期望 %d", subf.UnitsPerEm(), orig.UnitsPerEm())
+		t.Errorf("unitsPerEm = %d, want %d", subf.UnitsPerEm(), orig.UnitsPerEm())
 	}
 	ppem := fixed.Int26_6(orig.UnitsPerEm() * 64)
 	for r, oldGID := range used {
 		ng, ok := oldToNew[oldGID]
 		if !ok {
-			t.Fatalf("rune %q 旧 GID %d 未保留", r, oldGID)
+			t.Fatalf("rune %q old GID %d not retained", r, oldGID)
 		}
 		got, err := subf.GlyphIndex(&buf, r)
 		if err != nil || int(got) != ng {
-			t.Errorf("子集 cmap %q = %d, 期望 %d (%v)", r, got, ng, err)
+			t.Errorf("subset cmap %q = %d, want %d (%v)", r, got, ng, err)
 		}
 		oa, err1 := orig.GlyphAdvance(&buf, sfnt.GlyphIndex(oldGID), ppem, xfont.HintingNone)
 		na, err2 := subf.GlyphAdvance(&buf, sfnt.GlyphIndex(ng), ppem, xfont.HintingNone)
 		if err1 != nil || err2 != nil || oa != na {
-			t.Errorf("%q advance 原 %v (%v) vs 子集 %v (%v)", r, oa, err1, na, err2)
+			t.Errorf("%q advance original %v (%v) vs subset %v (%v)", r, oa, err1, na, err2)
 		}
 		ob, _, err1 := orig.GlyphBounds(&buf, sfnt.GlyphIndex(oldGID), ppem, xfont.HintingNone)
 		nb, _, err2 := subf.GlyphBounds(&buf, sfnt.GlyphIndex(ng), ppem, xfont.HintingNone)
 		if err1 != nil || err2 != nil || ob != nb {
-			t.Errorf("%q 字形边界 原 %v (%v) vs 子集 %v (%v)", r, ob, err1, nb, err2)
+			t.Errorf("%q glyph bounds original %v (%v) vs subset %v (%v)", r, ob, err1, nb, err2)
 		}
 	}
 }
@@ -127,33 +128,33 @@ func TestSubsetTrueTypeComposite(t *testing.T) {
 		}
 	}
 	if found == 0 {
-		t.Skip("测试字体中未找到候选复合字形")
+		t.Skip("no candidate composite glyph found in test font")
 	}
 	comps := ttCompositeRefs(testGlyphData(t, raw, oldGID))
 	if len(comps) == 0 {
-		t.Fatalf("复合字形 %q 无组件", found)
+		t.Fatalf("composite glyph %q has no components", found)
 	}
 	sub, oldToNew, ok := subsetTrueTypeFont(raw, map[rune]int{found: oldGID})
 	if !ok {
-		t.Fatalf("子集化失败")
+		t.Fatalf("subsetting failed")
 	}
 	for _, c := range comps {
 		if _, ok := oldToNew[c]; !ok {
-			t.Errorf("复合字形组件 GID %d 未保留", c)
+			t.Errorf("composite glyph component GID %d not retained", c)
 		}
 	}
 	if _, ok := oldToNew[oldGID]; !ok {
-		t.Fatalf("复合字形自身 %d 未保留", oldGID)
+		t.Fatalf("composite glyph itself %d not retained", oldGID)
 	}
 	subf, err := sfnt.Parse(sub)
 	if err != nil {
-		t.Fatalf("子集字体不可解析: %v", err)
+		t.Fatalf("subset font cannot be parsed: %v", err)
 	}
 	ppem := fixed.Int26_6(orig.UnitsPerEm() * 64)
 	ob, _, err1 := orig.GlyphBounds(&buf, sfnt.GlyphIndex(oldGID), ppem, xfont.HintingNone)
 	ng := oldToNew[oldGID]
 	nb, _, err2 := subf.GlyphBounds(&buf, sfnt.GlyphIndex(ng), ppem, xfont.HintingNone)
 	if err1 != nil || err2 != nil || ob != nb {
-		t.Errorf("复合字形边界 原 %v (%v) vs 子集 %v (%v)", ob, err1, nb, err2)
+		t.Errorf("composite glyph bounds original %v (%v) vs subset %v (%v)", ob, err1, nb, err2)
 	}
 }

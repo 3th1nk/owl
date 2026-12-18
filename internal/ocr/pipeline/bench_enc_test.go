@@ -14,13 +14,15 @@ import (
 	"github.com/gomlx/gomlx/core/tensors"
 )
 
-// 公式 encoder 前向性能基准（env 门控：OWL_FORMULA_MODEL 指向 formula.onnx）。
-// SIMD 构建 M4 基线 ~151ms（compute v0.1.45 原生 2D 深度卷积路径，即引擎
-// 缺省 DwGrouped=true）；1D 展开路径 ~155ms，未修并行阈值的上游为 ~1.5s。
+// Formula encoder forward performance benchmark (env-gated: OWL_FORMULA_MODEL
+// points to formula.onnx).
+// SIMD build, M4 baseline ~151ms (compute v0.1.45 native 2D depthwise conv path,
+// i.e. the engine default DwGrouped=true); 1D unrolled path ~155ms; upstream
+// without the parallelism threshold fix ~1.5s.
 func TestBenchEncoder(t *testing.T) {
 	modelPath := os.Getenv("OWL_FORMULA_MODEL")
 	if modelPath == "" {
-		t.Skip("未设 OWL_FORMULA_MODEL,跳过")
+		t.Skip("OWL_FORMULA_MODEL not set, skipping")
 	}
 	data, _ := os.ReadFile(modelPath)
 	m, _ := onnx.Parse(data)
@@ -35,7 +37,7 @@ func TestBenchEncoder(t *testing.T) {
 		im[i] = float32(i%251) / 251
 	}
 	in := tensors.FromFlatDataAndDimensions(im, 1, 384, 384, 1)
-	comp.MustRunFormula(in) // 预热(惰性编译)
+	comp.MustRunFormula(in) // warm up (lazy compilation)
 	for r := 0; r < 3; r++ {
 		t0 := time.Now()
 		outs := comp.MustRunFormula(in)

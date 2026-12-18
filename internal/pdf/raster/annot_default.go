@@ -9,9 +9,10 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
-// drawDefaultAnnotation 为无 /AP 外观流的常见注释按 PDF 规范/阅读器
-// 约定生成默认外观（Markup 四类、Square/Circle/Line/Ink/Polygon/
-// PolyLine 与 FreeText 基础排版）。仅用于 OCR 级页面保真。
+// drawDefaultAnnotation synthesizes default appearances per PDF spec/reader
+// conventions for common annotations without /AP appearance streams (the four
+// Markup types, Square/Circle/Line/Ink/Polygon/PolyLine, and basic FreeText
+// layout). Used only for OCR-level page fidelity.
 func (r *renderer) drawDefaultAnnotation(ann *syntax.Dict) {
 	subtype := nameOf(r.resolve(ann.Get("Subtype")))
 	switch subtype {
@@ -28,13 +29,14 @@ func (r *renderer) drawDefaultAnnotation(ann *syntax.Dict) {
 		r.drawWidgetDefault(ann)
 		return
 	case "Text", "FileAttachment", "Stamp", "Caret", "Redact":
-		// 无外观流的图标类注释无可推断绘制内容：跳过
+		// Icon-like annotations without appearance streams have no inferable drawing: skip
 		return
 	}
-	r.warn("无外观流注释未支持（" + subtype + "）")
+	r.warn("annotation without appearance stream not supported (" + subtype + ")")
 }
 
-// annotResetState 把渲染状态重置为页面用户空间下的默认绘制状态，返回恢复函数。
+// annotResetState resets rendering state to the default paint state in page
+// user space and returns a restore function.
 func (r *renderer) annotResetState() func() {
 	saved := r.gs.clone()
 	r.gs = gstate{
@@ -113,7 +115,7 @@ func (r *renderer) annotBorderWidth(ann *syntax.Dict, def float64) float64 {
 	return def
 }
 
-// annotPolyline 把用户空间折线转换为设备路径（可选闭合）。
+// annotPolygonPath converts a user-space polyline to a device path (optionally closed).
 func (r *renderer) annotPolygonPath(points [][2]float64, closed bool) path {
 	var p path
 	for i, pt := range points {
@@ -167,7 +169,7 @@ func (r *renderer) drawMarkupAnnotation(ann *syntax.Dict, subtype string) {
 	case "Highlight":
 		col, ok := r.annotColor(ann.Get("C"))
 		if !ok {
-			col = rgbColor{255, 255, 0} // Acrobat 缺省黄色
+			col = rgbColor{255, 255, 0} // Acrobat default yellow
 		}
 		var p path
 		for _, q := range quads {
@@ -333,8 +335,9 @@ func (r *renderer) drawGeometryAnnotation(ann *syntax.Dict, subtype string) {
 	}
 }
 
-// drawWidgetDefault 为无 /AP 的表单控件绘制基础外观：文本框/下拉框按
-// /DA 与 /V 排文本；其他控件类型无外观流时跳过。
+// drawWidgetDefault draws a basic appearance for form widgets without /AP:
+// text fields/choice widgets lay out text per /DA and /V; other widget types
+// are skipped when no appearance stream exists.
 func (r *renderer) drawWidgetDefault(ann *syntax.Dict) {
 	ft := nameOf(r.resolve(ann.Get("FT")))
 	if ft != "Tx" && ft != "Ch" {
@@ -357,8 +360,9 @@ func (r *renderer) drawWidgetDefault(ann *syntax.Dict) {
 	r.annotDrawText(ann, content, da)
 }
 
-// drawFreeTextAnnotation 解析 /DA（字体/字号/颜色）并以 base14 替代字
-// 体按 Rect 左上角绘制 /Contents 文本（基础默认外观）。
+// drawFreeTextAnnotation parses /DA (font/size/color) and draws /Contents
+// text from the Rect top-left using a base14 substitute font (basic default
+// appearance).
 func (r *renderer) drawFreeTextAnnotation(ann *syntax.Dict) {
 	content := ""
 	if s, ok := r.resolve(ann.Get("Contents")).(syntax.String); ok {
@@ -459,7 +463,7 @@ func (r *renderer) annotDrawText(ann *syntax.Dict, content, da string) {
 	r.gs.fontSize = fontSize
 	r.gs.fill = fill
 	r.gs.fillAlpha = r.annotAlpha(ann)
-	// rune → WinAnsi 码位编码表（base14 替代字体按 WinAnsi 解码）
+	// rune -> WinAnsi code encoding table (base14 substitute fonts decode as WinAnsi)
 	win := font.WinAnsiRunes()
 	rev := map[rune]byte{}
 	for c, ru := range win {

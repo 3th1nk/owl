@@ -1,6 +1,9 @@
-// 执行同步性检验：对同一个大 1×1 卷积，比较"逐次单独计时并立刻读取输出元素"与"循环取平均"。
-// 若单次耗时明显大于循环均值，说明各次调用之间有重叠，按循环均值算出的吞吐会虚高。
-// 用法：go run ./synctest [GOMAXPROCS]
+// Execution synchrony check: for the same large 1x1 convolution, compares
+// "time each call individually and immediately read an output element" with
+// "average over a loop". If a single-call time is clearly larger than the loop
+// average, calls overlap and throughput computed from the loop average is
+// overstated.
+// Usage: go run ./synctest [GOMAXPROCS]
 package main
 
 import (
@@ -46,7 +49,7 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Printf("执行同步性检验（%s, GOMAXPROCS=%d）\n", backend.Name(), runtime.GOMAXPROCS(0))
+	fmt.Printf("execution sync check (%s, GOMAXPROCS=%d)\n", backend.Name(), runtime.GOMAXPROCS(0))
 	for _, c := range [][4]int{{6, 12, 160, 1200}, {6, 12, 160, 380}, {1, 312, 440, 384}} {
 		n, h, w, ch := c[0], c[1], c[2], c[3]
 		exec := newExec(backend, n, h, w, ch, ch)
@@ -54,7 +57,7 @@ func main() {
 		flops := float64(n*h*w*ch*ch*2) / 1e9
 		out := exec.MustCall1(in)
 		first(out)
-		// 逐次单独计时，每次读完输出的首元素再计下一次
+		// time each call individually; read the first output element before timing the next
 		singles := ""
 		best := time.Hour
 		for i := 0; i < 5; i++ {
@@ -67,7 +70,7 @@ func main() {
 			}
 			singles += fmt.Sprintf(" %.1f", float64(d.Microseconds())/1000)
 		}
-		// 循环取平均
+		// average over a loop
 		t0 := time.Now()
 		iters := 0
 		for time.Since(t0) < 1500*time.Millisecond {
@@ -75,7 +78,7 @@ func main() {
 			iters++
 		}
 		avg := float64(time.Since(t0).Microseconds()) / 1000 / float64(iters)
-		fmt.Printf("1x1 %d→%d @%dx%d 批 %d（%.2f GFLOP）：单次 ms[%s ] | 最快单次 %.2f ms = %.0f GFLOP/s | 循环均值 %.2f ms = %.0f GFLOP/s\n",
+		fmt.Printf("1x1 %d->%d @%dx%d batch %d (%.2f GFLOP): per-call ms[%s ] | best single %.2f ms = %.0f GFLOP/s | loop avg %.2f ms = %.0f GFLOP/s\n",
 			ch, ch, h, w, n, flops, singles, float64(best.Microseconds())/1000, flops/(float64(best.Microseconds())/1e6),
 			avg, flops/(avg/1000))
 		exec.Finalize()

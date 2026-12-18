@@ -1,7 +1,8 @@
 package owl
 
-// 结构树尾部特性夹具：孤儿元素（仅 ParentTree 可达）、/Alt 替代文本、
-// /ActualText 替换、跨页表格（行按字形所在页拆段）。
+// Structure-tree tail-feature fixtures: orphan elements (reachable only via
+// ParentTree), /Alt alternate text, /ActualText replacement, and cross-page
+// tables (rows split into segments by the page their glyphs live on).
 
 import (
 	"bytes"
@@ -9,8 +10,9 @@ import (
 	"testing"
 )
 
-// buildTaggedTailPDF 单页：正文 P（/K 可达）、孤儿 H1（仅 ParentTree
-// 可达）、ActualText 替换行、Figure /Alt（无文本内容）。
+// buildTaggedTailPDF builds one page: body P (reachable via /K), orphan H1
+// (reachable only via ParentTree), ActualText replacement line, Figure /Alt
+// (no text content).
 func buildTaggedTailPDF(t *testing.T) []byte {
 	t.Helper()
 
@@ -36,19 +38,19 @@ func buildTaggedTailPDF(t *testing.T) []byte {
 	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /StructParents 0 /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>`)
 	writeObj(4, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
 	writeStream(5, []byte(content))
-	// /K 只挂 docEl；orphanEl 仅经 ParentTree 可达；figureEl 挂 /K（/Alt）；
-	// actualEl 挂 /K（/ActualText）。
+	// /K only includes docEl; orphanEl is reachable only via ParentTree;
+	// figureEl is under /K (/Alt); actualEl is under /K (/ActualText).
 	writeObj(6, `<< /Type /StructTreeRoot /K [7 0 R 10 0 R 11 0 R 13 0 R 14 0 R] /ParentTree 12 0 R >>`)
 	writeObj(7, `<< /Type /StructElem /S /Document /P 6 0 R /K [8 0 R] >>`)
 	writeObj(8, `<< /Type /StructElem /S /P /P 7 0 R /Pg 3 0 R /K 0 >>`)
-	// 孤儿 H1：/K 树不可达，ParentTree key 0 的数组第二项。
+	// Orphan H1: unreachable from the /K tree; second item in ParentTree key 0's array.
 	writeObj(9, `<< /Type /StructElem /S /H1 /P 6 0 R /Pg 3 0 R /K 1 >>`)
 	writeObj(10, `<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /Alt (Quarterly results chart) /K 2 >>`)
 	writeObj(13, `<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /Alt (bullet) /K 2 >>`)
 	writeObj(14, `<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /Alt (bullet) /K 2 >>`)
 	writeObj(11, `<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /ActualText (Replaced Text) /K 2 >>`)
-	// ParentTree：key 0（页 /StructParents）→ 元素引用数组（docEl 的 P
-	// 与孤儿 H1；孤儿经此处可达）。
+	// ParentTree: key 0 (page /StructParents) -> array of element refs (docEl's
+	// P and orphan H1; the orphan is reachable here).
 	writeObj(12, `<< /Type /NumberTree /Nums [0 [9 0 R 8 0 R]] >>`)
 
 	xref := buf.Len()
@@ -74,7 +76,7 @@ func TestPDFStructTail(t *testing.T) {
 		}
 		return true
 	})
-	// 孤儿元素：/K 不可达的 H1 仍升为标题。
+	// Orphan element: H1 unreachable via /K is still promoted to a title.
 	found := false
 	Walk(doc, func(n *Node) bool {
 		if n.Text == "Orphan Heading Text" && (n.Type == LabelTitle || n.Type == LabelSectionHeader) {
@@ -83,28 +85,29 @@ func TestPDFStructTail(t *testing.T) {
 		return true
 	})
 	if !found {
-		t.Errorf("孤儿 H1 未升为标题, 检出集: %v", texts)
+		t.Errorf("orphan H1 not promoted to heading; detected set: %v", texts)
 	}
-	// /ActualText：替换文本在、原始字形文本不在。
+	// /ActualText: replacement text present, raw glyph text absent.
 	if !texts["Replaced Text"] {
-		t.Errorf("/ActualText 替换文本未出现: %v", texts)
+		t.Errorf("/ActualText replacement text missing: %v", texts)
 	}
 	if texts["Raw Glyphs"] {
-		t.Errorf("/ActualText 原始字形文本应被替换: %v", texts)
+		t.Errorf("/ActualText raw glyph text should be replaced: %v", texts)
 	}
-	// /Alt：替代文本正文层输出且带 pdf.part=alt。
+	// /Alt: alternate text emitted in the body layer with pdf.part=alt.
 	if !alts["Quarterly results chart"] {
-		t.Errorf("/Alt 替代文本未投影(pdf.part=alt): %v", alts)
+		t.Errorf("/Alt alternate text not projected (pdf.part=alt): %v", alts)
 	}
-	// 装饰性过滤：同文 ≥2 的替代文本整组不投影。
+	// Decorative filter: alternate text repeated >=2 times is not projected at all.
 	if alts["bullet"] {
-		t.Errorf("装饰性 Alt（同文 2 次）应被过滤: %v", alts)
+		t.Errorf("decorative Alt (same text twice) should be filtered: %v", alts)
 	}
 	_ = fmt.Sprintf
 }
 
-// buildTaggedCrossPagePDF 双页跨页表格：Table 三行——首行字形在页 1，
-// 后两行字形在页 2；期望按页拆段输出两张表。
+// buildTaggedCrossPagePDF builds a 2-page cross-page table: Table has three
+// rows -- first row glyphs on page 1, last two rows on page 2; expect two
+// tables split into segments by page.
 func buildTaggedCrossPagePDF(t *testing.T) []byte {
 	t.Helper()
 
@@ -151,8 +154,9 @@ func buildTaggedCrossPagePDF(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// TestPDFStructCrossPageTable 跨页续表：行按字形所在页拆段，页 1 一段
-// （1 行），页 2 一段（2 行），段内行序保持。
+// TestPDFStructCrossPageTable checks a continued cross-page table: rows split
+// into segments by glyph page, one segment on page 1 (1 row), one on page 2
+// (2 rows), preserving row order within a segment.
 func TestPDFStructCrossPageTable(t *testing.T) {
 	doc := parseSourceBytes(t, "tagged-crosspage.pdf", buildTaggedCrossPagePDF(t))
 	var tables []*TableData
@@ -165,22 +169,23 @@ func TestPDFStructCrossPageTable(t *testing.T) {
 		return true
 	})
 	if len(tables) != 2 {
-		t.Fatalf("表格数 = %d, 期望 2（按页拆段）", len(tables))
+		t.Fatalf("table count = %d, want 2 (split by page)", len(tables))
 	}
 	if pages[0] != 1 || pages[1] != 2 {
-		t.Errorf("段页码 = %v, 期望 [1 2]", pages)
+		t.Errorf("segment pages = %v, want [1 2]", pages)
 	}
 	if tables[0].Rows != 1 || tables[0].Cells[0][0].Text != "P1 cell" {
-		t.Errorf("页 1 段 = %v, 期望 1x1 [P1 cell]", tables[0])
+		t.Errorf("page 1 segment = %v, want 1x1 [P1 cell]", tables[0])
 	}
 	if tables[1].Rows != 2 || tables[1].Cells[0][0].Text != "P2 first" || tables[1].Cells[1][0].Text != "P2 second" {
-		t.Errorf("页 2 段 = %v, 期望 2x1 [P2 first P2 second]", tables[1])
+		t.Errorf("page 2 segment = %v, want 2x1 [P2 first P2 second]", tables[1])
 	}
 }
 
-// buildTaggedAltGeomPDF /Alt 几何夹具：图像 XObject（Im0，数据不解码）
-// 经 cm 定位 Do 绘制；Figure /Alt 经 OBJR /Obj 指向 Im0——期望 Alt 节点
-// 携带放置包围盒并按阅读序投影（先于下方正文行）。
+// buildTaggedAltGeomPDF: /Alt geometry fixture -- image XObject (Im0, data not
+// decoded) positioned and drawn via cm; Figure /Alt points at Im0 via OBJR
+// /Obj -- expect the Alt node to carry the placement bounding box and project
+// in reading order (before the body line below).
 func buildTaggedAltGeomPDF(t *testing.T) []byte {
 	t.Helper()
 
@@ -206,7 +211,7 @@ func buildTaggedAltGeomPDF(t *testing.T) []byte {
 	writeObj(4, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
 	writeStream(5, ``, []byte(content))
 	writeObj(6, `<< /Type /StructTreeRoot /K [8 0 R] >>`)
-	// 图像数据不需有效（owl 不解码图像），仅占位。
+	// Image data need not be valid (owl does not decode images), just a placeholder.
 	writeStream(7, `/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceRGB`, []byte("000000000000"))
 	writeObj(8, `<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /Alt (Results chart) /K [9 0 R] >>`)
 	writeObj(9, `<< /Type /StructElem /Type /OBJR /P 8 0 R /Pg 3 0 R /Obj 7 0 R >>`)
@@ -221,8 +226,9 @@ func buildTaggedAltGeomPDF(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// TestPDFStructAltGeometry /Alt 几何：OBJR→图像 Do 放置包围盒回填 Alt
-// 节点（翻转后 200/212/300/292±1），且按阅读序先于下方正文行投影。
+// TestPDFStructAltGeometry checks /Alt geometry: OBJR->image Do placement bbox
+// fills the Alt node (flipped to 200/212/300/292+-1), and it projects in
+// reading order before the body line below.
 func TestPDFStructAltGeometry(t *testing.T) {
 	doc := parseSourceBytes(t, "tagged-altgeom.pdf", buildTaggedAltGeomPDF(t))
 	var order []string
@@ -241,13 +247,13 @@ func TestPDFStructAltGeometry(t *testing.T) {
 		return true
 	})
 	if altBBox == nil {
-		t.Fatalf("/Alt 节点无包围盒")
+		t.Fatalf("/Alt node has no bounding box")
 	}
 	want := Rect{X0: 200, Y0: 792 - 580, X1: 300, Y1: 792 - 500}
 	if diff := (Rect{X0: altBBox.X0 - want.X0, Y0: altBBox.Y0 - want.Y0,
 		X1: altBBox.X1 - want.X1, Y1: altBBox.Y1 - want.Y1}); diff.X0 > 1 || diff.Y0 > 1 ||
 		diff.X1 < -1 || diff.X1 > 1 || diff.Y1 < -1 || diff.Y1 > 1 {
-		t.Errorf("/Alt 包围盒 = %v, 期望 ≈ %v", *altBBox, want)
+		t.Errorf("/Alt bbox = %v, want ~%v", *altBBox, want)
 	}
 	altIdx, bodyIdx := -1, -1
 	for i, s := range order {
@@ -259,15 +265,18 @@ func TestPDFStructAltGeometry(t *testing.T) {
 		}
 	}
 	if altIdx < 0 || bodyIdx < 0 || altIdx > bodyIdx {
-		t.Errorf("/Alt 应按阅读序先于下方正文行, 顺序: %v", order)
+		t.Errorf("/Alt should precede the body line below in reading order; order: %v", order)
 	}
 }
 
-// TestPDFStructLayoutTableAndSpacerCols 布局表深判别与纯空 spacer 列裁剪：
-// ① 两列"空列 + 正文列"的布局表降回文本流（不成表、文字不丢）；
-// ② 真实 3 列表（含全空 spacer 中间列与全宽合并头）裁为 2 列且 ColSpan 同步收缩。
+// TestPDFStructLayoutTableAndSpacerCols checks deep layout-table detection and
+// pure-empty spacer column trimming: (1) a 2-column layout table ("empty column
+// + body column") degrades back to text flow (no table, text preserved); (2) a
+// real 3-column table (with a fully empty spacer middle column and a full-width
+// merged header) shrinks to 2 columns with ColSpan adjusted.
 func TestPDFStructLayoutTableAndSpacerCols(t *testing.T) {
-	// 1. 构造含两列单内容列布局表的 Tagged PDF，验证不产出 LabelTable 而回流正文。
+	// 1. Build a Tagged PDF with a 2-column, single-content-column layout table;
+	// verify no LabelTable is emitted and text flows back to body.
 	content := "/TD<</MCID 0>>BDC BT /F1 10 Tf 180 700 Td (Layout para one) Tj ET EMC\n" +
 		"/TD<</MCID 1>>BDC BT /F1 10 Tf 180 680 Td (Layout para two) Tj ET EMC\n"
 	var buf bytes.Buffer
@@ -289,7 +298,7 @@ func TestPDFStructLayoutTableAndSpacerCols(t *testing.T) {
 	writeStream(5, []byte(content))
 	writeObj(6, `<< /Type /StructTreeRoot /K [7 0 R] >>`)
 	writeObj(7, `<< /Type /StructElem /S /Table /P 6 0 R /K [8 0 R 9 0 R] >>`)
-	// 每行两格：左格空（无 MCID），右格持正文。
+	// Each row has two cells: left cell empty (no MCID), right cell holds body text.
 	writeObj(8, `<< /Type /StructElem /S /TR /P 7 0 R /K [10 0 R 11 0 R] >>`)
 	writeObj(9, `<< /Type /StructElem /S /TR /P 7 0 R /K [12 0 R 13 0 R] >>`)
 	writeObj(10, `<< /Type /StructElem /S /TD /P 8 0 R >>`)
@@ -317,13 +326,14 @@ func TestPDFStructLayoutTableAndSpacerCols(t *testing.T) {
 		return true
 	})
 	if tables != 0 {
-		t.Errorf("单内容列布局表应降回文本流, 实际产出 %d 张表", tables)
+		t.Errorf("single-content-column layout table should degrade to text flow, got %d tables", tables)
 	}
 	if len(texts) < 2 || texts[0] != "Layout para one" || texts[1] != "Layout para two" {
-		t.Errorf("布局表降级后正文缺失: %v", texts)
+		t.Errorf("body text missing after layout table degradation: %v", texts)
 	}
 
-	// 2. stripSpacerCols：3 列中第 1 列为纯空 spacer 列，第 0 行跨全表 3 列 → 裁为 2 列且 ColSpan=2。
+	// 2. stripSpacerCols: column 1 of 3 is a pure-empty spacer column; row 0
+	// spans all 3 columns -> trimmed to 2 columns with ColSpan=2.
 	td := &TableData{
 		Rows: 3,
 		Cols: 3,
@@ -335,9 +345,9 @@ func TestPDFStructLayoutTableAndSpacerCols(t *testing.T) {
 	}
 	stripSpacerCols(td)
 	if td.Cols != 2 || len(td.Cells[0]) != 2 || td.Cells[0][0].ColSpan != 2 {
-		t.Fatalf("spacer 列裁剪结果不符: Cols=%d Row0=%+v", td.Cols, td.Cells[0])
+		t.Fatalf("spacer column trimming mismatch: Cols=%d Row0=%+v", td.Cols, td.Cells[0])
 	}
 	if td.Cells[1][0].Text != "K1" || td.Cells[1][1].Text != "V1" || td.Cells[2][1].Text != "V2" {
-		t.Errorf("裁剪后数据错位: %+v", td.Cells)
+		t.Errorf("data misplaced after trimming: %+v", td.Cells)
 	}
 }

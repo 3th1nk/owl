@@ -11,8 +11,9 @@ import (
 	img "github.com/gomlx/gomlx/core/tensors/images"
 )
 
-// conv 构建 Conv：NHWC 快速路径。核直接从 initializer 构造 (kh,kw,cin/g,cout)，
-// 不经 constNode——4D initializer 不一定是核（如 SE 块的 broadcast bias）。
+// conv builds Conv using the NHWC fast path. Kernels are constructed directly
+// from initializer data as (kh,kw,cin/g,cout), bypassing constNode -- a 4D
+// initializer is not necessarily a kernel (e.g. SE block broadcast bias).
 func (b *builder) conv(n *onnx.Node) (*graph.Node, error) {
 	if len(n.Inputs) < 2 {
 		return nil, fmt.Errorf("Conv has too few inputs")
@@ -32,7 +33,7 @@ func (b *builder) conv(n *onnx.Node) (*graph.Node, error) {
 	if ap := attrStr(n, "auto_pad"); ap == "SAME_UPPER" || ap == "SAME_LOWER" {
 		cb = cb.PadSame()
 	} else if pads := attrInts(n, "pads"); len(pads) == 4 {
-		// ONNX 布局 [h_before, w_before, h_after, w_after]
+		// ONNX layout [h_before, w_before, h_after, w_after]
 		cb = cb.PaddingPerDim([][2]int{
 			{int(pads[0]), int(pads[2])},
 			{int(pads[1]), int(pads[3])},
@@ -45,7 +46,7 @@ func (b *builder) conv(n *onnx.Node) (*graph.Node, error) {
 		cb = cb.DilationPerAxis(int(dil[0]), int(dil[1]))
 	}
 	if g := attrInt(n, "group", 1); g > 1 {
-		if int64(g) == kt.Dims[0] && !b.opts.DwGrouped { // 深度卷积：stride 1 时走逐元素展开
+		if int64(g) == kt.Dims[0] && !b.opts.DwGrouped { // depthwise: elementwise expansion when stride is 1
 			if s := attrInts(n, "strides"); len(s) == 2 && s[0] == 1 && s[1] == 1 {
 				return b.dwConv(n, x)
 			}
@@ -54,7 +55,7 @@ func (b *builder) conv(n *onnx.Node) (*graph.Node, error) {
 	}
 	out := cb.Done()
 
-	// bias（可选第三个输入）
+	// bias (optional third input)
 	if len(n.Inputs) >= 3 && n.Inputs[2] != "" {
 		bias, ok := b.vals[n.Inputs[2]]
 		if !ok {
@@ -65,7 +66,7 @@ func (b *builder) conv(n *onnx.Node) (*graph.Node, error) {
 	return out, nil
 }
 
-// kernelNHWC 把 ONNX 卷积核 (cout, cin/g, kh, kw) 重排为 NHWC 的 (kh, kw, cin/g, cout)。
+// kernelNHWC reorders an ONNX convolution kernel (cout, cin/g, kh, kw) to NHWC (kh, kw, cin/g, cout).
 func kernelNHWC(t *onnx.Tensor) *tensors.Tensor {
 	cout, cink, kh, kw := int(t.Dims[0]), int(t.Dims[1]), int(t.Dims[2]), int(t.Dims[3])
 	f := t.Floats()
@@ -84,7 +85,7 @@ func kernelNHWC(t *onnx.Tensor) *tensors.Tensor {
 	return tensors.FromFlatDataAndDimensions(out, kh, kw, cink, cout)
 }
 
-// physTensorNHWC 把 4D Float initializer 从 NCHW 数据重排为 NHWC 物理张量。
+// physTensorNHWC reorders a 4D Float initializer from NCHW data to an NHWC physical tensor.
 func physTensorNHWC(t *onnx.Tensor) *tensors.Tensor {
 	n, c, h, w := int(t.Dims[0]), int(t.Dims[1]), int(t.Dims[2]), int(t.Dims[3])
 	f := t.Floats()
@@ -103,8 +104,9 @@ func physTensorNHWC(t *onnx.Tensor) *tensors.Tensor {
 	return tensors.FromFlatDataAndDimensions(out, n, h, w, c)
 }
 
-// pool 构建池化：MaxPool 走 gomlx PoolBuilder；AveragePool 无现成 builder，
-// 用全 1/(kh·kw) 核的深度卷积实现（均值池化 = 固定权卷积）。
+// pool builds pooling: MaxPool uses gomlx PoolBuilder; AveragePool has no
+// builder, so it is implemented as depthwise convolution with an all-1/(kh*kw)
+// kernel (average pooling = fixed-weight convolution).
 func (b *builder) pool(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	ks := attrInts(n, "kernel_shape")
 	if len(ks) != 2 {
@@ -139,7 +141,7 @@ func (b *builder) pool(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	if n.OpType != "AveragePool" {
 		return nil, fmt.Errorf("unsupported pooling %s", n.OpType)
 	}
-	// 均值池化 = 深度卷积（核全 1/(kh·kw)，group = C）
+	// Average pooling = depthwise convolution (all-1/(kh*kw) kernel, group = C)
 	cin := x.Shape().Dimensions[x.Rank()-1]
 	inv := float32(1) / float32(kh*kw)
 	k := make([]float32, kh*kw*cin)
@@ -159,9 +161,10 @@ func (b *builder) pool(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	return cb.ChannelGroupCount(cin).Done(), nil
 }
 
-// convTranspose：无重叠转置卷积（stride == kernel、pads 0、dilation 1，det 的
-// 2×2/×2 上采样）。等价实现：对核的每个空间相位 (a,b) 做 1×1 卷积，再按棋盘
-// 拼接——out[2i+a][2j+b] = conv1x1(x, K[:, :, a, b])。
+// convTranspose: non-overlapping transposed convolution (stride == kernel,
+// pads 0, dilation 1; det's 2x2/x2 upsampling). Equivalent implementation:
+// 1x1 convolution for each spatial kernel phase (a,b), then checkerboard
+// assembly -- out[2i+a][2j+b] = conv1x1(x, K[:, :, a, b]).
 func (b *builder) convTranspose(n *onnx.Node) (*graph.Node, error) {
 	x, ok := b.vals[n.Inputs[0]]
 	if !ok {
@@ -182,7 +185,7 @@ func (b *builder) convTranspose(n *onnx.Node) (*graph.Node, error) {
 	if d := attrInts(n, "dilations"); len(d) == 2 && (d[0] != 1 || d[1] != 1) {
 		return nil, fmt.Errorf("ConvTranspose only supports dilations=1")
 	}
-	// 转置卷积核的维度顺序与 Conv 相反：(C_in, C_out/g, kh, kw)
+	// Transposed convolution kernel dimension order is opposite to Conv: (C_in, C_out/g, kh, kw)
 	cin, cout := int(kt.Dims[0]), int(kt.Dims[1])
 	f := kt.Floats()
 	phases := make([][]*graph.Node, kh)
@@ -199,8 +202,8 @@ func (b *builder) convTranspose(n *onnx.Node) (*graph.Node, error) {
 			phases[pa][pb] = graph.Convolve(x, kNode).ChannelsAxis(img.ChannelsLast).Done()
 		}
 	}
-	// 棋盘交错拼装：out[2i+a][2j+b] = 相位 (a,b) 的 conv 输出。
-	// (N,H,W,kh*kw,C) → reshape 分离相位轴 → transpose 交错 → reshape (N,2H,2W,C)
+	// Checkerboard interleave assembly: out[2i+a][2j+b] = conv output of phase (a,b).
+	// (N,H,W,kh*kw,C) -> reshape to separate phase axis -> transpose to interleave -> reshape (N,2H,2W,C)
 	flat := make([]*graph.Node, 0, kh*kw)
 	for a := 0; a < kh; a++ {
 		for b := 0; b < kw; b++ {
@@ -208,15 +211,16 @@ func (b *builder) convTranspose(n *onnx.Node) (*graph.Node, error) {
 		}
 	}
 	dims := x.Shape().Dimensions
-	outC := phases[0][0].Shape().Dimensions[3] // = cout（CT.2 的 C_out=1 与输入不同）
-	q := graph.Stack(flat, 3)                  // (N,H,W,kh*kw,C)：axis 相对返回形状
+	outC := phases[0][0].Shape().Dimensions[3] // = cout (CT.2's C_out=1 differs from input)
+	q := graph.Stack(flat, 3)                  // (N,H,W,kh*kw,C): axis is relative to returned shape
 	q = graph.Reshape(q, dims[0], dims[1], dims[2], kh, kw, outC)
 	q = graph.TransposeAllDims(q, 0, 1, 3, 2, 4, 5) // (N,H,kh,W,kw,C)
 	return graph.Reshape(q, dims[0], dims[1]*kh, dims[2]*kw, outC), nil
 }
 
-// broadcast 把双操作数逐元素运算前的形状对齐：ONNX 语义按逻辑 NCHW 对齐，
-// 物理 NHWC 下把 rank 较小者广播到较大者的物理形状。
+// broadcast aligns shapes before binary elementwise ops: ONNX semantics align in
+// logical NCHW; under physical NHWC, the lower-rank operand is broadcast to the
+// higher-rank physical shape.
 func (b *builder) broadcast(op string, nx string, x *graph.Node, ny string, y *graph.Node) (*graph.Node, error) {
 	x, y = b.alignShapes(nx, x, ny, y)
 	switch op {
@@ -236,14 +240,15 @@ func (b *builder) broadcast(op string, nx string, x *graph.Node, ny string, y *g
 	return nil, fmt.Errorf("unknown elementwise operator %s", op)
 }
 
-// alignShapes 把两个节点广播到相同物理形状（NHWC）。ONNX 广播语义在逻辑
-// NCHW 域描述（如 SE 块的 (N,C,1,1)），转换为物理形状后等价。
+// alignShapes broadcasts both nodes to the same physical shape (NHWC). ONNX
+// broadcast semantics are described in the logical NCHW domain (e.g. SE block's
+// (N,C,1,1)); converting to physical shapes is equivalent.
 func (b *builder) alignShapes(nx string, x *graph.Node, ny string, y *graph.Node) (*graph.Node, *graph.Node) {
 	dx, dy := x.Shape().Dimensions, y.Shape().Dimensions
 	if sameDims(dx, dy) {
 		return x, y
 	}
-	// 逻辑形状（按布局反映射）与右对齐广播
+	// Logical shapes (reverse-mapped by layout) with right-aligned broadcast
 	lx := b.logicalDimsOf(nx, x)
 	ly := b.logicalDimsOf(ny, y)
 	if sameDims(lx, ly) {
@@ -268,8 +273,9 @@ func (b *builder) alignShapes(nx string, x *graph.Node, ny string, y *graph.Node
 			broad[i] = c
 		}
 	}
-	// 广播只在 1 维上扩展，物理域逐轴独立等价。两个操作数的物理目标必须
-	// 一致（逐元素按物理对位），统一按第一输入的布局。
+	// Broadcasting only expands size-1 dims, so it is equivalent axis-wise in the
+	// physical domain. Both operands' physical targets must match (elementwise
+	// positional pairing); unify on the first input's layout.
 	var target []int
 	if b.layoutOf(nx, x) == "nhwc" || b.layoutOf(ny, y) == "nhwc" {
 		target = physDims(broad)
@@ -285,7 +291,7 @@ func (b *builder) alignShapes(nx string, x *graph.Node, ny string, y *graph.Node
 	return x, y
 }
 
-// broadcastScalarAxis 把 1D 常量（长度 C）广播到目标的物理 NHWC 末轴。
+// broadcastScalarAxis broadcasts a 1D constant (length C) to the target's physical NHWC last axis.
 func (b *builder) broadcastScalarAxis(v *graph.Node, ref *graph.Node) *graph.Node {
 	if v.Rank() != 1 {
 		return v
@@ -310,7 +316,7 @@ func sameDims(a, b []int) bool {
 	return true
 }
 
-// physDims 把逻辑 NCHW 形状数组转物理 NHWC。
+// physDims converts a logical NCHW shape array to physical NHWC.
 func physDims(nchw []int) []int {
 	if len(nchw) != 4 {
 		return append([]int{}, nchw...)
@@ -325,17 +331,21 @@ func attrStr(n *onnx.Node, name string) string {
 	return ""
 }
 
-// dwConv 深度卷积（group==C，stride 1）的"横向 1D 卷积 × 竖直相位累加"实现。
-// gomlx compute v0.1.41 带深度卷积的 1D SIMD 核（kernel [K,1,C]、输入 [B,inS,C]，
-// GOEXPERIMENT=simd 门控），但仅 rank3；2D 深度卷积走通用 grouped 路径（标量，慢
-// 一个数量级，det 主干 93% 时间在此）。这里把 2D 分解为：
+// dwConv implements depthwise convolution (group==C, stride 1) as "horizontal 1D
+// convolution x vertical phase accumulation". gomlx compute v0.1.41 has a 1D
+// SIMD kernel for depthwise convolution (kernel [K,1,C], input [B,inS,C], gated
+// by GOEXPERIMENT=simd), but only for rank 3; 2D depthwise convolution goes
+// through the generic grouped path (scalar, an order of magnitude slower; 93%
+// of det backbone time is spent here). Here 2D is decomposed into:
 //
-//	y = Σ_a shift_y( convW(x, K[:,a,:]), a )   （横向 kw taps 一次 SIMD 扫描，
-//	                                            竖直 kh 次移位累加）
+//	y = sum_a shift_y( convW(x, K[:,a,:]), a )   (horizontal kw taps in one SIMD pass,
+//	                                              vertical kh shift-accumulates)
 //
-// convW 在 reshape 成 (N·H, W, C) 的"每行独立样本"上做 1D 深度卷积，触发 SIMD 核。
-// compute v0.1.45 起 2D 深度卷积已有 NHWC/NCHW SIMD 核，引擎缺省改走
-// DwGrouped=true（单次 2D 卷积，免去 kh 个相位中间张量）；本函数保留作对照。
+// convW performs 1D depthwise convolution on "each row as an independent sample"
+// reshaped to (N*H, W, C), triggering the SIMD kernel.
+// Since compute v0.1.45, 2D depthwise convolution has NHWC/NCHW SIMD kernels;
+// the engine defaults to DwGrouped=true (a single 2D convolution, avoiding kh
+// phase intermediate tensors); this function is kept for comparison.
 func (b *builder) dwConv(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	if d := attrInts(n, "dilations"); len(d) == 2 && (d[0] != 1 || d[1] != 1) {
 		return nil, errUnsupportedDW
@@ -369,11 +379,11 @@ func (b *builder) dwConv(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	f := kt.Floats()
 	zero := graph.Const(b.g, float32(0))
 
-	// 每行独立样本：(N,H,W,C) → (N·H, W, C)
+	// Each row as an independent sample: (N,H,W,C) -> (N*H, W, C)
 	xr := graph.Reshape(x, bn*h, w, c)
 	var acc *graph.Node
 	for pa := 0; pa < kh; pa++ {
-		// 第 pa 相位的横向核：NHWC rank3 (kw,1,C)
+		// Horizontal kernel for phase pa: NHWC rank3 (kw,1,C)
 		kw1 := make([]float32, kw*c)
 		for b := 0; b < kw; b++ {
 			for o := 0; o < c; o++ {
@@ -383,7 +393,7 @@ func (b *builder) dwConv(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 		kNode := graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(kw1, kw, 1, c))
 		yA := graph.Convolve(xr, kNode).ChannelsAxis(img.ChannelsLast).
 			PaddingPerDim([][2]int{{pwB, pwA}}).ChannelGroupCount(c).Done()
-		// (N·H, outW, C) → (N,H,outW,C)，竖直移位 pa-phB 行，裁到 outH
+		// (N*H, outW, C) -> (N,H,outW,C), shift vertically by pa-phB rows, crop to outH
 		yA = graph.Reshape(yA, bn, h, outW, c)
 		srcH0 := pa - phB
 		hi0, hi1 := max(0, srcH0), min(h, srcH0+outH)
@@ -411,7 +421,7 @@ func (b *builder) dwConv(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	if acc == nil {
 		return nil, fmt.Errorf("dwConv has no valid phase")
 	}
-	// bias（可选第三输入）
+	// bias (optional third input)
 	if len(n.Inputs) >= 3 && n.Inputs[2] != "" {
 		bias, ok := b.vals[n.Inputs[2]]
 		if !ok {

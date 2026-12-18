@@ -1,12 +1,12 @@
-# readability 正文抽取测试页清单（mozilla/readability test/test-pages，254 个文件）
-# 来源：mozilla/readability@test-pages@main（2026-12-11 经
-# tools/fetch-readability-pages.sh 拉取；127 个页面目录，每页 source.html
-# 与 expected-metadata.json 成对）。
-# 用途：语料完整性校验（语料按 commit 与 SHA-256 固定）。
-# 路径相对语料根目录（${RD_PAGES:-/tmp/readability-pages}/test-pages）。
-# 校验：sh tools/fetch-readability-pages.sh --verify
-# 重生成：cd "${RD_PAGES:-/tmp/readability-pages}/test-pages" && find . -type f | sed 's|^\./||' | sort | xargs shasum -a 256
-# （输出为清单正文，头部注释需保留）
+# readability main-content extraction test-page manifest (mozilla/readability test/test-pages, 254 files)
+# Source: mozilla/readability@test-pages@main (fetched on 2026-12-11 via
+# tools/fetch-readability-pages.sh; 127 page dirs, each pairing source.html
+# with expected-metadata.json).
+# Purpose: corpus integrity verification (corpus pinned by commit and SHA-256).
+# Paths relative to corpus root (${RD_PAGES:-/tmp/readability-pages}/test-pages).
+# Verify: sh tools/fetch-readability-pages.sh --verify
+# Regenerate: cd "${RD_PAGES:-/tmp/readability-pages}/test-pages" && find . -type f | sed 's|^\./||' | sort | xargs shasum -a 256
+# (output is the manifest body; keep this header comment)
 fff6e017e0e1e5e925d69a1eeda60af7448d9b2003e04940c32a86de7a3d09b9  001/expected-metadata.json
 f6a1c98f318c67d423676a8cb0895c78198cf56f9c493e25beaf6f413f598799  001/source.html
 2f20f33bbe56c13fbdf0ed4fca1a5c964a532a1cdae1fb4ea680d1cec735f4a6  002/expected-metadata.json

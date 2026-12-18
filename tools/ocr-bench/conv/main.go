@@ -1,6 +1,7 @@
-// 布局对照基准：同一卷积分别以 NCHW（ONNX 原生布局，通用转换器所用）与 NHWC
-// （gomlx 的 channels-last 快速路径所要求的布局）建图并计时。
-// 用法：go run ./conv [GOMAXPROCS]
+// Layout comparison benchmark: the same convolution is built and timed in
+// NCHW (native ONNX layout, used by the generic converter) and NHWC (layout
+// required by gomlx's channels-last fast path).
+// Usage: go run ./conv [GOMAXPROCS]
 package main
 
 import (
@@ -26,16 +27,16 @@ type shapeDef struct {
 }
 
 var cases = []shapeDef{
-	{"det 3x3 96→24  @312x440", 1, 96, 24, 312, 440, 3, 3, 1, 1, true},
-	{"det 3x3 48→24 s2 @624x880", 1, 48, 24, 624, 880, 3, 3, 2, 1, true},
+	{"det 3x3 96->24 @312x440", 1, 96, 24, 312, 440, 3, 3, 1, 1, true},
+	{"det 3x3 48->24 s2 @624x880", 1, 48, 24, 624, 880, 3, 3, 2, 1, true},
 	{"det 7x7 dw C=96 @312x440", 1, 96, 96, 312, 440, 7, 7, 1, 96, true},
-	{"det 1x1 384→768 @39x55", 1, 384, 768, 39, 55, 1, 1, 1, 1, false},
-	{"rec 1x1 384→768 N6 @3x160", 6, 384, 768, 3, 160, 1, 1, 1, 1, false},
-	{"rec 3x3 96→48 s2 N6 @24x320", 6, 96, 48, 24, 320, 3, 3, 2, 1, true},
+	{"det 1x1 384->768 @39x55", 1, 384, 768, 39, 55, 1, 1, 1, 1, false},
+	{"rec 1x1 384->768 N6 @3x160", 6, 384, 768, 3, 160, 1, 1, 1, 1, false},
+	{"rec 3x3 96->48 s2 N6 @24x320", 6, 96, 48, 24, 320, 3, 3, 2, 1, true},
 	{"det 3x3 dw C=24 @624x880", 1, 24, 24, 624, 880, 3, 3, 1, 24, true},
 	{"det 3x3 dw C=96 @312x440", 1, 96, 96, 312, 440, 3, 3, 1, 96, true},
 	{"det 7x7 dw C=24 @156x220", 1, 24, 24, 156, 220, 7, 7, 1, 24, true},
-	{"det 3x3 96→24 s1 pad0 @312x440", 1, 96, 24, 312, 440, 3, 3, 1, 1, false},
+	{"det 3x3 96->24 s1 pad0 @312x440", 1, 96, 24, 312, 440, 3, 3, 1, 1, false},
 }
 
 func gflop(s shapeDef) float64 {
@@ -78,7 +79,7 @@ func run(backend compute.Backend, s shapeDef, channelsLast bool) float64 {
 	} else {
 		in = tensors.FromShape(shapes.Make(dtypes.Float32, s.n, s.c, s.h, s.w))
 	}
-	exec.MustCall1(in) // 预热（含编译）
+	exec.MustCall1(in) // warmup (includes compilation)
 	t0 := time.Now()
 	iters := 0
 	for time.Since(t0) < 1500*time.Millisecond {
@@ -98,8 +99,8 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Printf("gomlx 卷积布局对照（%s, GOMAXPROCS=%d）\n", backend.Name(), runtime.GOMAXPROCS(0))
-	fmt.Printf("%-30s %8s | %10s %10s | %10s %10s | %s\n", "卷积形状", "GFLOP", "NCHW ms", "GFLOP/s", "NHWC ms", "GFLOP/s", "加速比")
+	fmt.Printf("gomlx convolution layout comparison (%s, GOMAXPROCS=%d)\n", backend.Name(), runtime.GOMAXPROCS(0))
+	fmt.Printf("%-30s %8s | %10s %10s | %10s %10s | %s\n", "conv shape", "GFLOP", "NCHW ms", "GFLOP/s", "NHWC ms", "GFLOP/s", "speedup")
 	for _, s := range cases {
 		a := run(backend, s, false)
 		b := run(backend, s, true)

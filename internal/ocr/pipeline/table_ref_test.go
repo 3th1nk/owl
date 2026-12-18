@@ -1,10 +1,12 @@
 package pipeline_test
 
-// 表格模型（SLANet）与 onnxruntime 的数值对拍（M1/M2 模式）：
-// 参照由 tools/omnidocbench 同批的 table_ref.py 落盘（全模型一次前向），
-// Go 侧走完整管线（TablePreprocess → 截断编译 encoder → TableDecode），
-// 逐项对齐 token 序列 / softmax 概率 / bbox 回归。
-// 门控环境变量 OWL_TABLE_REF 指向 dump 前缀，如 /tmp/table-ref。
+// Numerical cross-check of the table model (SLANet) against onnxruntime
+// (M1/M2 modes):
+// References are dumped by table_ref.py in the same tools/omnidocbench batch
+// (full-model single forward); the Go side runs the full pipeline
+// (TablePreprocess -> truncated compile encoder -> TableDecode), comparing
+// token sequence / softmax probabilities / bbox regression item by item.
+// Env gate OWL_TABLE_REF points to the dump prefix, e.g. /tmp/table-ref.
 
 import (
 	"encoding/binary"
@@ -26,7 +28,7 @@ func readDumpF32(t *testing.T, path string) []float32 {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		t.Skipf("无参照 dump %s: %v", path, err)
+		t.Skipf("no reference dump %s: %v", path, err)
 	}
 	out := make([]float32, len(raw)/4)
 	for i := range out {
@@ -38,11 +40,11 @@ func readDumpF32(t *testing.T, path string) []float32 {
 func TestTableReferenceCompare(t *testing.T) {
 	prefix := os.Getenv("OWL_TABLE_REF")
 	if prefix == "" {
-		t.Skip("未设 OWL_TABLE_REF(参照 dump 前缀),跳过")
+		t.Skip("OWL_TABLE_REF (reference dump prefix) not set, skipping")
 	}
 	raw, err := os.ReadFile(prefix + ".input")
 	if err != nil {
-		t.Skipf("无参照输入: %v", err)
+		t.Skipf("no reference input: %v", err)
 	}
 	nchw := make([]float32, len(raw)/4)
 	for i := range nchw {
@@ -62,24 +64,24 @@ func TestTableReferenceCompare(t *testing.T) {
 
 	backend, err := gobackend.New("")
 	if err != nil {
-		t.Fatalf("后端: %v", err)
+		t.Fatalf("backend: %v", err)
 	}
 	data, err := os.ReadFile("/tmp/owl-table-models/slanet-plus.onnx")
 	if err != nil {
-		t.Skipf("无模型: %v", err)
+		t.Skipf("no model: %v", err)
 	}
 	m, err := onnx.Parse(data)
 	if err != nil {
-		t.Fatalf("解析: %v", err)
+		t.Fatalf("parse: %v", err)
 	}
 	tw, err := pipeline.NewTableWeights(m)
 	if err != nil {
-		t.Fatalf("权重: %v", err)
+		t.Fatalf("weights: %v", err)
 	}
 	exec, err := build.CompileTableEncoder(backend, m, build.Options{BatchSize: 1, InputNCHW: []int{b, c, hh, w}},
 		"transpose_0.tmp_0.0", "linear_0.w_0")
 	if err != nil {
-		t.Fatalf("编译: %v", err)
+		t.Fatalf("compile: %v", err)
 	}
 	defer exec.Finalize()
 	out := exec.MustRun(tensors.FromFlatDataAndDimensions(nhwc, b, hh, w, c))
@@ -97,10 +99,10 @@ func TestTableReferenceCompare(t *testing.T) {
 	}
 	seq := pipeline.TableDecode(tw, encProj, encFeat, hw)
 
-	// token 序列
+	// token sequence
 	wantTok, err := os.ReadFile(prefix + ".tokens")
 	if err != nil {
-		t.Fatalf("读 tokens: %v", err)
+		t.Fatalf("read tokens: %v", err)
 	}
 	wantSeq := strings.Split(strings.TrimRight(string(wantTok), "\n"), "\n")
 	chars := vocabChars(m, tw.Classes)
@@ -115,21 +117,21 @@ func TestTableReferenceCompare(t *testing.T) {
 		gotSeq = append(gotSeq, chars[tok])
 	}
 	if len(gotSeq) != len(wantSeq) {
-		t.Errorf("token 步数 = %d, 期望 %d\ngot  = %v\nwant = %v", len(gotSeq), len(wantSeq), gotSeq, wantSeq)
+		t.Errorf("token steps = %d, want %d\ngot  = %v\nwant = %v", len(gotSeq), len(wantSeq), gotSeq, wantSeq)
 	} else {
 		for i := range gotSeq {
 			if gotSeq[i] != wantSeq[i] {
-				t.Errorf("token[%d] = %q, 期望 %q", i, gotSeq[i], wantSeq[i])
+				t.Errorf("token[%d] = %q, want %q", i, gotSeq[i], wantSeq[i])
 			}
 		}
 	}
 
-	// softmax 概率与 bbox
+	// softmax probabilities and bbox
 	wantProbs := readDumpF32(t, prefix+".probs")
 	wantBBox := readDumpF32(t, prefix+".bbox")
 	steps := len(seq.Tokens)
 	if len(wantBBox) < steps*8 {
-		t.Fatalf("bbox dump 步数不足: %d < %d", len(wantBBox)/8, steps)
+		t.Fatalf("bbox dump has too few steps: %d < %d", len(wantBBox)/8, steps)
 	}
 	maxBox := 0.0
 	for i := 0; i < steps; i++ {
@@ -140,13 +142,13 @@ func TestTableReferenceCompare(t *testing.T) {
 		}
 	}
 	if maxBox > 1e-3 {
-		t.Errorf("bbox 最大绝对差 %.3e > 1e-3", maxBox)
+		t.Errorf("bbox max abs diff %.3e > 1e-3", maxBox)
 	}
 	maxProb := compareProbs(seq, wantProbs, steps)
 	if maxProb > 1e-3 {
-		t.Errorf("softmax 概率最大绝对差 %.3e > 1e-3", maxProb)
+		t.Errorf("softmax prob max abs diff %.3e > 1e-3", maxProb)
 	}
-	t.Logf("步数 %d,enc HW %d,bbox 最大差 %.3e,概率最大差 %.3e", steps, hw, maxBox, maxProb)
+	t.Logf("steps %d, enc HW %d, bbox max diff %.3e, prob max diff %.3e", steps, hw, maxBox, maxProb)
 }
 
 func compareProbs(seq *pipeline.TableSeq, want []float32, steps int) float64 {
@@ -182,7 +184,8 @@ func outFlat(t *testing.T, tens *tensors.Tensor) ([]float32, error) {
 	return out, err
 }
 
-// vocabChars 取模型词表(BOS + character + EOS),与引擎同一逻辑的测试版。
+// vocabChars builds the model vocabulary (BOS + character + EOS), test version
+// of the engine's logic.
 func vocabChars(m *onnx.Model, classes int) []string {
 	chars := []string{"sos"}
 	if line := m.Metadata["character"]; line != "" {
@@ -197,7 +200,7 @@ func vocabChars(m *onnx.Model, classes int) []string {
 	}
 	chars = append(chars, "eos")
 	if len(chars) != classes {
-		panic(fmt.Sprintf("词表 %d != %d", len(chars), classes))
+		panic(fmt.Sprintf("vocab size %d != %d", len(chars), classes))
 	}
 	return chars
 }

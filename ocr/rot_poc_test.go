@@ -7,7 +7,8 @@ import (
 	"testing"
 )
 
-// 旋转表 PoC：同一表格裁剪，原样（页面内旋转 90°）vs 转正，SLANet 结构对比。
+// Rotated table PoC: same table crop, as-is (rotated 90 degrees on the page)
+// vs upright, comparing SLANet structure.
 func TestRotatedTablePoC(t *testing.T) {
 	e, err := New()
 	if err != nil {
@@ -17,7 +18,7 @@ func TestRotatedTablePoC(t *testing.T) {
 	run := func(name, path string) {
 		f, err := os.Open(path)
 		if err != nil {
-			t.Skip("无样本图")
+			t.Skip("no sample image")
 		}
 		defer f.Close()
 		src, err := png.Decode(f)
@@ -45,18 +46,19 @@ func TestRotatedTablePoC(t *testing.T) {
 				nonEmpty++
 			}
 		}
-		t.Logf("%s: rows=%d cols=%d cells=%d 非空=%d", name, res.Rows, res.Cols, len(res.Cells), nonEmpty)
+		t.Logf("%s: rows=%d cols=%d cells=%d non-empty=%d", name, res.Rows, res.Cols, len(res.Cells), nonEmpty)
 	}
 	dir := os.Getenv("OWL_ROT_TABLE_DIR")
 	if dir == "" {
-		t.Skip("设置 OWL_ROT_TABLE_DIR 指向含 7_crop.png 与 7_upright.png 的样本目录")
+		t.Skip("set OWL_ROT_TABLE_DIR to a sample directory containing 7_crop.png and 7_upright.png")
 	}
-	run("原样(旋转内容)", filepath.Join(dir, "7_crop.png"))
-	run("转正后", filepath.Join(dir, "7_upright.png"))
+	run("as-is (rotated content)", filepath.Join(dir, "7_crop.png"))
+	run("after uprighting", filepath.Join(dir, "7_upright.png"))
 }
 
-// 旋转变换的纯数学守卫：3 宽 × 2 高标记图（像素值 = y*3+x+1）与一个
-// 已知行框，顺/逆时针各转一次，断言像素与坐标映射。
+// Pure math guard for rotation transforms: a 3-wide x 2-high marker image
+// (pixel value = y*3+x+1) and a known line box; rotate clockwise and
+// counterclockwise once each and assert pixel and coordinate mapping.
 func TestRotTransforms(t *testing.T) {
 	cw, ch := 3, 2
 	src := make([]uint8, cw*ch*3)
@@ -68,41 +70,41 @@ func TestRotTransforms(t *testing.T) {
 	}
 	lines := []Line{{Poly: [4][2]float64{{0, 0}, {2, 0}, {2, 1}, {0, 1}}}}
 
-	// 顺时针：a b c / d e f → d a / e b / f c（新宽=旧高 2，新高=旧宽 3）
+	// Clockwise: a b c / d e f -> d a / e b / f c (new width = old height 2, new height = old width 3)
 	rc, rw, rh := rotCrop(src, cw, ch, true)
 	if rw != 2 || rh != 3 {
-		t.Fatalf("顺时针新尺寸 (%d,%d)，应为 (2,3)", rw, rh)
+		t.Fatalf("clockwise new size (%d,%d), want (2,3)", rw, rh)
 	}
 	for x := 0; x < cw; x++ {
 		for y := 0; y < ch; y++ {
 			want := uint8(y*cw + x + 1)
 			got := rc[(x*rw+(ch-1-y))*3]
 			if got != want {
-				t.Fatalf("顺时针像素 (%d,%d)=%d，应为 %d", x, ch-1-y, got, want)
+				t.Fatalf("clockwise pixel (%d,%d)=%d, want %d", x, ch-1-y, got, want)
 			}
 		}
 	}
 	rl := rotLines(lines, cw, ch, true)
-	if rl[0].Poly[0] != [2]float64{float64(ch) - 1, 0} { // (0,0) → (旧高-1, 0)
-		t.Fatalf("顺时针行框 (0,0)→%v", rl[0].Poly[0])
+	if rl[0].Poly[0] != [2]float64{float64(ch) - 1, 0} { // (0,0) -> (old height-1, 0)
+		t.Fatalf("clockwise line box (0,0) -> %v", rl[0].Poly[0])
 	}
 
-	// 逆时针：a b c / d e f → c f / b e / a d
+	// Counterclockwise: a b c / d e f -> c f / b e / a d
 	rc2, rw2, rh2 := rotCrop(src, cw, ch, false)
 	if rw2 != 2 || rh2 != 3 {
-		t.Fatalf("逆时针新尺寸 (%d,%d)，应为 (2,3)", rw2, rh2)
+		t.Fatalf("counterclockwise new size (%d,%d), want (2,3)", rw2, rh2)
 	}
 	for x := 0; x < cw; x++ {
 		for y := 0; y < ch; y++ {
 			want := uint8(y*cw + x + 1)
 			got := rc2[((cw-1-x)*rw2+y)*3]
 			if got != want {
-				t.Fatalf("逆时针像素 (%d,%d)=%d，应为 %d", cw-1-x, y, got, want)
+				t.Fatalf("counterclockwise pixel (%d,%d)=%d, want %d", cw-1-x, y, got, want)
 			}
 		}
 	}
 	rl2 := rotLines(lines, cw, ch, false)
-	if rl2[0].Poly[0] != [2]float64{0, float64(cw) - 1} { // (0,0) → (0, 旧宽-1)
-		t.Fatalf("逆时针行框 (0,0)→%v", rl2[0].Poly[0])
+	if rl2[0].Poly[0] != [2]float64{0, float64(cw) - 1} { // (0,0) -> (0, old width-1)
+		t.Fatalf("counterclockwise line box (0,0) -> %v", rl2[0].Poly[0])
 	}
 }

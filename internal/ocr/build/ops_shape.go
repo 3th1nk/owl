@@ -10,7 +10,7 @@ import (
 	"github.com/gomlx/gomlx/core/tensors"
 )
 
-// input 取节点第 i 个输入的图值。
+// input returns the graph value of node input i.
 func (b *builder) input(n *onnx.Node, i int) (*graph.Node, error) {
 	if i >= len(n.Inputs) {
 		return nil, fmt.Errorf("missing input %d", i)
@@ -22,8 +22,8 @@ func (b *builder) input(n *onnx.Node, i int) (*graph.Node, error) {
 	return v, nil
 }
 
-// reshapeTarget 解析 Reshape 的目标形状（属性或 initializer/图内常量节点），
-// 返回已解析 0/-1 的具体形状。
+// reshapeTarget resolves a Reshape target shape (attribute, initializer, or
+// in-graph constant node) and resolves 0/-1 into concrete dims.
 func (b *builder) reshapeTarget(n *onnx.Node, x *graph.Node) ([]int, error) {
 	var target []int64
 	if a := n.Attr("shape"); a != nil {
@@ -31,14 +31,14 @@ func (b *builder) reshapeTarget(n *onnx.Node, x *graph.Node) ([]int, error) {
 	} else if len(n.Inputs) >= 2 {
 		if t := b.m.Graph.Initializer(n.Inputs[1]); t != nil {
 			if len(t.Dims) == 0 {
-				// 标量目标（p2o 产物）→ reshape 为标量
+				// scalar target (p2o output) -> reshape to scalar
 				target = []int64{}
 			} else if target = t.Int64s(); target == nil {
-				// 空向量目标（p2o 产物）Int64s 为 nil，与"取到但为空"同义
+				// empty-vector target (p2o output): Int64s is nil, same as "present but empty"
 				target = []int64{}
 			}
 		} else if cv, ok := b.constVals[n.Inputs[1]]; ok {
-			// 形状经图内计算（Shape→Slice→Concat 链），建图期已静态求值
+			// shape computed in-graph (Shape->Slice->Concat chain), statically evaluated at build time
 			target = cv
 		} else if f, ok := b.constF[n.Inputs[1]]; ok {
 			target = make([]int64, len(f))
@@ -70,7 +70,7 @@ func (b *builder) reshapeTarget(n *onnx.Node, x *graph.Node) ([]int, error) {
 		}
 	}
 	if known >= 0 {
-		// -1 = 输入元素总数 / 其余目标维乘积
+		// -1 = total input elements / product of other target dims
 		total := 1
 		for _, d := range logical {
 			total *= d
@@ -86,13 +86,13 @@ func (b *builder) reshapeTarget(n *onnx.Node, x *graph.Node) ([]int, error) {
 	return out, nil
 }
 
-// reshape：逻辑域算子。目标形状在逻辑 NCHW 域。
+// reshape: logical-domain op; the target shape is in the logical NCHW domain.
 func (b *builder) reshape(n *onnx.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
 		return nil, err
 	}
-	// 形状域：int64 常量值序列的 reshape（元素序不变，仅形状变），登记供下游求值
+	// Shape domain: reshape an int64 constant sequence (element order unchanged, only shape changes); register for downstream evaluation
 	if cv, ok := b.constVals[n.Inputs[0]]; ok {
 		outDims, err := b.reshapeTarget(n, x)
 		if err != nil {
@@ -108,7 +108,7 @@ func (b *builder) reshape(n *onnx.Node) (*graph.Node, error) {
 		return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(cv, outDims...)), nil
 	}
 	x = b.toLogical(n.Inputs[0], x)
-	// 运行时目标链（const 域断链的算术形状）以声明形状兜底
+	// runtime target chain (arithmetic shapes that break the const chain) falls back to the declared shape
 	if vd, ok := b.viDims(n.Outputs[0]); ok && productOfInts(vd) == productOfInts(x.Shape().Dimensions) {
 		return graph.Reshape(x, vd...), nil
 	}
@@ -117,18 +117,18 @@ func (b *builder) reshape(n *onnx.Node) (*graph.Node, error) {
 		return nil, err
 	}
 	if len(target) == 0 {
-		// p2o 转换器产物里出现过 rank0 目标（规范外），按恒等处理
+		// p2o converter output has had a rank-0 target (non-standard); treat as identity
 		return x, nil
 	}
 	return graph.Reshape(x, target...), nil
 }
 
-// sliceParams 提取 Slice 的 starts/ends/axes（opset 9 属性或 opset 11+ 输入）。
+// sliceParams extracts Slice starts/ends/axes (opset 9 attributes or opset 11+ inputs).
 func (b *builder) sliceParams(n *onnx.Node, starts, ends, axes *[]int64) {
 	b.sliceParamsSteps(n, starts, ends, axes, nil)
 }
 
-// sliceParamsSteps 同上，steps（第 5 输入）可选返回（torch 导出常带 -1 反向）。
+// sliceParamsSteps is as above, optionally returning steps (5th input; torch exports often carry -1 reverse).
 func (b *builder) sliceParamsSteps(n *onnx.Node, starts, ends, axes, steps *[]int64) {
 	if a := n.Attr("starts"); a != nil {
 		*starts, *ends, *axes = a.Ints, n.Attr("ends").Ints, n.Attr("axes").Ints
@@ -143,7 +143,7 @@ func (b *builder) sliceParamsSteps(n *onnx.Node, starts, ends, axes, steps *[]in
 		}
 		if t := b.m.Graph.Initializer(n.Inputs[idx.pos]); t != nil {
 			if len(t.Dims) == 0 {
-				// 标量参数 → 单元素
+				// scalar parameter -> single element
 				if v := t.Int64s(); len(v) == 1 {
 					*idx.dst = v
 				}
@@ -152,7 +152,7 @@ func (b *builder) sliceParamsSteps(n *onnx.Node, starts, ends, axes, steps *[]in
 			}
 			continue
 		}
-		// const 域（Where/Min 等标量算术链）
+		// const domain (scalar arithmetic chains such as Where/Min)
 		if v, ok := b.constVals[n.Inputs[idx.pos]]; ok && len(v) == 1 {
 			*idx.dst = v
 		} else if f, ok := b.constF[n.Inputs[idx.pos]]; ok && len(f) == 1 {
@@ -163,15 +163,16 @@ func (b *builder) sliceParamsSteps(n *onnx.Node, starts, ends, axes, steps *[]in
 	}
 }
 
-// slice：逻辑域算子。opset 9 为属性（starts/ends/axes），opset 11+ 为输入。
+// slice: logical-domain op; opset 9 uses attributes (starts/ends/axes), opset 11+ uses inputs.
 func (b *builder) slice(n *onnx.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
 		return nil, err
 	}
-	// 形状域：输入为 int64 常量时 Go 侧求值。有声明形状时按轴语义切片（torch
-	// 导出的 shape 元数据链会切 2D 常量的行、带 -1 反向步长）；缺形状时按扁平
-	// 元素级取段。
+	// Shape domain: evaluate on the Go side when the input is an int64 constant.
+	// With a declared shape, slice by axis semantics (torch-exported shape
+	// metadata chains slice rows of 2D constants with -1 reverse steps); without
+	// a shape, slice flat elements.
 	if cv, ok := b.constVals[n.Inputs[0]]; ok {
 		var starts, ends, axes, steps []int64
 		b.sliceParamsSteps(n, &starts, &ends, &axes, &steps)
@@ -197,7 +198,7 @@ func (b *builder) slice(n *onnx.Node) (*graph.Node, error) {
 				sz := inDims[ax]
 				var r sliceRange
 				if step < 0 {
-					// 反向（torch 导出哨兵 end 的观测语义：全轴倒序取到头部）
+					// reverse (observed torch-export sentinel end semantics: full-axis reverse up to the head)
 					sv := sliceClampStart(int(starts[i]), sz)
 					r = sliceRange{sv, -1, -1}
 					outDims[ax] = sv + 1
@@ -246,16 +247,16 @@ func (b *builder) slice(n *onnx.Node) (*graph.Node, error) {
 	logical := b.logicalDimsOf(n.Inputs[0], x)
 	specs := make([]graph.SliceAxisSpec, rank)
 	for i := 0; i < rank; i++ {
-		specs[i] = graph.AxisRangeToEnd(0) // 缺省全保留
+		specs[i] = graph.AxisRangeToEnd(0) // default: keep all
 	}
 	for i := range starts {
 		ax := int(axes[i])
 		if ax < 0 {
-			ax += rank // ONNX 负轴
+			ax += rank // ONNX negative axis
 		}
 		s, e := int(starts[i]), int(ends[i])
 		size := logical[ax]
-		// torch 导出哨兵：大负数 start/end 表示"从头/到尾"（ends=−INT64_MAX 形态）
+		// torch-export sentinel: large negative start/end means "from head/to tail" (ends=-INT64_MAX form)
 		if s < -(1 << 62) {
 			s = 0
 		}
@@ -282,7 +283,7 @@ func (b *builder) slice(n *onnx.Node) (*graph.Node, error) {
 	return graph.Slice(x, specs...), nil
 }
 
-// constDimsOf 查 const 常量的声明形状（constDims 优先，缺回退 viDims）。
+// constDimsOf returns a const constant's declared shape (constDims first, fallback viDims).
 func (b *builder) constDimsOf(name string) []int {
 	if d, ok := b.constDims[name]; ok {
 		return d
@@ -293,7 +294,7 @@ func (b *builder) constDimsOf(name string) []int {
 	return nil
 }
 
-// allConst 报告全部输入是否为已登记的 int64 常量并返回其值。
+// allConst reports whether all inputs are registered int64 constants and returns their values.
 func (b *builder) allConst(names []string) ([][]int64, bool) {
 	vals := make([][]int64, 0, len(names))
 	for _, name := range names {
@@ -309,9 +310,9 @@ func (b *builder) allConst(names []string) ([][]int64, bool) {
 	return vals, len(vals) > 0
 }
 
-// concat：逻辑域算子。
+// concat: logical-domain op.
 func (b *builder) concat(n *onnx.Node) (*graph.Node, error) {
-	// 形状域：全部输入为 int64 常量时 Go 侧拼接
+	// Shape domain: concatenate on the Go side when all inputs are int64 constants
 	if cvs, ok := b.allConst(n.Inputs); ok {
 		var out []int64
 		for _, cv := range cvs {
@@ -338,11 +339,11 @@ func (b *builder) concat(n *onnx.Node) (*graph.Node, error) {
 		}
 		ops[i] = b.toLogical(name, v)
 	}
-	ax := int(attrInt(n, "axis", 0)) // 逻辑域，轴原样
+	ax := int(attrInt(n, "axis", 0)) // logical domain; axis applies as-is
 	return graph.Concatenate(ops, ax), nil
 }
 
-// transpose：逻辑域算子。perm 为逻辑域排列，直接应用。
+// transpose: logical-domain op; perm is a logical-domain permutation applied directly.
 func (b *builder) transpose(n *onnx.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -356,11 +357,11 @@ func (b *builder) transpose(n *onnx.Node) (*graph.Node, error) {
 			perm[i] = int64(rank - 1 - i)
 		}
 	}
-	// 形状域：int64 常量按声明形状 permute（torch 导出的 shape 元数据链）
+	// Shape domain: permute an int64 constant by its declared shape (torch-exported shape metadata chain)
 	if cv, ok := b.constVals[n.Inputs[0]]; ok && len(perm) > 1 {
 		dims := b.constDimsOf(n.Inputs[0])
 		if len(dims) == 0 {
-			// 输出声明原始形状（容忍符号维，仅取秩与正维）
+			// output declares the original shape (tolerate symbolic dims; keep rank and positive dims only)
 			if vi, ok2 := b.viByName[n.Outputs[0]]; ok2 && len(vi.Shape) == len(perm) {
 				dims = make([]int, len(vi.Shape))
 				valid := true
@@ -386,7 +387,7 @@ func (b *builder) transpose(n *onnx.Node) (*graph.Node, error) {
 				outDims[i] = dims[pi]
 			}
 			out := make([]int64, len(cv))
-			// 输入 strides
+			// input strides
 			strides := make([]int, len(dims))
 			s := 1
 			for i := len(dims) - 1; i >= 0; i-- {
@@ -395,7 +396,7 @@ func (b *builder) transpose(n *onnx.Node) (*graph.Node, error) {
 			}
 			idx := make([]int, len(dims))
 			for k := range out {
-				// 输出坐标 → 输入线性位置（perm[i] = 该输出轴对应的输入轴）
+				// output coords -> input linear index (perm[i] = input axis for output axis i)
 				pos := 0
 				for i := range outDims {
 					pos += idx[i] * strides[perm[i]]
@@ -428,7 +429,7 @@ func (b *builder) transpose(n *onnx.Node) (*graph.Node, error) {
 	return graph.TransposeAllDims(x, p...), nil
 }
 
-// unsqueeze：逻辑域算子。值不变，仅输入形状插 1 维。
+// unsqueeze: logical-domain op; values unchanged, inserts size-1 dims into the input shape.
 func (b *builder) unsqueeze(n *onnx.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -442,9 +443,9 @@ func (b *builder) unsqueeze(n *onnx.Node) (*graph.Node, error) {
 	} else {
 		axes = attrInts(n, "axes")
 	}
-	// 形状域：int64 常量
+	// Shape domain: int64 constant
 	if cv, ok := b.constVals[n.Inputs[0]]; ok {
-		// const 域张量丢标量秩，newRank 推导会错位；声明形状（全静态）权威
+		// const-domain tensors lose scalar rank and newRank derivation is off; fully static declared shape takes precedence
 		if vi, ok := b.viByName[n.Outputs[0]]; ok && len(vi.Shape) > 0 {
 			outDims := make([]int, 0, len(vi.Shape))
 			bad := false
@@ -508,23 +509,25 @@ func (b *builder) unsqueeze(n *onnx.Node) (*graph.Node, error) {
 			j++
 		}
 	}
-	// 不动数据，直接 Reshape 到目标形状（InsertAxes 为顺序插入语义，
-	// 多轴一次插入会错位）；元素数不变，声明形状权威（上游 const 域
-	// 秩漂移时纠正）
+	// Keep data as-is and Reshape directly to the target shape (InsertAxes inserts
+	// sequentially, so inserting multiple axes at once is misaligned); element count
+	// is unchanged and the declared shape takes precedence (corrects upstream
+	// const-domain rank drift)
 	if vd, ok := b.viDims(n.Outputs[0]); ok && productOfInts(vd) == productOfInts(outDims) {
 		outDims = vd
 	}
 	return graph.Reshape(x, outDims...), nil
 }
 
-// gather：逻辑域算子。常量索引走 Slice 拼接；运行时索引（TopK/argsort 链）
-// 转置被索引轴到 0 后交 gomlx Gather（索引向量末维 1）。
+// gather: logical-domain op. Constant indices use Slice + Concat; runtime
+// indices (TopK/argsort chains) transpose the indexed axis to 0 and use gomlx
+// Gather (index vector last dim 1).
 func (b *builder) gather(n *onnx.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
 		return nil, err
 	}
-	// 常量域：一维形状向量按下标取值（Shape→Gather 链），登记供下游折叠
+	// Const domain: index into a 1D shape vector (Shape->Gather chain); register for downstream folding
 	if cv, ok := b.constVals[n.Inputs[0]]; ok {
 		var cidx []int64
 		if t := b.m.Graph.Initializer(n.Inputs[1]); t != nil {
@@ -583,10 +586,10 @@ func (b *builder) gather(n *onnx.Node) (*graph.Node, error) {
 	return graph.Concatenate(parts, ax), nil
 }
 
-// matMul：逻辑域算子（操作数全部来自 shape 类算子下游，物理即逻辑）。
-// ONNX MatMul（numpy.matmul）语义：contracting lhs[-1] vs rhs[-2]。
-// rhs 为 2D 权重时折叠 lhs 前导维做一次 2D 乘再展开（gomlx DotGeneral
-// 要求两侧 batch 轴数相等）。
+// matMul: logical-domain op (operands come from shape-op downstream, so physical
+// equals logical). ONNX MatMul (numpy.matmul) semantics: contract lhs[-1] with
+// rhs[-2]. When rhs is a 2D weight, collapse lhs leading dims into one 2D multiply
+// and expand back (gomlx DotGeneral requires equal batch-axis counts on both sides).
 func (b *builder) matMul(x, y *graph.Node) (*graph.Node, error) {
 	if y.Rank() == 2 && x.Rank() > 2 {
 		xs := x.Shape().Dimensions
@@ -619,8 +622,9 @@ func (b *builder) matMul(x, y *graph.Node) (*graph.Node, error) {
 	return nil, fmt.Errorf("matmul form unsupported: %v · %v", x.Shape(), y.Shape())
 }
 
-// resize：逻辑域算子（H/W 独立索引映射，nearest 无插值系数）。
-// det 的 FPN 上采样：nearest + asymmetric + floor，scale 放大。
+// resize: logical-domain op (H/W independent index mapping; nearest has no
+// interpolation coefficients). det FPN upsampling: nearest + asymmetric + floor,
+// scale-based enlargement.
 func (b *builder) resize(n *onnx.Node) (*graph.Node, error) {
 	x, err := b.input(n, 0)
 	if err != nil {
@@ -631,14 +635,15 @@ func (b *builder) resize(n *onnx.Node) (*graph.Node, error) {
 	if mode != "" && mode != "nearest" {
 		return nil, fmt.Errorf("resize mode %s not supported yet", mode)
 	}
-	dims := x.Shape().Dimensions // 逻辑 NCHW
+	dims := x.Shape().Dimensions // logical NCHW
 	var outH, outW int
 	var sc *onnx.Tensor
 	if len(n.Inputs) >= 3 {
 		sc = b.m.Graph.Initializer(n.Inputs[2])
 	}
-	// sizes 优先（opset 13 二选一，另一路为空张量）：SLANet 的 FPN 目标尺寸
-	// 由 Shape→Cast→Concat 链静态求值，登记在 constVals。
+	// sizes take precedence (the two opset 13 inputs are either/or; the other is
+	// an empty tensor): the SLANet FPN target size is statically evaluated from a
+	// Shape->Cast->Concat chain and registered in constVals.
 	if len(n.Inputs) >= 4 {
 		if cv, ok := b.constVals[n.Inputs[3]]; ok && len(cv) == 4 {
 			outH, outW = int(cv[2]), int(cv[3])
@@ -663,8 +668,8 @@ func (b *builder) resize(n *onnx.Node) (*graph.Node, error) {
 			outH, outW = int(sizes[2]), int(sizes[3])
 		}
 	}
-	// Interpolate 在 NHWC 的 H/W 轴上工作：转 NHWC 插值，输出保持 NHWC
-	// （登记布局为 nhwc，与卷积流一致）。
+	// Interpolate works on NHWC H/W axes: transpose to NHWC, interpolate, and keep
+	// NHWC output (layout is registered as nhwc, consistent with the conv stream).
 	x = graph.TransposeAllDims(x, 0, 2, 3, 1)
 	return graph.Interpolate(x, -1, outH, outW, -1).
 		Nearest().AlignCorner(false).HalfPixelCenters(false).Done(), nil
@@ -678,8 +683,9 @@ func productOfInts(dims []int) int {
 	return p
 }
 
-// gatherRuntime：运行时索引 Gather。ONNX 语义沿任意轴取索引；转置该轴到 0，
-// 索引整形成 [K,1] 后交 gomlx Gather，再还原轴序与形状。
+// gatherRuntime: runtime-index Gather. ONNX indexes along any axis; transpose
+// that axis to 0, reshape indices to [K,1], call gomlx Gather, then restore axis
+// order and shape.
 func (b *builder) gatherRuntime(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	idxNode, err := b.input(n, 1)
 	if err != nil {
@@ -708,11 +714,11 @@ func (b *builder) gatherRuntime(n *onnx.Node, x *graph.Node) (*graph.Node, error
 	rest := x.Shape().Dimensions[1:]
 	flat := graph.Reshape(idxNode, append(append([]int{}, idxDims...), 1)...)
 	g := graph.Gather(x, flat)
-	// 输出轴 = [索引维..., 数据余轴（perm 后顺序）]；还原到原轴序
+	// output axes = [index dims..., remaining data axes (perm order)]; restore original axis order
 	want := append(append([]int{}, idxDims...), rest...)
 	g = graph.Reshape(g, want...)
 	if ax != 0 {
-		// rest 里各原轴的当前位置 → 目标顺序（原轴升序）的置换
+		// permutation from each original axis's current position in rest to target order (ascending original axes)
 		permutedRest := perm[1:]
 		pos := map[int]int{}
 		for j, o := range permutedRest {
@@ -733,8 +739,9 @@ func (b *builder) gatherRuntime(n *onnx.Node, x *graph.Node) (*graph.Node, error
 	return g, nil
 }
 
-// constantOfShape：形状常量 → 全填充张量。value 属性张量的 dtype 决定输出
-// 类型；int64 输出登记 constVals（torch 导出的 pads/mask 生成链下游折叠用）。
+// constantOfShape: shape constant -> filled tensor. The value attribute tensor's
+// dtype determines output type; int64 outputs are registered in constVals (for
+// downstream folding of torch-exported pads/mask chains).
 func (b *builder) constantOfShape(n *onnx.Node) (*graph.Node, error) {
 	dims, ok := b.constVals[n.Inputs[0]]
 	if !ok {
@@ -759,7 +766,7 @@ func (b *builder) constantOfShape(n *onnx.Node) (*graph.Node, error) {
 	}
 	a := n.Attr("value")
 	if a == nil || a.T == nil {
-		// 缺省 0.0（float）
+		// default 0.0 (float)
 		f := make([]float32, ne)
 		return graph.ConstTensor(b.g, tensors.FromFlatDataAndDimensions(f, shape...)), nil
 	}
@@ -805,9 +812,10 @@ func (b *builder) constantOfShape(n *onnx.Node) (*graph.Node, error) {
 	}
 }
 
-// padOp：ONNX Pad（opset 13，pads/constant_value 为输入；opset 2/3 pads 为属性）。
-// 仅支持 constant 模式。逐维前后拼接零/值块；pads 全零时短路返回输入（torch
-// 导出把动态 pad(h%2) 特化为常量的常见形态）。
+// padOp: ONNX Pad (opset 13 has pads/constant_value as inputs; opset 2/3 has
+// pads as an attribute). Only constant mode is supported. Concats zero/value
+// blocks before and after each axis; all-zero pads short-circuit to the input
+// (common when torch exports specialize dynamic pad(h%2) to a constant).
 func (b *builder) padOp(n *onnx.Node) (*graph.Node, error) {
 	mode := "constant"
 	if a := n.Attr("mode"); a != nil {
@@ -820,7 +828,7 @@ func (b *builder) padOp(n *onnx.Node) (*graph.Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	// pads：输入 1（常量链）或旧 opset 属性
+	// pads: input 1 (constant chain) or legacy opset attribute
 	var pads []int64
 	if len(n.Inputs) >= 2 && n.Inputs[1] != "" {
 		if cv, ok := b.constVals[n.Inputs[1]]; ok {
@@ -843,11 +851,11 @@ func (b *builder) padOp(n *onnx.Node) (*graph.Node, error) {
 	if len(pads) > 2*rank {
 		return nil, fmt.Errorf("Pad pads length %d > 2×rank(%d)", len(pads), rank)
 	}
-	// torch 导出的动态 pad 链可能产出短 pads（ort 宽容补零）；尾部全为 0
+	// torch-exported dynamic pad chains may produce short pads (ort tolerates by zero-padding); trailing entries are all 0
 	for len(pads) < 2*rank {
 		pads = append(pads, 0)
 	}
-	// constant_value：输入 2 常量
+	// constant_value: constant input 2
 	var fill float64
 	if len(n.Inputs) >= 3 && n.Inputs[2] != "" {
 		if v, _, ok := b.constScalar(n.Inputs[2]); ok {
@@ -867,8 +875,9 @@ func (b *builder) padOp(n *onnx.Node) (*graph.Node, error) {
 	if zero && fill == 0 {
 		return x, nil
 	}
-	// 原地 pad：物理布局不变（NHWC 输入把逻辑 NCHW 轴映射到物理轴），输出
-	// 布局与输入一致（inferLayout 对 Pad 按继承处理）
+	// In-place pad: physical layout unchanged (NHWC inputs map logical NCHW axes
+	// to physical axes); output layout matches input (inferLayout treats Pad as
+	// inheriting).
 	if x.Rank() == 4 && b.layoutOf(n.Inputs[0], x) == "nhwc" {
 		phys := make([]int64, 2*rank)
 		for a := 0; a < rank; a++ {
@@ -889,8 +898,9 @@ func (b *builder) padOp(n *onnx.Node) (*graph.Node, error) {
 		}
 		d := g.Shape().Dimensions[ax]
 		parts := make([]*graph.Node, 0, 3)
-		// 填充块 dtype 跟随数据（constant_value 常为 int64 标量而数据是 float），
-		// 秩与形状对齐（除 pad 轴外取 g 的维度）
+		// Fill block dtype follows the data (constant_value is often an int64 scalar
+		// while data is float); rank and shape align (dims other than the padded axis
+		// come from g)
 		dataIsFloat := g.DType() == dtypes.Float32
 		mkFill := func(n2 int) *graph.Node {
 			fdims := append([]int(nil), g.Shape().Dimensions...)
@@ -932,8 +942,9 @@ func (b *builder) padOp(n *onnx.Node) (*graph.Node, error) {
 	return g, nil
 }
 
-// sliceClampStart 规范化 Slice 的 start：大负数哨兵（torch 导出"从头"）为 0，
-// 一般负值加长度，clamp 到 [0, sz]。
+// sliceClampStart normalizes a Slice start: the large negative sentinel
+// (torch-export "from head") becomes 0; other negatives add length; clamped to
+// [0, sz].
 func sliceClampStart(v, sz int) int {
 	if v < -(1 << 62) {
 		return 0
@@ -950,8 +961,9 @@ func sliceClampStart(v, sz int) int {
 	return v
 }
 
-// sliceClampEnd 规范化 Slice 的 end：大负数哨兵（torch 导出"到尾"，−INT64_MAX
-// 形态）为 sz，一般负值加长度，clamp 到 [0, sz]。
+// sliceClampEnd normalizes a Slice end: the large negative sentinel
+// (torch-export "to tail", -INT64_MAX form) becomes sz; other negatives add
+// length; clamped to [0, sz].
 func sliceClampEnd(v, sz int) int {
 	if v < -(1 << 62) {
 		return sz
@@ -968,10 +980,10 @@ func sliceClampEnd(v, sz int) int {
 	return v
 }
 
-// sliceRange 为一维切片区间（含步长；end 为 -1 表示反向遍历到 0，含 0）。
+// sliceRange is a 1D slice range (with step; end = -1 means reverse iteration down to 0 inclusive).
 type sliceRange struct{ start, end, step int }
 
-// constSliceValues 按轴区间提取 int64 常量的子块（行优先，支持反向步长）。
+// constSliceValues extracts a sub-block of an int64 constant by per-axis ranges (row-major, supports negative steps).
 func constSliceValues(cv []int64, dims []int, ranges []sliceRange) []int64 {
 	if len(cv) == 0 {
 		return nil

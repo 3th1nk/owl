@@ -1,6 +1,6 @@
 package ocr_test
 
-// 表格结构识别（SLANet）端到端测试。
+// End-to-end tests for table structure recognition (SLANet).
 
 import (
 	"bytes"
@@ -19,7 +19,7 @@ import (
 	"github.com/3th1nk/owl/ocr"
 )
 
-// drawLabel 用 basicfont 在图上画一行文本（仅 ASCII）。
+// drawLabel draws one line of text on the image with basicfont (ASCII only).
 func drawLabel(dst *image.RGBA, x, y int, s string) {
 	d := &font.Drawer{
 		Dst:  dst,
@@ -30,12 +30,12 @@ func drawLabel(dst *image.RGBA, x, y int, s string) {
 	d.DrawString(s)
 }
 
-// syntheticTable 画一张 3×3 线框表格图。
+// syntheticTable draws a 3x3 ruled-line table image.
 func syntheticTable(w, h int) *imops.Image {
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.Draw(img, img.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
 	black := image.NewUniform(color.Black)
-	// 外框与内部线（3 行 3 列）
+	// Outer border and inner lines (3 rows x 3 columns)
 	xs := []int{20, w / 3, 2 * w / 3, w - 20}
 	ys := []int{20, h / 3, 2 * h / 3, h - 20}
 	for _, y := range ys {
@@ -44,7 +44,7 @@ func syntheticTable(w, h int) *imops.Image {
 	for _, x := range xs {
 		draw.Draw(img, image.Rect(x, ys[0], x+2, ys[3]), black, image.Point{}, draw.Src)
 	}
-	// 文本
+	// Text
 	for r := 0; r < 3; r++ {
 		for c := 0; c < 3; c++ {
 			drawLabel(img, xs[c]+12, ys[r+1]-14, cellWord(r, c))
@@ -61,7 +61,7 @@ func syntheticTable(w, h int) *imops.Image {
 	return &imops.Image{W: w, H: h, RGB: rgb}
 }
 
-// cellWord 生成确定性 ASCII 单元格文本。
+// cellWord generates deterministic ASCII cell text.
 func cellWord(r, c int) string {
 	return string([]byte{'A' + byte(r), 'B' + byte(c), '-', '0' + byte(r*3+c)})
 }
@@ -84,11 +84,12 @@ func TestTableSmoke(t *testing.T) {
 			c.Box[0], c.Box[1], c.Box[4], c.Box[5])
 	}
 	if res.Rows < 2 || res.Cols < 2 {
-		t.Errorf("表格结构过小: %dx%d", res.Rows, res.Cols)
+		t.Errorf("table structure too small: %dx%d", res.Rows, res.Cols)
 	}
 }
 
-// TestTableMatchLines 文本匹配:已知文本位置的手工行,断言各 cell 文本。
+// TestTableMatchLines verifies text matching: hand-built lines at known text
+// positions, asserting each cell's text.
 func TestTableMatchLines(t *testing.T) {
 	eng, err := ocr.New()
 	if err != nil {
@@ -97,7 +98,7 @@ func TestTableMatchLines(t *testing.T) {
 	defer eng.Close()
 
 	im := syntheticTable(360, 240)
-	// 手工构造每格文本行（格子中心，AABB），与 syntheticTable 的文字一致
+	// Hand-build per-cell text lines (cell centers, AABB) matching syntheticTable's text
 	xs := []float64{20, 120, 240}
 	ys := []float64{20, 80, 160}
 	var lines []ocr.Line
@@ -115,29 +116,31 @@ func TestTableMatchLines(t *testing.T) {
 		t.Fatalf("RecognizeTable: %v", err)
 	}
 	if res.Rows != 3 || res.Cols != 3 {
-		t.Errorf("结构 = %dx%d, 期望 3x3", res.Rows, res.Cols)
+		t.Errorf("structure = %dx%d, want 3x3", res.Rows, res.Cols)
 	}
 	miss := 0
 	for _, c := range res.Cells {
 		if c.Text != cellWord(c.Row, c.Col) {
-			t.Errorf("cell(%d,%d) 文本 = %q, 期望 %q", c.Row, c.Col, c.Text, cellWord(c.Row, c.Col))
+			t.Errorf("cell(%d,%d) text = %q, want %q", c.Row, c.Col, c.Text, cellWord(c.Row, c.Col))
 			miss++
 		}
 	}
 	if miss > 0 {
-		t.Errorf("%d 个 cell 文本不匹配", miss)
+		t.Errorf("%d cell texts mismatch", miss)
 	}
 }
 
-// TestTableOmniDocBench 真实表页（OmniDocBench，GT 定位裁剪）e2e：
-// 栅格化页面 → 按 GT poly 裁剪表格区域 → SLANet 结构识别 → OCR 行匹配。
-// 门控环境变量 OWL_TABLE_E2E 指向页面 PNG（整体栅格化图，1700×2200 标注系
-// 渲染出的像素图按 page_info 尺寸换算）；期望结构为 5 行 × 5 列。
-// 参照：page-f9583127 页的参数表（Dimension/dw/da/dν/dg × 4 行数值）。
+// TestTableOmniDocBench real table page (OmniDocBench, GT-located crop) e2e:
+// rasterize page -> crop table region by GT poly -> SLANet structure
+// recognition -> OCR line matching. Gated env var OWL_TABLE_E2E points to a
+// page PNG (whole-page raster image; 1700x2200 annotation frame pixels scaled
+// by page_info dimensions); expected structure is 5 rows x 5 columns.
+// Reference: parameter table on page page-f9583127 (Dimension/dw/da/dν/dg
+// x 4 rows of values).
 func TestTableOmniDocBench(t *testing.T) {
 	pagePath := os.Getenv("OWL_TABLE_E2E")
 	if pagePath == "" {
-		t.Skip("未设 OWL_TABLE_E2E(页面 PNG),跳过")
+		t.Skip("OWL_TABLE_E2E (page PNG) not set, skipping")
 	}
 	eng, err := ocr.New()
 	if err != nil {
@@ -147,13 +150,13 @@ func TestTableOmniDocBench(t *testing.T) {
 
 	raw, err := os.ReadFile(pagePath)
 	if err != nil {
-		t.Fatalf("读页面: %v", err)
+		t.Fatalf("read page: %v", err)
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
-		t.Fatalf("解码: %v", err)
+		t.Fatalf("decode: %v", err)
 	}
-	// GT poly（1700×2200 标注系）→ 页图像素系
+	// GT poly (1700x2200 annotation frame) -> page image pixel frame
 	scaleX := float64(img.Bounds().Dx()) / 1700.0
 	scaleY := float64(img.Bounds().Dy()) / 2200.0
 	gt := [4]float64{603.0, 350.0, 1099.0, 572.0} // x0,y0,x1,y1
@@ -161,7 +164,7 @@ func TestTableOmniDocBench(t *testing.T) {
 	y0 := int(gt[1]*scaleY) - 5
 	x1 := int(gt[2]*scaleX) + 5
 	y1 := int(gt[3]*scaleY) + 5
-	t.Logf("裁剪区域: [%d,%d]-[%d,%d]", x0, y0, x1, y1)
+	t.Logf("crop region: [%d,%d]-[%d,%d]", x0, y0, x1, y1)
 
 	rect := image.Rect(x0, y0, x1, y1)
 	crop := image.NewRGBA(image.Rect(0, 0, rect.Dx(), rect.Dy()))
@@ -177,22 +180,22 @@ func TestTableOmniDocBench(t *testing.T) {
 	}
 	tim := &imops.Image{W: b.Dx(), H: b.Dy(), RGB: crgb}
 
-	// OCR 识别该区域的文本行
+	// OCR the text lines in this region
 	lines, err := eng.Recognize(tim.W, tim.H, tim.RGB)
 	if err != nil {
 		t.Fatalf("OCR: %v", err)
 	}
-	t.Logf("OCR 行数: %d", len(lines))
+	t.Logf("OCR lines: %d", len(lines))
 
 	res, err := eng.RecognizeTable(tim.W, tim.H, tim.RGB, lines)
 	if err != nil {
 		t.Fatalf("RecognizeTable: %v", err)
 	}
-	t.Logf("结构: %d 行 × %d 列,%d 个 cell", res.Rows, res.Cols, len(res.Cells))
+	t.Logf("structure: %d rows x %d cols, %d cells", res.Rows, res.Cols, len(res.Cells))
 	for _, c := range res.Cells {
 		t.Logf("  r%d c%d span %dx%d: %q", c.Row, c.Col, c.RowSpan, c.ColSpan, c.Text)
 	}
 	if res.Rows != 7 || res.Cols != 5 {
-		t.Errorf("结构 = %dx%d, 期望 7x5", res.Rows, res.Cols)
+		t.Errorf("structure = %dx%d, want 7x5", res.Rows, res.Cols)
 	}
 }

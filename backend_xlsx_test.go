@@ -7,17 +7,17 @@ import (
 	"testing"
 )
 
-// buildTestXlsx 构造端到端测试用的 XLSX 字节流。
+// buildTestXlsx builds an XLSX byte stream for end-to-end tests.
 func buildTestXlsx(t *testing.T) []byte {
 	t.Helper()
 	entries := map[string]string{
 		"_rels/.rels":         `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
 		"[Content_Types].xml": `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
 		"xl/workbook.xml": `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets>
-<sheet name="表一" sheetId="1" r:id="rS1" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>
-<sheet name="隐藏表" sheetId="2" r:id="rS2" state="hidden" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>
+<sheet name="Sheet1" sheetId="1" r:id="rS1" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>
+<sheet name="HiddenSheet" sheetId="2" r:id="rS2" state="hidden" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>
 </sheets></workbook>`,
-		"xl/sharedStrings.xml": `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>名称</t></si><si><t>数量</t></si><si><t>苹果</t></si></sst>`,
+		"xl/sharedStrings.xml": `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>Name</t></si><si><t>Quantity</t></si><si><t>Apple</t></si></sst>`,
 		"xl/styles.xml":        `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellStyleXfs><xf numFmtId="0"/></cellStyleXfs><cellXfs><xf numFmtId="0"/></cellXfs></styleSheet>`,
 		"xl/worksheets/sheet1.xml": `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="urn:r"><sheetData>
 <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
@@ -25,10 +25,10 @@ func buildTestXlsx(t *testing.T) []byte {
 <row r="3"><c r="A3" t="s"><v>2</v></c><c r="B3"><v>8</v></c></row>
 </sheetData><mergeCells><mergeCell ref="A2:C2"/></mergeCells><hyperlinks><hyperlink ref="B1" r:id="rL1"/></hyperlinks></worksheet>`,
 		"xl/worksheets/_rels/sheet1.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rL1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/><Relationship Id="rCm1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments1.xml"/></Relationships>`,
-		"xl/comments1.xml":                    `<?xml version="1.0"?><comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>测试者</author></authors><commentList><comment ref="A1" authorId="0"><text><r><t>注意这个单元格</t></r></text></comment></commentList></comments>`,
+		"xl/comments1.xml":                    `<?xml version="1.0"?><comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>Tester</author></authors><commentList><comment ref="A1" authorId="0"><text><r><t>Note this cell</t></r></text></comment></commentList></comments>`,
 		"xl/_rels/workbook.xml.rels":          `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rS2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rCm" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments1.xml"/></Relationships>`,
 		"xl/worksheets/sheet2.xml": `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
-<row r="1"><c r="A1" t="inlineStr"><is><t>备注内容</t></is></c></row>
+<row r="1"><c r="A1" t="inlineStr"><is><t>Note text</t></is></c></row>
 </sheetData></worksheet>`,
 	}
 
@@ -50,69 +50,68 @@ func buildTestXlsx(t *testing.T) []byte {
 }
 
 func TestParseXLSXSheets(t *testing.T) {
-	doc := parseSourceBytes(t, "销售.xlsx", buildTestXlsx(t))
+	doc := parseSourceBytes(t, "sales.xlsx", buildTestXlsx(t))
 	if doc.Format != FormatXLSX {
-		t.Fatalf("format = %q, 期望 xlsx", doc.Format)
+		t.Fatalf("format = %q, want xlsx", doc.Format)
 	}
 
 	root := doc.Node(doc.Root)
 	if len(root.Children) != 2 {
-		t.Fatalf("sheet 数 = %d, 期望 2", len(root.Children))
+		t.Fatalf("sheet count = %d, want 2", len(root.Children))
 	}
 	g1 := doc.Node(root.Children[0])
-	if g1.Type != LabelGroup || g1.Group.Kind != GroupSheet || g1.Group.Label != "表一" {
-		t.Errorf("sheet 容器不符: %+v", g1.Group)
+	if g1.Type != LabelGroup || g1.Group.Kind != GroupSheet || g1.Group.Label != "Sheet1" {
+		t.Errorf("sheet container mismatch: %+v", g1.Group)
 	}
 	g2 := doc.Node(root.Children[1])
 	if g2.Attrs["xlsx.state"] != "hidden" {
-		t.Errorf("隐藏表未标注: %+v", g2.Attrs)
+		t.Errorf("hidden sheet not marked: %+v", g2.Attrs)
 	}
 
-	// 表一：数据、合并与表头。
+	// Sheet 1: data, merge and header.
 	var table *TableData
 	Walk(doc, func(n *Node) bool {
-		if n.Type == LabelTable && doc.Node(n.Parent).Group.Label == "表一" {
+		if n.Type == LabelTable && doc.Node(n.Parent).Group.Label == "Sheet1" {
 			table = n.Table
 			return false
 		}
 		return true
 	})
 	if table == nil {
-		t.Fatal("未找到表一的表格")
+		t.Fatal("table for Sheet1 not found")
 	}
 	if table.Rows != 3 {
-		t.Errorf("行数 = %d, 期望 3", table.Rows)
+		t.Errorf("row count = %d, want 3", table.Rows)
 	}
 	if table.Cols != 3 {
-		t.Errorf("列数 = %d, 期望 3", table.Cols)
+		t.Errorf("column count = %d, want 3", table.Cols)
 	}
-	if table.Cells[0][0].Text != "名称" || !table.Cells[0][0].Header {
-		t.Errorf("表头不符: %+v", table.Cells[0])
+	if table.Cells[0][0].Text != "Name" || !table.Cells[0][0].Header {
+		t.Errorf("header mismatch: %+v", table.Cells[0])
 	}
-	// 合并 A2:C2：A2 持有值与跨度，B2/C2 置空。
-	if table.Cells[1][0].Text != "苹果" || table.Cells[1][0].ColSpan != 3 {
-		t.Errorf("合并左上格不符: %+v", table.Cells[1][0])
+	// Merge A2:C2: A2 holds the value and span, B2/C2 are zeroed.
+	if table.Cells[1][0].Text != "Apple" || table.Cells[1][0].ColSpan != 3 {
+		t.Errorf("merged top-left cell mismatch: %+v", table.Cells[1][0])
 	}
 	if table.Cells[1][1].Text != "" || table.Cells[1][2].Text != "" {
-		t.Errorf("合并覆盖格应为空: %+v", table.Cells[1])
+		t.Errorf("merged covered cells should be empty: %+v", table.Cells[1])
 	}
 	if table.Cells[1][0].Header {
-		t.Error("数据行不应为表头")
+		t.Error("data row should not be a header")
 	}
-	// 公式缓存值在 C2？——C2 已被合并 A2:C2 覆盖置空，公式信息随覆盖丢弃；
-	// 合并区域内左上格优先，属预期行为。
+	// Formula cached value in C2? C2 is covered and zeroed by merge A2:C2, so the formula info is discarded with the coverage; top-left priority in a merged region is expected behavior.
 	if table.Cells[2][1].Text != "8" {
-		t.Errorf("数据行不符: %+v", table.Cells[2])
+		t.Errorf("data row mismatch: %+v", table.Cells[2])
 	}
 }
 
 func TestParseXLSXHyperlinkAndComments(t *testing.T) {
-	doc := parseSourceBytes(t, "销售.xlsx", buildTestXlsx(t))
-	// 超链接：B1 的链接（合并 A2:C2 不影响 B1）。
+	doc := parseSourceBytes(t, "sales.xlsx", buildTestXlsx(t))
+	// Hyperlink: B1's link (merge A2:C2 does not affect B1).
 	var linkCell *Cell
 	var notes int
 	Walk(doc, func(n *Node) bool {
-		if n.Type == LabelTable && doc.Node(n.Parent).Group.Label == "表一" {
+		if n.Type == LabelTable && doc.Node(n.Parent).Group.Label == "Sheet1" {
 			for _, row := range n.Table.Cells {
 				for _, c := range row {
 					if len(c.Links) == 1 && c.Links[0] == "https://example.com" {
@@ -127,25 +126,25 @@ func TestParseXLSXHyperlinkAndComments(t *testing.T) {
 		return true
 	})
 	if linkCell == nil {
-		t.Error("超链接未记录到单元格 Attrs")
+		t.Error("hyperlink not recorded in cell Attrs")
 	}
 	if notes != 1 {
-		t.Errorf("批注数 = %d, 期望 1", notes)
+		t.Errorf("comment count = %d, want 1", notes)
 	}
 }
 
 func TestParseXLSXTextExport(t *testing.T) {
-	doc := parseSourceBytes(t, "销售.xlsx", buildTestXlsx(t))
+	doc := parseSourceBytes(t, "sales.xlsx", buildTestXlsx(t))
 	out := Text(doc)
-	for _, want := range []string{"名称", "数量", "苹果", "备注内容"} {
+	for _, want := range []string{"Name", "Quantity", "Apple", "Note text"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("纯文本导出缺少 %q:\n%s", want, out)
+			t.Errorf("plain text export missing %q:\n%s", want, out)
 		}
 	}
 }
 
 func TestXLSXJSONRoundTrip(t *testing.T) {
-	doc := parseSourceBytes(t, "销售.xlsx", buildTestXlsx(t))
+	doc := parseSourceBytes(t, "sales.xlsx", buildTestXlsx(t))
 	data, err := MarshalJSON(doc)
 	if err != nil {
 		t.Fatalf("MarshalJSON: %v", err)
@@ -155,17 +154,17 @@ func TestXLSXJSONRoundTrip(t *testing.T) {
 		t.Fatalf("UnmarshalJSON: %v", err)
 	}
 	if len(got.Nodes) != len(doc.Nodes) {
-		t.Errorf("往返节点数不一致: %d vs %d", len(got.Nodes), len(doc.Nodes))
+		t.Errorf("round-trip node count mismatch: %d vs %d", len(got.Nodes), len(doc.Nodes))
 	}
 }
 
-// TestParseXLSXFontStyleAndTableParts 单元格字体样式（Cell.Style）与
-// 独立表格部件（tableParts / ListObject）端到端测试。
+// TestParseXLSXFontStyleAndTableParts end-to-end tests cell font styles
+// (Cell.Style) and standalone table parts (tableParts / ListObject).
 func TestParseXLSXFontStyleAndTableParts(t *testing.T) {
 	data := buildZipGeneric(t, map[string]string{
 		"_rels/.rels":                `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
 		"[Content_Types].xml":        `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
-		"xl/workbook.xml":            `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="urn:r"><sheets><sheet name="明细" sheetId="1" r:id="rS1"/></sheets></workbook>`,
+		"xl/workbook.xml":            `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="urn:r"><sheets><sheet name="Details" sheetId="1" r:id="rS1"/></sheets></workbook>`,
 		"xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
 		"xl/styles.xml": `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <fonts count="3">
@@ -181,17 +180,17 @@ func TestParseXLSXFontStyleAndTableParts(t *testing.T) {
 </cellXfs>
 </styleSheet>`,
 		"xl/worksheets/sheet1.xml": `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="urn:r"><sheetData>
-<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>季度报表</t></is></c></row>
-<row r="3"><c r="A3" s="1" t="inlineStr"><is><t>品名</t></is></c><c r="B3" s="1" t="inlineStr"><is><t>金额</t></is></c></row>
-<row r="4"><c r="A4" s="2" t="inlineStr"><is><t>服务费</t></is></c><c r="B4" s="0"><v>500</v></c></row>
+<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Quarterly Report</t></is></c></row>
+<row r="3"><c r="A3" s="1" t="inlineStr"><is><t>Item</t></is></c><c r="B3" s="1" t="inlineStr"><is><t>Amount</t></is></c></row>
+<row r="4"><c r="A4" s="2" t="inlineStr"><is><t>Service Fee</t></is></c><c r="B4" s="0"><v>500</v></c></row>
 </sheetData><tableParts count="1"><tablePart r:id="rT1"/></tableParts></worksheet>`,
 		"xl/worksheets/_rels/sheet1.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rT1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>`,
 		"xl/tables/table1.xml": `<?xml version="1.0"?><table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Table1" displayName="SalesTable" ref="A3:B4" headerRowCount="1" totalsRowCount="0">
-<tableColumns count="2"><tableColumn id="1" name="品名"/><tableColumn id="2" name="金额"/></tableColumns>
+<tableColumns count="2"><tableColumn id="1" name="Item"/><tableColumn id="2" name="Amount"/></tableColumns>
 </table>`,
 	})
 
-	doc := parseSourceBytes(t, "样式表.xlsx", data)
+	doc := parseSourceBytes(t, "styles.xlsx", data)
 	var tblNode *Node
 	Walk(doc, func(n *Node) bool {
 		if n.Type == LabelTable {
@@ -201,47 +200,48 @@ func TestParseXLSXFontStyleAndTableParts(t *testing.T) {
 		return true
 	})
 	if tblNode == nil || tblNode.Table == nil {
-		t.Fatal("表格节点缺失")
+		t.Fatal("table node missing")
 	}
 	td := tblNode.Table
-	// A1（s=1）：Arial 14pt Bold
+	// A1 (s=1): Arial 14pt Bold
 	s0 := td.Cells[0][0].Style
 	if s0 == nil || s0.FontName != "Arial" || s0.FontSize != 14 || !s0.Bold || s0.Italic {
-		t.Errorf("A1 样式不符: %+v", s0)
+		t.Errorf("A1 style mismatch: %+v", s0)
 	}
-	// A4（s=2，稀疏行在 td.Cells[2][0]）：Times New Roman 10pt Italic（b val="0" 为 false）
+	// A4 (s=2, sparse row at td.Cells[2][0]): Times New Roman 10pt Italic (b val="0" is false)
 	s2 := td.Cells[2][0].Style
 	if s2 == nil || s2.FontName != "Times New Roman" || s2.FontSize != 10 || s2.Bold || !s2.Italic {
-		t.Errorf("A4 样式不符: %+v", s2)
+		t.Errorf("A4 style mismatch: %+v", s2)
 	}
-	// B4（s=0）：Calibri 11pt 常规
+	// B4 (s=0): Calibri 11pt Normal
 	s3 := td.Cells[2][1].Style
 	if s3 == nil || s3.FontName != "Calibri" || s3.FontSize != 11 || s3.Bold || s3.Italic {
-		t.Errorf("B4 样式不符: %+v", s3)
+		t.Errorf("B4 style mismatch: %+v", s3)
 	}
-	// 独立表格部件：第 3 行（td.Cells[1]）因 A3:B4 headerRowCount=1 被标为表头。
+	// Standalone table part: row 3 (td.Cells[1]) is marked as a header row due to A3:B4 headerRowCount=1.
 	if !td.Cells[1][0].Header || !td.Cells[1][1].Header {
-		t.Errorf("独立表格部件表头行未标记: %+v", td.Cells[1])
+		t.Errorf("standalone table part header row not marked: %+v", td.Cells[1])
 	}
 	if td.Cells[2][0].Header {
-		t.Errorf("数据行不应标表头: %+v", td.Cells[2])
+		t.Errorf("data row should not be marked as header: %+v", td.Cells[2])
 	}
-	// 元数据挂载 + JSON 往返。
+	// Metadata attachment + JSON round-trip.
 	rawTables, ok := tblNode.Attrs["xlsx.tables"].([]map[string]any)
 	if !ok || len(rawTables) != 1 || rawTables[0]["name"] != "Table1" || rawTables[0]["ref"] != "A3:B4" {
-		t.Fatalf("xlsx.tables 元数据不符: %#v", tblNode.Attrs["xlsx.tables"])
+		t.Fatalf("xlsx.tables metadata mismatch: %#v", tblNode.Attrs["xlsx.tables"])
 	}
 	if _, err := MarshalJSON(doc); err != nil {
-		t.Fatalf("MarshalJSON 失败: %v", err)
+		t.Fatalf("MarshalJSON failed: %v", err)
 	}
 }
 
-// TestXLSXNumberFormats 数值按样式的数字格式渲染（显示文本口径），被
-// 缩放或舍入的原始值留在 Cell.Value；日期时间仍为 ISO；首行
-// 即数据时不因 "6.2%" 这类显示文本被误判为表头。
+// TestXLSXNumberFormats renders numbers per the style number format (display-text
+// convention); scaled or rounded raw values remain in Cell.Value; dates/times
+// stay ISO; a first row of data is not misclassified as a header due to display
+// text such as "6.2%".
 func TestXLSXNumberFormats(t *testing.T) {
 	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-	doc := parseSourceBytes(t, "预算.xlsx", zipEntries(t, map[string]string{
+	doc := parseSourceBytes(t, "budget.xlsx", zipEntries(t, map[string]string{
 		"_rels/.rels":                `<?xml version="1.0"?><Relationships xmlns="` + ns + `"><Relationship Id="r1" Type="` + ns + `/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
 		"[Content_Types].xml":        `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
 		"xl/workbook.xml":            `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="S" sheetId="1" r:id="rS1" xmlns:r="` + ns + `"/></sheets></workbook>`,
@@ -263,7 +263,7 @@ func TestXLSXNumberFormats(t *testing.T) {
 		return true
 	})
 	if table == nil || table.Rows != 2 {
-		t.Fatalf("表格不符: %+v", table)
+		t.Fatalf("table mismatch: %+v", table)
 	}
 	wantText := [][]string{
 		{"6.2%", "$1,234.50", "7"},
@@ -277,22 +277,22 @@ func TestXLSXNumberFormats(t *testing.T) {
 		for c := range wantText[r] {
 			cell := table.Cells[r][c]
 			if cell.Text != wantText[r][c] {
-				t.Errorf("单元格(%d,%d) = %q, 期望 %q", r, c, cell.Text, wantText[r][c])
+				t.Errorf("cell (%d,%d) = %q, want %q", r, c, cell.Text, wantText[r][c])
 			}
 			if cell.Value != wantRaw[r][c] {
-				t.Errorf("单元格(%d,%d) Value = %q, 期望 %q", r, c, cell.Value, wantRaw[r][c])
+				t.Errorf("cell (%d,%d) Value = %q, want %q", r, c, cell.Value, wantRaw[r][c])
 			}
 			if cell.Header {
-				t.Errorf("首行即数据，单元格(%d,%d) 不应标为表头", r, c)
+				t.Errorf("first row is data; cell (%d,%d) should not be marked as header", r, c)
 			}
 		}
 	}
 	if out := Text(doc); !strings.Contains(out, "6.2%") || !strings.Contains(out, "$1,234.50") {
-		t.Errorf("纯文本导出缺少格式化数值:\n%s", out)
+		t.Errorf("plain text export missing formatted values:\n%s", out)
 	}
 }
 
-// zipEntries 把部件名到内容的映射打包成 zip 字节流。
+// zipEntries packs the part-name-to-content map into a zip byte stream.
 func zipEntries(t *testing.T, entries map[string]string) []byte {
 	t.Helper()
 	var buf bytes.Buffer

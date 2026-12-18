@@ -1,8 +1,10 @@
 package owl
 
-// OFD 版面增强（对照 DocVortex ofd/geometry.py、path.py、table.py 与
-// reading_order.py 的核心逻辑）：PathObject 轴向线段提取、基于横竖线
-// 与文字框的边框表格恢复、页面元素（文本行/表格/图片）XYCut 阅读序投影。
+// OFD layout enhancement (core logic modeled on DocVortex ofd/geometry.py,
+// path.py, table.py, and reading_order.py): PathObject axis-aligned segment
+// extraction, bordered table recovery from horizontal/vertical lines and text
+// boxes, and XYCut reading-order projection of page elements (text
+// lines/tables/images).
 
 import (
 	"math"
@@ -17,7 +19,7 @@ import (
 
 const mmToPt = 72.0 / 25.4
 
-// ofdBox 为毫米坐标下的轴对齐包围盒。
+// ofdBox is an axis-aligned bounding box in millimeter coordinates.
 type ofdBox struct {
 	x0, y0, x1, y1 float64
 }
@@ -86,7 +88,7 @@ func ofdParseStBox(s string) (ofdBox, bool) {
 	return ofdBox{x0: nums[0], y0: nums[1], x1: nums[0] + nums[2], y1: nums[1] + nums[3]}, true
 }
 
-// ofdAffine 为六参数仿射矩阵（a b c d e f）。
+// ofdAffine is a six-parameter affine matrix (a b c d e f).
 type ofdAffine struct {
 	a, b, c, d, e, f float64
 }
@@ -141,7 +143,8 @@ func ofdTransformBox(b ofdBox, m ofdAffine) (ofdBox, bool) {
 	return out, true
 }
 
-// ofdAxisLine 为路径提取出的水平或垂直轴向线段（box 包含线宽）。
+// ofdAxisLine is a horizontal or vertical axis-aligned segment extracted from
+// a path (box includes line width).
 type ofdAxisLine struct {
 	horizontal bool
 	box        ofdBox
@@ -163,7 +166,7 @@ func (l ofdAxisLine) interval() (float64, float64) {
 	return l.box.y0, l.box.y1
 }
 
-// ---- PathObject 命令行解析 ----
+// ---- PathObject command parsing ----
 
 type ofdPathCmd struct {
 	op     string
@@ -174,7 +177,8 @@ var ofdPathTokenRe = regexp.MustCompile(`CM|[SMLQBAC]|[-+]?(?:\d+(?:\.\d*)?|\.\d
 
 var ofdPathArity = map[string]int{"S": 2, "M": 2, "L": 2, "Q": 4, "B": 6, "A": 7, "CM": 2}
 
-// ofdParsePathCommands 解析 AbbreviatedData（容忍操作符与数字之间的逗号/空白）。
+// ofdParsePathCommands parses AbbreviatedData (tolerates commas/whitespace
+// between operators and numbers).
 func ofdParsePathCommands(value string) ([]ofdPathCmd, bool) {
 	matches := ofdPathTokenRe.FindAllStringIndex(value, -1)
 	var cmds []ofdPathCmd
@@ -231,7 +235,8 @@ type ofdSegment struct {
 	x1, y1, x2, y2 float64
 }
 
-// ofdCommandSegments 从路径命令提取直线段（曲线只推进端点，闭合路径补首尾线段）。
+// ofdCommandSegments extracts line segments from path commands (curves only
+// advance the endpoint; closed paths add the closing segment).
 func ofdCommandSegments(cmds []ofdPathCmd, transform ofdAffine) []ofdSegment {
 	var out []ofdSegment
 	hasCurrent := false
@@ -261,7 +266,7 @@ func ofdCommandSegments(cmds []ofdPathCmd, transform ofdAffine) []ofdSegment {
 			}
 			curX, curY = ex, ey
 			hasCurrent = true
-		default: // Q / B / A：端点推进
+		default: // Q / B / A: advance endpoint only
 			curX, curY = ex, ey
 			hasCurrent = true
 		}
@@ -281,7 +286,7 @@ func ofdBoolAttr(node *ooxml.TreeNode, key, def string) bool {
 	return v != "false" && v != "0"
 }
 
-// ofdPathAxisLines 从一个 PathObject 提取可见轴向线段。
+// ofdPathAxisLines extracts visible axis-aligned segments from one PathObject.
 func ofdPathAxisLines(obj *ooxml.TreeNode, clip ofdBox, order int) []ofdAxisLine {
 	if !ofdBoolAttr(obj, "Visible", "true") {
 		return nil
@@ -327,7 +332,8 @@ func ofdPathAxisLines(obj *ooxml.TreeNode, clip ofdBox, order int) []ofdAxisLine
 	stroke := ofdBoolAttr(obj, "Stroke", "true")
 	fill := ofdBoolAttr(obj, "Fill", "false")
 	if fill && !stroke {
-		// 只把单个细长闭合矩形归约为中心线（表格边框被某些生成器写成填充矩形）。
+		// Only reduce a single thin closed rectangle to its centerline (some
+		// generators write table borders as filled rectangles).
 		if len(segments) != 4 || len(cmds) == 0 || cmds[len(cmds)-1].op != "C" {
 			return nil
 		}
@@ -413,7 +419,7 @@ func ofdPathAxisLines(obj *ooxml.TreeNode, clip ofdBox, order int) []ofdAxisLine
 	return out
 }
 
-// ---- 表格恢复 ----
+// ---- Table recovery ----
 
 const (
 	ofdCoordTolerance        = 0.6
@@ -424,7 +430,7 @@ const (
 
 type ofdTableCell struct {
 	row, col       int
-	endRow, endCol int // 排他
+	endRow, endCol int // exclusive
 }
 
 func ofdTouches(a, b ofdAxisLine) bool {
@@ -797,7 +803,7 @@ type ofdTable struct {
 	box      ofdBox
 	xs, ys   []float64
 	cells    []ofdTableCell
-	lines    []int // 页面文本行下标
+	lines    []int // indices into page text lines
 	consumed map[int]bool
 	order    int
 	td       *TableData
@@ -938,7 +944,8 @@ func ofdRecoverTables(axisLines []ofdAxisLine, lines []ofdTextLine) []*ofdTable 
 		if overlap {
 			continue
 		}
-		// 要求至少有一个单元格含两条以上行（或至少两行落在单元格内），与 DocVortex 口径一致。
+		// Require at least one cell with two or more lines (or at least two
+		// lines falling inside cells), aligned with the DocVortex criterion.
 		cellLines := ofdCellLines(cand, lines)
 		total := 0
 		for _, items := range cellLines {
@@ -962,8 +969,8 @@ func ofdRecoverTables(axisLines []ofdAxisLine, lines []ofdTextLine) []*ofdTable 
 	return selected
 }
 
-// ofdBuildRawLines 把文本对象转为未合并的原始行条目（供表格单元格
-// 认领），每个文本对象一行。
+// ofdBuildRawLines converts text objects into unmerged raw line entries (for
+// table cell claiming), one line per text object.
 func ofdBuildRawLines(items []ofdTextItem) []ofdTextLine {
 	var out []ofdTextLine
 	for _, it := range items {
@@ -981,9 +988,10 @@ func ofdBuildRawLines(items []ofdTextItem) []ofdTextLine {
 	return out
 }
 
-// ofdMergeVisualLines 把非表格消费的原始行按垂直中心聚类成视觉行，
-// 同一行内仅当相邻片段间距不超过 0.8 倍字高（且高度相近）时才拼接，
-// 避免把多栏/并排片段误并成一行。
+// ofdMergeVisualLines clusters raw lines not consumed by tables into visual
+// lines by vertical center; within a line, adjacent pieces are concatenated
+// only when their gap is at most 0.8x the font size (and heights are similar),
+// avoiding merging multi-column/side-by-side pieces into one line.
 func ofdMergeVisualLines(lines []ofdTextLine) []ofdTextLine {
 	if len(lines) == 0 {
 		return nil
@@ -1077,9 +1085,9 @@ func ofdMergeVisualLines(lines []ofdTextLine) []ofdTextLine {
 	return out
 }
 
-// ofdPageEntry 为参与 XYCut 阅读序排序的页面条目。
+// ofdPageEntry is a page entry participating in XYCut reading-order sorting.
 type ofdPageEntry struct {
-	kind    int // 0 文本行 1 表格 2 图片
+	kind    int // 0 text line, 1 table, 2 image
 	lineIdx int
 	table   *ofdTable
 	img     ofdImageItem
@@ -1088,7 +1096,7 @@ type ofdPageEntry struct {
 	order   int
 }
 
-// ofdSortPageEntries 用 XYCut 对页面条目排序并返回投影顺序。
+// ofdSortPageEntries sorts page entries with XYCut and returns the projection order.
 func ofdSortPageEntries(entries []ofdPageEntry) []int {
 	boxes := make([]xycut.Entry, len(entries))
 	for i, e := range entries {

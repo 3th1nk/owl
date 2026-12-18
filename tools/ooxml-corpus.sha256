@@ -1,11 +1,11 @@
-# OOXML 全量对拍语料清单（Apache POI test-data 三类别，583 个文件）
-# 来源：apache/poi test-data@trunk（2026-12-11 经 tools/fetch-ooxml-corpus.sh
-# FULL=1 拉取；trunk 无固定 tag，以本清单的 SHA-256 为快照锚点）。
-# 用途：语料完整性校验（语料按 commit 与 SHA-256 固定）。
-# 路径相对语料根目录（${OOXML_CORPUS:-/tmp/ooxml-corpus}/poi）。
-# 校验：sh tools/fetch-ooxml-corpus.sh --verify
-# 重生成：cd "${OOXML_CORPUS:-/tmp/ooxml-corpus}/poi" && find document slideshow spreadsheet -type f | sort | xargs shasum -a 256
-# （输出为清单正文，头部注释需保留）
+# OOXML full cross-check corpus manifest (Apache POI test-data, three categories, 583 files)
+# Source: apache/poi test-data@trunk (fetched on 2026-12-11 via tools/fetch-ooxml-corpus.sh
+# with FULL=1; trunk has no fixed tag, so this manifest's SHA-256 serves as the snapshot anchor).
+# Purpose: corpus integrity verification (corpus pinned by commit and SHA-256).
+# Paths relative to corpus root (${OOXML_CORPUS:-/tmp/ooxml-corpus}/poi).
+# Verify: sh tools/fetch-ooxml-corpus.sh --verify
+# Regenerate: cd "${OOXML_CORPUS:-/tmp/ooxml-corpus}/poi" && find document slideshow spreadsheet -type f | sort | xargs shasum -a 256
+# (output is the manifest body; keep this header comment)
 422e62dfe18243e8bfbb4504be91075cde9318c11d479b70132972aebbb3b107  document/51921-Word-Crash067.docx
 8ab0f0afddd11ab43bd2dcfe4e5b51f8a4dfcc948fe3f327b338bcc2c3733bee  document/52288.docx
 f48139d1b019b5e5e0d4396fb6b10ed21dd30116926646bbd5598d807580ae2b  document/52449.docx

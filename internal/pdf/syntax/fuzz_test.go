@@ -6,9 +6,10 @@ import (
 	"testing"
 )
 
-// FuzzParse 对象层模糊测试（设计十二章强制项：对象层启用原生 fuzz）。
-// 覆盖 xref 解析/修复、对象图解析、滤镜链与标准加密派生。种子取
-// testdata/pdf 的小样本（入库样本是天然语料）。
+// FuzzParse is the object-layer fuzz target (design chapter 12 requirement:
+// native fuzzing at the object layer). Covers xref parsing/repair, object
+// graph parsing, filter chains and standard encryption derivation. Seeds come
+// from small testdata/pdf samples (checked-in samples are natural corpus).
 func FuzzParse(f *testing.F) {
 	seeds, _ := filepath.Glob("../../testdata/pdf/*.pdf")
 	for _, p := range seeds {
@@ -24,7 +25,7 @@ func FuzzParse(f *testing.F) {
 		if err != nil {
 			return
 		}
-		// 触发目录/页树/对象解析与流读取。
+		// Trigger catalog/page tree/object parsing and stream reads.
 		if root := doc.Root(); root != nil {
 			_ = doc.Resolve(root.Get("Pages"))
 		}

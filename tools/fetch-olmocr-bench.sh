@@ -1,27 +1,31 @@
 #!/usr/bin/env bash
-# 拉取 olmOCR-Bench 语料（AI2 的 OCR 评测基准）：
-#   bench_data/<cat>.jsonl  测试用例（8 类：baseline/present/absent/order/
-#                           table/format/footnote/math；math 需 KaTeX，
-#                           owlbench v1 跳过）
-#   bench_data/pdfs/<dir>/*.pdf  单页 PDF（共 1403 份 / ~338MB）
+# Fetch the olmOCR-Bench corpus (AI2's OCR evaluation benchmark):
+#   bench_data/<cat>.jsonl  test cases (8 categories: baseline/present/absent/order/
+#                           table/format/footnote/math; math needs KaTeX,
+#                           skipped by owlbench v1)
+#   bench_data/pdfs/<dir>/*.pdf  single-page PDFs (1403 files / ~338MB)
 #
-# 来源：HF 数据集 allenai/olmOCR-bench；直连 huggingface.co 不可
-# 达时，jsonl 走 hf-mirror.com 镜像、PDF 走 ModelScope 镜像（两者均为
-# 官方仓库镜像，文件带 SHA-256，以 tools/olmocr-bench.sha256 清单校验）。
+# Source: HF dataset allenai/olmOCR-bench; when huggingface.co is unreachable,
+# jsonl comes via the hf-mirror.com mirror and PDFs via the ModelScope mirror
+# (both mirrors of the official repo, files carry SHA-256, verified with the
+# tools/olmocr-bench.sha256 manifest).
 #
-# 用法：sh tools/fetch-olmocr-bench.sh [--verify]
-#   OLMOCR_BENCH_DIR  语料根目录（缺省 /tmp/olmocr-bench）
-#   FULL=1            缺省只拉全部；本数据集无 curated 子集（类别即全集）
+# Usage: sh tools/fetch-olmocr-bench.sh [--verify]
+#   OLMOCR_BENCH_DIR  corpus root (default /tmp/olmocr-bench)
+#   FULL=1            default fetches everything; this dataset has no curated
+#                     subset (categories are the full set)
 #
-# 类别→PDF 子目录映射：table_tests 类别的 PDF 在 tables/ 子目录（其余同名）。
+# Category -> PDF subdirectory mapping: the table_tests category's PDFs live
+# in tables/ (others use the same name).
 #
-# 清单口径：tools/olmocr-bench.sha256 的路径相对**语料根目录**（bench_data/…），
-# 校验时须在语料根目录执行（--verify 已按此处理）。
+# Manifest convention: paths in tools/olmocr-bench.sha256 are relative to the
+# **corpus root** (bench_data/...); verification must run from the corpus root
+# (--verify handles this).
 set -euo pipefail
 
 BASE="${OLMOCR_BENCH_DIR:-/tmp/olmocr-bench}"
 ROOT="$BASE/bench_data"
-# 清单路径取绝对路径：校验时须 cd 到语料根目录，相对路径会失效
+# manifest path resolved to absolute: verification cds to the corpus root, relative paths break
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 MANIFEST="$SCRIPT_DIR/../tools/olmocr-bench.sha256"
 HF_MIRROR="https://hf-mirror.com/datasets/allenai/olmOCR-bench/resolve/main"
@@ -36,7 +40,7 @@ fetch_jsonl() {
 }
 
 fetch_pdf_list() {
-  # 类别名 → PDF 子目录（table_tests → tables）
+  # category name -> PDF subdirectory (table_tests -> tables)
   local cat="$1" subdir="$2"
   curl -sL --max-time 60 "$MS_API/tree?Revision=master&Root=bench_data/pdfs/${subdir}&PageSize=1000" \
     | python3 -c "
@@ -47,7 +51,7 @@ for f in d.get('Data', {}).get('Files', []):
 }
 
 fetch_pdf() {
-  # ModelScope 返回的 Path 已含 bench_data/ 前缀，故按语料根目录落盘
+  # ModelScope Path already includes the bench_data/ prefix, so write relative to the corpus root
   local path="$1" dest="$BASE/$1"
   [ -f "$dest" ] && [ "$(wc -c < "$dest")" -gt 0 ] && return 0
   mkdir -p "$(dirname "$dest")"
@@ -55,12 +59,12 @@ fetch_pdf() {
 }
 
 if [ "${1:-}" = "--verify" ]; then
-  # 清单路径相对语料根目录：在语料根目录校验
+  # manifest paths relative to corpus root: verify from the corpus root
   cd "$BASE"
   if sha256sum -c "$MANIFEST" --quiet; then
-    echo "olmocr-bench: 校验通过（$(wc -l < "$MANIFEST") 项）"
+    echo "olmocr-bench: verified ($(wc -l < "$MANIFEST") entries)"
   else
-    echo "olmocr-bench: 校验失败" >&2
+    echo "olmocr-bench: verification failed" >&2
     exit 1
   fi
   exit 0
@@ -82,9 +86,9 @@ for cat in $CATS; do
   done
 done
 
-echo "生成 SHA-256 清单（tools/olmocr-bench.sha256）……"
+echo "Generating SHA-256 manifest (tools/olmocr-bench.sha256)..."
 cd "$BASE"
 find bench_data -type f \( -name '*.jsonl' -o -name '*.pdf' \) | sort | xargs shasum -a 256 > /tmp/olmocr-bench.sha256
 cd - >/dev/null
 cp /tmp/olmocr-bench.sha256 "$MANIFEST"
-echo "完成：$(wc -l < "$MANIFEST") 项。校验：sh tools/fetch-olmocr-bench.sh --verify"
+echo "Done: $(wc -l < "$MANIFEST") entries. Verify: sh tools/fetch-olmocr-bench.sh --verify"

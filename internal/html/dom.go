@@ -1,5 +1,5 @@
-// Package html 提供 HTML 文档的正文抽取（Readability 算法的 Go 移植，
-// 移植自 mozilla/readability，Apache-2.0，见 NOTICE）与 DOM 辅助工具。
+// Package html provides HTML main-content extraction (a Go port of Readability,
+// ported from mozilla/readability, Apache-2.0, see NOTICE) and DOM helpers.
 package html
 
 import (
@@ -10,14 +10,14 @@ import (
 	xhtml "golang.org/x/net/html"
 )
 
-// 元素类型快捷判断。
+// isElement reports whether n is an element node.
 func isElement(n *xhtml.Node) bool { return n.Type == xhtml.ElementNode }
 
-// isTextNode 判断文本节点。
+// isTextNode reports whether n is a text node.
 func isTextNode(n *xhtml.Node) bool { return n.Type == xhtml.TextNode }
 
-// tag 返回元素的大写标签名，与 Readability.js 的 tagName 一致；
-// 非元素节点返回空串。
+// tag returns the uppercase tag name of an element, matching Readability.js's
+// tagName; non-element nodes return "".
 func tag(n *xhtml.Node) string {
 	if !isElement(n) {
 		return ""
@@ -25,7 +25,8 @@ func tag(n *xhtml.Node) string {
 	return strings.ToUpper(n.Data)
 }
 
-// nodeName 返回元素的大写标签名（非元素按 JS 的 nodeName 语义返回小写原样）。
+// nodeName returns the uppercase tag name for elements; non-elements return
+// n.Data as-is, matching JS nodeName semantics.
 func nodeName(n *xhtml.Node) string {
 	if isElement(n) {
 		return strings.ToUpper(n.Data)
@@ -33,7 +34,7 @@ func nodeName(n *xhtml.Node) string {
 	return n.Data
 }
 
-// elementChildren 返回 n 的元素子节点（对应 JS 的 element.children）。
+// ElementChildren returns the element children of n (JS element.children).
 func ElementChildren(n *xhtml.Node) []*xhtml.Node {
 	var out []*xhtml.Node
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
@@ -44,7 +45,7 @@ func ElementChildren(n *xhtml.Node) []*xhtml.Node {
 	return out
 }
 
-// childNodes 返回 n 的全部子节点。
+// childNodes returns all child nodes of n.
 func childNodes(n *xhtml.Node) []*xhtml.Node {
 	var out []*xhtml.Node
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
@@ -53,7 +54,8 @@ func childNodes(n *xhtml.Node) []*xhtml.Node {
 	return out
 }
 
-// descendants 先序收集 n 子树内的全部元素节点（含 n 自身若为元素）。
+// descendants collects all element nodes in n's subtree in pre-order
+// (including n itself if it is an element).
 func descendants(n *xhtml.Node) []*xhtml.Node {
 	var out []*xhtml.Node
 	if isElement(n) {
@@ -72,7 +74,8 @@ func descendants(n *xhtml.Node) []*xhtml.Node {
 	return out
 }
 
-// collectByTag 先序收集 n 子树内指定标签（大小写不敏感）的元素。
+// CollectByTag collects elements with the given tags (case-insensitive) in
+// n's subtree in pre-order.
 func CollectByTag(n *xhtml.Node, names ...string) []*xhtml.Node {
 	set := make(map[string]bool, len(names))
 	for _, name := range names {
@@ -87,7 +90,7 @@ func CollectByTag(n *xhtml.Node, names ...string) []*xhtml.Node {
 	return out
 }
 
-// attr 取元素属性值，缺失返回空串（对应 getAttribute）。
+// Attr returns the value of attribute name, or "" if missing (getAttribute).
 func Attr(n *xhtml.Node, name string) string {
 	for _, a := range n.Attr {
 		if a.Key == name {
@@ -97,7 +100,7 @@ func Attr(n *xhtml.Node, name string) string {
 	return ""
 }
 
-// hasAttr 判断元素是否存在属性。
+// hasAttr reports whether n has attribute name.
 func hasAttr(n *xhtml.Node, name string) bool {
 	for _, a := range n.Attr {
 		if a.Key == name {
@@ -107,7 +110,7 @@ func hasAttr(n *xhtml.Node, name string) bool {
 	return false
 }
 
-// setAttr 设置元素属性（存在则覆盖）。
+// setAttr sets attribute name on n, overwriting an existing value.
 func setAttr(n *xhtml.Node, name, value string) {
 	for i := range n.Attr {
 		if n.Attr[i].Key == name {
@@ -118,7 +121,7 @@ func setAttr(n *xhtml.Node, name, value string) {
 	n.Attr = append(n.Attr, xhtml.Attribute{Key: name, Val: value})
 }
 
-// removeAttr 删除元素属性。
+// removeAttr deletes attribute name from n.
 func removeAttr(n *xhtml.Node, name string) {
 	for i, a := range n.Attr {
 		if a.Key == name {
@@ -128,13 +131,13 @@ func removeAttr(n *xhtml.Node, name string) {
 	}
 }
 
-// classAttr 返回 class 属性值。
+// classAttr returns the class attribute value.
 func classAttr(n *xhtml.Node) string { return Attr(n, "class") }
 
-// idAttr 返回 id 属性值。
+// idAttr returns the id attribute value.
 func idAttr(n *xhtml.Node) string { return Attr(n, "id") }
 
-// textContent 拼接子树内全部文本（对应 DOM 的 textContent）。
+// TextContent concatenates all text in the subtree (DOM textContent).
 func TextContent(n *xhtml.Node) string {
 	var b strings.Builder
 	var walk func(*xhtml.Node)
@@ -153,8 +156,8 @@ func TextContent(n *xhtml.Node) string {
 
 var normalizeSpaceRe = regexp.MustCompile(`\s{2,}`)
 
-// innerText 返回子树文本并去除首尾空白；normalizeSpaces 时把连续空白
-// 压缩为单空格（对应 Readability 的 _getInnerText）。
+// innerText returns the trimmed subtree text; when normalizeSpaces is set,
+// runs of whitespace are collapsed to a single space (Readability's _getInnerText).
 func innerText(n *xhtml.Node, normalizeSpaces bool) string {
 	text := strings.TrimSpace(TextContent(n))
 	if normalizeSpaces {
@@ -163,7 +166,7 @@ func innerText(n *xhtml.Node, normalizeSpaces bool) string {
 	return text
 }
 
-// createElement 新建元素节点。
+// createElement creates a new element node.
 func createElement(tagName string) *xhtml.Node {
 	return &xhtml.Node{
 		Type: xhtml.ElementNode,
@@ -171,14 +174,14 @@ func createElement(tagName string) *xhtml.Node {
 	}
 }
 
-// cloneNode 深拷贝节点（x/net/html 的 clone 未导出）。
+// cloneNode deep-copies a node (x/net/html does not export clone).
 func cloneNode(n *xhtml.Node) *xhtml.Node {
 	return cloneNodeTrack(n, nil, nil)
 }
 
-// cloneNodeTrack 深拷贝节点并同步传递原文档 DOM 路径映射：
-// - dst != nil && src == nil：以 n 所在树为原树，对每个元素计算 DOMPath(n) 写入 dst[cp]；
-// - dst != nil && src != nil：把 src[n] 拷贝到 dst[cp]（降级重试的二次拷贝）。
+// cloneNodeTrack deep-copies a node while propagating the original DOM path map:
+// - dst != nil && src == nil: treat n's tree as the original tree and write DOMPath(n) into dst[cp] for each element;
+// - dst != nil && src != nil: copy src[n] into dst[cp] (second copy during fallback retries).
 func cloneNodeTrack(n *xhtml.Node, src, dst map[*xhtml.Node]string) *xhtml.Node {
 	cp := *n
 	cp.Parent, cp.FirstChild, cp.LastChild, cp.PrevSibling, cp.NextSibling = nil, nil, nil, nil, nil
@@ -206,7 +209,8 @@ func cloneNodeTrack(n *xhtml.Node, src, dst map[*xhtml.Node]string) *xhtml.Node 
 	return &cp
 }
 
-// DOMPath 构造从 html 到节点的标签路径，带同类兄弟序号（如 html>body>div[2]>p[1]）。
+// DOMPath builds the tag path from html to the node, with an ordinal among
+// same-tag siblings (e.g. html>body>div[2]>p[1]).
 func DOMPath(n *xhtml.Node) string {
 	var parts []string
 	for cur := n; cur != nil && cur.Type == xhtml.ElementNode; cur = cur.Parent {
@@ -230,7 +234,7 @@ func DOMPath(n *xhtml.Node) string {
 	return strings.Join(parts, ">")
 }
 
-// countSucceeding 统计节点之后同标签兄弟数。
+// countSucceeding counts following siblings with the same tag.
 func countSucceeding(n *xhtml.Node) int {
 	count := 0
 	for s := n.NextSibling; s != nil; s = s.NextSibling {
@@ -241,7 +245,8 @@ func countSucceeding(n *xhtml.Node) int {
 	return count
 }
 
-// BuildDOMPaths 预先记录树中全部元素节点的原树 DOM 路径，供后续就地剪枝时保留稳定定位。
+// BuildDOMPaths pre-records the original DOM path of every element node so
+// later in-place pruning keeps stable locators.
 func BuildDOMPaths(root *xhtml.Node) map[*xhtml.Node]string {
 	paths := map[*xhtml.Node]string{}
 	var walk func(*xhtml.Node)
@@ -257,20 +262,21 @@ func BuildDOMPaths(root *xhtml.Node) map[*xhtml.Node]string {
 	return paths
 }
 
-// setTag 原地改变元素标签名。x/net/html 的树操作只依赖链表指针，
-// 直接改 Data 即可，无需像 jsdom 那样重建节点。
+// setTag changes an element's tag name in place. x/net/html tree operations
+// rely only on list pointers, so updating Data suffices; no node rebuild is
+// needed as in jsdom.
 func setTag(n *xhtml.Node, tagName string) {
 	n.Data = strings.ToLower(tagName)
 }
 
-// removeNode 把节点从树上摘除。
+// removeNode detaches the node from its tree.
 func removeNode(n *xhtml.Node) {
 	if n.Parent != nil {
 		n.Parent.RemoveChild(n)
 	}
 }
 
-// ancestors 返回 n 的祖先链（从父到根，不含 n 自身）。
+// ancestors returns n's ancestor chain (parent to root, excluding n itself).
 func ancestors(n *xhtml.Node, maxDepth int) []*xhtml.Node {
 	var out []*xhtml.Node
 	for p := n.Parent; p != nil && (maxDepth <= 0 || len(out) < maxDepth); p = p.Parent {
@@ -279,7 +285,7 @@ func ancestors(n *xhtml.Node, maxDepth int) []*xhtml.Node {
 	return out
 }
 
-// nextElement 返回后继元素兄弟。
+// nextElement returns the next sibling element.
 func nextElement(n *xhtml.Node) *xhtml.Node {
 	for s := n.NextSibling; s != nil; s = s.NextSibling {
 		if isElement(s) {
@@ -289,7 +295,7 @@ func nextElement(n *xhtml.Node) *xhtml.Node {
 	return nil
 }
 
-// firstElement 返回首个元素子节点。
+// firstElement returns the first child element.
 func firstElement(n *xhtml.Node) *xhtml.Node {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		if isElement(c) {
@@ -299,7 +305,7 @@ func firstElement(n *xhtml.Node) *xhtml.Node {
 	return nil
 }
 
-// someChild 对 n 的子节点逐个调用 fn，任一为真返回真。
+// someChild calls fn on each child of n and reports whether any returns true.
 func someChild(n *xhtml.Node, fn func(*xhtml.Node) bool) bool {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		if fn(c) {
@@ -309,7 +315,7 @@ func someChild(n *xhtml.Node, fn func(*xhtml.Node) bool) bool {
 	return false
 }
 
-// everyChild 对 n 的子节点逐个调用 fn，全部为真返回真。
+// everyChild calls fn on each child of n and reports whether all return true.
 func everyChild(n *xhtml.Node, fn func(*xhtml.Node) bool) bool {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		if !fn(c) {
@@ -319,8 +325,8 @@ func everyChild(n *xhtml.Node, fn func(*xhtml.Node) bool) bool {
 	return true
 }
 
-// moveTo 把节点移动为目标节点的最后一个子节点。x/net/html 的
-// AppendChild 不接受已挂接的节点，移动前须先摘除。
+// moveTo appends n as the last child of parent. x/net/html's AppendChild
+// rejects attached nodes, so n must be detached before moving.
 func moveTo(parent, n *xhtml.Node) {
 	if n.Parent != nil {
 		n.Parent.RemoveChild(n)
@@ -328,7 +334,7 @@ func moveTo(parent, n *xhtml.Node) {
 	parent.AppendChild(n)
 }
 
-// replaceWith 用 replacement 原位替换节点。
+// replaceWith replaces n in place with replacement.
 func replaceWith(n, replacement *xhtml.Node) {
 	if replacement.Parent != nil {
 		replacement.Parent.RemoveChild(replacement)

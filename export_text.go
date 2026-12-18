@@ -2,9 +2,11 @@ package owl
 
 import "strings"
 
-// Text 把文档投影为纯文本：标题、正文、代码、注释各占一段，表格行内
-// 以制表符分隔。页面家具与隐藏文本不输出（注释是文档的真实内容，
-// 计入纯文本投影；Markdown 演示投影仍排除）。
+// Text projects a document to plain text: titles, body, code, and notes each
+// occupy their own paragraph, with table rows separated by tabs. Page furniture
+// and hidden text are omitted (notes are real document content and included in
+// the plain-text projection; the Markdown presentation projection still excludes
+// them).
 func Text(doc *Document) string {
 	var b strings.Builder
 	Walk(doc, func(n *Node) bool {
@@ -15,8 +17,9 @@ func Text(doc *Document) string {
 		switch n.Type {
 		case LabelTitle, LabelSectionHeader, LabelText, LabelCode, LabelFormula, LabelUnknown, LabelListItem:
 			if n.Text != "" {
-				// 列表项的真实编号标签并入文本（纯文本投影是文档内容
-				// 的线性化，"1.1. 小节" 里的编号属于内容）。
+				// Real numbering labels of list items are included in the text
+				// (plain-text projection linearizes document content; the number
+				// in "1.1. Section" is content).
 				if n.Type == LabelListItem {
 					if marker, _ := n.Attrs["docx.marker"].(string); marker != "" {
 						b.WriteString(marker + " " + n.Text + "\n\n")
@@ -37,7 +40,7 @@ func Text(doc *Document) string {
 	return strings.TrimRight(b.String(), "\n") + "\n"
 }
 
-// tableText 把表格数据渲染为制表符分隔的文本。
+// tableText renders table data as tab-separated text.
 func tableText(td *TableData) string {
 	if td == nil {
 		return ""
@@ -49,7 +52,7 @@ func tableText(td *TableData) string {
 			cells := make([]string, len(row))
 			for j, c := range row {
 				cells[j] = strings.ReplaceAll(c.Text, "\n", " ")
-				for _, nt := range c.NestedTables { // 嵌套平铺保持文本形态（旧行为）
+				for _, nt := range c.NestedTables { // flatten nested tables to preserve text shape (legacy behavior)
 					nest(nt)
 				}
 			}

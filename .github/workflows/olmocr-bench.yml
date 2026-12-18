@@ -1,21 +1,22 @@
-# olmOCR-Bench 评测（AI2 OCR 基准，owl 自跑防回归）
-# 语义：对语料中每份单页 PDF 跑 owl 抽取（md），按测试用例判定，
-# 输出逐类与总评分。math 两类（KaTeX 渲染比对）不实现、不计分，
-# 评分按已实现 5 类平均（口径见 docs/benchmarks.md）。
-# 触发：每周定时 + 手动；语料走 ModelScope 镜像（GitHub runner 对
-# HF 直连通常可达，但镜像统一口径避免双源漂移），结果上传 artifact。
+# olmOCR-Bench evaluation (AI2 OCR benchmark, self-run in owl for regression prevention)
+# Semantics: run owl extraction (md) on each single-page PDF in the corpus, judge per test case,
+# and output per-category and overall scores. The two math categories (KaTeX render comparison)
+# are not implemented and not scored; score is the average over the 5 implemented categories
+# (criterion in docs/benchmarks.md).
+# Trigger: weekly schedule + manual; corpus uses the ModelScope mirror (direct HF access from
+# GitHub runners usually works, but one mirror avoids dual-source drift); results uploaded as artifact.
 name: olmocr-bench
 
 on:
   schedule:
-    - cron: "0 6 * * 1" # 每周一 06:00 UTC
+    - cron: "0 6 * * 1" # Monday 06:00 UTC
   workflow_dispatch:
     inputs:
       limit:
-        description: "每类最多跑多少个 PDF（0 = 全部）"
+        description: "Max PDFs per category (0 = all)"
         default: "0"
       gate:
-        description: "总评分回归门（低于此值失败）"
+        description: "Overall score regression gate (fail if below this value)"
         default: "0.40"
 
 permissions:
@@ -32,13 +33,13 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build owl（SIMD）
+      - name: Build owl (SIMD)
         run: |
           GOEXPERIMENT=simd go build -o /usr/local/bin/owl ./cmd/owl
           GOEXPERIMENT=simd go build -o /usr/local/bin/owlbench ./cmd/owlbench
           owl --help 2>&1 | head -1 || true
 
-      - name: Download corpus（ModelScope 镜像，带跳过已下载）
+      - name: Download corpus (ModelScope mirror, skips existing downloads)
         run: |
           mkdir -p /tmp/olmocr-bench/bench_data/pdfs
           for cat in arxiv_math headers_footers long_tiny_text multi_column old_scans old_scans_math table_tests; do
@@ -74,7 +75,7 @@ jobs:
           with concurrent.futures.ThreadPoolExecutor(8) as ex:
               fails = sum(ex.map(fetch, jobs))
           if fails:
-              raise SystemExit(f"{fails} 个 PDF 下载失败")
+              raise SystemExit(f"{fails} PDFs failed to download")
           PY
 
       - name: Run bench
@@ -92,12 +93,12 @@ jobs:
         run: |
           score=$(grep -oP 'OVERALL.*= \K[0-9.]+' /tmp/olmocr-summary.txt || echo 0)
           echo "overall=$score"
-          # 门值缺省须与 workflow_dispatch 的缺省一致（0.40）——定时触发时
-          # inputs 为空，取 '0.60' 会与首跑基线 0.421 冲突导致每周必红。
+          # Default gate must match workflow_dispatch default (0.40) -- on schedule triggers
+          # inputs is empty, so '0.60' would conflict with the first-run baseline 0.421 and fail weekly.
           if python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)' "$score" "$GATE"; then
-            echo "总评分 $score ≥ 门 $GATE：通过"
+            echo "Overall score $score >= gate $GATE: passed"
           else
-            echo "总评分 $score < 门 $GATE：回归告警" >&2
+            echo "Overall score $score < gate $GATE: regression warning" >&2
             exit 1
           fi
 

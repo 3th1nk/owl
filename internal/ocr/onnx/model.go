@@ -1,13 +1,16 @@
-// Package onnx 提供轻量的 ONNX 模型读取：直接解析 protobuf，
-// 取图结构（节点、属性、输入输出形状）与权重张量，供建图器按已知模型建前向图。
+// Package onnx provides a lightweight ONNX model reader: it parses protobuf
+// directly to extract the graph structure (nodes, attributes, input/output
+// shapes) and weight tensors, so the graph builder can build a forward graph
+// for known models.
 //
-// 不是通用 ONNX 运行时：不做算子语义校验；子图（属性 g，Loop/If 循环体）
-// 仅解析供权重与结构探测，静态建图不支持子图执行。
+// It is not a general ONNX runtime: no operator semantic validation; subgraphs
+// (attribute g, Loop/If bodies) are only parsed for weight/structure inspection,
+// and static graph building does not support subgraph execution.
 package onnx
 
 import "math"
 
-// ONNX 张量元素类型编号（onnx.TensorProto.DataType 子集，OCR 模型用到与常见者）。
+// ONNX tensor element type numbers (subset of onnx.TensorProto.DataType: those used by OCR models and common ones).
 const (
 	Float    = 1
 	Uint8    = 2
@@ -25,22 +28,22 @@ const (
 	BFloat16 = 16
 )
 
-// OperatorSet 为 opset_import 的一项。
+// OperatorSet is one entry of opset_import.
 type OperatorSet struct {
 	Domain  string
 	Version int64
 }
 
-// Model 为解析后的 ONNX 模型。
+// Model is a parsed ONNX model.
 type Model struct {
 	IRVersion int64
 	Opsets    []OperatorSet
 	Producer  string
-	Metadata  map[string]string // metadata_props（Paddle 导出在此携带识别词表）
+	Metadata  map[string]string // metadata_props (Paddle exports carry the recognition vocabulary here)
 	Graph     *Graph
 }
 
-// Opset 返回指定 domain（"" 为主域）的 opset 版本；未声明返回 0。
+// Opset returns the opset version for domain ("" is the default domain); 0 if undeclared.
 func (m *Model) Opset(domain string) int64 {
 	for _, os := range m.Opsets {
 		if os.Domain == domain {
@@ -50,21 +53,21 @@ func (m *Model) Opset(domain string) int64 {
 	return 0
 }
 
-// Graph 为计算图。
+// Graph is a computation graph.
 type Graph struct {
 	Name         string
 	Nodes        []*Node
 	Inputs       []ValueInfo
 	Outputs      []ValueInfo
-	ValueInfos   []ValueInfo // 中间张量的形状声明，可缺省
+	ValueInfos   []ValueInfo // shape declarations for intermediate tensors; optional
 	Initializers []*Tensor
 }
 
-// CollectConstants 把子图的 Constant 节点拉平为 initializer（decoder 手写
-// 解码提取子图常量链用）。
+// CollectConstants flattens Constant nodes of a subgraph into initializers (for
+// the handwritten decoder extracting subgraph constant chains).
 func (g *Graph) CollectConstants() { g.collectConstants() }
 
-// Initializer 按名取权重张量；不存在返回 nil。
+// Initializer returns the weight tensor with the given name, or nil if absent.
 func (g *Graph) Initializer(name string) *Tensor {
 	for _, t := range g.Initializers {
 		if t.Name == name {
@@ -74,9 +77,10 @@ func (g *Graph) Initializer(name string) *Tensor {
 	return nil
 }
 
-// collectConstants 把 Constant 节点承载的张量拉平为 initializer 并从图中
-// 删除节点。Paddle 导出的模型权重全部以 Constant 节点出现（initializer 为
-// 空），建图器按 initializer 统一取参，故在此归一。
+// collectConstants flattens tensors carried by Constant nodes into initializers
+// and removes those nodes from the graph. Paddle-exported model weights all
+// appear as Constant nodes (initializers are empty), and the graph builder
+// reads parameters uniformly from initializers, so normalize here.
 func (g *Graph) collectConstants() {
 	var kept []*Node
 	for _, n := range g.Nodes {
@@ -93,7 +97,7 @@ func (g *Graph) collectConstants() {
 	g.Nodes = kept
 }
 
-// Node 为图上单个算子节点。
+// Node is a single operator node in the graph.
 type Node struct {
 	Name    string
 	OpType  string
@@ -103,7 +107,7 @@ type Node struct {
 	Attrs   []Attribute
 }
 
-// Attr 按名取属性；不存在返回 nil。
+// Attr returns the attribute with the given name, or nil if absent.
 func (n *Node) Attr(name string) *Attribute {
 	for i := range n.Attrs {
 		if n.Attrs[i].Name == name {
@@ -113,7 +117,7 @@ func (n *Node) Attr(name string) *Attribute {
 	return nil
 }
 
-// Attribute 的值类别。
+// Attribute value kinds.
 type AttrKind int
 
 const (
@@ -127,7 +131,7 @@ const (
 	KindGraph
 )
 
-// Attribute 为节点属性。值按出现的字段收集（ONNX 属性是 oneof，通常只有一个）。
+// Attribute is a node attribute. Values are collected per field that appears (ONNX attributes are a oneof; usually only one is set).
 type Attribute struct {
 	Name    string
 	Kind    AttrKind
@@ -138,11 +142,13 @@ type Attribute struct {
 	Ints    []int64
 	Floats  []float32
 	Strings []string
-	G       *Graph // g 属性（子图：Loop/If 的循环体）
+	G       *Graph // g attribute (subgraph: Loop/If body)
 }
 
-// Tensor 为权重或常量张量。Raw 对解析缓冲的切片引用，持锁者不得释放底层缓冲；
-// packed 字段（FloatData 等）与 Raw 互斥，具体形态取决于生成方。
+// Tensor is a weight or constant tensor. Raw references a slice of the parse
+// buffer; its holder must not release the backing buffer. Packed fields
+// (FloatData etc.) and Raw are mutually exclusive; the form depends on the
+// generator.
 type Tensor struct {
 	Name     string
 	Dims     []int64
@@ -154,12 +160,12 @@ type Tensor struct {
 	Int32Data []int32
 
 	External  bool   // data_location = EXTERNAL
-	ExtPath   string // external_data 的 location
+	ExtPath   string // location in external_data
 	ExtOffset int64
 	ExtLength int64
 }
 
-// NumElements 返回元素总数；dims 为空（标量）计 1。
+// NumElements returns the total element count; empty dims (scalar) counts as 1.
 func (t *Tensor) NumElements() int64 {
 	n := int64(1)
 	for _, d := range t.Dims {
@@ -168,20 +174,20 @@ func (t *Tensor) NumElements() int64 {
 	return n
 }
 
-// Dim 为形状的一维：固定值或符号名（动态维）。
+// Dim is one shape dimension: a fixed value or symbolic name (dynamic dim).
 type Dim struct {
 	Value int64
-	Param string // 非空表示符号维
+	Param string // non-empty means symbolic dim
 }
 
-// ValueInfo 为图的输入/输出/中间张量声明。
+// ValueInfo declares a graph input/output/intermediate tensor.
 type ValueInfo struct {
 	Name     string
 	ElemType int32
 	Shape    []Dim
 }
 
-// Floats 以 []float32 返回张量内容：优先 raw_data，否则 packed float_data。
+// Floats returns the tensor contents as []float32: raw_data first, otherwise packed float_data.
 func (t *Tensor) Floats() []float32 {
 	if t.Raw != nil {
 		n := len(t.Raw) / 4
@@ -194,7 +200,7 @@ func (t *Tensor) Floats() []float32 {
 	return t.FloatData
 }
 
-// Int64s 以 []int64 返回张量内容。
+// Int64s returns the tensor contents as []int64.
 func (t *Tensor) Int64s() []int64 {
 	if t.Raw != nil {
 		n := len(t.Raw) / 8
@@ -207,7 +213,7 @@ func (t *Tensor) Int64s() []int64 {
 	return t.Int64Data
 }
 
-// Int32s 以 []int32 返回张量内容。
+// Int32s returns the tensor contents as []int32.
 func (t *Tensor) Int32s() []int32 {
 	if t.Raw != nil {
 		n := len(t.Raw) / 4
@@ -220,7 +226,7 @@ func (t *Tensor) Int32s() []int32 {
 	return t.Int32Data
 }
 
-// Bools 以 []bool 返回张量内容（raw_data 每元素 1 字节，或 int64_data 非零）。
+// Bools returns the tensor contents as []bool (1 byte per element from raw_data, or int64_data non-zero).
 func (t *Tensor) Bools() []bool {
 	if t.Raw != nil {
 		out := make([]bool, len(t.Raw))

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""生成整模型对拍参照：onnxruntime 前向的输入与输出，落盘为自定义二进制。
+"""Generate full-model cross-check references: onnxruntime forward inputs and outputs, dumped as a custom binary.
 
-格式（input.bin / expect.bin 同构）：magic "OWLDMP1" + int32 ndim +
-ndim×int32 dims（逻辑 NCHW）+ float32 数据（NCHW 顺序）。
-Go 侧对拍测试读入：internal/ocr/build/build_test.go（OWL_S0B_DUMP 指向本目录）。
+Format (input.bin / expect.bin identical): magic "OWLDMP1" + int32 ndim +
+ndim x int32 dims (logical NCHW) + float32 data (NCHW order).
+Read by the Go cross-check test: internal/ocr/build/build_test.go (OWL_S0B_DUMP points to this dir).
 
-用法：python3 ort_dump.py <模型文件> <输入形状 N,C,H,W> <输出目录>
+Usage: python3 ort_dump.py <model file> <input shape N,C,H,W> <output dir>
 """
 import struct
 import sys

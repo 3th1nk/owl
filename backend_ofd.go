@@ -11,22 +11,23 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// ofdTextItem 为页内一个文本对象的版面与文本。
+// ofdTextItem is the layout and text of one text object on a page.
 type ofdTextItem struct {
 	x, y, w, h float64
 	text       string
 }
 
-// ofdImageItem 为页内一个 ImageObject 的版面与资源号。
+// ofdImageItem is the layout and resource ID of one ImageObject on a page.
 type ofdImageItem struct {
 	x, y, w, h float64
 	resID      int
 }
 
-// parseOFD 解析 OFD（GB/T 33190 版式文档）输入：OFD.xml → DocRoot
-// Document.xml → 页面 Content.xml（含模板页 TemplatePage）提取文本对象
-// 与 ImageObject 图片，按页面阅读位置（行聚类 + x 排序）投影为文本节点，
-// 图片经 ResourceStore 落盘并产出带 Prov 包围盒的 picture 节点。
+// parseOFD parses OFD (GB/T 33190 fixed-layout document) input: OFD.xml ->
+// DocRoot Document.xml -> page Content.xml (including template pages TemplatePage),
+// extracting text objects and ImageObject images; projects text by page reading
+// position (line clustering + x sort) to text nodes, stores images via
+// ResourceStore, and emits picture nodes with Prov bounding boxes.
 func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceStore) error {
 	z, err := openZipPackage(data, 20000, 256<<20, 512<<20)
 	if err != nil {
@@ -113,7 +114,7 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 				}
 				resStr := obj.Attr("ResourceID")
 				if resStr == "" {
-					resStr = obj.Attr("ResouceID") // 兼容拼写缺陷的生成器
+					resStr = obj.Attr("ResouceID") // compatibility with generators that misspell it
 				}
 				rid, err := strconv.Atoi(strings.TrimSpace(resStr))
 				if err != nil {
@@ -205,7 +206,7 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 			var images []ofdImageItem
 			var axisLines []ofdAxisLine
 			if pageTree != nil {
-				// 页面可引用模板页（背景/前景），模板文本/图片/路径一并纳入。
+				// Pages may reference template pages (background/foreground); include template text/images/paths as well.
 				for _, tpl := range pageTree.Descendants("Template") {
 					if id := tpl.Attr("TemplateID"); id != "" {
 						if loc, ok := templates[id]; ok {
@@ -231,7 +232,7 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 	return nil
 }
 
-// ofdObjectText 提取 TextObject 内全部 TextCode 的文本（多行以换行连接）。
+// ofdObjectText extracts the text of all TextCode elements in a TextObject (multiple lines joined with newline).
 func ofdObjectText(obj *ooxml.TreeNode) string {
 	var parts []string
 	for _, tc := range obj.Descendants("TextCode") {
@@ -242,8 +243,9 @@ func ofdObjectText(obj *ooxml.TreeNode) string {
 	return strings.Join(parts, "\n")
 }
 
-// ofdProjectPage 把一页的文本行、边框表格与图片统一按 XYCut 阅读序
-// 投影为 IR 节点：表格消费其包围盒内的文字行；其余行/图/表参与排序。
+// ofdProjectPage projects a page's text lines, border tables and images to IR
+// nodes in XYCut reading order: tables consume text lines inside their bounding
+// boxes; remaining lines/images/tables are sorted together.
 func ofdProjectPage(doc *Document, ctx context.Context, store ResourceStore, z *zipPackage, mediaIdx map[string]int, resources map[int]string, pageNo int, items []ofdTextItem, images []ofdImageItem, axisLines []ofdAxisLine) {
 	rawLines := ofdBuildRawLines(items)
 	tables := ofdRecoverTables(axisLines, rawLines)
@@ -306,9 +308,9 @@ func ofdProjectPage(doc *Document, ctx context.Context, store ResourceStore, z *
 	}
 }
 
-// ofdLoadResources 解析 Document.xml 声明的 PublicRes/DocumentRes 资源表，
-// 返回 MultiMedia ID → 包内媒体路径（对齐 DocVortex resources.py：
-// Res@BaseLoc 与 MediaFile 相对路径组合）。
+// ofdLoadResources parses the PublicRes/DocumentRes resource tables declared
+// in Document.xml and returns MultiMedia ID -> package media path (matching
+// DocVortex resources.py: combining Res@BaseLoc with MediaFile relative paths).
 func ofdLoadResources(z *zipPackage, docTree *ooxml.TreeNode, baseDir string) map[int]string {
 	out := map[int]string{}
 	common := findODFChild(docTree, "CommonData")
@@ -359,8 +361,9 @@ func ofdLoadResources(z *zipPackage, docTree *ooxml.TreeNode, baseDir string) ma
 	return out
 }
 
-// ofdEmitImages 输出页面图片节点：媒体按包内路径去重，字节写入
-// ResourceStore，节点携带页号与 Boundary 包围盒（mm→pt）。
+// ofdEmitPicture emits a page picture node: media is deduplicated by package
+// path, bytes are written to ResourceStore, and the node carries the page number
+// and Boundary bounding box (mm -> pt).
 func ofdEmitPicture(doc *Document, ctx context.Context, store ResourceStore, z *zipPackage, mediaIdx map[string]int, it ofdImageItem, resources map[int]string, pageNo int) {
 	part, ok := resources[it.resID]
 	if !ok || part == "" {
@@ -394,7 +397,7 @@ func ofdEmitPicture(doc *Document, ctx context.Context, store ResourceStore, z *
 	doc.AddChild(doc.Root, id)
 }
 
-// parseOFDFloats 解析 OFD 属性中的空格分隔数值列表。
+// parseOFDFloats parses a space-separated float list from an OFD attribute.
 func parseOFDFloats(s string) []float64 {
 	fields := strings.Fields(s)
 	out := make([]float64, 0, len(fields))

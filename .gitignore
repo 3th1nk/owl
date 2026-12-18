@@ -1,35 +1,35 @@
-# 测试与覆盖率产物
+# Test and coverage artifacts
 *.test
 *.out
 coverage.txt
 
-# 构建产物
+# Build artifacts
 /owl
 /dist/
 cmd/owl/owl
 
-# 编辑器与系统文件
+# Editor and OS files
 .DS_Store
 .idea/
 .vscode/
 .zcode/
 
-# 对拍语料本地目录（拉取脚本 tools/fetch-pdf-corpus.sh、
-# tools/fetch-ooxml-corpus.sh、tools/fetch-readability-pages.sh；
-# 清单见 tools/*.sha256）。各脚本缺省都拉到 /tmp（不在仓库），
-# 以下条目仅防御自定义路径指向仓库内。
+# Local cross-check corpus directories (fetch scripts tools/fetch-pdf-corpus.sh,
+# tools/fetch-ooxml-corpus.sh, tools/fetch-readability-pages.sh;
+# manifests in tools/*.sha256). Scripts default to /tmp (outside the repo);
+# these entries only guard custom paths pointing inside the repo.
 /pdf-corpus/
 /pdf-corpus-full/
 /ooxml-corpus/
 /readability-pages/
 
-# 基准评测的预编译二进制
+# Prebuilt benchmark binaries
 /owl-bench
 /owl-table
 /owlcmp
 /owlbench
 
-# Python 字节码缓存(tools/*.py 被导入时生成)
+# Python bytecode cache (generated when tools/*.py are imported)
 __pycache__/
 *.pyc
 AGENTS.local.md

@@ -10,17 +10,18 @@ import (
 	"testing"
 )
 
-// buildTestPDF 构造含 Type0 中文字体与 WinAnsi 英文的单页测试 PDF。
-// 布局：标题行（大字号）、中文正文行与英文正文行（同基准字号）。
+// buildTestPDF builds a one-page test PDF with a Type0 CJK font and WinAnsi
+// English. Layout: title line (large font), CJK body line and English body line
+// (same base font size).
 func buildTestPDF(t *testing.T) []byte {
 	t.Helper()
 
-	// 内容流：标题（18 号）与正文（12 号），字号差异驱动标题推断。
+	// Content stream: title (18pt) and body (12pt); font size difference drives title inference.
 	content := "BT /F2 18 Tf 72 720 Td (Annual Report) Tj ET\n" +
 		"BT /F1 12 Tf 72 660 Td <41424243414242434142424341424243> Tj ET\n" +
 		"BT /F2 12 Tf 72 620 Td (The quick brown fox jumps over the lazy dog) Tj ET\n"
 
-	// ToUnicode CMap：<4142>→中 <4243>→文 <4342>→表
+	// ToUnicode CMap: <4142>->U+4E2D, <4243>->U+6587, <4342>->U+8868
 	cmap := `/CIDInit /ProcSet findresource begin
 1 begin
 beginbfchar
@@ -69,22 +70,22 @@ end`
 }
 
 func TestParsePDFTextPath(t *testing.T) {
-	doc := parseSourceBytes(t, "文档.pdf", buildTestPDF(t))
+	doc := parseSourceBytes(t, "doc.pdf", buildTestPDF(t))
 	if doc.Format != FormatPDF {
-		t.Fatalf("format = %q, 期望 pdf", doc.Format)
+		t.Fatalf("format = %q, want pdf", doc.Format)
 	}
 	if len(doc.Pages) != 1 {
-		t.Fatalf("页数 = %d, 期望 1", len(doc.Pages))
+		t.Fatalf("page count = %d, want 1", len(doc.Pages))
 	}
 	if doc.Pages[0].Width != 612 || doc.Pages[0].Height != 792 {
-		t.Errorf("页面尺寸不符: %+v", doc.Pages[0])
+		t.Errorf("page size mismatch: %+v", doc.Pages[0])
 	}
 
-	// 行聚合：标题、中文正文与英文正文各自独立节点。
+	// Line assembly: title, CJK body and English body each become independent nodes.
 	out := Text(doc)
 	for _, want := range []string{"中文", "The quick brown fox", "Annual Report"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("文本导出缺少 %q:\n%s", want, out)
+			t.Errorf("text export missing %q:\n%s", want, out)
 		}
 	}
 	var title, cjkBody *Node
@@ -100,19 +101,19 @@ func TestParsePDFTextPath(t *testing.T) {
 		return true
 	})
 	if title == nil || title.Text != "Annual Report" || title.Level != 1 {
-		t.Errorf("标题推断不符: %+v", title)
+		t.Errorf("title inference mismatch: %+v", title)
 	}
 	if cjkBody == nil {
-		t.Error("中文正文缺失（不应被误判为标题）")
+		t.Error("Chinese body text missing (should not be misclassified as a heading)")
 	}
-	// 溯源：页码与矩形（原点已翻转为左上）。
+	// Provenance: page number and rectangle (origin already flipped to top-left).
 	if cjkBody.Prov == nil || cjkBody.Prov[0].Page != 1 || cjkBody.Prov[0].BBox == nil {
-		t.Errorf("溯源不符: %+v", cjkBody.Prov)
+		t.Errorf("provenance mismatch: %+v", cjkBody.Prov)
 	} else if cjkBody.Prov[0].BBox.Y1 > 792 {
-		t.Errorf("翻转后矩形越界: %+v", cjkBody.Prov[0].BBox)
+		t.Errorf("flipped rectangle out of bounds: %+v", cjkBody.Prov[0].BBox)
 	}
 
-	// JSON 往返。
+	// JSON round-trip.
 	data, err := MarshalJSON(doc)
 	if err != nil {
 		t.Fatalf("MarshalJSON: %v", err)
@@ -129,13 +130,13 @@ func TestParsePDFEncrypted(t *testing.T) {
 	buf.WriteString("xref\n0 1\n0000000000 65535 f\r\n")
 	buf.WriteString("trailer\n<< /Size 1 /Encrypt 9 0 R /Root 1 0 R >>\nstartxref\n")
 	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
-	if _, err := Parse(t.Context(), NewSource("加密.pdf", bytes.NewReader(buf.Bytes()))); err == nil {
-		t.Error("加密 PDF 应报错")
+	if _, err := Parse(t.Context(), NewSource("encrypted.pdf", bytes.NewReader(buf.Bytes()))); err == nil {
+		t.Error("encrypted PDF should error")
 	}
 }
 
-// buildAssemblePDF 构造 3 页测试 PDF：重复页眉、页码、两级标题、
-// 列表与正文，验证结构装配的端到端行为。
+// buildAssemblePDF builds a 3-page test PDF: repeated header, page numbers,
+// two-level titles, list and body, to verify end-to-end structural assembly.
 func buildAssemblePDF(t *testing.T) []byte {
 	t.Helper()
 
@@ -203,9 +204,9 @@ func buildAssemblePDF(t *testing.T) []byte {
 }
 
 func TestParsePDFAssembly(t *testing.T) {
-	doc := parseSourceBytes(t, "报告.pdf", buildAssemblePDF(t))
+	doc := parseSourceBytes(t, "report.pdf", buildAssemblePDF(t))
 	if len(doc.Pages) != 3 {
-		t.Fatalf("页数 = %d, 期望 3", len(doc.Pages))
+		t.Fatalf("page count = %d, want 3", len(doc.Pages))
 	}
 
 	var headers, footers, titles, listItems, bodies int
@@ -236,46 +237,48 @@ func TestParsePDFAssembly(t *testing.T) {
 		return true
 	})
 	if headers != 3 || footers != 3 {
-		t.Errorf("家具数不符: header=%d footer=%d, 期望各 3", headers, footers)
+		t.Errorf("furniture count mismatch: header=%d footer=%d, want 3 each", headers, footers)
 	}
 	if titles != 2 || docTitle == nil || docTitle.Text != "Annual Report" || docTitle.Level != 1 {
-		t.Errorf("标题不符: titles=%d docTitle=%+v", titles, docTitle)
+		t.Errorf("title mismatch: titles=%d docTitle=%+v", titles, docTitle)
 	}
 	if section2 == nil || section2.Text != "Chapter Two" || section2.Level != 2 {
-		t.Errorf("二级标题不符: %+v", section2)
+		t.Errorf("level-2 heading mismatch: %+v", section2)
 	}
 	if listItems != 2 || listParent == nil || listParent.Group.Kind != GroupList {
-		t.Errorf("列表不符: items=%d", listItems)
+		t.Errorf("list mismatch: items=%d", listItems)
 	}
-	// 页眉页脚不进 Markdown 投影。
+	// Headers and footers do not enter Markdown projection.
 	md := Markdown(doc)
 	if strings.Contains(md, "Company Report") {
-		t.Error("页眉不应进入 Markdown 投影")
+		t.Error("header should not enter Markdown projection")
 	}
-	// 列表导出为 - 前缀。
+	// Lists export with - prefix.
 	if !strings.Contains(md, "- First item") || !strings.Contains(md, "- Second item") {
-		t.Errorf("列表导出不符:\n%s", md)
+		t.Errorf("list export mismatch:\n%s", md)
 	}
 }
 
-// buildTablePDF 构造含 2×2 线框表格的单页测试 PDF：
-// 表线用细长填充矩形画（常见表线画法），表格内外各有文本。
+// buildTablePDF builds a one-page test PDF with a 2x2 ruled table: rules drawn
+// as thin filled rectangles (a common table-line drawing style), with text
+// inside and outside the table.
 func buildTablePDF(t *testing.T) []byte {
 	t.Helper()
 
-	// 表格：x 72–400、y 600–680（2 行 2 列）。
-	// 水平线：y=600 与 y=680 两条（72 宽、2 厚）；垂直线：x=72 与 x=400。
+	// Table: x 72-400, y 600-680 (2 rows, 2 columns).
+	// Horizontal lines: y=600 and y=680 (starting at 72, thickness 2);
+	// vertical lines: x=72 and x=400.
 	var paths strings.Builder
-	paths.WriteString("72 600 328 2 re f\n") // 底边
-	paths.WriteString("72 678 328 2 re f\n") // 顶边
-	paths.WriteString("72 600 2 80 re f\n")  // 左边
-	paths.WriteString("398 600 2 80 re f\n") // 右边
-	paths.WriteString("72 638 328 2 re f\n") // 中横线
-	paths.WriteString("234 600 2 80 re f\n") // 中竖线
-	// 表格文本。
+	paths.WriteString("72 600 328 2 re f\n") // bottom edge
+	paths.WriteString("72 678 328 2 re f\n") // top edge
+	paths.WriteString("72 600 2 80 re f\n")  // left edge
+	paths.WriteString("398 600 2 80 re f\n") // right edge
+	paths.WriteString("72 638 328 2 re f\n") // middle horizontal line
+	paths.WriteString("234 600 2 80 re f\n") // middle vertical line
+	// Table text.
 	paths.WriteString("BT /F2 12 Tf 100 650 Td (Name Value) Tj ET\n")
 	paths.WriteString("BT /F2 12 Tf 100 610 Td (alpha beta) Tj ET\n")
-	// 表格外正文。
+	// Body text outside the table.
 	paths.WriteString("BT /F2 12 Tf 72 500 Td (Body paragraph outside the table area) Tj ET\n")
 	content := paths.String()
 
@@ -315,7 +318,7 @@ func buildTablePDF(t *testing.T) []byte {
 }
 
 func TestParsePDFTableDetection(t *testing.T) {
-	doc := parseSourceBytes(t, "表格.pdf", buildTablePDF(t))
+	doc := parseSourceBytes(t, "table.pdf", buildTablePDF(t))
 
 	var table *TableData
 	bodyOutside := false
@@ -329,69 +332,71 @@ func TestParsePDFTableDetection(t *testing.T) {
 		return true
 	})
 	if table == nil {
-		t.Fatal("表格未检测到")
+		t.Fatal("table not detected")
 	}
 	if table.Rows != 2 || table.Cols != 2 {
-		t.Fatalf("网格规模 = %dx%d, 期望 2x2", table.Rows, table.Cols)
+		t.Fatalf("grid size = %dx%d, want 2x2", table.Rows, table.Cols)
 	}
-	// 行序：顶行在前。文本 (100,650) 落上格左、(100,610) 落下格左。
+	// Row order: top row first. Text (100,650) falls in top-left cell, (100,610) in bottom-left cell.
 	if table.Cells[0][0].Text != "Name Value" || table.Cells[1][0].Text != "alpha beta" {
-		t.Errorf("单元格文本不符: %+v", table.Cells)
+		t.Errorf("cell text mismatch: %+v", table.Cells)
 	}
 	if !bodyOutside {
-		t.Error("表格外正文应正常投影")
+		t.Error("body text outside table should be projected normally")
 	}
-	// Markdown 导出含内嵌 HTML 表格（HTML-in-md 投影）。
+	// Markdown export contains an inline HTML table (HTML-in-md projection).
 	md := Markdown(doc)
 	if !strings.Contains(md, "<td>Name Value</td>") {
-		t.Errorf("Markdown 缺少表格:\n%s", md)
+		t.Errorf("Markdown missing table:\n%s", md)
 	}
 }
 
-// TestParsePDFEncryptedSamples 端到端验证标准加密样本（testdata 内，
-// pypdf 生成：空用户密码 + RC4-128 / AES-128 两版）。
+// TestParsePDFEncryptedSamples verifies standard encrypted samples end to end
+// (in testdata, generated by pypdf: empty user password + RC4-128 / AES-128
+// variants).
 func TestParsePDFEncryptedSamples(t *testing.T) {
 	for _, name := range []string{"testdata/pdf/pdf-rc4.pdf", "testdata/pdf/pdf-aes.pdf"} {
 		data, err := os.ReadFile(name)
 		if err != nil {
-			t.Skipf("样本不可用: %v", err)
+			t.Skipf("sample unavailable: %v", err)
 		}
-		// 无密码：标准样本空用户密码应直接成功。
+		// No password: standard samples with an empty user password should succeed directly.
 		doc, err := Parse(t.Context(), NewSource(name, bytes.NewReader(data)))
 		if err != nil {
-			t.Errorf("%s: 空密码解析失败: %v", name, err)
+			t.Errorf("%s: parse with empty password failed: %v", name, err)
 			continue
 		}
 		if len(doc.Pages) != 1 {
-			t.Errorf("%s: 页数 = %d, 期望 1", name, len(doc.Pages))
+			t.Errorf("%s: page count = %d, want 1", name, len(doc.Pages))
 		}
 		out := Text(doc)
 		if !strings.Contains(out, "FreeText") {
-			t.Errorf("%s: 解密文本缺失: %q", name, out)
+			t.Errorf("%s: decrypted text missing: %q", name, out)
 		}
-		// JSON 往返保持。
+		// JSON round-trip preserved.
 		data2, err := MarshalJSON(doc)
 		if err != nil {
 			t.Errorf("%s: MarshalJSON: %v", name, err)
 		} else if _, err := UnmarshalJSON(data2); err != nil {
-			t.Errorf("%s: JSON 往返失败: %v", name, err)
+			t.Errorf("%s: JSON round-trip failed: %v", name, err)
 		}
 	}
 }
 
-// TestParsePDFCryptFilters 验证 /Crypt 滤镜的流按 /DecodeParms 的
-// /Name 选 crypt filter（样本 pdf.js test/pdfs/crypt_filters.pdf：文档
-// 缺省 StmF 是 AESV2，各 Form XObject 分别用 RC4CF、Identity 后接
-// FlateDecode、以及无参数的缺省 Identity）。此前三者都按 StmF 解密
-// 且滤镜链在 Crypt 处中断，页上的 Form 文本整体缺失。
+// TestParsePDFCryptFilters verifies streams with the /Crypt filter select a
+// crypt filter by /DecodeParms /Name (sample pdf.js
+// test/pdfs/crypt_filters.pdf: document default StmF is AESV2; each Form XObject
+// uses RC4CF, Identity followed by FlateDecode, and default Identity without
+// params respectively). Previously all three decrypted by StmF with the filter
+// chain stopping at Crypt, so Form text on the page was missing entirely.
 func TestParsePDFCryptFilters(t *testing.T) {
 	data, err := os.ReadFile("testdata/pdf/pdf-crypt-filters.pdf")
 	if err != nil {
-		t.Skipf("样本不可用: %v", err)
+		t.Skipf("sample unavailable: %v", err)
 	}
 	doc, err := Parse(t.Context(), NewSource("pdf-crypt-filters.pdf", bytes.NewReader(data)))
 	if err != nil {
-		t.Fatalf("解析失败: %v", err)
+		t.Fatalf("parse failed: %v", err)
 	}
 	out := Text(doc)
 	for _, want := range []string{
@@ -402,16 +407,17 @@ func TestParsePDFCryptFilters(t *testing.T) {
 		"Images: /StmF /StdCF and /Crypt /RC4CF",
 	} {
 		if !strings.Contains(out, want) {
-			t.Errorf("输出缺少 %q:\n%s", want, out)
+			t.Errorf("output missing %q:\n%s", want, out)
 		}
 	}
 }
 
-// TestParsePDFShortKeyRC4 端到端验证 R=4/V=4 短密钥 RC4（testdata 内，
-// pdf.js 语料 issue19484_1/2：/Length 40 与 48，Acrobat 把密钥补零到
-// 16 字节使用——pdf.js #19555）。此前 owl 按 R3+ 固定 128 位派生报
-// 密码错误；poppler/qpdf/docling-parse 至今打不开。文件另含 Fm0 三层
-// 同名 Form 嵌套链，锁定判环按对象身份。
+// TestParsePDFShortKeyRC4 verifies R=4/V=4 short-key RC4 end to end (in
+// testdata, pdf.js corpus issue19484_1/2: /Length 40 and 48, Acrobat pads the
+// key with zeros to 16 bytes -- pdf.js #19555). Previously owl derived a fixed
+// 128-bit key for R3+ and reported a password error; poppler/qpdf/docling-parse
+// still fail to open them. The file also contains an Fm0 chain of three
+// same-named nested Forms, checking cycle detection by object identity.
 func TestParsePDFShortKeyRC4(t *testing.T) {
 	for _, tc := range []struct{ name, want string }{
 		{"testdata/pdf/pdf-shortkey-rc4-1.pdf", "unusual & under-documented encryption scheme"},
@@ -419,21 +425,22 @@ func TestParsePDFShortKeyRC4(t *testing.T) {
 	} {
 		data, err := os.ReadFile(tc.name)
 		if err != nil {
-			t.Skipf("样本不可用: %v", err)
+			t.Skipf("sample unavailable: %v", err)
 		}
 		doc, err := Parse(t.Context(), NewSource(tc.name, bytes.NewReader(data)))
 		if err != nil {
-			t.Errorf("%s: 空密码解析失败: %v", tc.name, err)
+			t.Errorf("%s: parse with empty password failed: %v", tc.name, err)
 			continue
 		}
 		if out := Text(doc); !strings.Contains(out, tc.want) {
-			t.Errorf("%s: 输出缺少 %q:\n%s", tc.name, tc.want, out)
+			t.Errorf("%s: output missing %q:\n%s", tc.name, tc.want, out)
 		}
 	}
 }
 
-// buildFormPDF 构造含 Form XObject 的单页测试 PDF：页内容流引用
-// /Fx1（Form 内画 "in form"，/Resources 自带字体），页直画 "on page"。
+// buildFormPDF builds a one-page test PDF with a Form XObject: the page content
+// stream references /Fx1 (Form draws "in form" with its own font in
+// /Resources), the page directly draws "on page".
 func buildFormPDF(t *testing.T) []byte {
 	t.Helper()
 
@@ -481,17 +488,18 @@ func buildFormPDF(t *testing.T) []byte {
 func TestParsePDFFormXObject(t *testing.T) {
 	doc := parseSourceBytes(t, "form.pdf", buildFormPDF(t))
 	out := Text(doc)
-	// Form 内文本（经 /Matrix 平移）与页面直画文本都应出现。
+	// Text inside the Form (translated by /Matrix) and text drawn directly on the page should both appear.
 	for _, want := range []string{"in form", "on page"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("文本导出缺少 %q:\n%s", want, out)
+			t.Errorf("text export missing %q:\n%s", want, out)
 		}
 	}
-	// Differences 编码：Form 内 (50,80) 的 "in form" 用了 /Differences 映射
-	// （A–Q），宽度驱动坐标不应崩溃。
+	// Differences encoding: "in form" at (50,80) inside the Form uses /Differences
+	// mapping (A-Q); width-driven coordinates should not crash.
 }
 
-// buildTwoColumnPDF 构造两栏测试 PDF：左栏与右栏各三行（y 交错）。
+// buildTwoColumnPDF builds a two-column test PDF: three lines in each of left
+// and right columns (interleaved y).
 func buildTwoColumnPDF(t *testing.T) []byte {
 	t.Helper()
 	content := "BT /F2 12 Tf 72 700 Td (Left row one) Tj ET\n" +
@@ -537,9 +545,9 @@ func buildTwoColumnPDF(t *testing.T) []byte {
 }
 
 func TestParsePDFTwoColumns(t *testing.T) {
-	doc := parseSourceBytes(t, "两栏.pdf", buildTwoColumnPDF(t))
+	doc := parseSourceBytes(t, "two-column.pdf", buildTwoColumnPDF(t))
 	out := Text(doc)
-	// 阅读顺序：左栏三行连续在前，右栏在后。
+	// Reading order: left column's three lines contiguous first, right column after.
 	leftOne := strings.Index(out, "Left row one")
 	leftTwo := strings.Index(out, "Left row two")
 	leftThree := strings.Index(out, "Left row three")
@@ -547,22 +555,24 @@ func TestParsePDFTwoColumns(t *testing.T) {
 	rightThree := strings.Index(out, "Right row three")
 	for _, idx := range []int{leftOne, leftTwo, leftThree, rightOne, rightThree} {
 		if idx < 0 {
-			t.Fatalf("文本缺失:\n%s", out)
+			t.Fatalf("text missing:\n%s", out)
 		}
 	}
 	if !(leftOne < leftTwo && leftTwo < leftThree && leftThree < rightOne && rightOne < rightThree) {
-		t.Errorf("多栏阅读顺序不符:\n%s", out)
+		t.Errorf("multi-column reading order mismatch:\n%s", out)
 	}
 }
 
 func TestParsePDFCFFBuiltinEncoding(t *testing.T) {
-	// issue10175（pdf.js 语料，testdata 入库）：标题用非嵌入
-	// Helvetica-Bold（无 /Widths），正文用嵌入 Type1C（charset 声明
-	// ISOAdobe 恒等而真实字形序是压缩子集序，文本层错位不可恢复，
-	// poppler 同样乱码）。断言两点：标题经 base14 宽度兜底后词界
-	// 不再有幻影空格（此前 owl 以 500 估值推进，大写字母真实宽 722，
-	// gap 虚高触发词界切分）；正文 CFF 内建编码的解码序列保持与
-	// poppler 一致（去空格比对）。
+	// issue10175 (pdf.js corpus, checked into testdata): title uses non-embedded
+	// Helvetica-Bold (no /Widths), body uses embedded Type1C (charset declares
+	// ISOAdobe identity while the real glyph order is compressed subset order;
+	// text-layer misalignment is unrecoverable, poppler also garbles it). Assert
+	// two things: after base14 width fallback the title has no phantom spaces at
+	// word boundaries (previously owl advanced with an estimated 500, while real
+	// width of uppercase letters is 722, making gap falsely large enough to split
+	// words); body CFF built-in encoding decode sequence stays consistent with
+	// poppler (compare with spaces removed).
 	data, err := os.ReadFile("testdata/pdf/pdfjs-issue10175-base14.pdf")
 	if err != nil {
 		t.Fatal(err)
@@ -573,30 +583,31 @@ func TestParsePDFCFFBuiltinEncoding(t *testing.T) {
 		"Demonstration Powered by Exstream Dialogue 01/22/2010, Version 6.1.001",
 	} {
 		if !strings.Contains(out, want) {
-			t.Errorf("标题词界幻影未消除，缺少 %q:\n%s", want, out)
+			t.Errorf("title phantom word-boundary spaces not eliminated; missing %q:\n%s", want, out)
 		}
 	}
 	stripped := strings.ReplaceAll(out, " ", "")
 	for _, want := range []string{"5cb]C]ZWQg", "1.*0./."} {
 		if !strings.Contains(stripped, want) {
-			t.Errorf("正文 CFF 解码序列变化，缺少 %q:\n%s", want, out)
+			t.Errorf("body CFF decode sequence changed; missing %q:\n%s", want, out)
 		}
 	}
 }
 
 func TestParsePDFContextCancelled(t *testing.T) {
-	// G4 语义：取消的 context 返回错误（轻格式在 Parse 入口同样检查）。
+	// G4 semantics: a cancelled context returns an error (light formats are also checked at Parse entry).
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err := Parse(ctx, NewSource("x.pdf", bytes.NewReader(buildTestPDF(t))))
 	if err == nil {
-		t.Fatal("取消的 context 下 PDF 解析应返回错误")
+		t.Fatal("PDF parse should error with a cancelled context")
 	}
 }
 
-// buildOutlinePDF 构造带书签树的 3 页 PDF：嵌套层级（1/2）、直接
-// 目标、名字目标（/Names/Dests 名字树）与 UTF-16BE 标题各一；
-// 标题 14 号、正文 10 号，字号差驱动启发式检出。
+// buildOutlinePDF builds a 3-page PDF with an outline tree: nested levels (1/2),
+// direct destination, named destination (/Names/Dests name tree), and UTF-16BE
+// title one each; headings 14pt, body 10pt, font size difference drives
+// heuristic detection.
 func buildOutlinePDF(t *testing.T) []byte {
 	t.Helper()
 
@@ -635,7 +646,7 @@ func buildOutlinePDF(t *testing.T) []byte {
 	writeObj(10, `<< /Type /Outlines /First 11 0 R /Count 3 >>`)
 	writeObj(11, `<< /Title (Introduction) /Parent 10 0 R /First 12 0 R /Next 13 0 R /Dest [3 0 R /Fit] >>`)
 	writeObj(12, `<< /Title (Details) /Parent 11 0 R /Dest [4 0 R /Fit] >>`)
-	// UTF-16BE 的 "Appendix" + 名字目标 app.1
+	// UTF-16BE "Appendix" + named destination app.1
 	writeObj(13, `<< /Title <FEFF0041007000700065006E006400690078> /Parent 10 0 R /Dest (app.1) >>`)
 	writeObj(14, `<< /Dests 15 0 R >>`)
 	writeObj(15, `<< /Names [(app.1) [5 0 R /Fit]] >>`)
@@ -650,9 +661,10 @@ func buildOutlinePDF(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// TestPDFOutlineHeadingLevels 书签树锚定标题层级：命中的行以书签
-// 深度为准（Details 从启发式 1 级改判 2 级），书签不反向制造标题
-// （第 3 页无检出标题，Appendix 书签不产出节点）。
+// TestPDFOutlineHeadingLevels checks outline tree anchors heading levels:
+// matched lines use outline depth (Details is reclassified from heuristic
+// level 1 to level 2); outlines do not create headings in reverse (page 3 has
+// no detected heading, Appendix outline produces no node).
 func TestPDFOutlineHeadingLevels(t *testing.T) {
 	doc := parseSourceBytes(t, "outline.pdf", buildOutlinePDF(t))
 	var title, details *Node
@@ -663,22 +675,22 @@ func TestPDFOutlineHeadingLevels(t *testing.T) {
 		case n.Type == LabelSectionHeader && strings.Contains(n.Text, "Details"):
 			details = n
 		case (n.Type == LabelTitle || n.Type == LabelSectionHeader) && strings.Contains(n.Text, "Appendix"):
-			t.Errorf("书签不应反向制造标题节点: %+v", n)
+			t.Errorf("outline should not create heading nodes in reverse: %+v", n)
 		}
 		return true
 	})
 	if title == nil || title.Text != "Introduction" || title.Level != 1 {
-		t.Errorf("文档标题不符: %+v", title)
+		t.Errorf("document title mismatch: %+v", title)
 	}
 	if details == nil || details.Level != 2 {
-		t.Errorf("Details 应为书签锚定的 2 级: %+v", details)
+		t.Errorf("Details should be level 2 anchored by the outline: %+v", details)
 	}
 }
 
 func TestParsePDFBase14SymbolDingbats(t *testing.T) {
-	// 非嵌入 ZapfDingbats（无 /Encoding、无 /Widths）：解码走 base14
-	// 符号编码表（0x21→U+2701 ✁、0x6E→U+25A0 ■），宽度走码位直查
-	// 表（poppler builtinFonts 的 defaultBaseEnc 同序）。
+	// Non-embedded ZapfDingbats (no /Encoding, no /Widths): decoding uses the
+	// base14 symbol encoding table (0x21->U+2701, 0x6E->U+25A0), width lookup by
+	// code point (same order as poppler builtinFonts defaultBaseEnc).
 	content := "BT /F1 12 Tf 72 700 Td <2121> Tj ET\n" +
 		"BT /F1 12 Tf 72 660 Td <6E21> Tj ET\n"
 	var buf bytes.Buffer
@@ -710,6 +722,6 @@ func TestParsePDFBase14SymbolDingbats(t *testing.T) {
 	doc := parseSourceBytes(t, "base14-symbol.pdf", buf.Bytes())
 	out := Text(doc)
 	if !strings.Contains(out, "✁") || !strings.Contains(out, "■") {
-		t.Errorf("ZapfDingbats 符号解码失败:\n%s", out)
+		t.Errorf("ZapfDingbats symbol decoding failed:\n%s", out)
 	}
 }

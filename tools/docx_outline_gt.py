@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""从源 DOCX 抽取标题层级真值（精确率口径的真值源，与 outline_gt.py
-的书签真值并列）。
+"""Extract heading-level ground truth from source DOCX files (precision
+ground-truth source, alongside the bookmark ground truth from outline_gt.py).
 
-用法: docx_outline_gt.py <docx 目录> <输出目录>
-每份含标题的 DOCX 在输出目录写同名 .json，结构与 outline_gt.py 一致
-（{"file": 名, "items": [{"title", "level", "page"}]}；page 恒为 0——
-源文档无页概念，outline_eval 对全零页真值自动按全文档匹配）。
+Usage: docx_outline_gt.py <docx dir> <output dir>
+Each DOCX with headings gets a same-named .json in the output dir with the
+same structure as outline_gt.py ({"file": name, "items": [{"title", "level", "page"}]};
+page is always 0 -- the source document has no page concept, and outline_eval
+matches all-zero-page ground truth across the whole document).
 
-真值基础（独立实现，不经过 owl 的 DOCX 路径，避免循环）：直读
-OOXML——标题判定与层级取 outlineLvl（样式或段落直标，Word 导航窗格
-所见即此），无 outlineLvl 时回退样式名编号（"heading N"）。
-依赖标准库（zipfile + XML），无第三方包。
+Ground-truth basis (independent implementation, not going through owl's DOCX
+path to avoid circularity): read OOXML directly -- heading detection and level
+come from outlineLvl (style or paragraph direct property, same as Word
+navigation pane), falling back to the style name number ("heading N") when
+outlineLvl is absent. Standard library only (zipfile + XML), no third-party
+packages.
 """
 import json
 import re
@@ -28,7 +31,7 @@ def qn(tag):
 
 
 def load_styles(z):
-    """styleId → (样式名, outlineLvl 或 None)。"""
+    """styleId -> (style name, outlineLvl or None)."""
     styles = {}
     try:
         root = ET.fromstring(z.read("word/styles.xml"))
@@ -56,8 +59,8 @@ def load_styles(z):
 
 
 def para_heading(p, styles):
-    """段落 → (层级, 文本) 或 None。层级：段落直标 outlineLvl 优先，
-    其次样式 outlineLvl，最后样式名编号。"""
+    """paragraph -> (level, text) or None. Level precedence: paragraph
+    outlineLvl, then style outlineLvl, then style name number."""
     ppr = p.find(qn("pPr"))
     sid = ""
     para_lvl = None
@@ -95,7 +98,7 @@ def main(docx_dir, out_dir):
             styles = load_styles(z)
             body = ET.fromstring(z.read("word/document.xml"))
         except Exception as e:
-            print(f"{p.name}: 跳过（{e}）", file=sys.stderr)
+            print(f"{p.name}: skipped ({e})", file=sys.stderr)
             continue
         items = []
         for para in body.iter(qn("p")):
@@ -109,10 +112,10 @@ def main(docx_dir, out_dir):
         out.joinpath(p.stem + ".json").write_text(
             json.dumps({"file": p.stem, "items": items}, ensure_ascii=False),
             encoding="utf-8")
-    print(f"scanned 目录={docx_dir} 含标题={n_docs} 条目={n_items}")
+    print(f"scanned dir={docx_dir} with_headings={n_docs} items={n_items}")
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:
-        sys.exit("用法: docx_outline_gt.py <docx 目录> <输出目录>")
+        sys.exit("usage: docx_outline_gt.py <docx dir> <output dir>")
     main(sys.argv[1], sys.argv[2])

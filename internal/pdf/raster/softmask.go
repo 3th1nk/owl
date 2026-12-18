@@ -4,9 +4,11 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
-// applySoftMask 处理 ExtGState /SMask（软蒙版字典 /S Alpha|Luminosity + /G
-// 透明组 XObject）：把蒙版组按当前用户空间渲染为透明位图，转换为乘法
-// alpha 蒙版并与当前裁剪蒙版相交（后续绘制经 clip 乘法统一生效）。
+// applySoftMask handles ExtGState /SMask (soft mask dictionary /S Alpha|Luminosity
+// + /G transparency group XObject): renders the mask group in the current user
+// space as a transparent bitmap, converts it to a multiply alpha mask, and
+// intersects it with the current clip mask (subsequent drawing applies it
+// uniformly via clip multiplication).
 func (r *renderer) applySoftMask(sd *syntax.Dict) {
 	if sd == nil || r.depth >= 16 {
 		return
@@ -63,8 +65,9 @@ func (r *renderer) applySoftMask(sd *syntax.Dict) {
 		}
 		bc = csValsToRGB(cs, arr)
 	} else if mode == "Luminosity" {
-		// /BC 缺省：backdrop 取组色彩空间的初始值（11.6.5.2）——
-		// DeviceCMYK 全零即白色（issue14200），RGB/Gray 全零为黑。
+		// Missing /BC: the backdrop takes the group color space's initial
+		// value (11.6.5.2) -- all-zero DeviceCMYK is white (issue14200),
+		// all-zero RGB/Gray is black.
 		cs := colorSpace{kind: csGray, comps: 1}
 		if gd, ok := r.resolve(gStm.Dict.Get("Group")).(*syntax.Dict); ok {
 			cs = r.parseColorSpace(gd.Get("CS"))

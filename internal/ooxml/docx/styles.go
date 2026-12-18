@@ -1,7 +1,8 @@
-// Package docx 提供 DOCX（WordprocessingML）读取器：样式（标题级别与
-// 编号引用）、正文块（段落/表格）、文本收集、页眉页脚、脚注尾注、批注、
-// 修订接受视图、编号格式还原与 OMML 公式转 LaTeX。移植语义参照
-// craft-libs/craft-docx（MIT OR Apache-2.0），见 NOTICE。
+// Package docx provides a DOCX (WordprocessingML) reader: styles (heading
+// levels and numbering references), body blocks (paragraphs/tables), text
+// collection, headers/footers, footnotes/endnotes, comments, accepted-revision
+// view, numbering format restoration, and OMML formula to LaTeX conversion.
+// Ported semantics reference craft-libs/craft-docx (MIT OR Apache-2.0), see NOTICE.
 package docx
 
 import (
@@ -11,22 +12,23 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// Styles 为 styles.xml 中的标题判定与样式编号信息。
+// Styles holds heading detection and style numbering info from styles.xml.
 type Styles struct {
 	outline map[string]int
 	defs    map[string]styleDef
 }
 
-// styleDef 为一个段落样式的编号引用与继承链。
+// styleDef is a paragraph style's numbering reference and inheritance chain.
 type styleDef struct {
 	basedOn  string
-	numID    int  // 样式 numPr 的编号定义 ID，-1 无
-	ilvl     int  // 样式 numPr 的层级，缺省 0（与 numId 独立继承）
-	hasNumPr bool // 样式自身是否带 numPr（其 ilvl 就近生效）
+	numID    int  // numbering definition ID from style numPr; -1 if none
+	ilvl     int  // level from style numPr, default 0 (inherited independently of numId)
+	hasNumPr bool // whether the style itself has numPr (its ilvl applies locally)
 }
 
-// ReadStyles 解析 styles.xml。部件定位优先走关系，主部件为默认路径时
-// 回退 word/styles.xml。缺失或损坏返回空表（无标题与编号判定）。
+// ReadStyles parses styles.xml: tries word/styles.xml first, then the target of
+// the main part's styles relationship. Returns an empty table (no heading or
+// numbering detection) when missing or corrupt.
 func ReadStyles(p *ooxml.Package, mainPart string) *Styles {
 	s := &Styles{outline: map[string]int{}, defs: map[string]styleDef{}}
 	data, err := p.Part("word/styles.xml")
@@ -43,15 +45,16 @@ func ReadStyles(p *ooxml.Package, mainPart string) *Styles {
 	return s
 }
 
-// parse 解析样式表。标题级别双路判定：
-//  1. w:pPr/w:outlineLvl（0..=8 饱和）；
-//  2. 内置段落样式名 "heading 1".."heading 9"（前 8 字符 ASCII 大小写
-//     不敏感 + 单个数字，craft 语义），outlineLvl 已设时不覆盖。
+// parse parses the style sheet. Heading level is detected two ways:
+//  1. w:pPr/w:outlineLvl (saturated to 0..=8);
+//  2. built-in paragraph style name "heading 1".."heading 9" (first 8 chars
+//     ASCII case-insensitive + a single digit, craft semantics); does not
+//     override an existing outlineLvl.
 //
-// 另补 styleId 形如 "Heading1".."Heading9" 的兜底（第三方生成器常见，
-// craft 未做）。
+// Also adds a fallback for styleId of the form "Heading1".."Heading9"
+// (common in third-party generators; craft does not do this).
 func (s *Styles) parse(data []byte) {
-	root, _ := ooxml.ParseTree(data) // 截断的部分树同样可用
+	root, _ := ooxml.ParseTree(data) // truncated partial tree is still usable
 	for _, st := range root.ChildrenOf("style") {
 		if st.Attr("type") != "paragraph" {
 			continue
@@ -105,7 +108,7 @@ func (s *Styles) parse(data []byte) {
 	}
 }
 
-// OutlineLevel 返回样式的标题级别（0 基），非标题或未知样式返回 -1。
+// OutlineLevel returns the style's heading level (0-based), or -1 for non-heading or unknown styles.
 func (s *Styles) OutlineLevel(styleID string) int {
 	if styleID == "" {
 		return -1
@@ -116,9 +119,10 @@ func (s *Styles) OutlineLevel(styleID string) int {
 	return -1
 }
 
-// StyleNumbering 解析样式的编号引用：沿 basedOn 链，numId 与 ilvl 独立
-// 继承、各自取链上最近声明（docling 同语义），ilvl 缺省 0。
-// numId <= 0 表示无编号。链成环或超过 16 层时停止。
+// StyleNumbering resolves a style's numbering reference: walks the basedOn
+// chain, inheriting numId and ilvl independently, each taking the nearest
+// declaration on the chain (same semantics as docling); ilvl defaults to 0.
+// numId <= 0 means no numbering. Stops on cycles or more than 16 levels.
 func (s *Styles) StyleNumbering(styleID string) (numID, ilvl int) {
 	numID, ilvl = -1, 0
 	seen := map[string]bool{}
@@ -133,18 +137,18 @@ func (s *Styles) StyleNumbering(styleID string) (numID, ilvl int) {
 				return def.numID, ilvl
 			}
 			if def.numID == 0 {
-				return 0, 0 // 样式显式清除编号（numId=0）
+				return 0, 0 // style explicitly clears numbering (numId=0)
 			}
-			ilvl = def.ilvl // 自身 numPr 只带 ilvl 时就近生效
+			ilvl = def.ilvl // when own numPr has only ilvl, it applies locally
 		}
 		id = def.basedOn
 	}
 	return -1, 0
 }
 
-// builtinHeadingLevel 对齐 craft 的内置样式名匹配：
-// trim 后前 8 字符须为 "heading "（ASCII 大小写不敏感），
-// 剩余部分恰为单个数字 1..=9，返回数字减一。
+// builtinHeadingLevel matches craft's built-in style name logic:
+// after trim, the first 8 chars must be "heading " (ASCII case-insensitive),
+// and the remainder must be a single digit 1..=9; returns digit minus one.
 func builtinHeadingLevel(name string) int {
 	name = strings.TrimSpace(name)
 	if len(name) < 9 {
@@ -160,8 +164,8 @@ func builtinHeadingLevel(name string) int {
 	return int(rest[0] - '1')
 }
 
-// styleIDHeadingLevel 兜底：styleId 形如 "Heading1".."Heading9"
-// （大小写不敏感）时返回对应级别。
+// styleIDHeadingLevel is a fallback: returns the level when styleId is of the
+// form "Heading1".."Heading9" (case-insensitive).
 func styleIDHeadingLevel(id string) int {
 	if len(id) != 8 || !strings.EqualFold(id[:7], "heading") {
 		return -1

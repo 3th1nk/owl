@@ -1,32 +1,40 @@
 #!/usr/bin/env python3
-"""docling 参照文本生成：为 owlcmp -refdir 预生成参照纯文本。
+"""Generate docling reference text for owlcmp -refdir.
 
-用途（外部参照对拍）：
-  pdf — docling-parse（docling 的 PDF 文本层）的阅读序文本行，逐行拼接；
-        替代拿不到源 PDF 的 OmniDocBench 数字版子集（P2 分层对齐）。
-  doc — docling 轻格式后端（DOCX/PPTX/XLSX/HTML/Markdown/CSV/TXT）的
-        纯文本导出（P1「与 docling 对应后端在对照集上一致」）。
+Purpose (external reference cross-check):
+  pdf -- reading-order text lines from docling-parse (docling's PDF text
+         layer), joined line by line; replaces the text-layer subset of
+         OmniDocBench that cannot obtain source PDFs (P2 stratified alignment).
+  doc -- plain-text export from docling's light-format backends
+         (DOCX/PPTX/XLSX/HTML/Markdown/CSV/TXT) (P1: consistent with the
+         corresponding docling backends on the comparison corpus).
 
-用法：python tools/docling-ref.py <pdf|doc> <输入目录> <输出目录> [-P 并发] [-timeout 秒]
-  递归枚举输入目录，按相对路径写 <输出目录>/<文件名去扩展名>.txt；
-  失败清单写 <输出目录>/_failures.tsv（owlcmp 侧记为参照文本缺失）。
-  随后对拍：go run ./cmd/owlcmp -refdir <输出目录> -ext <扩展名> <输入目录>
-  pdf 模式逐文件起子进程隔离：docling-parse 是原生库，病态样本会段
-  错误（pdf.js 语料 issue19800.pdf 在 7.29.1 上实测 SIGSEGV），单文件
-  崩溃或超时只记为该文件参照失败。
+Usage: python tools/docling-ref.py <pdf|doc> <input dir> <output dir> [-P workers] [-timeout seconds]
+  Recursively enumerates the input directory and writes
+  <output dir>/<filename without extension>.txt by relative path;
+  failures are written to <output dir>/_failures.tsv (owlcmp treats them as
+  missing reference text).
+  Then cross-check: go run ./cmd/owlcmp -refdir <output dir> -ext <ext> <input dir>
+  In pdf mode each file runs in an isolated subprocess: docling-parse is a
+  native library and pathological samples can segfault (pdf.js corpus
+  issue19800.pdf measured SIGSEGV on 7.29.1); a single-file crash or timeout
+  only marks that file's reference as failed.
 
-环境（依赖仅评测机安装，不进发布物；docling 2.158.0 /
-docling-parse 7.29.1 核对，2026-12-12）：
+Environment (evaluation-machine only, not shipped; docling 2.158.0 /
+docling-parse 7.29.1 verified 2026-12-12):
   uv venv --python 3.12 /tmp/owl-docling-venv
   uv pip install --python /tmp/owl-docling-venv/bin/python docling docling-parse
   /tmp/owl-docling-venv/bin/python -I tools/docling-ref.py ...
 
-投影口径（与 owl.Text 对齐，差异越小越能暴露真实的内容分歧）：
-  - pdf：不可见渲染模式（Tr 3/7，OCR 隐藏层）的文本行不计——owl.Text
-    排除 LayerInvisible，docling 自身文本路径同样过滤；U+0000 换
-    U+FFFD（docling 同款，无法映射的字形保持可见）。
-  - doc：docling 的纯文本导出内嵌 Markdown 表格，还原为制表符分隔行
-    （owl.Text 的表格投影同口径），分隔行不计。
+Projection conventions (aligned with owl.Text; smaller differences expose
+real content divergence):
+  - pdf: skip text lines in invisible rendering modes (Tr 3/7, OCR hidden
+    layer) -- owl.Text excludes LayerInvisible and docling's own text path
+    filters them too; map U+0000 to U+FFFD (same as docling; unmappable glyphs
+    stay visible).
+  - doc: restore Markdown tables embedded in docling's plain-text export to
+    tab-separated rows (same convention as owl.Text table projection); skip
+    separator rows.
 """
 import argparse
 import re
@@ -40,13 +48,13 @@ from pathlib import Path
 PDF_EXTS = {".pdf"}
 DOC_EXTS = {".docx", ".pptx", ".xlsx", ".xlsm", ".html", ".htm", ".md", ".markdown", ".csv", ".txt"}
 
-_local = threading.local()  # 每线程一份解析器实例（线程安全边界未知，不跨线程共享）
+_local = threading.local()  # one parser instance per thread (thread-safety boundary unknown; do not share)
 
 _SEP_ROW = re.compile(r"^\|[\s:|\-]+\|$")
 _CELL_SPLIT = re.compile(r"(?<!\\)\|")
 
 def unmark_tables(text):
-    """Markdown 表格行还原为制表符分隔，分隔行丢弃。"""
+    """Convert Markdown table rows to tab-separated; drop separator rows."""
     out = []
     for line in text.split("\n"):
         s = line.strip()
@@ -58,7 +66,7 @@ def unmark_tables(text):
     return "\n".join(out)
 
 def pdf_text(path):
-    """docling-parse：逐页取阅读序文本行。"""
+    """docling-parse: extract reading-order text lines per page."""
     from docling_parse.pdf_parser import ContentConfig, ContentLevel, DoclingPdfParser
     from docling_core.types.doc.page import PdfCellRenderingMode
 
@@ -84,7 +92,7 @@ def pdf_text(path):
         doc.unload()
 
 def doc_text(path):
-    """docling DocumentConverter：纯文本导出，表格还原为制表符分隔。"""
+    """docling DocumentConverter: plain-text export, tables restored to tab-separated."""
     from docling.datamodel.base_models import ConversionStatus
     from docling.document_converter import DocumentConverter
 
@@ -93,37 +101,38 @@ def doc_text(path):
         conv = _local.converter = DocumentConverter()
     result = conv.convert(str(path))
     if result.status == ConversionStatus.FAILURE:
-        raise RuntimeError(f"转换失败: {result.error_message or ''}"[:200])
+        raise RuntimeError(f"conversion failed: {result.error_message or ''}"[:200])
     return unmark_tables(result.document.export_to_text())
 
 def pdf_text_isolated(path, timeout):
-    """子进程里跑 docling-parse，隔离原生崩溃；返回参照文本。"""
+    """Run docling-parse in a subprocess to isolate native crashes; return reference text."""
     try:
         r = subprocess.run([sys.executable, "-I", __file__, "--pdf-one", str(path)],
                            capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise RuntimeError(f"解析超时（{timeout}s）") from None
+        raise RuntimeError(f"parse timed out ({timeout}s)") from None
     if r.returncode != 0:
-        # 负退出码 = 被信号终止（-11 即 SIGSEGV）；Python 异常取 stderr 末行
-        # （异常类型与消息），去掉冗长的文档 key 前缀。
+        # Negative return code = killed by signal (-11 is SIGSEGV); for a
+        # Python exception take the last stderr line (type and message),
+        # stripping the verbose document key prefix.
         if r.returncode < 0:
-            raise RuntimeError(f"docling-parse 失败: 信号 {-r.returncode}")
+            raise RuntimeError(f"docling-parse failed: signal {-r.returncode}")
         lines = r.stderr.decode("utf-8", "replace").strip().splitlines()
-        detail = lines[-1] if lines else f"退出码 {r.returncode}"
+        detail = lines[-1] if lines else f"exit code {r.returncode}"
         detail = re.sub(r"with key key=.*?\.pdf: ", "", detail)
-        raise RuntimeError(f"docling-parse 失败: {detail[:200]}")
+        raise RuntimeError(f"docling-parse failed: {detail[:200]}")
     return r.stdout.decode("utf-8", "replace")
 
 def run_one(mode, src, rel, out, timeout=60):
-    """返回 (相对路径, ok|empty|fail, 字符数, 错误信息)。"""
+    """Return (relative path, ok|empty|fail, char count, error message)."""
     dest = out / rel.with_suffix(".txt")
     try:
         if mode == "pdf":
             text = pdf_text_isolated(src, timeout)
         else:
             text = doc_text(src)
-    except Exception as e:  # 单文件失败不拖垮批次
-        dest.unlink(missing_ok=True)  # 清掉上次运行可能留下的旧参照
+    except Exception as e:  # single-file failure does not abort the batch
+        dest.unlink(missing_ok=True)  # remove stale reference from a previous run
         return rel, "fail", 0, f"{type(e).__name__}: {e}"[:200]
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(text, encoding="utf-8")
@@ -133,7 +142,7 @@ def main(mode, src, dst, workers, timeout):
     src, dst = Path(src), Path(dst)
     exts = PDF_EXTS if mode == "pdf" else DOC_EXTS
     files = sorted(p for p in src.rglob("*") if p.is_file() and p.suffix.lower() in exts)
-    print(f"模式 {mode}，语料 {len(files)} 个文件", flush=True)
+    print(f"mode {mode}, corpus {len(files)} files", flush=True)
     stats, fails = {}, []
     start = time.time()
     with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -145,29 +154,29 @@ def main(mode, src, dst, workers, timeout):
             s["chars"] += size
             if status == "fail":
                 fails.append((str(rel), err))
-    print(f"{'类别':<8} {'ok':>5} {'empty':>6} {'fail':>5} {'字符量':>10}")
+    print(f"{'category':<8} {'ok':>5} {'empty':>6} {'fail':>5} {'chars':>10}")
     for cat in sorted(stats):
         s = stats[cat]
         print(f"{cat:<8} {s['ok']:>5} {s['empty']:>6} {s['fail']:>5} {s['chars']:>10}")
     total = sum(s['ok'] + s['empty'] + s['fail'] for s in stats.values())
     done = total - len(fails)
-    print(f"参照生成成功：{done}/{total} = {100.0*done/total:.1f}%，耗时 {time.time()-start:.0f}s" if total else "无文件")
+    print(f"reference generation succeeded: {done}/{total} = {100.0*done/total:.1f}%, elapsed {time.time()-start:.0f}s" if total else "no files")
     if fails:
         (dst / "_failures.tsv").write_text(
             "".join(f"{name}\t{err}\n" for name, err in fails), encoding="utf-8")
-        print(f"失败清单（{len(fails)} 个，全量见 _failures.tsv；前 10）：")
+        print(f"failures ({len(fails)}; full list in _failures.tsv; first 10):")
         for name, err in fails[:10]:
             print(f"  {name}: {err}")
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--pdf-one":  # 子进程入口：参照文本写到 stdout
+    if len(sys.argv) == 3 and sys.argv[1] == "--pdf-one":  # child-process entry: write reference text to stdout
         sys.stdout.buffer.write(pdf_text(Path(sys.argv[2])).encode("utf-8"))
         sys.exit()
-    ap = argparse.ArgumentParser(description="docling 参照文本生成（供 owlcmp -refdir 对拍）")
-    ap.add_argument("mode", choices=["pdf", "doc"], help="pdf = docling-parse；doc = docling 轻格式后端")
-    ap.add_argument("src", help="输入目录（递归枚举）")
-    ap.add_argument("dst", help="输出目录（按相对路径写 <文件名去扩展名>.txt）")
-    ap.add_argument("-P", type=int, default=8, help="并发数")
-    ap.add_argument("-timeout", type=int, default=60, help="pdf 模式单文件超时秒数")
+    ap = argparse.ArgumentParser(description="generate docling reference text (for owlcmp -refdir comparison)")
+    ap.add_argument("mode", choices=["pdf", "doc"], help="pdf = docling-parse; doc = docling light-format backends")
+    ap.add_argument("src", help="input directory (enumerated recursively)")
+    ap.add_argument("dst", help="output directory (writes <filename without extension>.txt by relative path)")
+    ap.add_argument("-P", type=int, default=8, help="number of workers")
+    ap.add_argument("-timeout", type=int, default=60, help="per-file timeout in seconds for pdf mode")
     a = ap.parse_args()
     main(a.mode, a.src, a.dst, a.P, a.timeout)

@@ -26,7 +26,7 @@ func TestToLaTeX(t *testing.T) {
 	}
 	for _, c := range cases {
 		if got := ToLaTeX(parseMath(t, c.in)); got != c.want {
-			t.Errorf("ToLaTeX(%s) = %q, 期望 %q", c.in, got, c.want)
+			t.Errorf("ToLaTeX(%s) = %q, want %q", c.in, got, c.want)
 		}
 	}
 }

@@ -1,8 +1,9 @@
 package build
 
-// DwGrouped(2D 通用分组卷积承载深度卷积,引擎缺省)与 1D 展开对照路径
-// 在 gobackend 上的数值等价性与耗时对照。
-// env 门控:OWL_S0B_MODELS;须 GOEXPERIMENT=simd 构建。
+// Numerical equivalence and timing comparison on gobackend between DwGrouped
+// (2D general grouped convolution carrying depthwise convolution, engine default)
+// and the 1D-expansion reference path.
+// env-gated: OWL_S0B_MODELS; requires a GOEXPERIMENT=simd build.
 
 import (
 	"math"
@@ -21,11 +22,11 @@ import (
 func TestDwGroupedEquivalence(t *testing.T) {
 	models := os.Getenv("OWL_S0B_MODELS")
 	if models == "" {
-		t.Skip("需要 OWL_S0B_MODELS")
+		t.Skip("requires OWL_S0B_MODELS")
 	}
 	data, err := os.ReadFile(filepath.Join(models, "det.onnx"))
 	if err != nil {
-		t.Skip("无模型")
+		t.Skip("no model")
 	}
 	m, err := onnx.Parse(data)
 	if err != nil {
@@ -60,7 +61,7 @@ func TestDwGroupedEquivalence(t *testing.T) {
 	got := run(true)
 	dwG := time.Since(t1)
 	if len(got) != len(ref) {
-		t.Fatalf("输出长度不一致: %d vs %d", len(got), len(ref))
+		t.Fatalf("output length mismatch: %d vs %d", len(got), len(ref))
 	}
 	max := 0.0
 	for i := range ref {
@@ -68,10 +69,10 @@ func TestDwGroupedEquivalence(t *testing.T) {
 			max = d
 		}
 	}
-	t.Logf("det @%dx%d: 1D 展开 %v | 分组卷积 %v | 最大绝对差 %g", w, h,
+	t.Logf("det @%dx%d: 1D expansion %v | grouped conv %v | max abs diff %g", w, h,
 		dw1D.Round(time.Millisecond), dwG.Round(time.Millisecond), max)
 	if max > 1e-3 {
-		t.Fatalf("DwGrouped 与 1D 展开输出差 %g 超限 1e-3", max)
+		t.Fatalf("DwGrouped vs 1D expansion output diff %g exceeds 1e-3", max)
 	}
 }
 

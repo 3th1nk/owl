@@ -10,9 +10,9 @@ import (
 	"testing"
 )
 
-// pdfBuilder 动态构造最小 PDF 字节流（经典 xref 表）。
+// pdfBuilder dynamically constructs minimal PDF byte streams (classic xref table).
 type pdfBuilder struct {
-	objects map[int]string // 对象号 → "N 0 obj ... endobj" 全文
+	objects map[int]string // object number -> full "N 0 obj ... endobj" text
 	rootNum int
 }
 
@@ -20,24 +20,24 @@ func newPDFBuilder(rootNum int) *pdfBuilder {
 	return &pdfBuilder{objects: map[int]string{}, rootNum: rootNum}
 }
 
-// add 登记对象正文（不含 "N 0 obj/endobj" 包装时自动包装）。
+// add registers an object body (auto-wrapped with "N 0 obj/endobj" when omitted).
 func (b *pdfBuilder) add(num int, body string) *pdfBuilder {
 	b.objects[num] = fmt.Sprintf("%d 0 obj\n%s\nendobj", num, body)
 	return b
 }
 
-// addStream 登记流对象。
+// addStream registers a stream object.
 func (b *pdfBuilder) addStream(num int, dict string, data []byte) *pdfBuilder {
 	b.objects[num] = fmt.Sprintf("%d 0 obj\n%s\nstream\n%s\nendstream\nendobj", num, dict, data)
 	return b
 }
 
-// build 生成完整 PDF 字节：头、对象体、xref 表、trailer、startxref。
+// build produces complete PDF bytes: header, object bodies, xref table, trailer, startxref.
 func (b *pdfBuilder) build() []byte {
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.7\n")
 
-	// 对象号排序输出。
+	// Output in object-number order.
 	nums := make([]int, 0, len(b.objects))
 	maxNum := 0
 	for n := range b.objects {
@@ -83,26 +83,26 @@ func TestParseObjects(t *testing.T) {
 	}
 	arr := v.(Array)
 	if len(arr) != 9 {
-		t.Fatalf("数组元素数 = %d, 期望 9", len(arr))
+		t.Fatalf("array length = %d, want 9", len(arr))
 	}
 	if arr[0].(Int) != 42 || arr[1].(Int) != -7 || arr[2].(Real) != 3.14 {
-		t.Errorf("数值解析不符: %v %v %v", arr[0], arr[1], arr[2])
+		t.Errorf("numeric parse mismatch: %v %v %v", arr[0], arr[1], arr[2])
 	}
 	if string(arr[3].(String)) != "str)ing" {
-		t.Errorf("转义括号 = %q", arr[3])
+		t.Errorf("escaped paren = %q", arr[3])
 	}
 	if string(arr[4].(String)) != "Hello" {
-		t.Errorf("十六进制串 = %q", arr[4])
+		t.Errorf("hex string = %q", arr[4])
 	}
 	if arr[5].(Name) != "Name X" {
-		t.Errorf("名字转义 = %q", arr[5])
+		t.Errorf("name escape = %q", arr[5])
 	}
 	dict := arr[6].(*Dict)
 	if dict.Get("A").(Int) != 1 {
-		t.Errorf("字典取值不符")
+		t.Errorf("dict value mismatch")
 	}
 	if arr[7] != true || arr[8] != nil {
-		t.Errorf("布尔与 null 不符: %v %v", arr[7], arr[8])
+		t.Errorf("bool and null mismatch: %v %v", arr[7], arr[8])
 	}
 }
 
@@ -123,11 +123,11 @@ func TestOpenClassicXref(t *testing.T) {
 	}
 	pages := doc.Resolve(root.Get("Pages")).(*Dict)
 	if nameOf(pages.Get("Type")) != "Pages" {
-		t.Errorf("Pages 解析失败")
+		t.Errorf("Pages resolution failed")
 	}
 	kids := doc.Resolve(pages.Get("Kids")).(Array)
 	if nameOf(doc.Resolve(kids[0]).(*Dict).Get("Type")) != "Page" {
-		t.Errorf("Kids[0] 解析失败")
+		t.Errorf("Kids[0] resolution failed")
 	}
 }
 
@@ -135,7 +135,7 @@ func TestOpenXrefStream(t *testing.T) {
 	catalog := "1 0 obj\n<< /Type /Catalog /Pages 3 0 R >>\nendobj\n"
 	pageTree := "3 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"
 
-	// 条目 /W [1 4 2]：type、偏移（4 字节）、field3（2 字节）。
+	// Entries /W [1 4 2]: type, offset (4 bytes), field3 (2 bytes).
 	var raw []byte
 	appendEntry := func(typ byte, f2 int64) {
 		raw = append(raw, typ)
@@ -173,12 +173,13 @@ func TestOpenXrefStream(t *testing.T) {
 	}
 	root := doc.Root()
 	if nameOf(root.Get("Type")) != "Catalog" {
-		t.Errorf("xref stream 下 Root 解析失败: %v", root.Get("Type"))
+		t.Errorf("Root resolution failed under xref stream: %v", root.Get("Type"))
 	}
 }
 
 func TestIncrementalUpdate(t *testing.T) {
-	// v1 定义对象 (A)；增量更新把 1 号改为 (B)：新 xref 段 + /Prev 指回旧段。
+	// v1 defines object 1 as (A); the incremental update changes object 1 to
+	// (B): new xref section + /Prev points back to the old section.
 	var full bytes.Buffer
 	full.WriteString("%PDF-1.7\n")
 	off1 := full.Len()
@@ -188,7 +189,7 @@ func TestIncrementalUpdate(t *testing.T) {
 	fmt.Fprintf(&full, "%010d 00000 n\r\n", off1)
 	full.WriteString("trailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n")
 	fmt.Fprintf(&full, "%d\n%%%%EOF\n", xref1)
-	// 增量段：新的 1 号与新的 xref。
+	// Incremental section: new object 1 and new xref.
 	off2 := full.Len()
 	full.WriteString("1 0 obj\n(B)\nendobj\n")
 	xref2 := full.Len()
@@ -200,10 +201,10 @@ func TestIncrementalUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open incremental: %v", err)
 	}
-	// 最新值应为 B（新段优先，旧段不覆盖）。
+	// Latest value should be B (new section wins; old section does not overwrite).
 	obj := doc.objectByNum(1)
 	if s, ok := obj.(String); !ok || string(s) != "B" {
-		t.Errorf("增量更新后的值 = %v, 期望 (B)", obj)
+		t.Errorf("value after incremental update = %v, want (B)", obj)
 	}
 }
 
@@ -212,7 +213,7 @@ func TestRepairMode(t *testing.T) {
 		add(1, `<< /Type /Catalog >>`).
 		add(5, `<< /Type /Pages >>`).
 		build()
-	// 破坏 startxref 指向（指向 0，非 xref）。
+	// Break the startxref pointer (points to 0, not an xref).
 	idx := bytes.LastIndex(data, []byte("startxref"))
 	copy(data[idx+len("startxref")+1:], "0000000000")
 
@@ -221,12 +222,12 @@ func TestRepairMode(t *testing.T) {
 		t.Fatalf("Open repair: %v", err)
 	}
 	if doc.objectByNum(1) == nil || doc.objectByNum(5) == nil {
-		t.Error("修复模式应找回对象 1 与 5")
+		t.Error("repair mode should recover objects 1 and 5")
 	}
 }
 
 func TestEncryptDetection(t *testing.T) {
-	// /Encrypt 悬空（字典对象不存在）：返回错误（类型不限，属损坏文件）。
+	// Dangling /Encrypt (dictionary object missing): returns an error (any type; corrupt file).
 	var broken bytes.Buffer
 	broken.WriteString("%PDF-1.7\n")
 	xref := broken.Len()
@@ -234,10 +235,10 @@ func TestEncryptDetection(t *testing.T) {
 	broken.WriteString("trailer\n<< /Size 1 /Encrypt 9 0 R /Root 1 0 R >>\nstartxref\n")
 	fmt.Fprintf(&broken, "%d\n%%%%EOF\n", xref)
 	if _, err := Open(broken.Bytes(), DefaultLimits()); err == nil {
-		t.Error("悬空加密字典应返回错误")
+		t.Error("dangling encrypt dictionary should return error")
 	}
 
-	// 完整加密字典（R2 假 O/U）：空密码返回 ErrEncrypted。
+	// Complete encryption dict (R2 fake O/U): empty password returns ErrEncrypted.
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.7\n")
 	off := buf.Len()
@@ -255,79 +256,81 @@ func TestEncryptDetection(t *testing.T) {
 	buf.WriteString("trailer\n<< /Size 10 /Encrypt 9 0 R /Root 1 0 R /ID [<6964313233343> <6964313233343>] >>\nstartxref\n")
 	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
 	if _, err := Open(buf.Bytes(), DefaultLimits()); err != ErrEncrypted {
-		t.Errorf("加密文件（空密码）应返回 ErrEncrypted, 得到 %v", err)
+		t.Errorf("encrypted file (empty password) should return ErrEncrypted, got %v", err)
 	}
 	if _, err := OpenWithPassword(buf.Bytes(), DefaultLimits(), "wrongpw"); err != ErrWrongPassword {
-		t.Errorf("错误密码应返回 ErrWrongPassword, 得到 %v", err)
+		t.Errorf("wrong password should return ErrWrongPassword, got %v", err)
 	}
 }
 
 func TestFilters(t *testing.T) {
-	// ASCIIHex。
+	// ASCIIHex.
 	dict := NewDict()
 	dict.Set("Filter", Name("ASCIIHexDecode"))
 	if got := decodeFilters([]byte("48656C6C6F>"), dict, nil, DefaultLimits()); string(got) != "Hello" {
 		t.Errorf("ASCIIHex = %q", got)
 	}
-	// Flate。
+	// Flate.
 	var comp bytes.Buffer
 	zw := zlib.NewWriter(&comp)
-	zw.Write([]byte("flate 内容"))
+	zw.Write([]byte("flate content"))
 	zw.Close()
 	dict2 := NewDict()
 	dict2.Set("Filter", Name("FlateDecode"))
-	if got := decodeFilters(comp.Bytes(), dict2, nil, DefaultLimits()); string(got) != "flate 内容" {
+	if got := decodeFilters(comp.Bytes(), dict2, nil, DefaultLimits()); string(got) != "flate content" {
 		t.Errorf("Flate = %q", got)
 	}
 }
 
-// TestEncryptedRealCorpus 端到端验证真实加密样本（crypt_filters.pdf，
-// 空密码，流 AESV2 + 字符串 RC4-128 双路径）。样本在 /tmp，不入库。
+// TestEncryptedRealCorpus end-to-end verifies a real encrypted sample
+// (crypt_filters.pdf, empty password, stream AESV2 + string RC4-128 dual
+// paths). The sample is in /tmp and not checked in.
 func TestEncryptedRealCorpus(t *testing.T) {
 	data, err := os.ReadFile("/tmp/pdf-corpus/crypt_filters.pdf")
 	if err != nil {
-		t.Skip("样本不可用")
+		t.Skip("sample unavailable")
 	}
-	// 空密码：Open 应直接成功（空密码是加密 PDF 的常见形态）。
+	// Empty password: Open should succeed directly (a common form for encrypted PDFs).
 	doc, oerr := OpenWithPassword(data, DefaultLimits(), "")
 	if oerr != nil {
-		t.Fatalf("空密码解密失败: %v", oerr)
+		t.Fatalf("empty password decryption failed: %v", oerr)
 	}
 	root := doc.Root()
 	if root == nil || nameOf(root.Get("Type")) != "Catalog" {
-		t.Fatalf("解密后 Root 不符: %v", root)
+		t.Fatalf("Root mismatch after decryption: %v", root)
 	}
-	// 页对象 → /Annots → widget 的 /T 与 /V 为加密字符串（RC4-128）。
+	// Page object -> /Annots -> widget /T and /V are encrypted strings (RC4-128).
 	pagesDict, ok := doc.Resolve(root.Get("Pages")).(*Dict)
 	if !ok {
-		t.Fatalf("Pages 解析失败: %T", doc.Resolve(root.Get("Pages")))
+		t.Fatalf("Pages resolution failed: %T", doc.Resolve(root.Get("Pages")))
 	}
 	kids, _ := doc.Resolve(pagesDict.Get("Kids")).(Array)
 	if len(kids) == 0 {
-		t.Fatal("无页面")
+		t.Fatal("no pages")
 	}
 	pageDict, _ := doc.Resolve(kids[0]).(*Dict)
 	annots, ok := doc.Resolve(pageDict.Get("Annots")).(Array)
 	if !ok || len(annots) == 0 {
-		t.Fatal("注释数组缺失")
+		t.Fatal("annotation array missing")
 	}
 	ann, ok := doc.Resolve(annots[0]).(*Dict)
 	if !ok {
-		t.Fatal("注释对象不可读")
+		t.Fatal("annotation object unreadable")
 	}
-	// 标题字符串解密后应为可读 ASCII（实测解出 "field"/"Field value: …"）。
+	// Title string should decrypt to readable ASCII (observed "field"/"Field value: ...").
 	title := string(bytesOf(ann.Get("T")))
 	if title == "" || strings.ContainsRune(title, '\uFFFD') {
-		t.Errorf("标题解密不符: %q", title)
+		t.Errorf("title decryption mismatch: %q", title)
 	}
-	t.Logf("widget 标题=%q 值=%q", title, string(bytesOf(ann.Get("V"))))
+	t.Logf("widget title=%q value=%q", title, string(bytesOf(ann.Get("V"))))
 }
 
 func TestLZWDecode(t *testing.T) {
-	// 构造规范 LZW 流：字符串 "ABRA"（用 Wikipedia 的 GIF LZW 变体向量
-	// 按规则重编——此处用自洽往返：先手写一组码流）。
-	// "AB" 的最小编码：Clear(256)、65、66、EOD(257)，9 位码。
-	// 三个 9 位码打包：手工展开。
+	// Construct a canonical LZW stream: string "ABRA" (re-encoded from
+	// Wikipedia's GIF LZW variant vector -- here a self-consistent round-trip:
+	// hand-write a code stream first).
+	// Minimal encoding of "AB": Clear(256), 65, 66, EOD(257), 9-bit codes.
+	// Pack three 9-bit codes: expanded by hand.
 	codes := []int{256, 65, 66, 257}
 	bits := 0
 	var acc int
@@ -347,108 +350,113 @@ func TestLZWDecode(t *testing.T) {
 	raw := out2
 	t.Logf("packed=%x", raw)
 	if got := lzwDecode(raw, true, 1<<20); string(got) != "AB" {
-		t.Errorf("LZW = %q, 期望 AB", got)
+		t.Errorf("LZW = %q, want AB", got)
 	}
-	// RunLength 与 ASCII85 简验：字面量长度 0 表示复制后 1 字节。
+	// Quick RunLength and ASCII85 checks: literal length 0 copies the following 1 byte.
 	if got := runLengthDecode([]byte{0, 'x', 0xFE, 'y', 128}, 1<<20); string(got) != "x"+strings.Repeat("y", 3) {
 		t.Errorf("RunLength = %q", got)
 	}
 	if got := ascii85Decode([]byte("87cUR@~")); string(got) != "Hell" {
-		t.Errorf("ASCII85 = %q, 期望 Hell", got)
+		t.Errorf("ASCII85 = %q, want Hell", got)
 	}
 }
 
-// TestEncryptedR6Corpus 端到端验证 R6（AES-256）样本
-// （empty_protected.pdf，空密码，pdf.js 语料）。样本在 /tmp，不入库。
+// TestEncryptedR6Corpus end-to-end verifies an R6 (AES-256) sample
+// (empty_protected.pdf, empty password, pdf.js corpus). The sample is in /tmp
+// and not checked in.
 func TestEncryptedR6Corpus(t *testing.T) {
 	data, err := os.ReadFile("/tmp/pdf-corpus/empty_protected.pdf")
 	if err != nil {
-		t.Skip("样本不可用")
+		t.Skip("sample unavailable")
 	}
 	doc, oerr := OpenWithPassword(data, DefaultLimits(), "")
 	if oerr != nil {
-		t.Fatalf("R6 空密码解密失败: %v", oerr)
+		t.Fatalf("R6 empty password decryption failed: %v", oerr)
 	}
 	root := doc.Root()
 	if root == nil {
-		t.Fatal("Root 缺失")
+		t.Fatal("Root missing")
 	}
-	// Pages 藏于 AESV3 加密的 ObjStm（type-2 条目），锁 R6 流解密路径。
+	// Pages live in an AESV3-encrypted ObjStm (type-2 entry), locking the R6 stream decryption path.
 	pages, ok := doc.Resolve(root.Get("Pages")).(*Dict)
 	if !ok {
-		t.Fatalf("Pages 解析失败: %T", doc.Resolve(root.Get("Pages")))
+		t.Fatalf("Pages resolution failed: %T", doc.Resolve(root.Get("Pages")))
 	}
 	kids, _ := doc.Resolve(pages.Get("Kids")).(Array)
 	if len(kids) == 0 {
-		t.Fatal("无页面")
+		t.Fatal("no pages")
 	}
 	if _, werr := OpenWithPassword(data, DefaultLimits(), "wrongpw"); werr != ErrWrongPassword {
-		t.Errorf("错误密码应返回 ErrWrongPassword, 得到 %v", werr)
+		t.Errorf("wrong password should return ErrWrongPassword, got %v", werr)
 	}
 }
 
-// TestEncryptedAttachmentCorpus 端到端验证 startxref 值错位的样本
-// （encrypted-attachment.pdf，写入方缺陷：值偏 19 字节）——修复模式
-// 须从字节流回捞 trailer 找回 /Root。样本密码为 "000000"（pdf.js
-// issue #20139 证实），主文档明文、附件流加密。样本在 /tmp，不入库。
+// TestEncryptedAttachmentCorpus end-to-end verifies a sample with a wrong
+// startxref value (encrypted-attachment.pdf, writer defect: value off by 19
+// bytes) -- repair mode must recover the trailer from the byte stream to find
+// /Root. Sample password is "000000" (confirmed by pdf.js issue #20139); the
+// main document is plaintext and attachment streams are encrypted. The sample
+// is in /tmp and not checked in.
 func TestEncryptedAttachmentCorpus(t *testing.T) {
 	data, err := os.ReadFile("/tmp/pdf-corpus/encrypted-attachment.pdf")
 	if err != nil {
-		t.Skip("样本不可用")
+		t.Skip("sample unavailable")
 	}
 	if _, werr := OpenWithPassword(data, DefaultLimits(), ""); werr != ErrWrongPassword {
-		t.Errorf("空密码应返回 ErrWrongPassword, 得到 %v", werr)
+		t.Errorf("empty password should return ErrWrongPassword, got %v", werr)
 	}
 	doc, oerr := OpenWithPassword(data, DefaultLimits(), "000000")
 	if oerr != nil {
-		t.Fatalf("R6 密码解密失败: %v", oerr)
+		t.Fatalf("R6 password decryption failed: %v", oerr)
 	}
 	root := doc.Root()
 	if root == nil || nameOf(root.Get("Type")) != "Catalog" {
-		t.Fatalf("回捞后 Root 不符: %v", root)
+		t.Fatalf("Root mismatch after recovery: %v", root)
 	}
 	if _, ok := doc.Resolve(root.Get("Pages")).(*Dict); !ok {
-		t.Fatalf("Pages 解析失败: %T", doc.Resolve(root.Get("Pages")))
+		t.Fatalf("Pages resolution failed: %T", doc.Resolve(root.Get("Pages")))
 	}
 }
 
-// TestLinearizedCorpus 端到端验证线性化样本（annotation-text-widget.pdf，
-// 线性化原文件 + 增量更新共三段 xref stream，/Prev 链须完整遍历）。
-// 样本在 /tmp，不入库。
+// TestLinearizedCorpus end-to-end verifies a linearized sample
+// (annotation-text-widget.pdf; original linearized file + incremental update,
+// three xref stream sections total; the /Prev chain must be walked fully).
+// The sample is in /tmp and not checked in.
 func TestLinearizedCorpus(t *testing.T) {
 	data, err := os.ReadFile("/tmp/pdf-corpus/annotation-text-widget.pdf")
 	if err != nil {
-		t.Skip("样本不可用")
+		t.Skip("sample unavailable")
 	}
 	doc, oerr := OpenWithPassword(data, DefaultLimits(), "")
 	if oerr != nil {
-		t.Fatalf("线性化样本解析失败: %v", oerr)
+		t.Fatalf("linearized sample parse failed: %v", oerr)
 	}
 	root := doc.Root()
 	if root == nil {
-		t.Fatal("Root 缺失")
+		t.Fatal("Root missing")
 	}
 	pagesDict, ok := doc.Resolve(root.Get("Pages")).(*Dict)
 	if !ok {
-		t.Fatalf("Pages 解析失败: %T", doc.Resolve(root.Get("Pages")))
+		t.Fatalf("Pages resolution failed: %T", doc.Resolve(root.Get("Pages")))
 	}
 	kids, ok := doc.Resolve(pagesDict.Get("Kids")).(Array)
 	if !ok || len(kids) == 0 {
-		t.Fatal("无页面")
+		t.Fatal("no pages")
 	}
 
 }
 
 func TestXrefStreamPrevChain(t *testing.T) {
-	// 三段 xref stream 链：C（最新，持 Root）→ B → A（最旧，持 Pages
-	// 对象）。第二段的 /Prev 须来自其自身字典而非全局 trailer，否则
-	// 链在 B 处自环、A 永不访问、Pages 解析不出。
+	// Three xref stream chain: C (newest, holds Root) -> B -> A (oldest,
+	// holds the Pages object). The second section's /Prev must come from its
+	// own dict, not the global trailer; otherwise the chain self-loops at B,
+	// A is never visited, and Pages cannot be resolved.
 	var buf bytes.Buffer
 	mark := func() int { return buf.Len() }
 	obj := func(num int, body string) {
 		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
 	}
-	// 条目：W[1 2 1]（type + 2 字节偏移 + 1 字节占位）。
+	// Entries: W[1 2 1] (type + 2-byte offset + 1-byte placeholder).
 	entries := func(target int) []byte {
 		return []byte{1, byte(target >> 8), byte(target), 0}
 	}
@@ -477,11 +485,11 @@ func TestXrefStreamPrevChain(t *testing.T) {
 	}
 	root := doc.Root()
 	if root == nil {
-		t.Fatal("Root 缺失")
+		t.Fatal("Root missing")
 	}
 	pages, ok := doc.Resolve(root.Get("Pages")).(*Dict)
 	if !ok {
-		t.Fatalf("Pages 未解析（三段链 /Prev 断裂）: %T", doc.Resolve(root.Get("Pages")))
+		t.Fatalf("Pages unresolved (three-section /Prev chain broken): %T", doc.Resolve(root.Get("Pages")))
 	}
 	if nameOf(pages.Get("Type")) != "Pages" {
 		t.Errorf("Pages /Type = %v", pages.Get("Type"))
@@ -489,8 +497,9 @@ func TestXrefStreamPrevChain(t *testing.T) {
 }
 
 func TestClassicShortEntries(t *testing.T) {
-	// 经典表混入短条目（线性化截断条目 / MuPDF 注释的"19 字节条目"
-	// 场景）：token 化解析不得因条目短于 20 字节而窗口错位。
+	// Classic table with short entries (truncated linearized entries / MuPDF's
+	// "19-byte entry" case): tokenized parsing must not misalign its window
+	// because an entry is shorter than 20 bytes.
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.4\n")
 	o1 := buf.Len()
@@ -499,9 +508,9 @@ func TestClassicShortEntries(t *testing.T) {
 	fmt.Fprintf(&buf, "2 0 obj\n<</Type/Catalog/Pages 1 0 R>>\nendobj\n")
 	xrefPos := buf.Len()
 	fmt.Fprintf(&buf, "xref\n0 3\n")
-	fmt.Fprintf(&buf, "0000000000 65535 f \n") // 标准 20 字节自由条目
-	fmt.Fprintf(&buf, "%d 0 n\n", o1)          // 短条目
-	fmt.Fprintf(&buf, "%d 00000 n\n", o2)      // 短条目
+	fmt.Fprintf(&buf, "0000000000 65535 f \n") // standard 20-byte free entry
+	fmt.Fprintf(&buf, "%d 0 n\n", o1)          // short entry
+	fmt.Fprintf(&buf, "%d 00000 n\n", o2)      // short entry
 	fmt.Fprintf(&buf, "trailer\n<</Size 3/Root 2 0 R>>\nstartxref\n%d\n%%%%EOF\n", xrefPos)
 
 	doc, err := Open(buf.Bytes(), DefaultLimits())
@@ -509,19 +518,20 @@ func TestClassicShortEntries(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	if e := doc.xref[0]; !e.free {
-		t.Errorf("条目 0 应为 free: %+v", e)
+		t.Errorf("entry 0 should be free: %+v", e)
 	}
 	if e := doc.xref[1]; e.free || e.offset != int64(o1) {
-		t.Errorf("条目 1 = %+v, 期望 offset %d", e, o1)
+		t.Errorf("entry 1 = %+v, want offset %d", e, o1)
 	}
 	if e := doc.xref[2]; e.free || e.offset != int64(o2) {
-		t.Errorf("条目 2 = %+v, 期望 offset %d", e, o2)
+		t.Errorf("entry 2 = %+v, want offset %d", e, o2)
 	}
 }
 
 func TestStartXrefOffsetWrong(t *testing.T) {
-	// startxref 指向错误位置（写入方缺陷，如 encrypted-attachment 偏
-	// 19 字节）：链条走不通时须回捞 trailer 找回 /Root。
+	// startxref points to the wrong position (writer defect, e.g.
+	// encrypted-attachment off by 19 bytes): when the chain fails, recover the
+	// trailer to find /Root.
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.4\n")
 	o1 := buf.Len()
@@ -530,7 +540,7 @@ func TestStartXrefOffsetWrong(t *testing.T) {
 	fmt.Fprintf(&buf, "2 0 obj\n<</Type/Catalog/Pages 1 0 R>>\nendobj\n")
 	fmt.Fprintf(&buf, "xref\n0 3\n0000000000 65535 f \n%010d 00000 n\r\n%010d 00000 n\r\n", o1, o2)
 	fmt.Fprintf(&buf, "trailer\n<</Size 3/Root 2 0 R>>\n")
-	wrong := buf.Len() + 7 // 故意指向 xref 表内的错误位置
+	wrong := buf.Len() + 7 // deliberately point to a wrong position inside the xref table
 	fmt.Fprintf(&buf, "startxref\n%d\n%%%%EOF\n", wrong)
 
 	doc, err := Open(buf.Bytes(), DefaultLimits())
@@ -539,24 +549,25 @@ func TestStartXrefOffsetWrong(t *testing.T) {
 	}
 	root := doc.Root()
 	if root == nil || nameOf(root.Get("Type")) != "Catalog" {
-		t.Fatalf("回捞后 Root 不符: %v", root)
+		t.Fatalf("Root mismatch after recovery: %v", root)
 	}
 	if _, ok := doc.Resolve(root.Get("Pages")).(*Dict); !ok {
-		t.Fatalf("Pages 解析失败: %T", doc.Resolve(root.Get("Pages")))
+		t.Fatalf("Pages resolution failed: %T", doc.Resolve(root.Get("Pages")))
 	}
 }
 
 func TestParseObjectDeepNesting(t *testing.T) {
-	// 深嵌套 `[[[[…`（300 层 > maxParseDepth）：报错而非栈溢出。
+	// Deep nesting `[[[[...` (300 levels > maxParseDepth): error instead of stack overflow.
 	p := &parser{data: []byte(strings.Repeat("[", 300) + strings.Repeat("]", 300))}
 	if _, err := p.parseObject(false); err == nil {
-		t.Fatal("深嵌套应报错")
+		t.Fatal("deep nesting should return error")
 	}
 }
 
 func TestMergeRepairOverwritesBrokenEntry(t *testing.T) {
-	// 条目损坏（Pages 条目 offset 指向错误位置）但对象实体完好：
-	// 合并修复以"候选完整可解析"覆盖坏条目，Root→Pages 恢复。
+	// Corrupt entry (Pages entry offset points to the wrong position) but
+	// intact object body: merge repair overwrites the bad entry with a fully
+	// parseable candidate, recovering Root -> Pages.
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.4\n")
 	o1 := buf.Len()
@@ -567,7 +578,7 @@ func TestMergeRepairOverwritesBrokenEntry(t *testing.T) {
 	fmt.Fprintf(&buf, "3 0 obj\n<</Type/Page/Parent 1 0 R>>\nendobj\n")
 	xrefPos := buf.Len()
 	fmt.Fprintf(&buf, "xref\n0 4\n0000000000 65535 f \n")
-	fmt.Fprintf(&buf, "%010d 00000 n\r\n", o1+3) // 故意错 3 字节
+	fmt.Fprintf(&buf, "%010d 00000 n\r\n", o1+3) // deliberately off by 3 bytes
 	fmt.Fprintf(&buf, "%010d 00000 n\r\n", o2)
 	fmt.Fprintf(&buf, "%010d 00000 n\r\n", o3)
 	fmt.Fprintf(&buf, "trailer\n<</Size 4/Root 2 0 R>>\nstartxref\n%d\n%%%%EOF\n", xrefPos)
@@ -578,7 +589,7 @@ func TestMergeRepairOverwritesBrokenEntry(t *testing.T) {
 	}
 	pages, ok := doc.Resolve(doc.Root().Get("Pages")).(*Dict)
 	if !ok {
-		t.Fatalf("坏条目未被扫描覆盖修复: %T", doc.Resolve(doc.Root().Get("Pages")))
+		t.Fatalf("bad entry was not fixed by scan overwrite: %T", doc.Resolve(doc.Root().Get("Pages")))
 	}
 	if nameOf(pages.Get("Type")) != "Pages" {
 		t.Errorf("Pages /Type = %v", pages.Get("Type"))
@@ -586,7 +597,7 @@ func TestMergeRepairOverwritesBrokenEntry(t *testing.T) {
 }
 
 func TestScanForRootFallback(t *testing.T) {
-	// trailer 无 /Root（全损）：扫描对象按 /Type/Catalog 兜底合成 trailer。
+	// Trailer lacks /Root (total loss): scan objects of /Type/Catalog to synthesize a fallback trailer.
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.4\n")
 	buf.WriteString("1 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n")
@@ -601,30 +612,32 @@ func TestScanForRootFallback(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	if nameOf(doc.Root().Get("Type")) != "Catalog" {
-		t.Fatalf("扫描兜底未找回 Catalog: %v", doc.Root().Get("Type"))
+		t.Fatalf("scan fallback did not recover Catalog: %v", doc.Root().Get("Type"))
 	}
 }
 
 func TestObjstmTableReload(t *testing.T) {
-	// type-2 条目缺失（xref 只覆盖部分对象），Pages 藏在 ObjStm：
-	// 恢复路径用 ObjStm 自身 pair 表重建条目。构造经 xref stream
-	// 展开，复用 buildXrefStreamPDF 组合 ObjStm 对象。
+	// type-2 entries missing (xref covers only some objects), Pages hidden in
+	// an ObjStm: the recovery path rebuilds entries from the ObjStm's own pair
+	// table. Constructed via xref stream expansion, reusing buildXrefStreamPDF
+	// to assemble the ObjStm object.
 	data := buildObjstmPDF(t)
 	doc, err := Open(data, DefaultLimits())
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	if nameOf(doc.Root().Get("Type")) != "Catalog" {
-		t.Fatalf("Root 不符: %v", doc.Root().Get("Type"))
+		t.Fatalf("Root mismatch: %v", doc.Root().Get("Type"))
 	}
 	pages, ok := doc.Resolve(doc.Root().Get("Pages")).(*Dict)
 	if !ok || nameOf(pages.Get("Type")) != "Pages" {
-		t.Fatalf("ObjStm 表重载未恢复 Pages: %T", doc.Resolve(doc.Root().Get("Pages")))
+		t.Fatalf("ObjStm table reload did not recover Pages: %T", doc.Resolve(doc.Root().Get("Pages")))
 	}
 }
 
-// buildObjstmPDF 构造 Catalog 明文 + Pages 藏于 ObjStm、startxref
-// 失效且 trailer 无 /Root 的样本（issue22370/bug1978317 复合形态）。
+// buildObjstmPDF builds a sample with plaintext Catalog + Pages hidden in an
+// ObjStm, broken startxref, and no /Root in the trailer
+// (issue22370/bug1978317 combined form).
 func buildObjstmPDF(t *testing.T) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -632,8 +645,8 @@ func buildObjstmPDF(t *testing.T) []byte {
 		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
 	}
 	obj(1, "<</Type/Catalog/Pages 2 0 R>>")
-	// ObjStm（对象 5）：pair 表 "2 0"（对象 2、流内偏移 0），First 指
-	// 向第一个内嵌对象。
+	// ObjStm (object 5): pair table "2 0" (object 2, offset 0 in stream);
+	// First points to the first embedded object.
 	stm := "2 0\n<</Type/Pages/Kids[]/Count 0>>"
 	fmt.Fprintf(&buf, "5 0 obj\n<</Type/ObjStm/N 1/First 4/Length %d>>\nstream\n", len(stm))
 	buf.WriteString(stm)
@@ -643,47 +656,48 @@ func buildObjstmPDF(t *testing.T) []byte {
 }
 
 func TestHashAES256R5(t *testing.T) {
-	// R5 = 单轮 SHA-256(password+salt+udata) 截 32 字节（pypdf AlgV5 /
-	// qpdf / pdf.js PDF17 三源一致，2026-12-11 核实）。
+	// R5 = single SHA-256(password+salt+udata) truncated to 32 bytes (pypdf
+	// AlgV5 / qpdf / pdf.js PDF17 all agree, verified 2026-12-11).
 	pw, salt := []byte("pässwört"), []byte{1, 2, 3, 4, 5, 6, 7, 8}
 	sum := sha256.Sum256(append(append(append([]byte{}, pw...), salt...), []byte("ud")...))
 	if got := hashAES256(5, pw, salt, []byte("ud")); string(got) != string(sum[:32]) {
-		t.Errorf("R5 哈希 = %x, 期望 %x", got, sum[:32])
+		t.Errorf("R5 hash = %x, want %x", got, sum[:32])
 	}
-	// R6 走完整 Algorithm 2.B（与 R5 结果必然不同）。
+	// R6 runs the full Algorithm 2.B (necessarily differs from R5).
 	if string(hashAES256(6, pw, salt, []byte("ud"))) == string(hashAES256(5, pw, salt, []byte("ud"))) {
-		t.Error("R6 哈希不应等于 R5 单轮")
+		t.Error("R6 hash should not equal R5 single round")
 	}
 }
 
-// TestEncryptedR5Corpus 端到端验证 R5（Acrobat X 过渡版 AES-256）样本
-// （issue21579.pdf，密码见 pdf.js test_manifest）。样本在 /tmp，不入库。
+// TestEncryptedR5Corpus end-to-end verifies an R5 (Acrobat X transitional
+// AES-256) sample (issue21579.pdf, password in pdf.js test_manifest). The
+// sample is in /tmp and not checked in.
 func TestEncryptedR5Corpus(t *testing.T) {
 	data, err := os.ReadFile("/tmp/pdf-corpus-full/test/pdfs/issue21579.pdf")
 	if err != nil {
-		t.Skip("样本不可用")
+		t.Skip("sample unavailable")
 	}
 	doc, oerr := OpenWithPassword(data, DefaultLimits(), "pässwört")
 	if oerr != nil {
-		t.Fatalf("R5 密码解密失败: %v", oerr)
+		t.Fatalf("R5 password decryption failed: %v", oerr)
 	}
 	if nameOf(doc.Root().Get("Type")) != "Catalog" {
-		t.Fatalf("Root 不符: %v", doc.Root().Get("Type"))
+		t.Fatalf("Root mismatch: %v", doc.Root().Get("Type"))
 	}
 	if _, werr := OpenWithPassword(data, DefaultLimits(), ""); werr != ErrWrongPassword {
-		t.Errorf("空密码应返回 ErrWrongPassword, 得到 %v", werr)
+		t.Errorf("empty password should return ErrWrongPassword, got %v", werr)
 	}
 }
 
-// /Length 声明偏小（截断于字符串中间）时按 endstream 扫描恢复
-// （issue6069，qpdf/GS 修复行为一致）。
+// When /Length is too small (truncates mid-string), recover by scanning for
+// endstream (issue6069; same repair behavior as qpdf/GS).
 func TestStreamLengthRecovery(t *testing.T) {
 	content := "BT /F1 12 Tf (Missing value for startxref) Tj ET"
 	b := newPDFBuilder(1).
 		add(1, `<< /Type /Catalog /Pages 2 0 R >>`).
 		add(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 50] /Contents 4 0 R >>`).
 		add(3, `<< /Type /Page /Parent 2 0 R >>`)
-	// 手工放对象：/Length 故意写小（声明位置在字符串中间）。
+	// Place the object manually: /Length is deliberately too small (declared position falls mid-string).
 	b.objects[4] = fmt.Sprintf("4 0 obj\n<< /Length %d >>\nstream\n%s\nendstream\nendobj", 10, content)
 	data := b.build()
 
@@ -695,6 +709,6 @@ func TestStreamLengthRecovery(t *testing.T) {
 	contents := doc.Resolve(pages.Get("Contents")).(*Stream)
 	got := string(doc.ReadStreamData(contents))
 	if got != content {
-		t.Errorf("流恢复失败：got %q want %q", got, content)
+		t.Errorf("stream recovery failed: got %q want %q", got, content)
 	}
 }

@@ -5,7 +5,8 @@ import (
 	"fmt"
 )
 
-// MarshalJSON 把文档序列化为 JSON。IR 的 JSON 形态是公共契约，可无损往返。
+// MarshalJSON serializes a document to JSON. The JSON form of the IR is a
+// public contract and round-trips losslessly.
 func MarshalJSON(doc *Document) ([]byte, error) {
 	if doc == nil {
 		return nil, ErrEmptySource
@@ -13,7 +14,7 @@ func MarshalJSON(doc *Document) ([]byte, error) {
 	return json.Marshal(doc)
 }
 
-// UnmarshalJSON 从 JSON 还原文档，并校验 schema 版本。
+// UnmarshalJSON restores a document from JSON and validates the schema version.
 func UnmarshalJSON(data []byte) (*Document, error) {
 	var doc Document
 	if err := json.Unmarshal(data, &doc); err != nil {

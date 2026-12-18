@@ -1,35 +1,35 @@
 #!/usr/bin/env bash
-# OCR 引擎可行性的 Go 侧基准一键脚本：只用合成数据，不需要模型文件。
-# 各段量什么见同目录 README。
-# 前提：Go 1.27（本模块声明要求）。gomlx 的 SIMD 核以 GOEXPERIMENT=simd 门控，不设会被静默编译掉、
-# 没有任何告警——A 段就是故意不带该标志，量"用户不设标志时"的性能。
-# 用法：bash run_go.sh（在任意目录下执行均可；二进制与 profile 写临时目录，不落在仓库里）
+# One-shot Go-side benchmark for OCR engine feasibility: synthetic data only, no model files needed.
+# See the README in this directory for what each section measures.
+# Prerequisite: Go 1.27 (required by this module). gomlx SIMD kernels are gated by GOEXPERIMENT=simd; without it they are silently compiled out
+# with no warning -- section A intentionally omits the flag to measure performance "when the user does not set it".
+# Usage: bash run_go.sh (can run from any dir; binaries and profiles go to a temp dir, not the repo)
 set -euo pipefail
 cd "$(dirname "$0")"
 export CGO_ENABLED=0
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
-echo "================ 机器 ================"
+echo "================ Machine ================"
 echo "$(uname -srm)  | $(go version)"
 case "$(uname -s)" in
   Linux) lscpu 2>/dev/null | grep -E "^(Architecture|CPU\(s\)|Model name|Thread|Core|Socket|Vendor|Flags)" | cut -c1-260 || true
-         tr ' ' '\n' < <(grep -m1 "^flags" /proc/cpuinfo) | grep -xE "avx2|avx512f|sve|sme|sme2|asimd" | sort -u | tr '\n' ' ' | sed 's/^/CPU SIMD 特性: /'; echo ;;
-  Darwin) sysctl -n machdep.cpu.brand_string; echo "核数: $(sysctl -n hw.ncpu)（性能核 $(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null) / 能效核 $(sysctl -n hw.perflevel1.physicalcpu 2>/dev/null)）" ;;
-  *) echo "(未识别的系统: $(uname -a))" ;;
+         tr ' ' '\n' < <(grep -m1 "^flags" /proc/cpuinfo) | grep -xE "avx2|avx512f|sve|sme|sme2|asimd" | sort -u | tr '\n' ' ' | sed 's/^/CPU SIMD features: /'; echo ;;
+  Darwin) sysctl -n machdep.cpu.brand_string; echo "Cores: $(sysctl -n hw.ncpu) (performance $(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null) / efficiency $(sysctl -n hw.perflevel1.physicalcpu 2>/dev/null))" ;;
+  *) echo "(Unrecognized system: $(uname -a))" ;;
 esac
 echo
 
-echo "======== A. 默认构建（不带 GOEXPERIMENT=simd，即用户不设标志时得到的性能）========"
+echo "======== A. Default build (no GOEXPERIMENT=simd, i.e. performance without the flag)========"
 go run ./conv
 echo
-echo "======== B. GOEXPERIMENT=simd，全核 ========"
+echo "======== B. GOEXPERIMENT=simd, all cores ========"
 GOEXPERIMENT=simd go run ./conv
 echo
-echo "======== C. GOEXPERIMENT=simd，单核（看多核扩展性）========"
+echo "======== C. GOEXPERIMENT=simd, single core (multi-core scaling)========"
 GOEXPERIMENT=simd go run ./conv 1 | sed -n '2,4p'
 echo
-echo "======== D. 实际调用的 SIMD 核 ========"
+echo "======== D. SIMD kernels actually invoked ========"
 GOEXPERIMENT=simd go build -o "$TMP/convprof" ./convprof
 (cd "$TMP" && ./convprof >/dev/null)
 for t in conv3x3 conv1x1; do
@@ -39,28 +39,28 @@ for t in conv3x3 conv1x1; do
     | sed 's#github.com/gomlx/compute/internal/gobackend/##' | cut -c1-120
 done
 echo
-echo "======== E. 自写深度卷积原型（可移植 simd，零填充，步长 1）========"
-echo "-- 全核 --"
+echo "======== E. Hand-written depthwise conv prototype (portable simd, zero padding, stride 1)========"
+echo "-- all cores --"
 GOEXPERIMENT=simd go run ./dwconv
-echo "-- 单核 --"
+echo "-- single core --"
 GOEXPERIMENT=simd go run ./dwconv 1 | tail -4
 echo
 if [ "$(go env GOARCH)" = amd64 ]; then
-  echo "======== E2. 同一原型，GOAMD64=v3 构建（向量宽度随微架构级别变化，需 CPU 支持 AVX2）========"
-  echo "-- 全核 --"
+  echo "======== E2. Same prototype, GOAMD64=v3 build (vector width varies with microarchitecture level, requires CPU AVX2)========"
+  echo "-- all cores --"
   GOAMD64=v3 GOEXPERIMENT=simd go run ./dwconv | tail -5
-  echo "-- 单核 --"
+  echo "-- single core --"
   GOAMD64=v3 GOEXPERIMENT=simd go run ./dwconv 1 | tail -4
   echo
 fi
-echo "======== G. 卷积建图方式的数值校验（只计时不看结果之前，先证明算的是对的东西）========"
+echo "======== G. Numerical check of conv graph construction (prove correctness before timing without looking at results)========"
 GOEXPERIMENT=simd go run ./convcheck
 echo
-echo "======== H. 链式小算子：39 层串行 1x1 卷积的逐算子开销 ========"
-echo "-- 全核 --"
+echo "======== H. Chained small ops: per-op overhead of 39 serial 1x1 convolutions ========"
+echo "-- all cores --"
 GOEXPERIMENT=simd go run ./chain
-echo "-- 单核 --"
+echo "-- single core --"
 GOEXPERIMENT=simd go run ./chain 1
 echo
-echo "======== I. 执行同步性：单次计时应等于循环均值 ========"
+echo "======== I. Execution sync: single-shot timing should match loop mean ========"
 GOEXPERIMENT=simd go run ./synctest

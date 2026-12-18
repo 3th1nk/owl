@@ -9,13 +9,13 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
-// shadeFunc 为 PDF 渐变函数（FunctionType 0–4）：输入栈式求值并填充 out。
+// shadeFunc is a PDF shading function (FunctionType 0-4): evaluates the input stackwise and fills out.
 type shadeFunc interface {
 	eval(in []float64, out []float64)
 }
 
-// shading 为解析后的渐变着色（ShadingType 1 函数式、2 轴向、3 径向、
-// 4–7 网格渐变）。
+// shading is a parsed gradient shading (ShadingType 1 function-based, 2 axial,
+// 3 radial, 4-7 mesh).
 type shading struct {
 	kind       int
 	cs         colorSpace
@@ -23,18 +23,18 @@ type shading struct {
 	domain     []float64
 	coords     []float64
 	extend     [2]bool
-	matrix     matrix // Type 1 的 /Matrix（shading space → user space）
+	matrix     matrix // Type 1 /Matrix (shading space -> user space)
 	background *rgbColor
-	mesh       *meshData // ShadingType 4–7
+	mesh       *meshData // ShadingType 4-7
 }
 
-// patternSpec 为填充/描边图案（PatternType 1 平铺图案 / 2 渐变图案）。
+// patternSpec is a fill/stroke pattern (PatternType 1 tiling pattern / 2 shading pattern).
 type patternSpec struct {
 	kind    int
 	shading *shading
 	matrix  matrix
 
-	// PatternType 1（平铺图案）
+	// PatternType 1 (tiling pattern)
 	stream    *syntax.Stream
 	bbox      [4]float64
 	xstep     float64
@@ -67,7 +67,7 @@ func (r *renderer) matrixOf(v syntax.Object) matrix {
 	return matrix{arr[0], arr[1], arr[2], arr[3], arr[4], arr[5]}
 }
 
-// parseShading 解析 /Shading 字典（类型 1–7：函数/轴/径向/网格渐变）。
+// parseShading parses a /Shading dictionary (types 1-7: function/axial/radial/mesh shading).
 func (r *renderer) parseShading(obj syntax.Object) (*shading, error) {
 	if obj == nil {
 		return nil, errors.New("shading: missing")
@@ -142,7 +142,7 @@ func (r *renderer) parseShading(obj syntax.Object) (*shading, error) {
 	return sh, nil
 }
 
-// parsePattern 解析填充图案资源；PatternType 1（平铺图案）暂不支持。
+// parsePattern parses a fill pattern resource (PatternType 1 tiling and PatternType 2 shading).
 func (r *renderer) parsePattern(obj syntax.Object) *patternSpec {
 	if obj == nil {
 		return nil
@@ -161,18 +161,18 @@ func (r *renderer) parsePattern(obj syntax.Object) *patternSpec {
 	pt := int(intOf(r.resolve(dict.Get("PatternType"))))
 	if pt == 1 {
 		if stm == nil {
-			r.warn("平铺图案缺内容流")
+			r.warn("tiling pattern missing content stream")
 			return nil
 		}
 		bbox := r.floatArray(dict.Get("BBox"))
 		if len(bbox) < 4 {
-			r.warn("平铺图案缺 BBox")
+			r.warn("tiling pattern missing BBox")
 			return nil
 		}
 		xs, _ := numOf(r.resolve(dict.Get("XStep")))
 		ys, _ := numOf(r.resolve(dict.Get("YStep")))
 		if xs == 0 || ys == 0 {
-			r.warn("平铺图案步距非法")
+			r.warn("invalid tiling pattern step")
 			return nil
 		}
 		ptype := int(intOf(r.resolve(dict.Get("PaintType"))))
@@ -187,18 +187,18 @@ func (r *renderer) parsePattern(obj syntax.Object) *patternSpec {
 		}
 	}
 	if pt != 2 {
-		r.warn("图案类型未支持")
+		r.warn("unsupported pattern type")
 		return nil
 	}
 	sh, err := r.parseShading(dict.Get("Shading"))
 	if err != nil {
-		r.warn("图案渐变解析失败")
+		r.warn("failed to parse pattern shading")
 		return nil
 	}
 	return &patternSpec{kind: 2, shading: sh, matrix: r.matrixOf(dict.Get("Matrix"))}
 }
 
-// shadingToDevice 计算着色坐标空间→设备像素的变换（含可选的 pattern 矩阵）。
+// shadingToDevice computes the shading-coordinate-space -> device-pixel transform (including the optional pattern matrix).
 func shadingToDevice(sh *shading, patMatrix matrix, ctm matrix) matrix {
 	if sh.kind == 1 {
 		return mul(sh.matrix, mul(patMatrix, ctm))
@@ -206,7 +206,7 @@ func shadingToDevice(sh *shading, patMatrix matrix, ctm matrix) matrix {
 	return mul(patMatrix, ctm)
 }
 
-// evalAt 在着色坐标 (sx,sy) 求颜色；ok=false 表示该点不绘制（域外且无背景）。
+// evalAt evaluates the color at shading coordinate (sx,sy); ok=false means the point is not painted (outside the domain and no background).
 func (sh *shading) evalAt(sx, sy float64, inBuf []float64, outBuf []float64) (rgbColor, bool) {
 	switch sh.kind {
 	case 1:
@@ -304,7 +304,7 @@ func (sh *shading) evalAt(sx, sy float64, inBuf []float64, outBuf []float64) (rg
 		t0, t1 := sh.domain[0], sh.domain[1]
 		var u float64
 		if s < 0 {
-			// 无有效根：判断点位于起始圆内（起点侧）还是外侧（终点侧）
+			// No valid root: determine whether the point is inside the start circle (start side) or outside (end side)
 			d0 := fx*fx + fy*fy
 			gx, gy := sx-x1, sy-y1
 			d1 := gx*gx + gy*gy
@@ -346,7 +346,7 @@ func (r *renderer) outComps(cs colorSpace) int {
 	return 3
 }
 
-// pixelColor 在设备像素中心求着色颜色（复用调用方缓冲区减少分配）。
+// pixelColor evaluates the shading color at a device pixel center (reuses caller buffers to reduce allocations).
 func (sh *shading) pixelColor(devToShade matrix, px, py float64, inBuf, outBuf []float64) (rgbColor, bool) {
 	if len(inBuf) < 2 {
 		inBuf = make([]float64, 2)
@@ -355,7 +355,7 @@ func (sh *shading) pixelColor(devToShade matrix, px, py float64, inBuf, outBuf [
 	return sh.evalAt(sx, sy, inBuf, outBuf)
 }
 
-// paintShading 在当前裁剪区内绘制渐变（sh 算子）。
+// paintShading paints a shading within the current clip region (sh operator).
 func (r *renderer) paintShading(sh *shading, shadeToDev matrix, clip *clipMask, alpha float64, mode blendMode) {
 	if sh == nil || alpha <= 0 {
 		return
@@ -372,13 +372,13 @@ func (r *renderer) paintShading(sh *shading, shadeToDev matrix, clip *clipMask, 
 	if clip != nil {
 		x0, y0, x1, y1 = clip.x0, clip.y0, clip.x1, clip.y1
 	}
-	// 类型 1：与域矩形变换后的设备包围盒取交，减少扫描
+	// Type 1: intersect with the device bounding box of the transformed domain rectangle to reduce scanning
 	if sh.kind == 1 && len(sh.domain) >= 2 {
 		dx0, dx1, dy0, dy1 := sh.domain[0], sh.domain[1], 0.0, 1.0
 		if len(sh.domain) >= 4 {
 			dy0, dy1 = sh.domain[2], sh.domain[3]
 		}
-		// 域矩形经 shadeToDev 变换后的设备 bbox（不处理域外背景）
+		// Device bbox of the domain rectangle transformed by shadeToDev (outside-domain background ignored)
 		minX, minY := math.Inf(1), math.Inf(1)
 		maxX, maxY := math.Inf(-1), math.Inf(-1)
 		for _, c := range [4][2]float64{{dx0, dy0}, {dx1, dy0}, {dx1, dy1}, {dx0, dy1}} {
@@ -433,7 +433,7 @@ func (r *renderer) paintShading(sh *shading, shadeToDev matrix, clip *clipMask, 
 	}
 }
 
-// fillPathWithPattern 用渐变图案填充路径（按路径覆盖率裁剪）。
+// fillPathWithPattern fills a path with a shading pattern (clipped by path coverage).
 func (r *renderer) fillPathWithPattern(p path, rule fillRule, pat *patternSpec, alpha float64, clip *clipMask, mode blendMode) {
 	if pat == nil || alpha <= 0 {
 		return
@@ -446,8 +446,9 @@ func (r *renderer) fillPathWithPattern(p path, rule fillRule, pat *patternSpec, 
 		return
 	}
 	sh := pat.shading
-	// 渐变图案（PatternType 2）的 Matrix 位于父内容流默认用户空间，
-	// 不受当前 CTM 的内容流 cm 影响（ISO 32000 8.7.3；与 Ghostscript 一致）。
+	// The Matrix of a shading pattern (PatternType 2) is in the parent content
+	// stream's default user space and is not affected by the current CTM's
+	// content stream cm (ISO 32000 8.7.3; consistent with Ghostscript).
 	shadeToDev := shadingToDevice(sh, pat.matrix, r.baseCTM)
 	cov := rasterize(closeForFill(p), rule, r.cw, r.ch)
 	if cov == nil {
@@ -494,11 +495,12 @@ func (r *renderer) fillPathWithPattern(p path, rule fillRule, pat *patternSpec, 
 	}
 }
 
-// fillPathWithTiling 用 PatternType 1 平铺图案填充路径：先把一个图案
-// 单元以与设备同分辨率的透明瓦片渲染，再按 XStep/YStep 取模平铺采样。
+// fillPathWithTiling fills a path with a PatternType 1 tiling pattern: first
+// renders one pattern cell as a transparent tile at device resolution, then
+// samples it modulo XStep/YStep for tiling.
 func (r *renderer) fillPathWithTiling(p path, rule fillRule, pat *patternSpec, alpha float64, clip *clipMask, mode blendMode) {
 	if r.depth >= 16 {
-		r.warn("图案递归过深跳过")
+		r.warn("pattern recursion too deep; skipped")
 		return
 	}
 	patToDev := mul(pat.matrix, r.gs.ctm)
@@ -524,7 +526,7 @@ func (r *renderer) fillPathWithTiling(p path, rule fillRule, pat *patternSpec, a
 	tw, th := int(math.Ceil(maxX))-tileX0, int(math.Ceil(maxY))-tileY0
 	if tw <= 0 || th <= 0 || int64(tw)*int64(th) > int64(r.maxPixels) {
 		if int64(tw)*int64(th) > int64(r.maxPixels) {
-			r.warn("平铺图案单元过大跳过")
+			r.warn("tiling pattern cell too large; skipped")
 		}
 		return
 	}
@@ -640,7 +642,7 @@ func posMod(v, step float64) float64 {
 	return m
 }
 
-// ---- 函数（FunctionType 0–4） ----
+// Functions (FunctionType 0-4).
 
 func (r *renderer) parseFunction(obj syntax.Object, depth int) (shadeFunc, error) {
 	if obj == nil || depth > 8 {
@@ -753,7 +755,7 @@ func (r *renderer) parseFunction(obj syntax.Object, depth int) (shadeFunc, error
 	}
 }
 
-// sampledFunc 为 FunctionType 0/1（采样函数）。
+// sampledFunc is FunctionType 0/1 (sampled function).
 type sampledFunc struct {
 	domain []float64
 	size   []int
@@ -874,7 +876,7 @@ func (f *sampledFunc) eval(in []float64, out []float64) {
 			out[c] = decodeComp(c, raw)
 		}
 	} else {
-		// 多维：取最近样本（采样函数在多维渐变中少用）
+		// Multidimensional: use the nearest sample (sampled functions are rarely used in multidimensional shadings)
 		idx := 0
 		for j := 0; j < dims; j++ {
 			ij := indices[j]
@@ -892,7 +894,7 @@ func (f *sampledFunc) eval(in []float64, out []float64) {
 	}
 }
 
-// expFunc 为 FunctionType 2（指数插值）。
+// expFunc is FunctionType 2 (exponential interpolation).
 type expFunc struct {
 	domain []float64
 	c0, c1 []float64
@@ -935,7 +937,7 @@ func (f *expFunc) eval(in []float64, out []float64) {
 	}
 }
 
-// stitchFunc 为 FunctionType 3（拼接）。
+// stitchFunc is FunctionType 3 (stitching).
 type stitchFunc struct {
 	domain []float64
 	subs   []shadeFunc
@@ -985,7 +987,7 @@ func (f *stitchFunc) eval(in []float64, out []float64) {
 	}
 }
 
-// ---- FunctionType 4（PostScript calculator） ----
+// FunctionType 4 (PostScript calculator).
 
 type psTok struct {
 	isBlock bool
@@ -1000,7 +1002,7 @@ type psFunc struct {
 }
 
 func parsePSProgram(src string) ([]psTok, error) {
-	// 去掉首尾大括号（若有）
+	// Strip leading/trailing braces if present
 	s := strings.TrimSpace(src)
 	if strings.HasPrefix(s, "{") {
 		if end := strings.LastIndex(s, "}"); end > 0 {
@@ -1073,7 +1075,7 @@ func parsePSBlock(s string, pos *int, depth int) ([]psTok, error) {
 	return out, nil
 }
 
-// psVal 为 PostScript 计算器栈元素：数值或过程块（if/ifelse 用）。
+// psVal is a PostScript calculator stack element: number or procedure block (for if/ifelse).
 type psVal struct {
 	num   float64
 	blk   []psTok

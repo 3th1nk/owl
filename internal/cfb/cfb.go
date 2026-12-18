@@ -1,6 +1,6 @@
-// Package cfb 读取 OLE2 复合文档（Compound File Binary，[MS-CFB]）容器，
-// 供旧版二进制 Office（.doc/.xls/.ppt）后端共享。只实现读取所需最小集：
-// FAT/DIFAT 链、目录项与常规流/Mini 流解出。
+// Package cfb reads OLE2 Compound File Binary ([MS-CFB]) containers shared by
+// legacy binary Office (.doc/.xls/.ppt) backends. It implements only the minimal
+// read path: FAT/DIFAT chains, directory entries, and regular/Mini stream extraction.
 package cfb
 
 import (
@@ -20,7 +20,7 @@ const (
 	noStream   = 0xFFFFFFFF
 )
 
-// File 为打开的复合文档。
+// File is an opened compound document.
 type File struct {
 	data         []byte
 	majorVersion uint16
@@ -44,7 +44,8 @@ type dirEntry struct {
 	right uint32
 }
 
-// Kind 识别复合文档承载的 Office 应用类型："doc"、"xls"、"ppt" 或空。
+// Kind identifies the Office application type carried by a compound document:
+// "doc", "xls", "ppt", or empty.
 func Kind(data []byte) string {
 	f, err := Open(data)
 	if err != nil {
@@ -64,7 +65,7 @@ func Kind(data []byte) string {
 	return ""
 }
 
-// Open 解析复合文档容器并建立流索引。
+// Open parses a compound document container and builds the stream index.
 func Open(data []byte) (*File, error) {
 	if len(data) < 512 || !bytes.Equal(data[:8], signature) {
 		return nil, errors.New("cfb: invalid header signature")
@@ -97,7 +98,7 @@ func Open(data []byte) (*File, error) {
 	if err := f.readMiniFAT(); err != nil {
 		return nil, err
 	}
-	// 根目录项的流即 Mini 流容器。
+	// The root directory entry's stream is the mini stream container.
 	for _, d := range f.dirs {
 		if d.typ == 5 {
 			b, err := f.readRegular(d.start, d.size)
@@ -111,7 +112,7 @@ func Open(data []byte) (*File, error) {
 	return f, nil
 }
 
-// Names 返回全部流名称。
+// Names returns all stream names.
 func (f *File) Names() []string {
 	out := make([]string, 0, len(f.dirs))
 	for _, d := range f.dirs {
@@ -122,7 +123,7 @@ func (f *File) Names() []string {
 	return out
 }
 
-// Stream 按名称（不区分大小写）读取流字节。
+// Stream reads stream bytes by name (case-insensitive).
 func (f *File) Stream(name string) ([]byte, error) {
 	key := strings.ToLower(name)
 	for _, d := range f.dirs {
@@ -146,7 +147,7 @@ func (f *File) Stream(name string) ([]byte, error) {
 	return nil, fmt.Errorf("cfb: stream not found: %s", name)
 }
 
-// Has 报告是否存在指定名称的流。
+// Has reports whether a stream with the given name exists.
 func (f *File) Has(name string) bool {
 	key := strings.ToLower(name)
 	for _, d := range f.dirs {
@@ -157,7 +158,7 @@ func (f *File) Has(name string) bool {
 	return false
 }
 
-// readFAT 组装 FAT 扇区表（含 DIFAT 扩展链）。
+// readFAT assembles the FAT sector table (including the DIFAT extension chain).
 func (f *File) readFAT() error {
 	headerEntries := 109
 	difat := make([]uint32, 0, headerEntries)
@@ -203,7 +204,7 @@ func (f *File) readFAT() error {
 	return nil
 }
 
-// readDirs 沿目录链解析全部 128 字节目录项。
+// readDirs parses all 128-byte directory entries along the directory chain.
 func (f *File) readDirs() error {
 	start := binary.LittleEndian.Uint32(f.data[0x30:])
 	raw, err := f.readRegular(start, 0)
@@ -224,7 +225,8 @@ func (f *File) readDirs() error {
 			start: binary.LittleEndian.Uint32(e[0x74:]),
 			size:  binary.LittleEndian.Uint64(e[0x78:]),
 		}
-		// v3 目录项高 4 字节大小未定义（可能为垃圾），只取低 32 位。
+		// In v3 directory entries the high 4 bytes of size are undefined (possibly
+		// garbage); use only the low 32 bits.
 		if f.majorVersion == 3 {
 			d.size = uint64(binary.LittleEndian.Uint32(e[0x78:]))
 		}
@@ -241,7 +243,7 @@ func (f *File) readDirs() error {
 	return nil
 }
 
-// readMiniFAT 读取 Mini FAT 链。
+// readMiniFAT reads the Mini FAT chain.
 func (f *File) readMiniFAT() error {
 	start := binary.LittleEndian.Uint32(f.data[0x3C:])
 	if start == endOfChain || start == freeSect || start == 0 {
@@ -261,7 +263,7 @@ func (f *File) sectorOffset(sid uint32) int {
 	return int(sid+1) * f.sectorSize
 }
 
-// readChain 按 FAT/MiniFAT 链拼接扇区；size 为 0 表示读完整条链。
+// readChain concatenates sectors along a FAT/MiniFAT chain; size 0 means read the entire chain.
 func (f *File) readChain(start uint32, size uint64, mini bool) ([]byte, error) {
 	table := f.fat
 	ss := f.sectorSize
@@ -308,7 +310,7 @@ func (f *File) readChain(start uint32, size uint64, mini bool) ([]byte, error) {
 	}
 	if size > 0 {
 		if uint64(len(out)) < size {
-			return out, nil // 容错：截断流按实有字节返回
+			return out, nil // tolerant: return truncated stream with available bytes
 		}
 		out = out[:size]
 	}

@@ -39,8 +39,8 @@ func buildChartSlide(shapeID uint32, exObjID uint32) []byte {
 	return catBytes(slideAtom, ppdrawing)
 }
 
-// TestSlideElementsChart 验证形状 ClientData ExObjRefAtom 绑定 chartMap
-// 后产出 ElementChart（不再当普通文本/图片处理）。
+// TestSlideElementsChart verifies that binding shape ClientData ExObjRefAtom to chartMap
+// yields ElementChart (rather than treating it as ordinary text/image).
 func TestSlideElementsChart(t *testing.T) {
 	data := buildChartSlide(2, 7)
 	ct := &xls.ChartTable{
@@ -49,20 +49,20 @@ func TestSlideElementsChart(t *testing.T) {
 	}
 	elems := slideElements(data, nil, 5760, 4320, nil, nil, map[uint32]*xls.ChartTable{7: ct})
 	if len(elems) != 1 || elems[0].Kind != ElementChart || elems[0].Chart != ct {
-		t.Fatalf("图表元素不符: %+v", elems)
+		t.Fatalf("chart elements = %+v", elems)
 	}
-	// 无 chartMap 时不应产出图表元素。
+	// No chart elements should be produced without chartMap.
 	if elems := slideElements(data, nil, 5760, 4320, nil, nil, nil); len(elems) != 0 {
-		t.Errorf("无图表映射时不应产出元素: %+v", elems)
+		t.Errorf("unexpected elements without chart map: %+v", elems)
 	}
 }
 
-// TestPPTChartMap 验证 ExOleObjStg zlib 解压 + 独立 CFB Workbook 流 +
-// Excel 图表工作簿数据表提取（objectType=0 且 subtype=ExcelChart）。
+// TestPPTChartMap verifies ExOleObjStg zlib decompression, standalone CFB Workbook stream,
+// and Excel chart workbook data table extraction (objectType=0 and subtype=ExcelChart).
 func TestPPTChartMap(t *testing.T) {
 	storage, err := os.ReadFile("../../testdata/xls/sample-xls-chart.xls")
 	if err != nil {
-		t.Fatalf("读夹具: %v", err)
+		t.Fatalf("read fixture: %v", err)
 	}
 	var zbuf bytes.Buffer
 	zw := zlib.NewWriter(&zbuf)
@@ -85,20 +85,20 @@ func TestPPTChartMap(t *testing.T) {
 	charts := pptChartMap(stream, map[uint32]int{5: 0}, docData)
 	ct := charts[7]
 	if ct == nil || ct.NumRows != 3 || ct.NumCols != 2 {
-		t.Fatalf("PPT 图表数据表不符: %+v", charts)
+		t.Fatalf("PPT chart table mismatch: %+v", charts)
 	}
 	want := [][]string{{"Name", "Value"}, {"A", "10"}, {"B", "20"}}
 	for r := 0; r < 3; r++ {
 		for c := 0; c < 2; c++ {
 			if got := ct.Cells[r][c].Text; got != want[r][c] {
-				t.Errorf("图表数据[%d][%d] = %q, 期望 %q", r, c, got, want[r][c])
+				t.Errorf("chart data[%d][%d] = %q, want %q", r, c, got, want[r][c])
 			}
 		}
 	}
-	// 公式对象 subtype（6）不应当作图表处理。
+	// Equation object subtype (6) should not be treated as a chart.
 	binary.LittleEndian.PutUint32(atom[12:], 6)
 	docData2 := putRec(0, 0, recExternalOleObjectAtom, atom)
 	if got := pptChartMap(stream, map[uint32]int{5: 0}, docData2); len(got) != 0 {
-		t.Errorf("非图表 subtype 不应解析: %+v", got)
+		t.Errorf("non-chart subtype should not be parsed: %+v", got)
 	}
 }

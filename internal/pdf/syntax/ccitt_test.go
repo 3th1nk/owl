@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// ccittRunCodes 从码表反查 run→(码长, 码字) 的编码映射（测试专用编码器）。
-// 终止码 0..63 与 makeup 64..2560 同表混存，按值区分。
+// ccittRunCodes reverse-looks up run -> (code length, codeword) from a code table (test-only encoder).
+// Terminating codes 0..63 and makeup codes 64..2560 share the table and are distinguished by value.
 func ccittRunCodes(m map[int][2]int, tables [][2]int, idx2cw func(idx, bits int) int) {
 	for i, p := range tables {
 		if p[0] <= 0 || p[1] < 0 {
@@ -15,13 +15,13 @@ func ccittRunCodes(m map[int][2]int, tables [][2]int, idx2cw func(idx, bits int)
 		}
 		cw := [2]int{p[0], idx2cw(i, p[0])}
 		if old, ok := m[p[1]]; ok && old != cw {
-			panic("ccitt 码表自检失败：同值不同码")
+			panic("ccitt code table self-check failed: same value with different codewords")
 		}
 		m[p[1]] = cw
 	}
 }
 
-// ccittCodes 汇总白/黑全部码字（含 makeup）。
+// ccittCodes collects all white/black codewords (including makeup).
 func ccittCodes() (white, black map[int][2]int) {
 	white = map[int][2]int{}
 	ccittRunCodes(white, ccittWhiteTable1[:], func(i, bits int) int { return i >> (12 - bits) })
@@ -33,7 +33,7 @@ func ccittCodes() (white, black map[int][2]int) {
 	return white, black
 }
 
-// ccittBitWriter 为测试用 MSB 在前的位流写入器。
+// ccittBitWriter is a test-only MSB-first bitstream writer.
 type ccittBitWriter struct {
 	buf []byte
 	cur byte
@@ -61,7 +61,7 @@ func (w *ccittBitWriter) bytes() []byte {
 	return out
 }
 
-// ccittEncRun 编码一个游程：makeup 与终止码组合。
+// ccittEncRun encodes one run: makeup and terminating code combination.
 func ccittEncRun(w *ccittBitWriter, r int, term, makeup map[int][2]int) {
 	for r > 64 {
 		m := (r / 64) * 64
@@ -71,7 +71,7 @@ func ccittEncRun(w *ccittBitWriter, r int, term, makeup map[int][2]int) {
 		w.code(makeup[m][0], makeup[m][1])
 		r -= m
 	}
-	if r == 64 { // 整 64 以 makeup(64)+终止(0) 收口（终止码最大 63）
+	if r == 64 { // exact 64 is closed with makeup(64) + term(0) (max terminating code is 63)
 		w.code(makeup[64][0], makeup[64][1])
 		w.code(term[0][0], term[0][1])
 		return
@@ -79,7 +79,7 @@ func ccittEncRun(w *ccittBitWriter, r int, term, makeup map[int][2]int) {
 	w.code(term[r][0], term[r][1])
 }
 
-// ccittEnc1D 按白黑交替游程编码一行（G3 一维）。
+// ccittEnc1D encodes one row from alternating white/black runs (G3 1D).
 func ccittEnc1D(w *ccittBitWriter, runs []int, white, black map[int][2]int) {
 	isWhite := true
 	for _, r := range runs {
@@ -92,7 +92,7 @@ func ccittEnc1D(w *ccittBitWriter, runs []int, white, black map[int][2]int) {
 	}
 }
 
-// ccittExpected 由游程序列构造期望位图行字节（1=白，MSB 在前）。
+// ccittExpected builds expected bitmap row bytes from runs (1=white, MSB first).
 func ccittExpected(columns int, rows [][]int) []byte {
 	rowBytes := (columns + 7) / 8
 	out := make([]byte, 0, rowBytes*len(rows))
@@ -117,14 +117,14 @@ func ccittExpected(columns int, rows [][]int) []byte {
 func ccittWant(t *testing.T, name string, got, want []byte) {
 	t.Helper()
 	if !bytes.Equal(got, want) {
-		t.Fatalf("%s: 解码不一致\n got %x\nwant %x", name, got, want)
+		t.Fatalf("%s: decode mismatch\n got %x\nwant %x", name, got, want)
 	}
 }
 
-// ccittEOLCode 为行结束码 000000000001 的 (位数, 码值)。
+// ccittEOLCode is the (bit count, code value) of the end-of-line code 000000000001.
 var ccittEOLCode = [2]int{12, 0b000000000001}
 
-// 2D 模式码（T.6）：P=0001、H=001、V0=1、VR1=011、VL1=010、VR2=000011、VL2=000010。
+// 2D mode codes (T.6): P=0001, H=001, V0=1, VR1=011, VL1=010, VR2=000011, VL2=000010.
 var ccitt2DCodes = map[string][2]int{
 	"P":   {4, 0b0001},
 	"H":   {3, 0b001},
@@ -137,15 +137,15 @@ var ccitt2DCodes = map[string][2]int{
 	"VL3": {7, 0b0000010},
 }
 
-// TestCCITTG3ID G3 一维回路：多行、行字节补齐、宽游程 makeup。
+// TestCCITTG3ID exercises G3 1D: multiple rows, row byte padding, wide-run makeup.
 func TestCCITTG3ID(t *testing.T) {
 	white, black := ccittCodes()
-	const columns = 144 // 行游程和恒等于列数；≥64 的游程触发 makeup
+	const columns = 144 // row run sum equals columns; runs >= 64 trigger makeup
 	rows := [][]int{
 		{4, 6, 134},
 		{144},
 		{2, 21, 1, 120},
-		{70, 64, 10}, // 白 70 = makeup 64 + 终止 6；黑 64 = makeup 64 + 终止 0
+		{70, 64, 10}, // white 70 = makeup 64 + term 6; black 64 = makeup 64 + term 0
 	}
 	var bw ccittBitWriter
 	for _, runs := range rows {
@@ -156,16 +156,16 @@ func TestCCITTG3ID(t *testing.T) {
 	ccittWant(t, "G3-1D", got, ccittExpected(columns, rows))
 }
 
-// TestCCITTG42D G4 二维回路：H/V0 逐段构造两行同形位图。
+// TestCCITTG42D exercises G4 2D: H/V0 segment-by-segment construction of two identical bitmap rows.
 func TestCCITTG42D(t *testing.T) {
-	// 行 1（虚白参考线）：H + 白4 + 黑4，余段 V0 对齐参考线（白 8）。
-	// 行 2：三个 V0 复制参考行。
+	// Row 1 (imaginary white reference line): H + white 4 + black 4, remaining runs V0 aligned to reference (white 8).
+	// Row 2: three V0s copy the reference row.
 	var bw ccittBitWriter
 	h := ccitt2DCodes["H"]
 	v0 := ccitt2DCodes["V0"]
 	bw.code(h[0], h[1])
-	bw.code(4, 0b1011) // 白 4
-	bw.code(3, 0b011)  // 黑 4
+	bw.code(4, 0b1011) // white 4
+	bw.code(3, 0b011)  // black 4
 	bw.code(v0[0], v0[1])
 	bw.code(v0[0], v0[1])
 	bw.code(v0[0], v0[1])
@@ -174,12 +174,12 @@ func TestCCITTG42D(t *testing.T) {
 	ccittWant(t, "G4-2D", got, []byte{0xF0, 0xFF, 0xF0, 0xFF})
 }
 
-// TestCCITTG4Modes G4 全模式回路：H/V0/VL2 混合行序列。
+// TestCCITTG4Modes exercises all G4 modes: mixed H/V0/VL2 row sequence.
 func TestCCITTG4Modes(t *testing.T) {
 	white, black := ccittCodes()
 	const columns = 32
 	var bw ccittBitWriter
-	encH := func(wr, br int) { // H 模式的一段（白 wr 黑 br）
+	encH := func(wr, br int) { // one H-mode segment (white wr, black br)
 		h := ccitt2DCodes["H"]
 		bw.code(h[0], h[1])
 		ccittEncRun(&bw, wr, white, white)
@@ -189,17 +189,17 @@ func TestCCITTG4Modes(t *testing.T) {
 		c := ccitt2DCodes[name]
 		bw.code(c[0], c[1])
 	}
-	encH(8, 4)  // 行 1：白8 黑4，V0 收尾到 32（用 1 个 V0）
-	v("V0")     // 行 2 V0×3 复制（连同上行收尾共 4 个 V0）
-	v("V0")     //
-	v("V0")     //
-	v("V0")     //
-	encH(12, 4) // 行 3：白12 黑4（黑右移 4），V0 收尾
-	v("V0")     // 行 3 = [12,4,16]
-	v("V0")     // 行 4：白12（V0）+ VL2（黑 2）+ H 白2 黑4 + V0 收尾
-	v("VL2")    //   黑游程左移 2
-	encH(2, 4)  //
-	v("V0")     //
+	encH(8, 4) // row 1: white 8 black 4, V0 closes to 32 (1 V0)
+	v("V0")    // row 2: 3 V0s copy (4 V0s total including row 1's closing V0)
+	v("V0")
+	v("V0")
+	v("V0")
+	encH(12, 4) // row 3: white 12 black 4 (black right by 4), V0 closes
+	v("V0")     // row 3 = [12,4,16]
+	v("V0")     // row 4: white 12 (V0) + VL2 (black 2) + H white 2 black 4 + V0 closes
+	v("VL2")    // black run shifts left by 2
+	encH(2, 4)
+	v("V0")
 	rows := [][]int{
 		{8, 4, 20},
 		{8, 4, 20},
@@ -211,7 +211,7 @@ func TestCCITTG4Modes(t *testing.T) {
 	ccittWant(t, "G4-Modes", got, ccittExpected(columns, rows))
 }
 
-// TestCCITTBlackIs1 极性：BlackIs1 输出整体取反。
+// TestCCITTBlackIs1 polarity: BlackIs1 inverts the whole output.
 func TestCCITTBlackIs1(t *testing.T) {
 	white, black := ccittCodes()
 	var bw ccittBitWriter
@@ -221,7 +221,7 @@ func TestCCITTBlackIs1(t *testing.T) {
 	ccittWant(t, "BlackIs1", got, []byte{0x0F, 0x00})
 }
 
-// TestCCITTEOL EOL 终止的 G3 一维：EndOfLine 严格模式。
+// TestCCITTEOL G3 1D with EOL termination: EndOfLine strict mode.
 func TestCCITTEOL(t *testing.T) {
 	white, black := ccittCodes()
 	const columns = 24
@@ -236,16 +236,16 @@ func TestCCITTEOL(t *testing.T) {
 	ccittWant(t, "EOL", got, ccittExpected(columns, rows))
 }
 
-// TestCCITTK2DTag K>0 混合模式：EOL 后标记位区分一维/二维行。
+// TestCCITTK2DTag K>0 mixed mode: tag bit after EOL distinguishes 1D/2D rows.
 func TestCCITTK2DTag(t *testing.T) {
 	white, black := ccittCodes()
 	const columns = 24
 	var bw ccittBitWriter
-	// 行 1：EOL + '1'（一维）+ 游程。
+	// Row 1: EOL + '1' (1D) + runs.
 	bw.code(ccittEOLCode[0], ccittEOLCode[1])
 	bw.bit(1)
 	ccittEnc1D(&bw, []int{4, 6, 14}, white, black)
-	// 行 2：EOL + '0'（二维）+ V0×3（复制行 1）。
+	// Row 2: EOL + '0' (2D) + 3 V0s (copy row 1).
 	bw.code(ccittEOLCode[0], ccittEOLCode[1])
 	bw.bit(0)
 	for i := 0; i < 3; i++ {
@@ -257,14 +257,14 @@ func TestCCITTK2DTag(t *testing.T) {
 	ccittWant(t, "K2D-Tag", got, ccittExpected(columns, rows))
 }
 
-// TestCCITTByteAlign EncodedByteAlign：行起始对齐字节边界。
+// TestCCITTByteAlign EncodedByteAlign: each row starts on a byte boundary.
 func TestCCITTByteAlign(t *testing.T) {
 	white, black := ccittCodes()
 	const columns = 24
 	var bw ccittBitWriter
 	for i := 0; i < 3; i++ {
 		ccittEnc1D(&bw, []int{4, 6, 14}, white, black)
-		for bw.n != 0 { // 行间补零到字节边界
+		for bw.n != 0 { // pad zeros to byte boundary between rows
 			bw.bit(0)
 		}
 	}
@@ -274,7 +274,7 @@ func TestCCITTByteAlign(t *testing.T) {
 	ccittWant(t, "ByteAlign", got, ccittExpected(columns, rows))
 }
 
-// TestCCITTNoEndOfBlock EndOfBlock=false：前缀搜索路径（findTableCode）。
+// TestCCITTNoEndOfBlock EndOfBlock=false: prefix search path (findTableCode).
 func TestCCITTNoEndOfBlock(t *testing.T) {
 	white, black := ccittCodes()
 	const columns = 24
@@ -285,7 +285,7 @@ func TestCCITTNoEndOfBlock(t *testing.T) {
 	ccittWant(t, "NoEOFB", got, ccittExpected(columns, [][]int{{4, 6, 14}}))
 }
 
-// TestCCITTGarbageNoPanic 垃圾流不 panic 且输出有界。
+// TestCCITTGarbageNoPanic garbage streams do not panic and output is bounded.
 func TestCCITTGarbageNoPanic(t *testing.T) {
 	rng := rand.New(rand.NewSource(42))
 	params := []ccittParms{
@@ -300,12 +300,12 @@ func TestCCITTGarbageNoPanic(t *testing.T) {
 		rng.Read(raw)
 		p := params[i%len(params)]
 		if out := ccittFaxDecode(raw, p, 1<<16); int64(len(out)) > 1<<16 {
-			t.Fatalf("输出超限")
+			t.Fatalf("output exceeds limit")
 		}
 	}
 }
 
-// TestCCITTRowsLimit Rows 声明封顶输出行数。
+// TestCCITTRowsLimit declared Rows caps output row count.
 func TestCCITTRowsLimit(t *testing.T) {
 	white, black := ccittCodes()
 	var bw ccittBitWriter
@@ -317,8 +317,8 @@ func TestCCITTRowsLimit(t *testing.T) {
 	ccittWant(t, "RowsLimit", got, bytes.Repeat([]byte{0xF0, 0xFF}, 2))
 }
 
-// TestDecodeFiltersCCITT 经 decodeFilters 端到端：单滤镜与滤镜数组按位
-// 对齐的 /DecodeParms。
+// TestDecodeFiltersCCITT end-to-end via decodeFilters: single filter and filter array
+// with positionally aligned /DecodeParms.
 func TestDecodeFiltersCCITT(t *testing.T) {
 	white, black := ccittCodes()
 	var bw ccittBitWriter
@@ -336,34 +336,34 @@ func TestDecodeFiltersCCITT(t *testing.T) {
 		return d
 	}
 
-	// 单滤镜 + 单字典参数。
+	// Single filter + single dict parameter.
 	dict := NewDict()
 	dict.Set("Filter", Name("CCITTFaxDecode"))
 	dict.Set("DecodeParms", parms(nil))
 	got := decodeFilters(raw, dict, nil, Limits{MaxStream: 1 << 20})
-	ccittWant(t, "单滤镜", got, want)
+	ccittWant(t, "single filter", got, want)
 
-	// 滤镜数组 + 参数数组按位对齐：先 RunLength 再 CCITT（首项参数 null）。
-	rl := append([]byte{byte(len(raw) - 1)}, raw...) // 字面量长度字节=字节数-1
+	// Filter array + positionally aligned parameter array: RunLength then CCITT (first param null).
+	rl := append([]byte{byte(len(raw) - 1)}, raw...) // literal length byte = byte count - 1
 	rl = append(rl, 128)                             // EOD
 	dict2 := NewDict()
 	dict2.Set("Filter", Array{Name("RunLengthDecode"), Name("CCITTFaxDecode")})
 	dict2.Set("DecodeParms", Array{nil, parms(nil)})
 	got = decodeFilters(rl, dict2, nil, Limits{MaxStream: 1 << 20})
-	ccittWant(t, "参数数组", got, want)
+	ccittWant(t, "parm array", got, want)
 
-	// BlackIs1 参数贯穿 + 缩写名 CCF。
+	// BlackIs1 parameter passes through + abbreviated name CCF.
 	dict3 := NewDict()
 	dict3.Set("Filter", Name("CCF"))
 	dict3.Set("DecodeParms", parms(map[string]Object{"BlackIs1": true}))
 	got = decodeFilters(raw, dict3, nil, Limits{MaxStream: 1 << 20})
 	ccittWant(t, "BlackIs1", got, []byte{0x0F, 0x00})
 
-	// BlackIs1 导出助手（owl 1bpp 展开用）。
+	// BlackIs1 exported helper (used by owl 1bpp expansion).
 	if !BlackIs1(dict3, nil) {
-		t.Fatalf("BlackIs1 助手应报告 true")
+		t.Fatalf("BlackIs1 helper should report true")
 	}
 	if BlackIs1(dict, nil) {
-		t.Fatalf("无 BlackIs1 声明应报告 false")
+		t.Fatalf("missing BlackIs1 entry should report false")
 	}
 }

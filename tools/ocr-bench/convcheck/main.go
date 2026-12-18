@@ -1,6 +1,9 @@
-// 卷积建图方式的数值校验：用与 conv 相同的建图代码跑几个小尺寸的 channels-last 卷积（随机数据），
-// 与朴素循环逐元素比对。conv 只计时不看结果，建图若与预期的形状语义不符，吞吐数字会失真。
-// 用法：go run ./convcheck
+// Numeric check of convolution graph construction: runs several small
+// channels-last convolutions with random data using the same graph code as
+// conv and compares element-wise against a naive loop. conv only times and
+// ignores results, so a graph mismatching the expected shape semantics would
+// distort throughput numbers.
+// Usage: go run ./convcheck
 package main
 
 import (
@@ -23,11 +26,11 @@ type convDef struct {
 }
 
 var cases = []convDef{
-	{"标准 3x3 same", 2, 5, 7, 3, 4, 3, 3, 1, 1, 1},
-	{"标准 3x3 s2 pad0", 2, 9, 11, 3, 4, 3, 3, 2, 0, 1},
-	{"标准 1x1", 2, 5, 7, 3, 4, 1, 1, 1, 0, 1},
-	{"深度 3x3 same", 2, 5, 7, 4, 4, 3, 3, 1, 1, 4},
-	{"深度 7x7 same", 1, 9, 9, 6, 6, 7, 7, 1, 3, 6},
+	{"standard 3x3 same", 2, 5, 7, 3, 4, 3, 3, 1, 1, 1},
+	{"standard 3x3 s2 pad0", 2, 9, 11, 3, 4, 3, 3, 2, 0, 1},
+	{"standard 1x1", 2, 5, 7, 3, 4, 1, 1, 1, 0, 1},
+	{"depthwise 3x3 same", 2, 5, 7, 4, 4, 3, 3, 1, 1, 4},
+	{"depthwise 7x7 same", 1, 9, 9, 6, 6, 7, 7, 1, 3, 6},
 }
 
 func fill(t *tensors.Tensor, r *rand.Rand) {
@@ -55,14 +58,14 @@ func main() {
 		panic(err)
 	}
 	r := rand.New(rand.NewSource(42))
-	fmt.Println("gomlx channels-last 卷积 vs 朴素循环（随机数据）")
+	fmt.Println("gomlx channels-last convolution vs naive loop (random data)")
 	for _, d := range cases {
-		var kern []float32 // 建图时生成的权重，供朴素循环使用
+		var kern []float32 // weights generated during graph construction, used by the naive loop
 		pad := [][2]int{}
 		if d.pad > 0 {
 			pad = [][2]int{{d.pad, d.pad}, {d.pad, d.pad}}
 		}
-		cig := d.ci / d.groups // 每组的输入通道数
+		cig := d.ci / d.groups // input channels per group
 		exec := model.MustNewExec(backend, model.NewStore(), func(scope *model.Scope, x *graph.Node) *graph.Node {
 			g := x.Graph()
 			kt := tensors.FromShape(shapes.Make(dtypes.Float32, d.kh, d.kw, cig, d.co))
@@ -85,7 +88,7 @@ func main() {
 		oh := (d.h-d.kh+2*d.pad)/d.stride + 1
 		ow := (d.w-d.kw+2*d.pad)/d.stride + 1
 		want := make([]float32, d.n*oh*ow*d.co)
-		cog := d.co / d.groups // 每组的输出通道数
+		cog := d.co / d.groups // output channels per group
 		for nn := 0; nn < d.n; nn++ {
 			for y := 0; y < oh; y++ {
 				for x := 0; x < ow; x++ {
@@ -121,9 +124,9 @@ func main() {
 			}
 			maxDiff = max(maxDiff, df)
 		}
-		fmt.Printf("%-18s 输出 %v | 元素数 期望 %d 实得 %d | max|diff| %.2e（输出量级 %.1f）| %s\n",
+		fmt.Printf("%-18s output %v | elements: want %d got %d | max|diff| %.2e (output magnitude %.1f) | %s\n",
 			d.name, out.Shape(), len(want), len(got), maxDiff, maxAbs,
-			map[bool]string{true: "通过", false: "不一致"}[len(want) == len(got) && maxDiff < 1e-3])
+			map[bool]string{true: "pass", false: "mismatch"}[len(want) == len(got) && maxDiff < 1e-3])
 		exec.Finalize()
 	}
 }

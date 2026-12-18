@@ -8,19 +8,21 @@ import (
 	"strings"
 )
 
-// 本文件实现 Excel 数字格式码（ECMA-376 §18.8.30 的 formatCode）的渲染，
-// 口径是"单元格显示文本"：百分比缩放、小数位数、千分位、货币与字面
-// 前后缀、按符号分段与条件分段、千位缩放（#,##0,）与科学计数——与
-// Excel、Apache POI DataFormatter 一致。日期时间格式不走显示式，统一
-// 输出 ISO（见 renderDate）。不支持的语法（分数、本地化数字形状等）
-// 解析为 nil，调用方回退原始数值而不是给出错值。
+// This file renders Excel number format codes (formatCode, ECMA-376 §18.8.30)
+// using the "cell display text" convention: percent scaling, decimal places,
+// thousands grouping, currency and literal prefixes/suffixes, sign and
+// condition sections, thousands scaling (#,##0,), and scientific notation --
+// consistent with Excel and Apache POI DataFormatter. Date/time formats do not
+// use display style; they uniformly output ISO (see renderDate). Unsupported
+// syntax (fractions, localized digit shapes, etc.) parses to nil, and callers
+// fall back to the raw number rather than emitting a wrong value.
 
-// maxFormatLen 为格式码长度上限：超长格式码不渲染（防病态输入）。
+// maxFormatLen is the format code length cap: longer codes are not rendered (guards against pathological input).
 const maxFormatLen = 1024
 
-// builtinFormatCodes 为内置编号（< 164）的 en-US 格式码。23–26 为保留
-// 编号，27–36 与 50–58 是东亚日历变体（没有通用码，按 builtinDateKind
-// 归类为日期）。
+// builtinFormatCodes maps built-in IDs (< 164) to en-US format codes. 23-26
+// are reserved IDs; 27-36 and 50-58 are East Asian calendar variants (no
+// universal code; classified as dates by builtinDateKind).
 var builtinFormatCodes = map[uint64]string{
 	0: "General", 1: "0", 2: "0.00", 3: "#,##0", 4: "#,##0.00",
 	5: `"$"#,##0_);\("$"#,##0\)`, 6: `"$"#,##0_);[Red]\("$"#,##0\)`,
@@ -37,8 +39,8 @@ var builtinFormatCodes = map[uint64]string{
 	45: "mm:ss", 46: "[h]:mm:ss", 47: "mmss.0", 48: "##0.0E+0", 49: "@",
 }
 
-// builtinDateKind 给没有通用码的内置编号归类（见 builtinFormatCodes）：
-// 0 日期、1 时间、2 日期时间、3 计时。
+// builtinDateKind classifies built-in IDs without a universal code (see
+// builtinFormatCodes): 0 date, 1 time, 2 datetime, 3 elapsed time.
 func builtinDateKind(id uint64) int {
 	switch id {
 	case 18, 19, 20, 21, 32, 33, 45, 47:
@@ -51,55 +53,55 @@ func builtinDateKind(id uint64) int {
 	return 0
 }
 
-// sectionKind 为格式码一段的类别。
+// sectionKind is the category of a format code section.
 type sectionKind int
 
 const (
-	secNumber  sectionKind = iota // 数值段（含数位占位、% 或指数）
-	secLiteral                    // 只有字面量，如零值段的 "-"
-	secDate                       // 日期/时间段
-	secGeneral                    // General：原始数值
+	secNumber  sectionKind = iota // numeric section (with digit placeholders, % or exponent)
+	secLiteral                    // literal only, e.g. "-" in the zero section
+	secDate                       // date/time section
+	secGeneral                    // General: raw value
 )
 
-// numTok 为数值段的一个组成。
+// numTok is one component of a numeric section.
 type numTok struct {
-	kind    byte // 'L' 字面量 'I' 整数位 '.' 小数点 'F' 小数位 '%' 百分号 'E' 指数
+	kind    byte // 'L' literal, 'I' integer part, '.' decimal point, 'F' fractional part, '%' percent, 'E' exponent
 	text    string
-	min     int  // 整数位：最少位数（"0" 的个数）
-	group   int  // 整数位：千分位组大小，0 不分组
-	decMin  int  // 小数位：最少位数
-	expMin  int  // 指数：最少位数
-	expPlus bool // E+：正指数带加号
+	min     int  // integer part: minimum digits (count of "0")
+	group   int  // integer part: thousands group size; 0 means no grouping
+	decMin  int  // fractional part: minimum digits
+	expMin  int  // exponent: minimum digits
+	expPlus bool // E+: positive exponent gets a plus sign
 }
 
-// section 为格式码按 ";" 拆出的一段。
+// section is one part of a format code split by ";".
 type section struct {
 	kind    sectionKind
-	cond    string // 条件比较符，空为无条件
+	cond    string // condition operator; empty if unconditional
 	condVal float64
 	tokens  []numTok
-	pct     int // "%" 个数，每个 ×100
-	scale   int // 末尾 "," 个数，每个 ÷1000
-	intMax  int // 整数位占位总数（工程记数的指数为其倍数）
-	decMax  int // 小数位占位总数
+	pct     int // count of "%"; each multiplies by 100
+	scale   int // count of trailing ","; each divides by 1000
+	intMax  int // total integer placeholders (engineering notation exponent is a multiple of this)
+	decMax  int // total fractional placeholders
 	exp     bool
 	date    dateFlags
 }
 
-// dateFlags 为日期/时间段含有的成分。
+// dateFlags holds the components present in a date/time section.
 type dateFlags struct {
-	hasDate    bool // 年月日
-	hasTime    bool // 时分秒或 AM/PM
-	hasElapsed bool // [h]/[m]/[s] 计时
+	hasDate    bool // year, month, day
+	hasTime    bool // hour, minute, second, or AM/PM
+	hasElapsed bool // [h]/[m]/[s] elapsed time
 }
 
-// excelFormat 为一个格式码的解析结果。
+// excelFormat is the parse result of a format code.
 type excelFormat struct {
 	sections []*section
 }
 
-// parseFormat 解析格式码。General、文本格式与不支持的语法返回 nil
-// （调用方输出原始数值）。
+// parseFormat parses a format code. Returns nil for General, text formats, and
+// unsupported syntax (callers output the raw number).
 func parseFormat(code string) *excelFormat {
 	code = strings.TrimSpace(code)
 	if code == "" || len(code) > maxFormatLen || strings.EqualFold(code, "General") || code == "@" {
@@ -120,7 +122,7 @@ func parseFormat(code string) *excelFormat {
 	return f
 }
 
-// splitSections 按分号拆段：引号内与反斜杠转义的分号不拆。
+// splitSections splits by semicolon: semicolons inside quotes or backslash-escaped are not split.
 func splitSections(code string) []string {
 	var parts []string
 	start, inQuote := 0, false
@@ -138,8 +140,8 @@ func splitSections(code string) []string {
 	return append(parts, code[start:])
 }
 
-// parseSection 解析一段：段首的颜色与条件、日期时间记号，或数值语法。
-// 不支持的语法返回 nil。
+// parseSection parses one section: leading color and condition, date/time
+// tokens, or numeric syntax. Returns nil for unsupported syntax.
 func parseSection(src string) *section {
 	s := src
 	sec := &section{}
@@ -158,7 +160,7 @@ func parseSection(src string) *section {
 			s = s[end+1:]
 			continue
 		}
-		break // 其余方括号语法（[$€-407]、[h] 等）属于主体
+		break // remaining bracket syntax ([$€-407], [h], etc.) belongs to the body
 	}
 	if strings.EqualFold(strings.TrimSpace(s), "General") {
 		sec.kind = secGeneral
@@ -171,7 +173,7 @@ func parseSection(src string) *section {
 	return parseNumeric(sec, s)
 }
 
-// isColorSpec 判断方括号内容是否为颜色：[Red] 等八色或 [Color n]。
+// isColorSpec reports whether bracket content is a color: the eight colors like [Red] or [Color n].
 func isColorSpec(inner string) bool {
 	switch strings.ToLower(strings.TrimSpace(inner)) {
 	case "black", "blue", "cyan", "green", "magenta", "red", "white", "yellow":
@@ -180,7 +182,7 @@ func isColorSpec(inner string) bool {
 	return strings.HasPrefix(strings.ToLower(inner), "color")
 }
 
-// parseCondition 解析条件段 [比较符 数值]，如 [=0]、[>999999]。
+// parseCondition parses a condition [operator value], e.g. [=0], [>999999].
 func parseCondition(inner string) (op string, val float64, ok bool) {
 	for _, op := range []string{"<>", "<=", ">=", "=", "<", ">"} {
 		if strings.HasPrefix(inner, op) {
@@ -191,12 +193,13 @@ func parseCondition(inner string) (op string, val float64, ok bool) {
 	return "", 0, false
 }
 
-// scanDate 识别段内的日期时间记号（引号内、反斜杠转义与方括号内的
-// 不算，计时的 [h]/[m]/[s] 除外）。m 紧跟 h 或紧接 s 时为分钟，否则为月。
+// scanDate detects date/time tokens in a section (those inside quotes,
+// backslash escapes, and brackets do not count, except elapsed [h]/[m]/[s]).
+// m is minutes when right after h or right before s; otherwise it is month.
 func scanDate(s string) dateFlags {
 	var flags dateFlags
 	type run struct {
-		letter byte // 小写
+		letter byte // lowercase
 		n      int
 	}
 	var runs []run
@@ -223,7 +226,7 @@ func scanDate(s string) dateFlags {
 		case isASCIILetter(c):
 			if rest := strings.ToLower(s[i:]); strings.HasPrefix(rest, "am/pm") || strings.HasPrefix(rest, "a/p") {
 				flags.hasTime = true
-				runs = append(runs, run{'a', 1}) // 占位，不参与 m 的分钟判定
+				runs = append(runs, run{'a', 1}) // placeholder, does not participate in m minute detection
 				n := len("a/p")
 				if strings.HasPrefix(rest, "am/pm") {
 					n = len("am/pm")
@@ -260,8 +263,9 @@ func scanDate(s string) dateFlags {
 	return flags
 }
 
-// parseNumeric 解析数值段。数位占位与逗号、小数点、百分号、指数之外
-// 都是字面量；_x（占位宽度）与 *x（填充）只影响排版，丢弃。
+// parseNumeric parses a numeric section. Anything other than digit
+// placeholders, commas, decimal point, percent, and exponent is a literal;
+// _x (placeholder width) and *x (fill) affect layout only and are dropped.
 func parseNumeric(sec *section, s string) *section {
 	var lit strings.Builder
 	var toks []numTok
@@ -271,14 +275,14 @@ func parseNumeric(sec *section, s string) *section {
 			lit.Reset()
 		}
 	}
-	inInt, seenDigits := true, false // inInt：仍在整数位（未遇到小数点）
+	inInt, seenDigits := true, false // inInt: still in the integer part (decimal point not seen yet)
 	for i := 0; i < len(s); {
 		c := s[i]
 		switch {
 		case c == '"':
 			j := strings.IndexByte(s[i+1:], '"')
 			if j < 0 {
-				return nil // 引号未闭合
+				return nil // unclosed quote
 			}
 			lit.WriteString(s[i+1 : i+1+j])
 			i += j + 2
@@ -301,8 +305,9 @@ func parseNumeric(sec *section, s string) *section {
 				return nil
 			}
 			sym, locale := innerCurrency(s[i+2 : i+end])
-			// 只有语言标记（[$-409]）时不产生字面量；语言标记的首位数字
-			// 指定了本地化数字形状（[$-3000401]）的渲染不了，放弃该格式。
+			// A locale tag only ([$-409]) produces no literal; when the locale's first
+			// character selects a localized digit shape ([$-3000401]), it cannot be
+			// rendered, so abandon the format.
 			if sym == "" && locale != "" && !isASCIILetter(locale[0]) && locale[0] != '0' {
 				return nil
 			}
@@ -319,10 +324,11 @@ func parseNumeric(sec *section, s string) *section {
 				i += n
 				continue
 			}
-			// 整数位：占位之间夹着逗号即按千分位分组——Excel 恒按 3 位一组，
-			// 不随组内占位数变化（"#,##"、"0,0"、"0,00000" 都按 3 位，见 POI
-			// NumberFormatTests 的 Excel 期望值）；其后不再接占位的逗号是
-			// 千位缩放（每个 ÷1000）。
+			// Integer part: commas between placeholders enable thousands grouping --
+			// Excel always groups by 3 regardless of placeholder count per group
+			// ("#,##", "0,0", "0,00000" all use 3; see POI NumberFormatTests' Excel
+			// expectations); commas not followed by another placeholder are thousands
+			// scaling (each divides by 1000).
 			min, total, group := strings.Count(run, "0"), n, 0
 			k := i + n
 			for k+1 < len(s) && s[k] == ',' && isDigitPlaceholder(s[k+1]) {
@@ -347,7 +353,7 @@ func parseNumeric(sec *section, s string) *section {
 		case c == ',':
 			flush()
 			if inInt {
-				toks = append(toks, numTok{kind: 'L', text: ","}) // 占位之前的逗号是字面量
+				toks = append(toks, numTok{kind: 'L', text: ","}) // comma before any placeholder is a literal
 			} else {
 				sec.scale++
 			}
@@ -361,19 +367,19 @@ func parseNumeric(sec *section, s string) *section {
 			if end, lits, expMin, plus, ok := scanExponent(s[i+1:]); ok {
 				flush()
 				sec.exp = true
-				// E 与占位之间的字面量照常输出（"E+|" + "5"）。
+				// literals between E and placeholders are still output ("E+|" + "5").
 				toks = append(toks, numTok{kind: 'E', text: string(c) + lits, expMin: expMin, expPlus: plus})
 				i += 1 + end
 			} else {
-				lit.WriteByte(c) // 后面没有数位占位的 e/E 是字面量
+				lit.WriteByte(c) // e/E not followed by digit placeholders is a literal
 				i++
 			}
 		case c == '/':
-			return nil // 分数格式
+			return nil // fraction format
 		case isASCIILetter(c):
-			return nil // 数值段里的裸字母：日期记号已先行识别，其余（General 的本地化变体等）不支持
+			return nil // bare letter in a numeric section: date tokens were detected earlier; others (localized General variants, etc.) are unsupported
 		case c == '@':
-			i++ // 文本占位符：对数值无意义
+			i++ // text placeholder: meaningless for numbers
 		default:
 			lit.WriteByte(c)
 			i++
@@ -395,7 +401,7 @@ func parseNumeric(sec *section, s string) *section {
 
 func isDigitPlaceholder(c byte) bool { return c == '0' || c == '#' || c == '?' }
 
-// digitRunLen 返回从串首起的连续数位占位个数。
+// digitRunLen returns the count of consecutive digit placeholders from the start.
 func digitRunLen(s string) int {
 	i := 0
 	for i < len(s) && isDigitPlaceholder(s[i]) {
@@ -404,10 +410,12 @@ func digitRunLen(s string) int {
 	return i
 }
 
-// scanExponent 判断 E/e 之后是否为指数部分：可选正负号，隔字面量后
-// 须出现数位占位（Excel 允许 "E+字面量#"，POI NumberFormatApproxTests
-// 实测）。占位区内的逗号丢弃不计。返回占位区结束的下标（相对 rest）、
-// E 与占位之间的字面量、最少位数与是否带正号。
+// scanExponent checks whether an exponent part follows E/e: optional sign,
+// then digit placeholders (possibly after literals; Excel allows
+// "E+literal#", measured in POI NumberFormatApproxTests). Commas inside the
+// placeholder region are dropped. Returns the end index of the placeholder
+// region (relative to rest), the literals between E and placeholders, the
+// minimum digit count, and whether a plus sign is present.
 func scanExponent(rest string) (end int, lits string, expMin int, plus, ok bool) {
 	pos := 0
 	if rest != "" && (rest[0] == '+' || rest[0] == '-') {
@@ -417,7 +425,7 @@ func scanExponent(rest string) (end int, lits string, expMin int, plus, ok bool)
 	for j := pos; j < len(rest); {
 		if isDigitPlaceholder(rest[j]) {
 			lits = rest[pos:j]
-			// 占位与逗号的混合区：占位计数，逗号丢弃。
+			// Mixed placeholder/comma region: count placeholders, drop commas.
 			for j < len(rest) && (isDigitPlaceholder(rest[j]) || rest[j] == ',') {
 				if rest[j] != ',' {
 					if rest[j] == '0' {
@@ -429,13 +437,14 @@ func scanExponent(rest string) (end int, lits string, expMin int, plus, ok bool)
 			}
 			return end, lits, expMin, plus, true
 		}
-		j++ // 字面量：跳过继续找占位
+		j++ // literal: skip ahead looking for placeholders
 	}
 	return 0, "", 0, false, false
 }
 
-// innerCurrency 拆解 [$...] 标记里的内容（已去掉语法标记 $）：[$€-407]、
-// [$HKD $] 为货币符号与可选语言标记；[$-409] 只有语言标记。
+// innerCurrency splits bracket content [$...] (with the syntax marker $ already
+// removed): [$€-407] and [$HKD $] are currency symbol plus optional locale tag;
+// [$-409] is a locale tag only.
 func innerCurrency(inner string) (symbol, locale string) {
 	if k := strings.LastIndexByte(inner, '-'); k >= 0 {
 		return inner[:k], inner[k+1:]
@@ -443,7 +452,7 @@ func innerCurrency(inner string) (symbol, locale string) {
 	return inner, ""
 }
 
-// render 输出数值 v 在该格式下的显示文本。
+// render outputs the display text of value v under this format.
 func (f *excelFormat) render(v float64, date1904 bool) string {
 	idx, ok := f.pick(v)
 	if !ok {
@@ -452,8 +461,9 @@ func (f *excelFormat) render(v float64, date1904 bool) string {
 	return f.sections[idx].render(v, idx == 0, date1904)
 }
 
-// pick 选段：有条件段时取第一个条件成立的段，都不成立则取第一个
-// 无条件段；全部无条件时按符号取（负数用第二段、零用第三段）。
+// pick selects a section: with condition sections, take the first whose
+// condition holds; if none hold, take the first unconditional one. When all
+// are unconditional, select by sign (negative uses the second, zero the third).
 func (f *excelFormat) pick(v float64) (int, bool) {
 	hasCond := false
 	for i, sec := range f.sections {
@@ -481,7 +491,7 @@ func (f *excelFormat) pick(v float64) (int, bool) {
 	return 0, true
 }
 
-// matchCond 判断数值是否满足条件段。
+// matchCond reports whether the value satisfies the condition.
 func matchCond(op string, target, v float64) bool {
 	switch op {
 	case "=":
@@ -500,8 +510,10 @@ func matchCond(op string, target, v float64) bool {
 	return false
 }
 
-// render 输出数值在本段的显示文本。first 为本段是否是首段：首段承担
-// 负号（单段格式自动加负号），负数段的负号或括号由段内字面量给出。
+// render outputs the display text of the value in this section. first reports
+// whether this is the first section: the first section supplies the minus sign
+// (single-section formats add it automatically); negative sections get their
+// sign or parentheses from in-section literals.
 func (sec *section) render(v float64, first bool, date1904 bool) string {
 	switch sec.kind {
 	case secGeneral:
@@ -522,18 +534,19 @@ func (sec *section) render(v float64, first bool, date1904 bool) string {
 	return text
 }
 
-// renderNumber 渲染数值段的数位与字面量。v 可以是负数（由调用方加号）。
+// renderNumber renders digits and literals of a numeric section. v may be negative (the caller adds the sign).
 func (sec *section) renderNumber(v float64) string {
 	r := new(big.Rat)
 	if v != 0 {
-		// Excel 的显示精度是 15 位有效数字：先按它取十进制表示，再做
-		// 十进制四舍五入（2.675 显示 2.68，而不是按二进制值舍成 2.67）。
+		// Excel displays 15 significant digits: take the decimal representation at
+		// that precision, then round decimal half-up (2.675 displays as 2.68, not 2.67
+		// as binary rounding would give).
 		r.SetString(strconv.FormatFloat(math.Abs(v), 'e', 14, 64))
 	}
 	if sec.exp {
-		// 科学计数下 % 与千位缩放逗号不参与尾数缩放——指数按未缩放的
-		// 原值计算，记号仅作字面输出（"#%e+#" × 123456.789 显示
-		// "1%e+5"，Excel 实测同）。
+		// In scientific notation, % and thousands-scaling commas do not scale the
+		// mantissa -- the exponent is computed from the unscaled value, and the tokens
+		// are output literally ("#%e+#" x 123456.789 displays "1%e+5", matching Excel).
 	} else {
 		for i := 0; i < sec.pct; i++ {
 			r.Mul(r, new(big.Rat).SetInt64(100))
@@ -546,8 +559,8 @@ func (sec *section) renderNumber(v float64) string {
 	if sec.exp && v != 0 {
 		exp = decimalExponent(v)
 		if n := sec.intMax; n > 1 {
-			// 工程记数：指数取整数位个数的倍数（负指数向下取整，
-			// Excel 实测 -4 按 5 位整数显示为 -5）。
+			// Engineering notation: exponent is a multiple of the integer digit count
+			// (negative exponents round down; Excel shows -4 as -5 with 5 integer digits).
 			exp -= ((exp % n) + n) % n
 		}
 		if exp >= 0 {
@@ -558,14 +571,14 @@ func (sec *section) renderNumber(v float64) string {
 	}
 	intStr, decStr := roundHalfUp(r, sec.decMax)
 	if sec.exp && intStr == "" {
-		intStr = "0" // 科学计数的整数位至少一位（0 显示为 0.e+0）
+		intStr = "0" // scientific notation has at least one integer digit (0 displays as 0.e+0)
 	}
 	var b strings.Builder
 	for _, t := range sec.tokens {
 		switch t.kind {
 		case 'L':
 			if sec.exp && t.text == "," {
-				continue // 科学计数下的逗号不渲染
+				continue // commas are not rendered in scientific notation
 			}
 			b.WriteString(t.text)
 		case 'I':
@@ -594,7 +607,7 @@ func (sec *section) renderNumber(v float64) string {
 	return b.String()
 }
 
-// renderInt 渲染整数位：补足最少位数后按组大小加千分位。
+// renderInt renders the integer part: pad to minimum digits, then insert thousands separators by group size.
 func renderInt(intStr string, min, group int) string {
 	if n := min - len(intStr); n > 0 {
 		intStr = strings.Repeat("0", n) + intStr
@@ -612,7 +625,7 @@ func renderInt(intStr string, min, group int) string {
 	return intStr
 }
 
-// renderDec 渲染小数位：去掉可省的尾零，至少保留 min 位。
+// renderDec renders the fractional part: drop optional trailing zeros, keeping at least min digits.
 func renderDec(decStr string, min int) string {
 	for len(decStr) > min && strings.HasSuffix(decStr, "0") {
 		decStr = decStr[:len(decStr)-1]
@@ -620,8 +633,9 @@ func renderDec(decStr string, min int) string {
 	return decStr
 }
 
-// roundHalfUp 把非负分数四舍五入（远离零）到 decimals 位小数，返回
-// 不含前导零的整数位数字串（零为空串）与定长的小数位数字串。
+// roundHalfUp rounds a non-negative fraction half-up (away from zero) to
+// decimals places; returns the integer digit string without leading zeros
+// (empty for zero) and a fixed-length fractional digit string.
 func roundHalfUp(r *big.Rat, decimals int) (intStr, decStr string) {
 	num := new(big.Int).Set(r.Num())
 	if decimals > 0 {
@@ -641,14 +655,14 @@ func roundHalfUp(r *big.Rat, decimals int) (intStr, decStr string) {
 	return strings.TrimLeft(digits, "0"), ""
 }
 
-// decimalExponent 返回 v 的十进制数量级（最短表示 d.ddde±xx 的指数）。
+// decimalExponent returns v's decimal order of magnitude (exponent of the shortest d.ddde+/-xx form).
 func decimalExponent(v float64) int {
 	_, exp, _ := strings.Cut(strconv.FormatFloat(math.Abs(v), 'e', -1, 64), "e")
 	e, _ := strconv.Atoi(exp)
 	return e
 }
 
-// pow10 返回 10 的 n 次幂（n 非负）。
+// pow10 returns 10 to the n-th power (n non-negative).
 func pow10(n int) *big.Int {
 	if n < 0 {
 		n = 0
@@ -656,12 +670,13 @@ func pow10(n int) *big.Int {
 	return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(n)), nil)
 }
 
-// renderDate 输出日期/时间的 ISO 文本。与显示式不同，这是 owl 的约定：
-// 纯时间只输出时刻（不带 1900-01-01 的噪声日期），计时格式输出总时长
-// （[h]:mm:ss 的 26.5 小时是 26:30:00，不是 1900-01-01 02:30:00）。
+// renderDate outputs ISO text for dates/times. Unlike display style, this is
+// owl's convention: time-only outputs just the time (no noisy 1900-01-01 date),
+// and elapsed formats output total duration ([h]:mm:ss of 26.5 hours is
+// 26:30:00, not 1900-01-01 02:30:00).
 func renderDate(v float64, flags dateFlags, date1904 bool) string {
 	if v < 0 {
-		return formatNumber(v) // 负序列号无日期意义
+		return formatNumber(v) // negative serial has no date meaning
 	}
 	switch {
 	case flags.hasElapsed:
@@ -673,7 +688,7 @@ func renderDate(v float64, flags dateFlags, date1904 bool) string {
 	}
 	text := serialToText(v, date1904)
 	if flags.hasTime && v <= 2958465 && v == math.Trunc(v) {
-		text += " 00:00:00" // 日期时间格式：整日序列号也带时刻
+		text += " 00:00:00" // datetime format: whole-day serials also include a time
 	}
 	return text
 }

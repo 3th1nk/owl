@@ -1,6 +1,7 @@
-// Package officeart 解析旧版 Office 二进制格式（DOC/PPT）共用的
-// OfficeArt 记录与图片（BLIP/FBSE）解码：记录头与 PPT 记录同形
-// （ver/inst u16 + type u16 + len u32），version==0xF 为容器。
+// Package officeart parses the OfficeArt records and image (BLIP/FBSE)
+// decoding shared by legacy Office binary formats (DOC/PPT): record headers
+// have the same layout as PPT records (ver/inst u16 + type u16 + len u32),
+// and version==0xF marks a container.
 package officeart
 
 import (
@@ -11,7 +12,7 @@ import (
 	"io"
 )
 
-// OfficeArt 记录类型。
+// OfficeArt record types.
 const (
 	RecordDggContainer    = 0xF000
 	RecordBStoreContainer = 0xF001
@@ -37,14 +38,14 @@ const (
 	FOPTTableProperties = 0x039F
 	FOPTGroupShape      = 0x03BF
 
-	// ContainerVersion 为容器记录版本号（ver==0xF）。
+	// ContainerVersion is the container record version (ver==0xF).
 	ContainerVersion = 0xF
 )
 
-// maxImageBytes 为单张图片允许的最大字节数（解压后同样受限）。
+// maxImageBytes is the maximum byte size allowed for one image (also enforced after decompression).
 const maxImageBytes = 128 << 20
 
-// Record 为一条 OfficeArt 记录（Off 相对所在切片）。
+// Record is one OfficeArt record (Off is relative to its containing slice).
 type Record struct {
 	Off     int
 	Ver     int
@@ -53,7 +54,7 @@ type Record struct {
 	Payload []byte
 }
 
-// ReadRecord 读取 b[off:] 处的一条记录。
+// ReadRecord reads the record at b[off:].
 func ReadRecord(b []byte, off int) (Record, bool) {
 	r, ok, _ := recordAt(b, off, len(b))
 	return r, ok
@@ -81,7 +82,7 @@ func recordAt(b []byte, off, end int) (Record, bool, int) {
 	}, true, 8 + ln
 }
 
-// Children 返回 b 内全部直接子记录。
+// Children returns all direct child records in b.
 func Children(b []byte) []Record {
 	var out []Record
 	off := 0
@@ -96,7 +97,7 @@ func Children(b []byte) []Record {
 	return out
 }
 
-// Walk 深度优先遍历 b 内全部后代记录（容器 payload 递归，深度封顶）。
+// Walk traverses all descendant records in b depth-first (recursing into container payloads, depth capped).
 func Walk(b []byte, fn func(Record)) {
 	var walk func(b []byte, depth int)
 	walk = func(b []byte, depth int) {
@@ -119,7 +120,7 @@ func Walk(b []byte, fn func(Record)) {
 	walk(b, 0)
 }
 
-// FOPTProps 读取 FOPT/Tertiary FOPT 的简单属性（后出现者覆盖前值）。
+// FOPTProps returns the simple properties of FOPT/Tertiary FOPT; later occurrences override earlier ones.
 func FOPTProps(r Record) map[int]int {
 	props := map[int]int{}
 	n := r.Inst
@@ -135,7 +136,7 @@ func FOPTProps(r Record) map[int]int {
 	return props
 }
 
-// ShapeProps 合并 SpContainer 直接子级 FOPT（primary/tertiary）的简单属性。
+// ShapeProps merges the simple properties of the direct-child FOPT (primary/tertiary) records of an SpContainer.
 func ShapeProps(container []byte) map[int]int {
 	props := map[int]int{}
 	for _, c := range Children(container) {
@@ -148,7 +149,7 @@ func ShapeProps(container []byte) map[int]int {
 	return props
 }
 
-// Image 为从 BLIP/FBSE 解码出的原始图片。
+// Image is a raw image decoded from BLIP/FBSE.
 type Image struct {
 	Data      []byte
 	Ext       string // jpg/png/bmp/tiff/emf/wmf
@@ -157,7 +158,7 @@ type Image struct {
 	HeightEMU int32
 }
 
-// bitmapPayload 跳过 BLIP UID 与 tag，返回位图原始载荷。
+// bitmapPayload skips the BLIP UID and tag and returns the raw bitmap payload.
 func bitmapPayload(body []byte, inst int) ([]byte, bool) {
 	skip := 16 + 1
 	if inst == 0x46B || inst == 0x6E3 || inst == 0x6E1 || inst == 0x7A9 {
@@ -169,7 +170,7 @@ func bitmapPayload(body []byte, inst int) ([]byte, bool) {
 	return body[skip:], true
 }
 
-// ensureBMPHeader 为裸 DIB 补齐 BMP 文件头；无法推断时原样返回。
+// ensureBMPHeader prepends a BMP file header to a raw DIB; returns d unchanged if it cannot be inferred.
 func ensureBMPHeader(d []byte) []byte {
 	if len(d) < 4 || (d[0] == 'B' && d[1] == 'M') {
 		return d
@@ -200,7 +201,7 @@ func ensureBMPHeader(d []byte) []byte {
 	return out
 }
 
-// inflateBounded 尝试 raw deflate 与 zlib 两种窗口解压，输出受上限约束。
+// inflateBounded tries raw deflate and zlib window decompression with a bounded output size.
 func inflateBounded(payload []byte) ([]byte, bool) {
 	try := func(newReader func(io.Reader) (io.ReadCloser, error)) ([]byte, bool) {
 		zr, err := newReader(bytes.NewReader(payload))
@@ -220,7 +221,7 @@ func inflateBounded(payload []byte) ([]byte, bool) {
 	return try(func(r io.Reader) (io.ReadCloser, error) { return zlib.NewReader(r) })
 }
 
-// DecodeBLIP 解码常见位图与 EMF/WMF BLIP 记录。
+// DecodeBLIP decodes common bitmap and EMF/WMF BLIP records.
 func DecodeBLIP(r Record) (Image, bool) {
 	switch r.Type {
 	case RecordBLIPJPEG, RecordBLIPPNG, RecordBLIPDIB, RecordBLIPTIFF:
@@ -280,9 +281,10 @@ func DecodeBLIP(r Record) (Image, bool) {
 	return Image{}, false
 }
 
-// DecodeBSE 从 FBSE body 的内嵌或延迟 BLIP 中恢复图片：先取 body
-// 内嵌记录（名称长度字节 body[33] 之后），找不到再按延迟偏移取
-// delayStream 中的记录。
+// DecodeBSE recovers an image from the embedded or delayed BLIP in an FBSE
+// body: first tries the record embedded in the body (after the name-length
+// byte body[33]), then falls back to the record in delayStream at the delayed
+// offset.
 func DecodeBSE(body []byte, delayStream []byte) (Image, bool) {
 	if len(body) < 36 {
 		return Image{}, false
@@ -315,8 +317,9 @@ func DecodeBSE(body []byte, delayStream []byte) (Image, bool) {
 	return Image{}, false
 }
 
-// FirstBLIP 深度优先返回一段 OfficeArt 数据中的首个可解码图片
-// （BSE 或 BLIP）。delayStream 供延迟存储的 BSE 解析，可为 nil。
+// FirstBLIP returns the first decodable image (BSE or BLIP) in an OfficeArt
+// buffer in depth-first order. delayStream is used for delayed BSE storage and
+// may be nil.
 func FirstBLIP(art []byte, delayStream []byte) (Image, bool) {
 	var out Image
 	found := false
@@ -337,19 +340,20 @@ func FirstBLIP(art []byte, delayStream []byte) (Image, bool) {
 	return out, found
 }
 
-// Shape 为 SpContainer 提取出的形状基本信息（DOC 浮动图片与 PPT
-// 共用口径：FSP 的 shape id、FOPT 的 pib 与隐藏标志）。
+// Shape is the basic shape info extracted from an SpContainer (shared
+// convention for DOC floating images and PPT: FSP shape id, FOPT pib and
+// hidden flag).
 type Shape struct {
 	ID      int
 	HasID   bool
 	Pib     int
 	HasPib  bool
 	Hidden  bool
-	Type    int // FSP 实例值（MSOSPT 形状类型）
+	Type    int // FSP instance value (MSOSPT shape type)
 	Payload []byte
 }
 
-// ShapeFromContainer 解析单个 SpContainer 记录（payload 为容器体）。
+// ShapeFromContainer parses a single SpContainer record (container is the container body).
 func ShapeFromContainer(container []byte) (Shape, bool) {
 	var sh Shape
 	found := false

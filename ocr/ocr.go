@@ -1,19 +1,21 @@
-// Package ocr 提供纯 Go 的 OCR 引擎（PP-OCRv6 small 三件套 + SLANet-plus
-// 表格结构识别，gomlx 推理），是本库唯一的公开子包：依赖重，仅在业务方
-// 需要处理扫描件或表格结构识别时引入。
+// Package ocr provides a pure-Go OCR engine (PP-OCRv6 small three-model set +
+// SLANet-plus table structure recognition, gomlx inference), the library's only
+// public subpackage: it carries heavy dependencies, so import it only when the
+// caller needs to process scans or recognize table structure.
 //
-// 性能前提：gomlx 的 SIMD 卷积核以 GOEXPERIMENT=simd 构建标志门控，不设置时
-// 被静默编译掉（无任何告警，速度慢一到两个数量级）。非 SIMD 构建同样可用
-// （缺省不报错），用 Capabilities 判断当前生效的核级别。
+// Performance note: gomlx's SIMD convolution kernels are gated by the
+// GOEXPERIMENT=simd build flag; without it they are silently compiled out (no
+// warning, one to two orders of magnitude slower). Non-SIMD builds still work
+// (no error by default); use Capabilities to query the active kernel level.
 package ocr
 
-// FeatureLevel 描述当前构建生效的核级别。
+// FeatureLevel describes the kernel level active in the current build.
 type FeatureLevel struct {
-	// SIMD 表示是否以 GOEXPERIMENT=simd 构建（gomlx SIMD 核生效）。
+	// SIMD reports whether the build used GOEXPERIMENT=simd (gomlx SIMD kernels active).
 	SIMD bool
 }
 
-// Capabilities 返回当前构建生效的核级别。
+// Capabilities returns the kernel level active in the current build.
 func Capabilities() FeatureLevel {
 	return FeatureLevel{SIMD: simdEnabled}
 }

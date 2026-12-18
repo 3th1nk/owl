@@ -1,7 +1,9 @@
-// Package geom 实现文本检测后处理所需的多边形几何:连通域轮廓提取、
-// 最小面积外接矩形、周长/面积、圆角外扩、多边形栅格化均值与排序。
-// 语义对齐 OpenCV(findContours RETR_LIST/CHAIN_APPROX_SIMPLE、minAreaRect、
-// arcLength、contourArea)与 Clipper 的 JT_ROUND 偏移;对齐依据见各函数注释。
+// Package geom implements polygon geometry for text-detection post-processing:
+// connected-component contour extraction, minimum-area bounding rectangles,
+// perimeter/area, round-corner offsetting, polygon rasterized mean, and sorting.
+// Semantics align with OpenCV (findContours RETR_LIST/CHAIN_APPROX_SIMPLE,
+// minAreaRect, arcLength, contourArea) and Clipper's JT_ROUND offset; see each
+// function's comment for the alignment basis.
 package geom
 
 import (
@@ -9,18 +11,19 @@ import (
 	"sort"
 )
 
-// Point 为整数坐标点(OpenCV 轮廓点为像素坐标)。
+// Point is an integer coordinate point (OpenCV contour points are pixel coords).
 type Point struct{ X, Y int }
 
-// Rect 为最小面积外接矩形(语义对应 cv2.RotatedRect)。
+// Rect is a minimum-area bounding rectangle (semantically cv2.RotatedRect).
 type Rect struct {
-	Cx, Cy float64 // 中心
-	W, H   float64 // 边长
-	Theta  float64 // W 边的方向角(弧度)
+	Cx, Cy float64 // center
+	W, H   float64 // side lengths
+	Theta  float64 // angle of the W edge (radians)
 }
 
-// MinAreaRect 返回点集的最小面积外接矩形。顺序无关(仅依赖凸包),
-// 对 OpenCV 的 contour 点集(边界像素)与其凸包一致。
+// MinAreaRect returns the minimum-area bounding rectangle of a point set.
+// Order-independent (depends only on the convex hull); matches OpenCV for
+// contour point sets (boundary pixels) and their convex hull.
 func MinAreaRect(pts []Point) Rect {
 	if len(pts) == 0 {
 		return Rect{}
@@ -48,7 +51,7 @@ func MinAreaRect(pts []Point) Rect {
 		if ln == 0 {
 			continue
 		}
-		ex, ey = ex/ln, ey/ln // 凸包边的单位向量
+		ex, ey = ex/ln, ey/ln // unit vector of the hull edge
 		minU, maxU, minV, maxV := math.Inf(1), math.Inf(-1), math.Inf(1), math.Inf(-1)
 		for _, pt := range hull {
 			u := float64(pt.X)*ex + float64(pt.Y)*ey
@@ -72,10 +75,11 @@ func MinAreaRect(pts []Point) Rect {
 	return best
 }
 
-// BoxPoints 返回矩形的四角(语义对应 cv2.boxPoints 的四角集合;
-// 顺序在消费方 get_mini_boxes 中按 x 重排,此处以边的方向顺序给出)。
+// BoxPoints returns the rectangle's four corners (same set as cv2.boxPoints;
+// the consumer get_mini_boxes reorders them by x; here they are given in edge
+// direction order).
 func (r Rect) BoxPoints() [4][2]float64 {
-	// 角 = 中心 ± e·(W/2) ± n·(H/2),e 为 W 边方向、n 为其法向(H 边方向)
+	// corner = center +/- e*(W/2) +/- n*(H/2), e is the W-edge direction, n its normal (H-edge direction)
 	ex, ey := math.Cos(r.Theta), math.Sin(r.Theta)
 	hx, hy := -ey, ex
 	hw, hh := r.W/2, r.H/2
@@ -88,7 +92,8 @@ func (r Rect) BoxPoints() [4][2]float64 {
 	}
 }
 
-// ConvexHull 返回点集凸包(Andrew 单调链,逆时针,无共线点)。
+// convexHull returns the convex hull of a point set (Andrew monotone chain,
+// counter-clockwise, no collinear points).
 func convexHull(pts []Point) []Point {
 	if len(pts) < 3 {
 		out := append([]Point(nil), pts...)
@@ -107,7 +112,7 @@ func convexHull(pts []Point) []Point {
 		}
 		return p[i].Y < p[j].Y
 	})
-	// 去重
+	// deduplicate
 	uniq := p[:1]
 	for _, q := range p[1:] {
 		if q != uniq[len(uniq)-1] {
@@ -141,7 +146,7 @@ func convexHull(pts []Point) []Point {
 	return append(lo, up...)
 }
 
-// PolyArea 计算多边形面积(shoelace,绝对值;语义对应 cv2.contourArea)。
+// PolyArea computes polygon area (shoelace, absolute value; matches cv2.contourArea).
 func PolyArea(pts [][2]float64) float64 {
 	var a float64
 	for i := range pts {
@@ -151,7 +156,7 @@ func PolyArea(pts [][2]float64) float64 {
 	return math.Abs(a) / 2
 }
 
-// PolyPerimeter 计算闭合多边形周长(语义对应 cv2.arcLength(closed=true))。
+// PolyPerimeter computes the closed polygon perimeter (matches cv2.arcLength(closed=true)).
 func PolyPerimeter(pts [][2]float64) float64 {
 	var l float64
 	for i := range pts {
@@ -161,23 +166,25 @@ func PolyPerimeter(pts [][2]float64) float64 {
 	return l
 }
 
-// OffsetRound 对凸多边形做 JT_ROUND 外扩(语义对应 pyclipper
-// PyclipperOffset + AddPath(JT_ROUND, ET_CLOSEDPOLYGON) + Execute(delta))。
-// 输入与输出均为整数坐标(pyclipper 内部按整数坐标工作);凸角加圆弧近似,
-// 凹角直接交点。圆弧步数按 Clipper 的 ArcTolerance 公式(缺省容差 0.25)。
+// OffsetRound offsets a convex polygon with JT_ROUND (matches pyclipper
+// PyclipperOffset + AddPath(JT_ROUND, ET_CLOSEDPOLYGON) + Execute(delta)).
+// Input and output are integer coordinates (pyclipper works in integer coords);
+// convex corners get a circular-arc approximation, reflex corners direct
+// intersections. Arc step count follows Clipper's ArcTolerance formula (default
+// tolerance 0.25).
 func OffsetRound(poly [][2]float64, delta float64) [][2]float64 {
 	n := len(poly)
 	if n < 3 || delta <= 0 {
 		return nil
 	}
-	// 保证外环方向为逆时针(Clipper 对正方向环外扩)
+	// ensure the outer ring is counter-clockwise (Clipper offsets positive-orientation rings outward)
 	area := PolyArea(poly)
 	if signedArea(poly) < 0 {
 		reverse(poly)
 		_ = area
 	}
-	// 每条边的外法线与偏移边
-	edges := make([][4]float64, n) // 偏移后的边 (x1,y1,x2,y2)
+	// outward normal and offset edge for each edge
+	edges := make([][4]float64, n) // offset edge (x1,y1,x2,y2)
 	norms := make([][2]float64, n)
 	for i := 0; i < n; i++ {
 		j := (i + 1) % n
@@ -186,7 +193,7 @@ func OffsetRound(poly [][2]float64, delta float64) [][2]float64 {
 		if ln == 0 {
 			return nil
 		}
-		nx, ny := ey/ln, -ex/ln // 逆时针环的外法线(右侧)
+		nx, ny := ey/ln, -ex/ln // outward normal of a CCW ring (right side)
 		if signedArea(poly) < 0 {
 			nx, ny = -nx, -ny
 		}
@@ -200,8 +207,8 @@ func OffsetRound(poly [][2]float64, delta float64) [][2]float64 {
 	for i := 0; i < n; i++ {
 		j := (i + 1) % n
 		ax2, ay2 := edges[i][2], edges[i][3]
-		// 顶点 poly[j] 处的偏移连接:凸角加圆弧(边 i 法线 → 边 j 法线),
-		// 圆心为原顶点、半径 delta
+		// offset join at vertex poly[j]: convex corner gets an arc (edge i normal ->
+		// edge j normal), centered at the original vertex with radius delta
 		vx1, vy1 := norms[i][0], norms[i][1]
 		vx2, vy2 := norms[j][0], norms[j][1]
 		cross := vx1*vy2 - vy1*vx2
@@ -211,7 +218,7 @@ func OffsetRound(poly [][2]float64, delta float64) [][2]float64 {
 			ang += 2 * math.Pi
 		}
 		if ang < 1e-9 {
-			// 平行(直边):取交点(即偏移边端点)
+			// parallel (straight edge): take the intersection (the offset edge endpoint)
 			out = append(out, [2]float64{ax2, ay2})
 			continue
 		}
@@ -228,8 +235,8 @@ func OffsetRound(poly [][2]float64, delta float64) [][2]float64 {
 	return out
 }
 
-// arcSteps 按 Clipper 的圆弧步数公式:steps = ceil(pi / acos(1 - tol/|delta|)),
-// tol 取 pyclipper/Clipper 缺省 ArcTolerance 0.25。
+// arcSteps follows Clipper's arc step formula: steps = ceil(pi / acos(1 - tol/|delta|)),
+// with tol = pyclipper/Clipper default ArcTolerance 0.25.
 func arcSteps(delta, ang float64) int {
 	const tol = 0.25
 	d := math.Abs(delta)
@@ -262,14 +269,16 @@ func reverse(pts [][2]float64) {
 	}
 }
 
-// Contours 提取二值图(非零为前景)的全部轮廓点集,语义对齐
-// cv2.findContours(RETR_LIST):前景外边界与内孔边界(均为前景像素),
-// 外边界按 8 连通、孔按 4 连通背景。顺序无关(消费方仅做 minAreaRect)。
+// Contours extracts all contour point sets from a binary image (non-zero is
+// foreground), matching cv2.findContours(RETR_LIST): foreground outer boundaries
+// and inner hole boundaries (both foreground pixels), with 8-connected foreground
+// and 4-connected background for holes. Order-independent (consumers only run
+// minAreaRect).
 func Contours(bitmap []uint8, w, h int) [][]Point {
 	fg := func(x, y int) bool {
 		return x >= 0 && x < w && y >= 0 && y < h && bitmap[y*w+x] != 0
 	}
-	// 前景 8 连通域标记
+	// label 8-connected foreground components
 	label := make([]int, w*h)
 	labels := 0
 	for y := 0; y < h; y++ {
@@ -295,7 +304,7 @@ func Contours(bitmap []uint8, w, h int) [][]Point {
 			}
 		}
 	}
-	// 背景从图像边界 flood fill(4 连通);未达背景即孔
+	// flood-fill background from image borders (4-connected); unreached background is a hole
 	fill := make([]bool, w*h)
 	stack := make([]Point, 0, w*h/4)
 	push := func(x, y int) {
@@ -322,7 +331,7 @@ func Contours(bitmap []uint8, w, h int) [][]Point {
 	}
 
 	var out [][]Point
-	// 每个前景连通域一条外边界(域内与非本域像素 4 邻接的像素)
+	// one outer boundary per foreground component (pixels 4-adjacent to non-component pixels)
 	byLabel := map[int][]Point{}
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
@@ -345,7 +354,7 @@ func Contours(bitmap []uint8, w, h int) [][]Point {
 	for _, pts := range byLabel {
 		out = append(out, pts)
 	}
-	// 孔:未从边界到达的背景像素按 4 连通分组,每孔一条边界(邻接前景像素)
+	// holes: group unreached background pixels by 4-connectivity; one boundary per hole (foreground pixels adjacent to it)
 	holeLabel := make([]int, w*h)
 	holes := 0
 	for y := 0; y < h; y++ {
@@ -396,8 +405,8 @@ func Contours(bitmap []uint8, w, h int) [][]Point {
 	return out
 }
 
-// ScoreInsideBox 计算 bitmap 在多边形内(含边界)的像素均值
-// (语义对应 box_score_fast 的 fillPoly + cv2.mean)。
+// ScoreInsideBox computes the mean of bitmap pixels inside the polygon (boundary
+// included), matching box_score_fast's fillPoly + cv2.mean.
 func ScoreInsideBox(bitmap []float32, w, h int, poly [][2]float64) float64 {
 	xmin := math.Floor(minX(poly))
 	if xmin < 0 {
@@ -432,7 +441,7 @@ func ScoreInsideBox(bitmap []float32, w, h int, poly [][2]float64) float64 {
 }
 
 func pointInPoly(px, py float64, poly [][2]float64) bool {
-	// 边界(点在线段上)视为内部
+	// boundary (point on segment) counts as inside
 	n := len(poly)
 	for i := 0; i < n; i++ {
 		a, b := poly[i], poly[(i+1)%n]
@@ -494,8 +503,8 @@ func maxY(p [][2]float64) float64 {
 	return m
 }
 
-// MiniBoxes 对应 paddlex 的 get_mini_boxes:minAreaRect → boxPoints →
-// 按 x 排序 → 4 点规范化;返回点与短边。
+// MiniBoxes matches paddlex's get_mini_boxes: minAreaRect -> boxPoints -> sort
+// by x -> normalize the 4 points; returns points and the short-side length.
 func MiniBoxes(pts []Point) ([4][2]float64, float64) {
 	r := MinAreaRect(pts)
 	corners := r.BoxPoints()
@@ -519,7 +528,7 @@ func MiniBoxes(pts []Point) ([4][2]float64, float64) {
 	return box, sside
 }
 
-// SortQuad 对应 SortQuadBoxes:按左上角 (y,x) 排序,近行(<10px)冒泡按 x。
+// SortQuad matches SortQuadBoxes: sort by top-left corner (y,x), then bubble by x for near rows (<10px).
 func SortQuad(polys [][4][2]float64) {
 	sort.SliceStable(polys, func(i, j int) bool {
 		if polys[i][0][1] != polys[j][0][1] {

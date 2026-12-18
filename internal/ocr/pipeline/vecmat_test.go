@@ -1,8 +1,9 @@
 package pipeline
 
-// vecMat 分片路径与串行路径的位级一致性：多核分片后每个输出元素的累加
-// 顺序若与串行不同，末位舍入差异会让公式 token 序列与 ort 对拍漂移。
-// 本测试锁死"逐位相同"这一约束。
+// Bit-level consistency between the vecMat sharded and serial paths: if each
+// output element's accumulation order differs after multi-core sharding,
+// last-bit rounding differences make formula token sequences drift against ort
+// cross-check. This test locks in the "bit-identical" constraint.
 
 import (
 	"math/rand"
@@ -28,13 +29,13 @@ func TestVecMatRangeMatchesVecMat(t *testing.T) {
 			got := make([]float32, outN)
 			want := make([]float32, outN)
 			vecMat(x, w, bias, want)
-			// 分片路径：两段区间写回同一输出（out/bias 传全量，区间用绝对下标）
+			// sharded path: two ranges write back to the same output (out/bias passed in full, ranges use absolute indices)
 			half := outN / 2
 			vecMatRange(x, w, outN, 0, half, bias, got)
 			vecMatRange(x, w, outN, half, outN, bias, got)
 			for i := range want {
 				if got[i] != want[i] {
-					t.Fatalf("in=%d outN=%d 输出 %d 不一致: 分片 %v vs 串行 %v", in, outN, i, got[i], want[i])
+					t.Fatalf("in=%d outN=%d output %d mismatch: sharded %v vs serial %v", in, outN, i, got[i], want[i])
 				}
 			}
 		}

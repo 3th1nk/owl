@@ -1,7 +1,8 @@
 package owl
 
-// 根包侧公式导出测试：MathML 渲染形态、DOCX 公式 OMML 内嵌回读
-// （升级为 LabelFormula）、HTML/EPUB MathML 内嵌与降级。
+// Root-package formula export tests: MathML rendering shape, DOCX formula
+// embedded as OMML and read back (upgraded to LabelFormula), HTML/EPUB
+// MathML embedding and fallback.
 
 import (
 	"archive/zip"
@@ -10,8 +11,9 @@ import (
 	"testing"
 )
 
-// TestDOCXFormulaOMMLRoundTrip DOCX 导出公式为 OMML，owl 读方向回读
-// 升级为 LabelFormula 且文本还原（reader 符号为 Unicode 形态）。
+// TestDOCXFormulaOMMLRoundTrip: DOCX exports formulas as OMML; reading back
+// through owl upgrades them to LabelFormula and restores text (reader
+// symbols come in Unicode form).
 func TestDOCXFormulaOMMLRoundTrip(t *testing.T) {
 	doc := &Document{Schema: SchemaVersion, Root: 0, Nodes: []*Node{{ID: 0, Type: LabelGroup, Group: &Group{Kind: GroupRoot}}}}
 	doc.Source = Source{Name: "math.pdf", SHA256: "aabb"}
@@ -27,24 +29,25 @@ func TestDOCXFormulaOMMLRoundTrip(t *testing.T) {
 	}
 	back, err := Parse(t.Context(), NewSource("math.docx", bytes.NewReader(buf.Bytes())))
 	if err != nil {
-		t.Fatalf("回读解析失败: %v", err)
+		t.Fatalf("parse readback: %v", err)
 	}
 	formulas := 0
 	Walk(back, func(n *Node) bool {
 		if n.Type == LabelFormula {
 			formulas++
-			if n.Text != `\frac{a}{b}+\alpha` { // reader 输出规范形态为宏
-				t.Errorf("公式往返不符: %q（reader 符号为 Unicode 形态）", n.Text)
+			if n.Text != `\frac{a}{b}+\alpha` { // reader emits canonical form as macros
+				t.Errorf("formula round-trip mismatch: %q (reader symbols are Unicode form)", n.Text)
 			}
 		}
 		return true
 	})
 	if formulas != 1 {
-		t.Errorf("公式块 %d 个，期望 1", formulas)
+		t.Errorf("formula blocks = %d, want 1", formulas)
 	}
 }
 
-// TestHTMLFormulaMathML HTML 导出公式为 MathML（解析失败降级原文）。
+// TestHTMLFormulaMathML: HTML exports formulas as MathML (parse failure
+// falls back to raw text).
 func TestHTMLFormulaMathML(t *testing.T) {
 	doc := &Document{Schema: SchemaVersion, Root: 0, Nodes: []*Node{{ID: 0, Type: LabelGroup, Group: &Group{Kind: GroupRoot}}}}
 	doc.Source = Source{Name: "m"}
@@ -55,19 +58,20 @@ func TestHTMLFormulaMathML(t *testing.T) {
 		doc.AddChild(doc.Root, id)
 	}
 	mk(`\frac{a}{b}`)
-	mk(`{未闭合`)
+	mk(`{unclosed`)
 	out := HTML(doc)
 	if !strings.Contains(out, `<math xmlns="http://www.w3.org/1998/Math/MathML">`) {
-		t.Errorf("HTML 缺少 MathML:\n%s", out)
+		t.Errorf("HTML missing MathML:\n%s", out)
 	}
 	if !strings.Contains(out, "<mfrac><mrow>") {
-		t.Errorf("HTML 缺少 mfrac")
+		t.Errorf("HTML missing mfrac")
 	}
-	if !strings.Contains(out, "$${未闭合$$") {
-		t.Errorf("解析失败公式应降级为原文")
+	if !strings.Contains(out, "$${unclosed$$") {
+		t.Errorf("unparseable formula should fall back to raw text")
 	}
-	// EPUB 同通道：MathML 片段进 content.xhtml（zip 条目 deflate 压缩，
-	// 须解压后查——对压缩字节找明文是假阴性）。
+	// EPUB same channel: MathML fragments go into content.xhtml (zip entries
+	// are deflate-compressed; must decompress before searching -- searching
+	// plaintext in compressed bytes is a false negative).
 	var buf bytes.Buffer
 	if err := EPUB(doc, &buf); err != nil {
 		t.Fatalf("EPUB: %v", err)
@@ -78,17 +82,17 @@ func TestHTMLFormulaMathML(t *testing.T) {
 	}
 	content := string(mustZipFile(zr, "OEBPS/content.xhtml"))
 	if !strings.Contains(content, "<mfrac><mrow>") {
-		t.Errorf("EPUB 缺少 MathML:\n%s", content)
+		t.Errorf("EPUB missing MathML:\n%s", content)
 	}
 }
 
-// TestLatexToMathML 转换基础形态（mn/mi/msup 分标签）。
+// TestLatexToMathML: basic conversion shapes (mn/mi/msup separate tags).
 func TestLatexToMathML(t *testing.T) {
 	mml := latexToMathML(`x^{2}`)
 	if !strings.Contains(mml, "<msup>") || !strings.Contains(mml, "<mi>x</mi>") || !strings.Contains(mml, "<mn>2</mn>") {
-		t.Errorf("MathML 形态不符: %s", mml)
+		t.Errorf("unexpected MathML shape: %s", mml)
 	}
 	if latexToMathML(`\frac`) != "" {
-		t.Errorf("非法输入应返回空串")
+		t.Errorf("invalid input should return empty string")
 	}
 }

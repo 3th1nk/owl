@@ -9,7 +9,7 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// buildDocx 构造最小 DOCX 包。
+// buildDocx builds a minimal DOCX package.
 func buildDocx(t *testing.T, entries map[string]string) *ooxml.Package {
 	t.Helper()
 	var buf bytes.Buffer
@@ -43,32 +43,33 @@ const stylesXML = `<?xml version="1.0"?><styles xmlns:w="urn:test">
 </styles>`
 
 const documentXML = `<?xml version="1.0"?><doc xmlns:w="urn:test"><w:body>
-<w:p><w:pPr><w:pStyle w:val="T1"/></w:pPr><w:r><w:t>文档标题</w:t></w:r></w:p>
-<w:p><w:r><w:t>正文段落</w:t></w:r><w:r><w:t>带 结尾</w:t></w:r><w:r><w:tab/><w:t>制表</w:t></w:r></w:p>
-<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="7"/></w:numPr></w:pPr><w:r><w:t>列表甲</w:t></w:r></w:p>
-<w:p><w:pPr><w:numPr><w:numId w:val="7"/></w:numPr></w:pPr><w:r><w:t>列表乙</w:t></w:r></w:p>
+<w:p><w:pPr><w:pStyle w:val="T1"/></w:pPr><w:r><w:t>Document Title</w:t></w:r></w:p>
+<w:p><w:r><w:t>Body text</w:t></w:r><w:r><w:t> with end</w:t></w:r><w:r><w:tab/><w:t>Tab</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="7"/></w:numPr></w:pPr><w:r><w:t>List A</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:numId w:val="7"/></w:numPr></w:pPr><w:r><w:t>List B</w:t></w:r></w:p>
 <w:p><w:r><w:drawing><a:blip r:embed="rImg1"/></w:drawing></w:r></w:p>
 <w:tbl><w:tr>
-<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>横跨格</w:t></w:r></w:p></w:tc>
-<w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>纵起</w:t></w:r></w:p></w:tc>
+<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Span cell</w:t></w:r></w:p></w:tc>
+<w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>VMerge start</w:t></w:r></w:p></w:tc>
 </w:tr><w:tr>
-<w:tc><w:p><w:r><w:t>普通格</w:t></w:r></w:p></w:tc>
-<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>续格</w:t></w:r></w:p></w:tc>
+<w:tc><w:p><w:r><w:t>Plain cell</w:t></w:r></w:p></w:tc>
+<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>Continuation cell</w:t></w:r></w:p></w:tc>
 </w:tr></w:tbl>
-<w:sdt><w:sdtContent><w:p><w:r><w:t>控件内文本</w:t></w:r></w:p></w:sdtContent></w:sdt>
+<w:sdt><w:sdtContent><w:p><w:r><w:t>SDT text</w:t></w:r></w:p></w:sdtContent></w:sdt>
 <w:sectPr><w:headerReference w:type="default" r:id="rH1"/></w:sectPr>
 </body></doc>`
 
-// 修订（接受修订的最终视图）：w:ins/w:moveTo 为正文，w:del/w:moveFrom 剔除；
-// 表格行/单元格级 del 同样剔除；行首 gridBefore 记入 TRow.GridBefore。
+// Revisions (final view after accepting revisions): w:ins/w:moveTo are body
+// text, w:del/w:moveFrom are dropped; table row/cell-level del are likewise
+// dropped; gridBefore at the row start is recorded in TRow.GridBefore.
 const revisionXML = `<?xml version="1.0"?><doc xmlns:w="urn:test"><w:body>
-<w:p><w:ins><w:r><w:t>插入文本</w:t></w:r><w:del><w:r><w:delText>段内已删</w:delText></w:r></w:del><w:moveFrom><w:r><w:t>移走来</w:t></w:r></w:moveFrom><w:moveTo><w:r><w:t>移到此</w:t></w:r></w:moveTo></w:p>
-<w:p><w:r><w:t>保留段</w:t></w:r></w:p>
-<w:del><w:p><w:r><w:t>整段已删</w:t></w:r></w:p></w:del>
-<w:p><w:r><w:drawing><wps:txbx><w:txbxContent><w:p><w:del><w:r><w:t>框内已删</w:t></w:r></w:del></w:p><w:p><w:r><w:t>框内保留</w:t></w:r></w:p></w:txbxContent></wps:txbx></w:drawing></w:r></w:p>
-<w:tbl><w:tr><w:trPr><w:del/></w:trPr><w:tc><w:p><w:r><w:t>整行已删</w:t></w:r></w:p></w:tc></w:tr>
-<w:tr><w:trPr><w:gridBefore w:val="2"/></w:trPr><w:tc><w:p><w:r><w:t>缩进格</w:t></w:r></w:p></w:tc></w:tr>
-<w:tr><w:tc><w:tcPr><w:cellDel/></w:tcPr><w:p><w:r><w:t>格已删</w:t></w:r></w:p></w:tc><w:tc><w:del><w:p><w:r><w:t>格内已删</w:t></w:r></w:p></w:del><w:p><w:r><w:t>格内保留</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+<w:p><w:ins><w:r><w:t>Inserted </w:t></w:r><w:del><w:r><w:delText>Deleted in paragraph</w:delText></w:r></w:del><w:moveFrom><w:r><w:t>Moved from</w:t></w:r></w:moveFrom><w:moveTo><w:r><w:t>Moved here</w:t></w:r></w:moveTo></w:p>
+<w:p><w:r><w:t>Kept paragraph</w:t></w:r></w:p>
+<w:del><w:p><w:r><w:t>Deleted paragraph</w:t></w:r></w:p></w:del>
+<w:p><w:r><w:drawing><wps:txbx><w:txbxContent><w:p><w:del><w:r><w:t>Deleted in box</w:t></w:r></w:del></w:p><w:p><w:r><w:t>Kept in box</w:t></w:r></w:p></w:txbxContent></wps:txbx></w:drawing></w:r></w:p>
+<w:tbl><w:tr><w:trPr><w:del/></w:trPr><w:tc><w:p><w:r><w:t>Deleted row</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:trPr><w:gridBefore w:val="2"/></w:trPr><w:tc><w:p><w:r><w:t>Indented cell</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:tcPr><w:cellDel/></w:tcPr><w:p><w:r><w:t>Deleted cell</w:t></w:r></w:p></w:tc><w:tc><w:del><w:p><w:r><w:t>Deleted in cell</w:t></w:r></w:p></w:del><w:p><w:r><w:t>Kept in cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
 </body></doc>`
 
 func testPackage(t *testing.T) *ooxml.Package {
@@ -78,30 +79,30 @@ func testPackage(t *testing.T) *ooxml.Package {
 		"word/document.xml":            documentXML,
 		"word/_rels/document.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/><Relationship Id="rH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rC1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/><Relationship Id="rFn1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/></Relationships>`,
 		"word/styles.xml":              stylesXML,
-		"word/header1.xml":             `<?xml version="1.0"?><hdr xmlns:w="urn:test"><w:p><w:r><w:t>页眉文字</w:t></w:r></w:p></hdr>`,
-		"word/comments.xml":            `<?xml version="1.0"?><comments xmlns:w="urn:test"><w:comment w:id="1"><w:p><w:r><w:t>批注内容</w:t></w:r></w:p></w:comment></comments>`,
-		"word/footnotes.xml":           `<?xml version="1.0"?><footnotes xmlns:w="urn:test"><w:footnote w:type="separator" w:id="-1"><w:p/></w:footnote><w:footnote w:id="1"><w:p><w:r><w:t>脚注文字</w:t></w:r></w:p></w:footnote></footnotes>`,
+		"word/header1.xml":             `<?xml version="1.0"?><hdr xmlns:w="urn:test"><w:p><w:r><w:t>Header text</w:t></w:r></w:p></hdr>`,
+		"word/comments.xml":            `<?xml version="1.0"?><comments xmlns:w="urn:test"><w:comment w:id="1"><w:p><w:r><w:t>Comment text</w:t></w:r></w:p></w:comment></comments>`,
+		"word/footnotes.xml":           `<?xml version="1.0"?><footnotes xmlns:w="urn:test"><w:footnote w:type="separator" w:id="-1"><w:p/></w:footnote><w:footnote w:id="1"><w:p><w:r><w:t>Footnote text</w:t></w:r></w:p></w:footnote></footnotes>`,
 	})
 }
 
 func TestStylesHeadingLevels(t *testing.T) {
 	p := testPackage(t)
 	s := ReadStyles(p, "word/document.xml")
-	cases := map[string]int{"T1": 0, "T2": 1, "H9": 8, "Body": -1, "不存在": -1}
+	cases := map[string]int{"T1": 0, "T2": 1, "H9": 8, "Body": -1, "Missing": -1}
 	for id, want := range cases {
 		if got := s.OutlineLevel(id); got != want {
-			t.Errorf("OutlineLevel(%q) = %d, 期望 %d", id, got, want)
+			t.Errorf("OutlineLevel(%q) = %d, want %d", id, got, want)
 		}
 	}
-	// styleId 兜底：styles.xml 无 "Heading3" 样式，构造直接测匹配函数。
+	// styleId fallback: styles.xml has no "Heading3" style, so test the matching function directly.
 	if got := styleIDHeadingLevel("Heading3"); got != 2 {
 		t.Errorf("styleIDHeadingLevel(Heading3) = %d", got)
 	}
 	if got := builtinHeadingLevel("  HEADING 2 "); got != 1 {
-		t.Errorf("builtinHeadingLevel 大小写与空白 = %d", got)
+		t.Errorf("builtinHeadingLevel case and whitespace = %d", got)
 	}
 	if got := builtinHeadingLevel("heading 12"); got != -1 {
-		t.Errorf("多位数字应拒绝 = %d", got)
+		t.Errorf("multi-digit heading number should be rejected = %d", got)
 	}
 }
 
@@ -112,50 +113,50 @@ func TestReadDocumentBlocks(t *testing.T) {
 		t.Fatalf("Read: %v", err)
 	}
 	if len(dx.Blocks) != 7 {
-		t.Fatalf("块数 = %d, 期望 7（含 sdt 穿透段）", len(dx.Blocks))
+		t.Fatalf("block count = %d, want 7 (including sdt descent paragraph)", len(dx.Blocks))
 	}
 	b0 := dx.Blocks[0].Para
-	if styles.OutlineLevel(b0.StyleID) != 0 || b0.Text != "文档标题" {
-		t.Errorf("标题段不符: %+v", b0)
+	if styles.OutlineLevel(b0.StyleID) != 0 || b0.Text != "Document Title" {
+		t.Errorf("heading paragraph mismatch: %+v", b0)
 	}
-	// 文本清洗：tab 保留。
-	if got := dx.Blocks[1].Para.Text; got != "正文段落带 结尾\t制表" {
-		t.Errorf("正文文本 = %q", got)
+	// Text cleaning: tab is preserved.
+	if got := dx.Blocks[1].Para.Text; got != "Body text with end\tTab" {
+		t.Errorf("body text = %q", got)
 	}
-	// 列表项：连续 numPr。
+	// List items: consecutive numPr.
 	l1, l2 := dx.Blocks[2].Para, dx.Blocks[3].Para
 	if !l1.IsListItem() || l1.NumID != 7 || l1.Level != 1 {
-		t.Errorf("列表甲不符: %+v", l1)
+		t.Errorf("List A mismatch: %+v", l1)
 	}
 	if !l2.IsListItem() || l2.Level != 0 {
-		t.Errorf("列表乙不符: %+v", l2)
+		t.Errorf("List B mismatch: %+v", l2)
 	}
-	// 图片引用经关系解析。
+	// Image references resolved via relationships.
 	if got := dx.Blocks[4].Para.Images; len(got) != 1 || got[0] != "word/media/image1.png" {
-		t.Errorf("图片引用 = %v", got)
+		t.Errorf("image references = %v", got)
 	}
-	// 表格：横跨与纵向合并标记。
+	// Table: horizontal span and vertical merge flags.
 	tb := dx.Blocks[5].Table
 	if tb.Rows[0].Cells[0].Span != 2 || tb.Rows[0].Cells[1].VMerge != "restart" {
-		t.Errorf("表格合并标记不符: %+v", tb.Rows[0].Cells)
+		t.Errorf("table merge flags mismatch: %+v", tb.Rows[0].Cells)
 	}
 	if tb.Rows[1].Cells[1].VMerge != "continue" {
-		t.Errorf("续格缺省 val 应为 continue: %+v", tb.Rows[1].Cells[1])
+		t.Errorf("continuation cell default val should be continue: %+v", tb.Rows[1].Cells[1])
 	}
-	// sdt 穿透。
+	// sdt descent.
 	if got := dx.Blocks[5]; got.Table == nil {
-		t.Errorf("末块应为表格")
+		t.Errorf("last block should be table")
 	}
-	// 页眉文本。
-	if len(dx.Headers) != 1 || dx.Headers[0] != "页眉文字" {
-		t.Errorf("页眉不符: %v", dx.Headers)
+	// Header text.
+	if len(dx.Headers) != 1 || dx.Headers[0] != "Header text" {
+		t.Errorf("header mismatch: %v", dx.Headers)
 	}
-	// 批注与脚注（separator 已跳过）。
-	if len(dx.Comments) != 1 || dx.Comments[0] != "批注内容" {
-		t.Errorf("批注不符: %v", dx.Comments)
+	// Comments and footnotes (separator is skipped).
+	if len(dx.Comments) != 1 || dx.Comments[0] != "Comment text" {
+		t.Errorf("comment mismatch: %v", dx.Comments)
 	}
-	if len(dx.Footnotes) != 1 || dx.Footnotes[0] != "脚注文字" {
-		t.Errorf("脚注不符: %v", dx.Footnotes)
+	if len(dx.Footnotes) != 1 || dx.Footnotes[0] != "Footnote text" {
+		t.Errorf("footnote mismatch: %v", dx.Footnotes)
 	}
 }
 
@@ -174,16 +175,16 @@ func TestReadDocumentRevisions(t *testing.T) {
 		}
 	}
 	want := []string{
-		"插入文本移到此", // del/moveFrom 剔除，ins/moveTo 穿透
-		"保留段",
-		"", // 文本框宿主段落无文字
-		"", // 框内整段删除仅余空段（投影层跳过）
-		"框内保留",
+		"Inserted Moved here", // del/moveFrom dropped, ins/moveTo descended
+		"Kept paragraph",
+		"", // text-box host paragraph has no text
+		"", // whole paragraph deleted inside box leaves only an empty paragraph (skipped by projection layer)
+		"Kept in box",
 	}
 	if strings.Join(texts, "|") != strings.Join(want, "|") {
-		t.Errorf("修订段落 = %q, 期望 %q", texts, want)
+		t.Errorf("revision paragraphs = %q, want %q", texts, want)
 	}
-	// 表格：删除行剔除；gridBefore 行前导 2 列；cellDel 格剔除。
+	// Table: deleted rows dropped; gridBefore row has 2 leading columns; cellDel cells dropped.
 	var tbl *Table
 	for _, b := range dx.Blocks {
 		if b.Table != nil {
@@ -191,32 +192,34 @@ func TestReadDocumentRevisions(t *testing.T) {
 		}
 	}
 	if tbl == nil {
-		t.Fatal("表格缺失")
+		t.Fatal("table missing")
 	}
 	if len(tbl.Rows) != 2 {
-		t.Fatalf("表格行数 = %d, 期望 2（删除行剔除）", len(tbl.Rows))
+		t.Fatalf("table rows = %d, want 2 (deleted rows dropped)", len(tbl.Rows))
 	}
-	if tbl.Rows[0].GridBefore != 2 || len(tbl.Rows[0].Cells) != 1 || tbl.Rows[0].Cells[0].Text != "缩进格" {
-		t.Errorf("gridBefore 行不符: %+v", tbl.Rows[0])
+	if tbl.Rows[0].GridBefore != 2 || len(tbl.Rows[0].Cells) != 1 || tbl.Rows[0].Cells[0].Text != "Indented cell" {
+		t.Errorf("gridBefore row mismatch: %+v", tbl.Rows[0])
 	}
-	if len(tbl.Rows[1].Cells) != 1 || tbl.Rows[1].Cells[0].Text != "格内保留" {
-		t.Errorf("cellDel 格应剔除: %+v", tbl.Rows[1].Cells)
+	if len(tbl.Rows[1].Cells) != 1 || tbl.Rows[1].Cells[0].Text != "Kept in cell" {
+		t.Errorf("cellDel cell should be dropped: %+v", tbl.Rows[1].Cells)
 	}
 }
 
-// 文本框（w:txbxContent）的段落是独立文本块，不并入宿主段落（并入会
-// 把各段文字粘连，POI shapes-with-text.docx）；mc:AlternateContent 的
-// Choice 与 Fallback 是同一文本框的两种载体，只收一份；只有 w:drawing
-// 而无 Fallback 的文本框同样要收到；格内文本框并入单元格文本。
+// Paragraphs in a text box (w:txbxContent) are separate text blocks and are
+// not merged into the host paragraph (merging would glue their text together,
+// POI shapes-with-text.docx); Choice and Fallback of mc:AlternateContent are
+// two carriers of the same text box, only one is collected; a text box with
+// only w:drawing and no Fallback must also be collected; in-cell text boxes
+// merge into the cell text.
 func TestTextBoxParagraphs(t *testing.T) {
 	const body = `<?xml version="1.0"?><w:document xmlns:w="urn:test"><w:body>
-<w:p><w:r><w:t>宿主段落</w:t></w:r><w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:txbx><w:txbxContent>
-<w:p><w:r><w:t>文本框一</w:t></w:r></w:p><w:p><w:r><w:t>文本框二</w:t></w:r></w:p>
+<w:p><w:r><w:t>Host paragraph</w:t></w:r><w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:txbx><w:txbxContent>
+<w:p><w:r><w:t>Text box 1</w:t></w:r></w:p><w:p><w:r><w:t>Text box 2</w:t></w:r></w:p>
 </w:txbxContent></wps:txbx></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox><w:txbxContent>
-<w:p><w:r><w:t>文本框一</w:t></w:r></w:p><w:p><w:r><w:t>文本框二</w:t></w:r></w:p>
+<w:p><w:r><w:t>Text box 1</w:t></w:r></w:p><w:p><w:r><w:t>Text box 2</w:t></w:r></w:p>
 </w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>
-<w:p><w:r><w:drawing><wps:txbx><w:txbxContent><w:p><w:r><w:t>仅 drawing 的文本框</w:t></w:r></w:p></w:txbxContent></wps:txbx></w:drawing></w:r></w:p>
-<w:tbl><w:tr><w:tc><w:p><w:r><w:t>格内</w:t></w:r><w:pict><v:textbox><w:txbxContent><w:p><w:r><w:t>格内文本框</w:t></w:r></w:p></w:txbxContent></v:textbox></w:pict></w:r></w:p></w:tc></w:tr></w:tbl>
+<w:p><w:r><w:drawing><wps:txbx><w:txbxContent><w:p><w:r><w:t>Drawing-only text box</w:t></w:r></w:p></w:txbxContent></wps:txbx></w:drawing></w:r></w:p>
+<w:tbl><w:tr><w:tc><w:p><w:r><w:t>In cell</w:t></w:r><w:pict><v:textbox><w:txbxContent><w:p><w:r><w:t>Cell text box</w:t></w:r></w:p></w:txbxContent></v:textbox></pict></w:r></w:p></w:tc></w:tr></w:tbl>
 </w:body></w:document>`
 	dx, _, err := Read(buildDocx(t, map[string]string{
 		"_rels/.rels":       relsXML,
@@ -235,12 +238,12 @@ func TestTextBoxParagraphs(t *testing.T) {
 			cell = b.Table.Rows[0].Cells[0].Text
 		}
 	}
-	// 第三个宿主段落自身无文字，是空块（与仅含图片的段落同，后端跳过）。
-	want := []string{"宿主段落", "文本框一", "文本框二", "", "仅 drawing 的文本框"}
+	// The third host paragraph has no text of its own and is an empty block (like an image-only paragraph, skipped by the backend).
+	want := []string{"Host paragraph", "Text box 1", "Text box 2", "", "Drawing-only text box"}
 	if strings.Join(texts, "|") != strings.Join(want, "|") {
-		t.Errorf("段落块 = %q, 期望 %q", texts, want)
+		t.Errorf("paragraph blocks = %q, want %q", texts, want)
 	}
-	if cell != "格内\n格内文本框" {
-		t.Errorf("格内文本框 = %q, 期望宿主段落与文本框段落换行分隔", cell)
+	if cell != "In cell\nCell text box" {
+		t.Errorf("cell text box = %q, want host paragraph and text box paragraphs newline-separated", cell)
 	}
 }

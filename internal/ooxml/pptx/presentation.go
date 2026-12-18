@@ -1,7 +1,7 @@
-// Package pptx 提供 PPTX（PresentationML）的读取器：页序、幻灯片形状
-// （占位符/文本/表格/图片/图表/SmartArt）与演讲者备注。移植语义参照
-// craft-libs/craft-pptx（MIT OR Apache-2.0），见 NOTICE；不含
-// layout/master 占位符兜底继承与动画。
+// Package pptx provides a PPTX (PresentationML) reader: slide order, slide
+// shapes (placeholders/text/tables/images/charts/SmartArt), and speaker notes.
+// Ported semantics reference craft-libs/craft-pptx (MIT OR Apache-2.0), see
+// NOTICE; does not include layout/master placeholder fallback inheritance or animations.
 package pptx
 
 import (
@@ -10,62 +10,63 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// Slide 为单页幻灯片的解析结果。
+// Slide is the parsed result of a single slide.
 type Slide struct {
-	Path   string // 部件路径
+	Path   string // part path
 	Shapes []Shape
-	Notes  string // 演讲者备注文本，空为无
+	Notes  string // speaker notes text; empty if none
 }
 
-// Shape 为页内形状：文本框（含 SmartArt）、图片、表格或图表。
+// Shape is a shape on a slide: text box (including SmartArt), image, table, or chart.
 type Shape struct {
-	PhType string // 占位符类型（p:ph@type），无占位符为空串
-	Idx    string // 占位符 idx
+	PhType string // placeholder type (p:ph@type); empty string if no placeholder
+	Idx    string // placeholder idx
 	Name   string
-	Paras  []Para // 文本框或 SmartArt 段落
-	Image  string // 图片的包内部件路径，非图片为空
-	Table  *Table // 表格，非表格为 nil
-	Chart  *Chart // 图表，非图表为 nil
+	Paras  []Para // text box or SmartArt paragraphs
+	Image  string // image part path inside the package; empty if not an image
+	Table  *Table // table; nil if not a table
+	Chart  *Chart // chart; nil if not a chart
 }
 
-// Chart 为内嵌图表（DrawingML Chart）的标题与数据表。
+// Chart is the title and data table of an embedded chart (DrawingML Chart).
 type Chart struct {
 	Title string
 	Table *Table
 }
 
-// IsTitle 判断形状是否为标题占位符（Title | CtrTitle，craft is_title 语义）。
+// IsTitle reports whether the shape is a title placeholder (Title | CtrTitle, craft is_title semantics).
 func (s *Shape) IsTitle() bool {
 	return s.PhType == "title" || s.PhType == "ctrTitle"
 }
 
-// Para 为文本框段落。
+// Para is a text box paragraph.
 type Para struct {
 	Text   string
-	Bullet bool // a:buChar / a:buAutoNum 存在
-	Level  int  // 缩进层级，0 起
+	Bullet bool // a:buChar / a:buAutoNum present
+	Level  int  // indentation level, 0-based
 }
 
-// TCell 为表格单元格：gridSpan 与 hMerge/vMerge 合并标记。
+// TCell is a table cell: gridSpan and hMerge/vMerge merge flags.
 type TCell struct {
 	Text   string
-	Span   int  // gridSpan，缺省 1
-	HMerge bool // 被左侧格水平合并
-	VMerge bool // 被上方格垂直合并
+	Span   int  // gridSpan, default 1
+	HMerge bool // horizontally merged into the cell on the left
+	VMerge bool // vertically merged into the cell above
 }
 
-// TRow 为表格行。
+// TRow is a table row.
 type TRow struct {
 	Cells []TCell
 }
 
-// Table 为表格。
+// Table is a table.
 type Table struct {
 	Rows []TRow
 }
 
-// Read 解析 presentation.xml 得到页序（sldIdLst + 关系解析），
-// 路径按归一化形式去重、保留首次出现顺序。
+// Read parses presentation.xml into slide order (sldIdLst + relationship
+// resolution); paths are deduplicated by normalized form, preserving first
+// occurrence order.
 func Read(p *ooxml.Package) ([]string, error) {
 	main := "ppt/presentation.xml"
 	if target, ok := p.ByKind(p.RootRels(), "officeDocument"); ok {

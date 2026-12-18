@@ -10,32 +10,34 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// maxCells 为单个工作表的单元格总数上限，防资源耗尽。
+// maxCells caps the cell count of a single worksheet to prevent resource exhaustion.
 const maxCells = 4 << 20
 
-// Cell 为单元格的解析结果。Text 为值的人类可读文本：数值按样式的数字
-// 格式渲染（General 为原始数值）、日期时间为 ISO、布尔为 true/false、
-// 错误原样。
+// Cell is the parsed result for a cell. Text is the human-readable value:
+// numbers are rendered with the style's number format (General yields the raw
+// number), dates/times use ISO, booleans are true/false, errors are kept as-is.
 type Cell struct {
-	Col     int // 列号，1-based；r 属性缺失时按顺序推断
-	Row     int // 行号，1-based
+	Col     int // 1-based column number; inferred sequentially when the r attribute is missing
+	Row     int // 1-based row number
 	Text    string
-	Raw     string // 数值的原始值文本；仅当显示文本经格式缩放或舍入而偏离原值时非空
-	Style   int    // s 属性的样式索引，无样式为 0
-	Formula string // 公式原文，无公式为空
+	Raw     string // raw numeric value text; set only when formatting scaled or rounded the displayed text away from the original value
+	Style   int    // style index from the s attribute; 0 when absent
+	Formula string // raw formula text; empty when absent
 
-	Hyperlink string // 超链接 URL（来自 /hyperlinks），无链接为空
+	Hyperlink string // hyperlink URL (from /hyperlinks); empty when absent
 
-	// 不要在本结构体内嵌 strings.Builder：Cell 会被整体拷入行切片，而
-	// Builder 首次写入后不得拷贝——其自指针 addr 指向原变量，逃逸分析
-	// 看不见它，原变量留在栈上、副本带着指向栈的指针进堆，GC 即报
-	// "found bad pointer in Go heap"（POI 的三个带公式的表格在 go1.27
-	// 下稳定崩溃）。公式缓冲用 ReadSheet 的局部变量，vet 拦不住这类问题。
-	typed string // c 的 t 属性
+	// Do not embed strings.Builder in this struct: Cell is copied by value into
+	// the row slice, and a Builder must not be copied after first use -- its
+	// self-pointer addr points at the original variable, invisible to escape
+	// analysis; the original stays on the stack while the copy carries a stack
+	// pointer into the heap, so GC reports "found bad pointer in Go heap" (three
+	// POI workbooks with formulas crash reliably under go1.27). Formula buffers
+	// are local to ReadSheet; vet does not catch this.
+	typed string // t attribute of <c>
 }
 
-// IsValue 判断单元格是否为数值、日期或布尔值（文本、公式文本结果与
-// 错误值返回 false）。
+// IsValue reports whether the cell is a number, date or boolean (text, formula
+// string results and errors return false).
 func (c Cell) IsValue() bool {
 	switch c.typed {
 	case "", "n", "b", "d":
@@ -44,21 +46,24 @@ func (c Cell) IsValue() bool {
 	return false
 }
 
-// Sheet 为单个工作表的解析结果。按记录顺序存放，稀疏行不补齐。
+// Sheet is the parsed result of a single worksheet. Stored in record order;
+// sparse rows are not padded.
 type Sheet struct {
 	Name   string
 	Rows   []Row
-	Merges []string    // 合并区域，如 "A1:B2"
-	Tables []TablePart // 独立表格部件（tableParts）
+	Merges []string    // merged ranges, e.g. "A1:B2"
+	Tables []TablePart // standalone table parts (tableParts)
 }
 
-// Row 为一行单元格，按列序排列，稀疏列由投影层补齐。
+// Row is a line of cells in column order; sparse columns are filled in by the
+// projection layer.
 type Row struct {
-	Index int // 声明行号，1-based；缺失时按顺序递增
+	Index int // declared row number, 1-based; increments sequentially when missing
 	Cells []Cell
 }
 
-// ReadSheet 读取工作表：流式解析 worksheet，行与单元格按声明序号。
+// ReadSheet reads a worksheet: streams worksheet XML, keeping declared row and
+// cell indices.
 func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Styles) (*Sheet, error) {
 	data, err := p.Part(entry.Path)
 	if err != nil {
@@ -68,8 +73,8 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 	sh := &Sheet{Name: entry.Name}
 	var row Row
 	var cell Cell
-	var text strings.Builder       // 当前 v 或 is 的文本
-	var formulaBuf strings.Builder // 当前 f 的文本（见 Cell 的说明：不能内嵌）
+	var text strings.Builder       // text of the current v or is element
+	var formulaBuf strings.Builder // text of the current f element (see Cell note: must not be embedded)
 	depthV, depthF, depthIS := 0, 0, 0
 	cellCount := 0
 
@@ -158,7 +163,7 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 		case xml.EndElement:
 			switch t.Name.Local {
 			case "c":
-				// 自闭合 <c/> 由解码器合成 EndElement，此处统一收口。
+				// Self-closing <c/> gets a synthesized EndElement from the decoder; finalize uniformly here.
 				if cell.Col > 0 {
 					if link, ok := hyper[refKey(cell.Col, cell.Row)]; ok {
 						cell.Hyperlink = link
@@ -199,13 +204,13 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 	return sh, nil
 }
 
-// refKey 构造单元格引用键（列、行）。
+// refKey builds a cell reference key (column, row).
 func refKey(col, row int) string {
 	return strconv.Itoa(row) + ":" + strconv.Itoa(col)
 }
 
-// hyperlinks 解析 worksheet 的 /hyperlinks（ref → URL），r:id 经
-// sheet 自己的 rels 解析为外部目标。
+// hyperlinks parses the worksheet's /hyperlinks (ref -> URL); r:id is resolved
+// to an external target via the sheet's own rels.
 func hyperlinks(data []byte, p *ooxml.Package, sheetPath string) map[string]string {
 	if !bytes.Contains(data, []byte("<hyperlink")) {
 		return nil
@@ -240,7 +245,7 @@ func hyperlinks(data []byte, p *ooxml.Package, sheetPath string) map[string]stri
 	return out
 }
 
-// parseRef 解析单元格引用 "B3" → (列 2, 行 3)。
+// parseRef parses a cell reference: "B3" -> (column 2, row 3).
 func parseRef(ref string) (col, row int, ok bool) {
 	i := 0
 	for ; i < len(ref); i++ {

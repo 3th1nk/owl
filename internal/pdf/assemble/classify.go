@@ -8,45 +8,47 @@ import (
 	"unicode"
 )
 
-// Kind 为行的装配分类。
+// Kind is the assembly classification of a line.
 type Kind int
 
 const (
-	KindBody   Kind = iota // 正文
-	KindHeader             // 页眉（家具）
-	KindFooter             // 页脚（家具）
-	KindTitle              // 标题（层级在 Level）
+	KindBody   Kind = iota // body text
+	KindHeader             // header (furniture)
+	KindFooter             // footer (furniture)
+	KindTitle              // title (level stored in Level)
 )
 
-// ClassifiedLine 为分类后的行。
+// ClassifiedLine is a classified line.
 type ClassifiedLine struct {
 	Line
 	Kind      Kind
-	Level     int    // 标题层级（1..maxLevels），非标题为 0
-	DocTitle  bool   // 全文首个最高档标题（文档标题）
-	List      bool   // 列表项
-	ListText  string // 剥离列表符号后的文本
-	ListLevel int    // 列表缩进层级，0 起
+	Level     int    // title level (1..maxLevels); 0 for non-titles
+	DocTitle  bool   // first top-level title in the document (document title)
+	List      bool   // list item
+	ListText  string // text with the list marker stripped
+	ListLevel int    // list indent level, 0-based
 }
 
-// 位置区域与重复性参数（保守值，见批准计划的规则说明）。
+// Position zones and repetition parameters (conservative values; see the
+// approved plan's rule notes).
 const (
-	headerZone  = 0.12 // 页高顶部 12%
-	footerZone  = 0.10 // 页高底部 10%
-	titleRatio  = 1.15 // 标题字号 ≥ 基准 × 1.15
-	titleMaxRun = 120  // 标题最大字符数
-	bandRatio   = 0.05 // 字号聚类相对差
-	maxLevels   = 3    // 标题最多 3 档
-	minBodyRune = 8    // 参与字号统计的单行最少字符数
+	headerZone  = 0.12 // top 12% of page height
+	footerZone  = 0.10 // bottom 10% of page height
+	titleRatio  = 1.15 // title size >= base x 1.15
+	titleMaxRun = 120  // max characters in a title
+	bandRatio   = 0.05 // relative size difference for clustering
+	maxLevels   = 3    // at most 3 title levels
+	minBodyRune = 8    // min characters in a line counted for base size
 )
 
-// 页码模式：行首尾可带短横线的纯数字，或 "Page N"。
+// Page number patterns: pure digits with optional dashes at either end, or
+// "Page N".
 var (
 	pageNumRe  = regexp.MustCompile(`^\s*[-–—]?\s*\d{1,4}\s*[-–—]?\s*$`)
 	pageWordRe = regexp.MustCompile(`^\s*Page\s+\d{1,4}\s*$`)
 )
 
-// 列表符号模式。
+// List marker patterns.
 var (
 	bulletRe    = regexp.MustCompile(`^[-–—•●◦‣▪·○*]\s+`)
 	numItemRe   = regexp.MustCompile(`^\d{1,3}[.、)]\s+`)
@@ -55,11 +57,12 @@ var (
 	listRules   = []*regexp.Regexp{bulletRe, numItemRe, alphaItemRe, cjkItemRe}
 )
 
-// Classify 对全文档的行做装配分类（输入按页序排列）。
+// Classify performs assembly classification on all document lines (input ordered
+// by page).
 func Classify(pages [][]Line) [][]ClassifiedLine {
 	baseSize := BaseFontSize(pages)
 
-	// 页眉页脚候选：位置区域内的行，按归一化文本计出现页数。
+	// Header/footer candidates: lines in edge zones, counting pages per normalized text.
 	repeat := map[string]int{}
 	for _, lines := range pages {
 		seen := map[string]bool{}
@@ -76,12 +79,15 @@ func Classify(pages [][]Line) [][]ClassifiedLine {
 		}
 	}
 
-	// 标题候选：字号达标或粗体/斜体同字号（LaTeX 小节粗体同字号与
-	// amsart 斜体同字号是漏检主因，arXiv 语料实测覆盖率 15%）、长度
-	// 受限、非家具。竖排行（水印戳，tm 或 CTM 旋转、横向推进远小于
-	// 预期宽度）在横排为主的页上排除；整页旋转文档不排除。样式中性
-	// 化：基准字号的字体众数本身带样式时（通篇粗体/斜体）信号失效，
-	// 避免整文标题化。
+	// Title candidates: size meets threshold or bold/italic at the same size
+	// (same-size bold LaTeX sections and same-size italic amsart sections are
+	// the main misses, arXiv corpus measured 15% coverage), length-capped,
+	// non-furniture. Vertical lines (watermark stamps: tm or CTM rotation,
+	// horizontal advance far below expected width) are excluded on pages that
+	// are mostly horizontal; fully rotated documents are not excluded. Style
+	// neutralization: when the dominant base-size font itself is styled
+	// (all-bold/all-italic), the style signal fails, avoiding titling the whole
+	// document.
 	rotCount := make([]int, len(pages))
 	for pi, lines := range pages {
 		for _, ln := range lines {
@@ -118,10 +124,12 @@ func Classify(pages [][]Line) [][]ClassifiedLine {
 		}
 	}
 
-	// 字号降序聚类分档（同档 = 相对差 < bandRatio），最多 maxLevels 档。
-	// 编号候选不进分档、不占档位：层级由显式编号给出（档位在标题/水印
-	// 垃圾多的文档会被挤出 maxLevels，编号标题随之整层丢失——arXiv 语料
-	// 实测 12pt 小节落在第 4 档被整体丢弃）。
+	// Cluster sizes in descending order into bands (same band = relative
+	// difference < bandRatio), at most maxLevels bands. Numbered candidates are
+	// not banded and do not take a slot: their level comes from the explicit
+	// number (in documents with many title/watermark false positives, bands get
+	// pushed past maxLevels and numbered titles are lost as a whole level --
+	// arXiv corpus measured 12pt sections landing in band 4 and being dropped).
 	levels := map[[2]int]int{}
 	numbered := map[[2]int]int{}
 	for _, c := range cands {
@@ -155,7 +163,7 @@ func Classify(pages [][]Line) [][]ClassifiedLine {
 		}
 	}
 
-	// 逐行输出分类。
+	// Emit classifications line by line.
 	out := make([][]ClassifiedLine, len(pages))
 	titleAssigned := false
 	for pi, lines := range pages {
@@ -215,8 +223,9 @@ func Classify(pages [][]Line) [][]ClassifiedLine {
 	return out
 }
 
-// BaseFontSize 返回全文档正文基准字号：非边区且字符数达标的行内
-// 字号众数；无样本时退化为全文档最大字号。
+// BaseFontSize returns the document's body base font size: the mode size among
+// non-edge-zone lines meeting the character threshold; falls back to the
+// largest size in the document when there are no samples.
 func BaseFontSize(pages [][]Line) float64 {
 	count := map[int]int{}
 	sizeOf := map[int]float64{}
@@ -226,7 +235,7 @@ func BaseFontSize(pages [][]Line) float64 {
 			if inEdgeZone(ln) || len([]rune(ln.Text)) < minBodyRune {
 				continue
 			}
-			key := int(ln.Size * 2) // 0.5pt 步进量化
+			key := int(ln.Size * 2) // quantized in 0.5pt steps
 			count[key]++
 			sizeOf[key] = ln.Size
 			total++
@@ -252,7 +261,7 @@ func BaseFontSize(pages [][]Line) float64 {
 	return sizeOf[bestKey]
 }
 
-// inEdgeZone 判断行是否位于页眉/页脚区域。
+// inEdgeZone reports whether a line lies in the header/footer zones.
 func inEdgeZone(ln Line) bool {
 	if ln.PageHeight <= 0 {
 		return false
@@ -261,12 +270,13 @@ func inEdgeZone(ln Line) bool {
 	return ratio >= 1-headerZone || ratio < footerZone
 }
 
-// isPageNumber 判断纯页码模式。
+// isPageNumber reports whether the text matches a pure page number pattern.
 func isPageNumber(text string) bool {
 	return pageNumRe.MatchString(text) || pageWordRe.MatchString(text)
 }
 
-// matchListItem 匹配行首列表符号，返回剥离符号后的文本。
+// matchListItem matches a list marker at line start and returns the text
+// without the marker.
 func matchListItem(text string) (string, bool) {
 	text = strings.TrimLeft(text, " \t")
 	if text == "" {
@@ -280,9 +290,11 @@ func matchListItem(text string) (string, bool) {
 	return "", false
 }
 
-// headingNumberLevel 提取行首显式编号的层级深度："1 Introduction"→1、
-// "2.1 Starlike"→2、"3.4.1 X"→3；无编号返回 0。编号是技术文档小节
-// 层级的可靠来源（arXiv hyperref 树深度与之逐条一致的实测前提）。
+// headingNumberLevel extracts the explicit heading-number depth:
+// "1 Introduction" -> 1, "2.1 Starlike" -> 2, "3.4.1 X" -> 3; returns 0
+// without a number. Numbers are a reliable source of section depth in technical
+// documents (measured premise: arXiv hyperref tree depth matches it entry by
+// entry).
 var headingNumRe = regexp.MustCompile(`^(\d{1,3}(?:\.\d{1,3})*)\.?\s+\S`)
 
 func headingNumberLevel(text string) int {
@@ -293,8 +305,9 @@ func headingNumberLevel(text string) int {
 	return strings.Count(m[1], ".") + 1
 }
 
-// isBoldFontName 字体名粗体信号：常见粗体字重词（Medium 视觉粗度
-// 不足不识别；subset 前缀不影响包含判断）。
+// isBoldFontName is the bold signal from font names: common bold weight words
+// (Medium is too light visually and not recognized; subset prefixes do not
+// affect the substring check).
 func isBoldFontName(name string) bool {
 	n := strings.ToLower(name)
 	return strings.Contains(n, "bold") || strings.Contains(n, "black") ||
@@ -302,23 +315,25 @@ func isBoldFontName(name string) bool {
 		strings.Contains(n, "heavy") || strings.Contains(n, "demi")
 }
 
-// isItalicFontName 字体名斜体信号（amsart 类小节为斜体同字号，
-// arXiv 语料实测）；oblique 视同斜体。
+// isItalicFontName is the italic signal from font names (amsart-like sections
+// are same-size italic, measured on arXiv corpus); oblique counts as italic.
 func isItalicFontName(name string) bool {
 	n := strings.ToLower(name)
 	return strings.Contains(n, "italic") || strings.Contains(n, "oblique")
 }
 
-// isCapsFontName 小型大写字体信号（LMRomanCaps10/CMCSC 等，AMS 风格
-// 小节标题的常态；arXiv 语料实测该类标题无任何其它信号可辨）。
+// isCapsFontName is the small-caps font signal (LMRomanCaps10/CMCSC etc., the
+// norm for AMS-style section titles; arXiv corpus measured no other signal for
+// such titles).
 func isCapsFontName(name string) bool {
 	n := strings.ToLower(name)
 	return strings.Contains(n, "caps") || strings.Contains(n, "csc")
 }
 
-// lnRotated 判断行是否竖排：字符事实的 tm 旋转标志，或横向推进远
-// 小于预期宽度（预期 ≈ 0.55em/字；arXiv 戳的旋转走 CTM，tm 标志
-// 探不到，宽度判定兜底）。
+// lnRotated reports whether a line is vertical: the tm rotation flag on
+// character facts, or horizontal advance far below expected width (expected
+// about 0.55em/char; arXiv stamp rotation goes through CTM, invisible to the
+// tm flag, so the width check is the fallback).
 func lnRotated(ln Line) bool {
 	if ln.Rotated {
 		return true
@@ -330,8 +345,9 @@ func lnRotated(ln Line) bool {
 	return ln.X1-ln.X0 < 0.25*0.55*float64(n)*ln.Size
 }
 
-// dominantBodyFont 基准字号行的字体众数（粗体中性化的基准）：
-// 非边区、字符数达标且字号量化后等于基准的行；无样本返回空串。
+// dominantBodyFont is the mode font among base-size lines (basis for bold
+// neutralization): non-edge-zone lines meeting the character threshold whose
+// quantized size equals the base size; returns "" without samples.
 func dominantBodyFont(pages [][]Line, baseSize float64) string {
 	count := map[string]int{}
 	key := int(baseSize * 2)
@@ -354,12 +370,14 @@ func dominantBodyFont(pages [][]Line, baseSize float64) string {
 	return best
 }
 
-// eqNumTailRe 匹配行尾的独立公式编号（如 "(1)"、"(2.3)"、"[4]"）。
+// eqNumTailRe matches a standalone equation number at line end (e.g. "(1)",
+// "(2.3)", "[4]").
 var eqNumTailRe = regexp.MustCompile(`\s*(?:\(\d+(?:\.\d+)*\)|\[\d+(?:\.\d+)*\])$`)
 
-// isDisplayMathOrSymbolLine 保守过滤明显非标题的纯符号装饰行与独立数学
-// 公式行（display math），避免其以大字号/斜体样式被误判为标题或抢占
-// DocTitle 与字号档位。带显式小节编号的行一律豁免。
+// isDisplayMathOrSymbolLine conservatively filters out clearly non-title pure
+// symbol decoration lines and display math lines, so they are not misclassified
+// as titles by large size/italic style or steal DocTitle and size bands. Lines
+// with an explicit section number are always exempt.
 func isDisplayMathOrSymbolLine(text string) bool {
 	s := strings.TrimSpace(text)
 	if s == "" {
@@ -401,7 +419,8 @@ func isDisplayMathOrSymbolLine(text string) bool {
 	if !hasStrongMathOp {
 		return false
 	}
-	// 含强数学算符且带公式尾号，或不含常规英文词（≥4 字母）与中文词（≥2 汉字）。
+	// Has strong math operators and either an equation number tail, or no
+	// regular English word (>=4 letters) and no Chinese word (>=2 Han characters).
 	if eqNumTailRe.MatchString(s) {
 		return true
 	}

@@ -24,15 +24,15 @@ jobs:
           go-version-file: go.mod
       - name: Build
         run: go build ./...
-      - name: SIMD 构建检查
-        # OCR 的性能前提是 GOEXPERIMENT=simd（gomlx SIMD 核的门控标志）；
-        # 缺省（非 SIMD）构建由上面的 Build 覆盖，这里验证 SIMD 路径可编译。
+      - name: SIMD build check
+        # OCR performance requires GOEXPERIMENT=simd (gates gomlx SIMD kernels);
+        # the default (non-SIMD) build is covered by Build above; this checks the SIMD path compiles.
         run: GOEXPERIMENT=simd go build ./...
-      - name: darwin 交叉编译检查
-        # ocr 的 mps 后端注册文件为 darwin-only（无 CGo 时走 nocgo 桩），
-        # 交叉编译验证 darwin 构建路径始终可编译。
+      - name: darwin cross-compile check
+        # ocr's mps backend registration file is darwin-only (nocgo stub without CGo);
+        # cross-compilation verifies the darwin build path always compiles.
         run: GOOS=darwin CGO_ENABLED=0 go build ./...
-      - name: Windows 交叉编译检查
+      - name: Windows cross-compile check
         run: GOOS=windows CGO_ENABLED=0 go build ./...
       - name: Vet
         run: go vet ./...
@@ -40,7 +40,7 @@ jobs:
         run: |
           out="$(gofmt -l .)"
           if [ -n "$out" ]; then
-            echo "以下文件未经 gofmt 格式化："
+            echo "The following files are not gofmt-formatted:"
             echo "$out"
             exit 1
           fi

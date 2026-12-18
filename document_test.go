@@ -6,16 +6,16 @@ import (
 	"testing"
 )
 
-// TestDocumentJSONRoundTrip 验证 IR 的 JSON 序列化无损往返。
+// TestDocumentJSONRoundTrip verifies lossless JSON round-trip of the IR.
 func TestDocumentJSONRoundTrip(t *testing.T) {
 	doc := &Document{
 		Schema: SchemaVersion,
-		Source: Source{Name: "样例.md", MIME: "text/markdown", Size: 42, SHA256: "abc"},
+		Source: Source{Name: "sample.md", MIME: "text/markdown", Size: 42, SHA256: "abc"},
 		Format: FormatMarkdown,
 		Root:   0,
 		Nodes: []*Node{
 			{ID: 0, Type: LabelGroup, Group: &Group{Kind: GroupRoot}, Parent: 0},
-			{ID: 1, Type: LabelTitle, Layer: LayerBody, Parent: 0, Text: "标题", Level: 1,
+			{ID: 1, Type: LabelTitle, Layer: LayerBody, Parent: 0, Text: "Title", Level: 1,
 				Links: []string{"https://example.com/title"},
 				Style: &Style{
 					FontName: "Arial", FontSize: 12, Bold: true, Italic: true,
@@ -26,7 +26,7 @@ func TestDocumentJSONRoundTrip(t *testing.T) {
 			{ID: 2, Type: LabelTable, Parent: 0,
 				Table: &TableData{Rows: 2, Cols: 2, Cells: [][]Cell{
 					{{
-						Text: "列一", Header: true,
+						Text: "Col 1", Header: true,
 						Style:  &Style{FontName: "Arial", FontSize: 10, Align: AlignRight},
 						VAlign: VAlignMiddle, Wrap: true, Background: "#EEEEEE",
 						Borders: &CellBorders{
@@ -34,11 +34,11 @@ func TestDocumentJSONRoundTrip(t *testing.T) {
 							Bottom: &Border{Style: "double", Width: 1, Color: "#000000"},
 						},
 						Formula: "=A1+B1", Value: "3", NumberFormat: "0.00",
-						Links: []string{"https://example.com/cell"}, Comment: "批注", CommentAuthor: "作者",
-					}, {Text: "列二", Header: true}},
-					{{Text: "甲"}, {Text: "乙"}},
+						Links: []string{"https://example.com/cell"}, Comment: "comment", CommentAuthor: "author",
+					}, {Text: "Col 2", Header: true}},
+					{{Text: "A"}, {Text: "B"}},
 				}}},
-			{ID: 3, Type: LabelPicture, Parent: 0, Media: &MediaRef{Index: 0, Desc: "替代文本"},
+			{ID: 3, Type: LabelPicture, Parent: 0, Media: &MediaRef{Index: 0, Desc: "alt text"},
 				Attrs: Attrs{"md.link": "https://example.com"}},
 		},
 		Pages: []Page{{Width: 612, Height: 792, Rotation: 90}},
@@ -55,18 +55,18 @@ func TestDocumentJSONRoundTrip(t *testing.T) {
 		t.Fatalf("UnmarshalJSON: %v", err)
 	}
 	if !reflect.DeepEqual(doc, got) {
-		t.Errorf("往返不一致。\n原始: %+v\n得到: %+v", doc, got)
+		t.Errorf("round-trip mismatch:\noriginal: %+v\ngot: %+v", doc, got)
 	}
 
-	// 与标准库的输出一致，无额外包装。
+	// Matches standard library output with no extra wrapper.
 	if !bytes.Contains(data, []byte(`"schema":1`)) {
-		t.Errorf("缺少 schema 字段: %s", data)
+		t.Errorf("missing schema field: %s", data)
 	}
 }
 
-// TestUnmarshalJSONSchemaMismatch 验证 schema 版本校验。
+// TestUnmarshalJSONSchemaMismatch verifies schema version validation.
 func TestUnmarshalJSONSchemaMismatch(t *testing.T) {
 	if _, err := UnmarshalJSON([]byte(`{"schema":99}`)); err == nil {
-		t.Error("schema 不匹配时应报错")
+		t.Error("expected error on schema mismatch")
 	}
 }

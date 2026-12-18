@@ -6,8 +6,9 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// ReadSlide 解析单页：spTree 的文本框、图片、表格与演讲者备注。
-// 部件损坏返回部分结果（调用方容忍跳过）。
+// ReadSlide parses a single slide: text boxes, images, tables, and speaker
+// notes from spTree. Returns partial results on corrupt parts (callers tolerate
+// and skip).
 func ReadSlide(p *ooxml.Package, path string) *Slide {
 	s := &Slide{Path: path}
 	data, err := p.Part(path)
@@ -16,7 +17,7 @@ func ReadSlide(p *ooxml.Package, path string) *Slide {
 	}
 	root, _ := ooxml.ParseTree(data)
 
-	// 顶层 spTree 的直接形状；分组（grpSp）递归拍平为顺序形状。
+	// Direct shapes of the top-level spTree; groups (grpSp) are recursively flattened into sequential shapes.
 	rels := p.RelsOf(path)
 	for _, spTree := range root.Descendants("spTree") {
 		var walk func(el *ooxml.TreeNode)
@@ -33,7 +34,7 @@ func ReadSlide(p *ooxml.Package, path string) *Slide {
 					s.Shapes = append(s.Shapes, *sh)
 				}
 			case "grpSp":
-				// 分组递归：组内形状按文档序拍平（嵌套分组同样处理）。
+				// Group recursion: shapes inside are flattened in document order (nested groups likewise).
 				for _, c := range el.Children {
 					walk(c)
 				}
@@ -42,14 +43,14 @@ func ReadSlide(p *ooxml.Package, path string) *Slide {
 		for _, el := range spTree.Children {
 			walk(el)
 		}
-		break // 只取第一个 spTree（cSld 下）
+		break // take only the first spTree (under cSld)
 	}
 
 	s.Notes = readNotes(p, path)
 	return s
 }
 
-// readShape 解析文本框：占位符与段落。
+// readShape parses a text box: placeholders and paragraphs.
 func readShape(sp *ooxml.TreeNode, rels ooxml.Rels) Shape {
 	sh := Shape{Paras: nil}
 	if nv := sp.Child("nvSpPr"); nv != nil {
@@ -69,7 +70,7 @@ func readShape(sp *ooxml.TreeNode, rels ooxml.Rels) Shape {
 	return sh
 }
 
-// readPic 解析图片：blipFill 的 r:embed 经关系解析为包内路径。
+// readPic parses an image: resolves blipFill's r:embed through relationships to a package path.
 func readPic(pic *ooxml.TreeNode, rels ooxml.Rels) *Shape {
 	var target string
 	for _, blip := range pic.Descendants("blip") {
@@ -91,8 +92,8 @@ func readPic(pic *ooxml.TreeNode, rels ooxml.Rels) *Shape {
 	return sh
 }
 
-// readFrame 解析图形框架（p:graphicFrame）：表格（a:tbl）、图表（c:chart）
-// 与 SmartArt（dgm:relIds）。
+// readFrame parses a graphic frame (p:graphicFrame): table (a:tbl), chart
+// (c:chart), and SmartArt (dgm:relIds).
 func readFrame(p *ooxml.Package, frame *ooxml.TreeNode, rels ooxml.Rels) *Shape {
 	graphic := frame.Child("graphic")
 	if graphic == nil {
@@ -128,7 +129,7 @@ func readFrame(p *ooxml.Package, frame *ooxml.TreeNode, rels ooxml.Rels) *Shape 
 	return nil
 }
 
-// readTableFrame 解析 a:tbl 元素为 Shape.Table。
+// readTableFrame parses an a:tbl element into Shape.Table.
 func readTableFrame(tbl *ooxml.TreeNode) *Shape {
 	sh := &Shape{Table: &Table{}}
 	for _, tr := range tbl.ChildrenOf("tr") {
@@ -156,9 +157,9 @@ func readTableFrame(tbl *ooxml.TreeNode) *Shape {
 	return sh
 }
 
-// readParagraphs 解析 txBody 的段落：文本、项目符号与缩进层级。
-// 列表项判定即 bullet 非空（a:buChar / a:buAutoNum）；
-// a:buNone 为显式关闭。
+// readParagraphs parses txBody paragraphs: text, bullets, and indentation level.
+// A paragraph is a list item when bullet is non-empty (a:buChar / a:buAutoNum);
+// a:buNone explicitly disables it.
 func readParagraphs(txBody *ooxml.TreeNode) []Para {
 	var out []Para
 	for _, ap := range txBody.ChildrenOf("p") {
@@ -205,9 +206,10 @@ func readParagraphs(txBody *ooxml.TreeNode) []Para {
 	return out
 }
 
-// readNotes 读取演讲者备注：slide 关系中第一个 notesSlide 部件，
-// 取 type 为 body 或无 type 的形状文本（排除 sldImg，craft 语义）。
-// 同一 notesSlide 被多页引用时由调用方按首见去重。
+// readNotes reads speaker notes: the first notesSlide part in slide
+// relationships, taking text from shapes with type body or no type (excluding
+// sldImg, craft semantics). When multiple slides reference the same notesSlide,
+// the caller deduplicates by first occurrence.
 func readNotes(p *ooxml.Package, slidePath string) string {
 	rels := p.RelsOf(slidePath)
 	rel, ok := rels.First("notesSlide")
@@ -230,7 +232,7 @@ func readNotes(p *ooxml.Package, slidePath string) string {
 				}
 			}
 		}
-		// 缩略图占位符排除；body 与无占位符的形状计入。
+		// Exclude the thumbnail placeholder; include body and no-placeholder shapes.
 		if phType == "sldImg" {
 			continue
 		}
@@ -248,7 +250,7 @@ func readNotes(p *ooxml.Package, slidePath string) string {
 	return strings.Join(lines, "\n")
 }
 
-// parseIntSafe 宽容解析整型，失败返回 0。
+// parseIntSafe tolerantly parses an integer, returning 0 on failure.
 func parseIntSafe(s string) int {
 	if s == "" {
 		return 0

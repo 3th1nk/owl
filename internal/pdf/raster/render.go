@@ -10,36 +10,37 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
-// Options 为渲染参数。
+// Options are render parameters.
 type Options struct {
-	// DPI 为输出分辨率；0 取缺省 200（OCR 级 150–200 DPI）。
+	// DPI is the output resolution; 0 selects the default 200 (OCR-grade 150-200 DPI).
 	DPI float64
-	// MaxPixels 为单页像素数上限（防病态页面声明）；0 取缺省 32M。
+	// MaxPixels is the per-page pixel limit (guards against pathological page
+	// declarations); 0 selects the default 32M.
 	MaxPixels int
-	// Analyze 为 true 时只统计页面绘制内容（不解码图像、不生成位图），
-	// 供 OCR 快路径判定使用。
+	// Analyze, when true, only counts page drawing content (does not decode
+	// images or produce a bitmap), for the OCR fast-path decision.
 	Analyze bool
-	// Context 为取消信号；nil 视为不可取消。
+	// Context is the cancellation signal; nil is treated as non-cancellable.
 	Context context.Context
 }
 
-// PageStats 为页面绘制内容统计（Analyze 模式产出；用于判定 OCR 是否
-// 可走"整页单图"原生像素快路径）。
+// PageStats counts page drawing content (produced in Analyze mode; used to
+// decide whether OCR can take the "single full-page image" native pixel fast path).
 type PageStats struct {
-	Images      int     // 图像绘制次数（XObject Image + 内联图像）
-	ImageArea   float64 // 各图像设备包围盒面积之和 / 页面面积（近似）
-	TextShows   int     // 可见文本显示算子调用数
-	PathPaints  int     // 路径填充/描边次数
-	Annotations int     // 有外观流的可见注释数
+	Images      int     // image draw count (Image XObject + inline images)
+	ImageArea   float64 // sum of image device bounding box areas / page area (approximate)
+	TextShows   int     // visible text-show operator call count
+	PathPaints  int     // path fill/stroke count
+	Annotations int     // visible annotations with appearance streams
 }
 
-// SimpleFullImage 判断页面是否为"单张整页图像"（OCR 原生像素快路径条件）。
+// SimpleFullImage reports whether the page is a "single full-page image" (condition for the OCR native pixel fast path).
 func (s *PageStats) SimpleFullImage() bool {
 	return s != nil && s.Images == 1 && s.ImageArea >= 0.9 &&
 		s.TextShows == 0 && s.PathPaints == 0 && s.Annotations == 0
 }
 
-// AnalyzePage 只统计页面绘制内容（不生成位图）。
+// AnalyzePage only counts page drawing content (no bitmap produced).
 func AnalyzePage(pdf *syntax.Document, pageDict *syntax.Dict) (*PageStats, error) {
 	pg, err := RenderPage(pdf, pageDict, Options{Analyze: true})
 	if err != nil {
@@ -49,47 +50,47 @@ func AnalyzePage(pdf *syntax.Document, pageDict *syntax.Dict) (*PageStats, error
 }
 
 const (
-	// DefaultDPI 为缺省渲染分辨率。
+	// DefaultDPI is the default render resolution.
 	DefaultDPI = 200
-	// DefaultMaxPixels 为单页像素上限。
+	// DefaultMaxPixels is the per-page pixel limit.
 	DefaultMaxPixels = 32 << 20
 )
 
-// Page 为一页的渲染结果。
+// Page is the render result for one page.
 type Page struct {
-	Image   *image.RGBA // 不透明白底位图（左上原点）；Analyze 模式为 nil
+	Image   *image.RGBA // opaque white-background bitmap (top-left origin); nil in Analyze mode
 	Width   int
 	Height  int
-	PageW   float64 // 显示宽（pt，经 /Rotate 与 /CropBox）
+	PageW   float64 // display width (pt, after /Rotate and /CropBox)
 	PageH   float64
 	Rotate  int // 0/90/180/270
 	devToUs matrix
-	// Warnings 为渲染中遇到的降级项计数（如不支持的字体/滤镜）。
+	// Warnings counts degradation items encountered during rendering (e.g. unsupported fonts/filters).
 	Warnings map[string]int
-	// Stats 为 Analyze 模式的页面绘制统计（正常渲染时为 nil）。
+	// Stats is the Analyze-mode page drawing statistics (nil for normal rendering).
 	Stats *PageStats
 }
 
-// PixelToUser 把位图像素坐标（连续值，左上原点，y 向下）映射回 PDF
-// 用户空间（MediaBox 所在坐标系，y 向上）。
+// PixelToUser maps bitmap pixel coordinates (continuous values, top-left origin,
+// y down) back to PDF user space (the MediaBox coordinate system, y up).
 func (p *Page) PixelToUser(px, py float64) (x, y float64) {
 	return p.devToUs.apply(px, py)
 }
 
-// PageBox 为页面的显示几何（/CropBox 截切与 /Rotate 归一后）。
+// PageBox is the page display geometry (after /CropBox clipping and /Rotate normalization).
 type PageBox struct {
-	X0, Y0  float64 // CropBox 左下（用户空间）
-	Width   float64 // 截切框宽（未旋转）
-	Height  float64 // 截切框高（未旋转）
-	Rotate  int     // 0/90/180/270（顺时针）
-	MediaW  float64 // MediaBox 宽
-	MediaH  float64 // MediaBox 高
+	X0, Y0  float64 // CropBox lower-left (user space)
+	Width   float64 // clipped box width (unrotated)
+	Height  float64 // clipped box height (unrotated)
+	Rotate  int     // 0/90/180/270 (clockwise)
+	MediaW  float64 // MediaBox width
+	MediaH  float64 // MediaBox height
 	MediaX0 float64
 	MediaY0 float64
 }
 
-// BoxOf 读取页面几何：MediaBox/CropBox/Rotate 均支持页树继承；
-// CropBox 缺省取 MediaBox 并截切到 MediaBox 内。
+// BoxOf reads page geometry: MediaBox/CropBox/Rotate all support page tree
+// inheritance; CropBox defaults to MediaBox and is clipped to MediaBox.
 func BoxOf(pdf *syntax.Document, pageDict *syntax.Dict) PageBox {
 	b := PageBox{X0: 0, Y0: 0, Width: 595.28, Height: 841.89, MediaW: 595.28, MediaH: 841.89}
 	if mb := inheritedBox(pdf, pageDict, "MediaBox"); mb != nil {
@@ -118,7 +119,7 @@ func BoxOf(pdf *syntax.Document, pageDict *syntax.Dict) PageBox {
 		if cy1 < cy0 {
 			cy0, cy1 = cy1, cy0
 		}
-		// 截切到 MediaBox 内
+		// Clip to MediaBox
 		mx0, my0 := b.MediaX0, b.MediaY0
 		mx1, my1 := b.MediaX0+b.MediaW, b.MediaY0+b.MediaH
 		cx0, cy0 = math.Max(cx0, mx0), math.Max(cy0, my0)
@@ -148,9 +149,10 @@ func inheritedObj(pdf *syntax.Document, dict *syntax.Dict, key string) syntax.Ob
 	return nil
 }
 
-// pageResources 构造页面级资源查找链：页面自带 /Resources 优先，
-// 祖先 Pages 的 /Resources 作为回退（部分生成器在页面写残缺 Resources
-// 遮蔽继承项，如 pdf.js issue5954；查看器普遍按合并处理）。
+// pageResources builds the page-level resource lookup chain: the page's own
+// /Resources takes priority, ancestor Pages /Resources serve as fallback (some
+// generators write broken page Resources that shadow inherited entries, e.g.
+// pdf.js issue5954; viewers generally merge them).
 func pageResources(pdf *syntax.Document, pageDict *syntax.Dict) (head, parent *syntax.Dict) {
 	if v := pdf.Resolve(pageDict.Get("Resources")); v != nil {
 		if d, ok := v.(*syntax.Dict); ok {
@@ -184,7 +186,7 @@ func inheritedBox(pdf *syntax.Document, dict *syntax.Dict, key string) []float64
 	return out
 }
 
-// resources 为资源字典查找链（Form XObject 自带 /Resources 时覆盖父级）。
+// resources is the resource dictionary lookup chain (a Form XObject's own /Resources overrides the parent).
 type resources struct {
 	r      *renderer
 	dict   *syntax.Dict
@@ -207,7 +209,7 @@ func (res *resources) lookup(kind, name string) syntax.Object {
 	return nil
 }
 
-// gstate 为图形状态（q/Q 保存与恢复）。
+// gstate is the graphics state (saved/restored by q/Q).
 type gstate struct {
 	ctm                    matrix
 	fill, stroke           rgbColor
@@ -245,14 +247,14 @@ type renderer struct {
 	limits    syntax.Limits
 	maxPixels int
 	userToDev matrix
-	baseCTM   matrix // 当前内容流默认用户空间→设备（图案 Matrix 基准）
+	baseCTM   matrix // default user space -> device for the current content stream (pattern Matrix baseline)
 	gs        gstate
 	stack     []gstate
 	res       *resources
 	fontCache map[*syntax.Dict]*renderFont
 	sfntCache map[*syntax.Dict]*sfntFont
 	depth     int
-	t3Glyph   int // Type3 字形流嵌套深度（>0 时颜色算子忽略）
+	t3Glyph   int // Type3 glyph stream nesting depth (color operators ignored when >0)
 	active    map[*syntax.Stream]bool
 
 	tm, tlm matrix
@@ -271,13 +273,13 @@ type renderer struct {
 	stats   *PageStats
 	ops     int
 
-	// 文本裁剪模式（Tr 4–7）字形轮廓累积：在 ET/q/Q/绘制前合并为裁剪蒙版
+	// Text clipping mode (Tr 4-7) glyph outline accumulation: merged into a clip mask before ET/q/Q/drawing
 	textClip       path
 	textClipBase   *clipMask
 	textClipActive bool
 }
 
-// errTooManyOps 为单页内容流算子数上限（防病态流长时间占用）。
+// errTooManyOps is the per-page content stream operator limit (guards against pathological streams occupying time).
 var errTooManyOps = errors.New("raster: too many content stream operators")
 
 func (r *renderer) warn(key string) {
@@ -290,7 +292,7 @@ func (r *renderer) warn(key string) {
 	r.warnings[key]++
 }
 
-// RenderPage 将一页 PDF 光栅化为位图（OCR 级保真）。
+// RenderPage rasterizes one PDF page to a bitmap (OCR-grade fidelity).
 func RenderPage(pdf *syntax.Document, pageDict *syntax.Dict, opts Options) (pg *Page, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -361,7 +363,7 @@ func RenderPage(pdf *syntax.Document, pageDict *syntax.Dict, opts Options) (pg *
 			H = 1
 		}
 		r.cw, r.ch = W, H
-		r.warn("页面像素超上限已降采样")
+		r.warn("page exceeds pixel limit; downsampled")
 	}
 	sx := float64(W) / wpt
 	sy := float64(H) / hpt
@@ -369,8 +371,9 @@ func RenderPage(pdf *syntax.Document, pageDict *syntax.Dict, opts Options) (pg *
 	r.userToDev = u2d
 	r.baseCTM = u2d
 	if !r.analyze {
-		// PDF 页面初始背景对混合模式而言是透明黑（白纸是最后的展示底），
-		// 内容全部绘制完成后再压平到白底输出。
+		// The PDF page's initial backdrop is transparent black for blending
+		// (the white paper is the final display backdrop); content is flattened
+		// onto white after all drawing completes.
 		r.canvas = newTransparentCanvas(W, H)
 	}
 	r.gs = gstate{
@@ -385,7 +388,7 @@ func RenderPage(pdf *syntax.Document, pageDict *syntax.Dict, opts Options) (pg *
 		miterLimit:  10,
 		hScale:      1,
 	}
-	// 页面资源（页面 /Resources 优先，祖先 Pages 的作回退）
+	// Page resources (page /Resources first, ancestor Pages as fallback)
 	headRes, parentRes := pageResources(pdf, pageDict)
 	pageRes := &resources{r: r, dict: headRes}
 	if parentRes != nil && parentRes != headRes {
@@ -426,7 +429,7 @@ func RenderPage(pdf *syntax.Document, pageDict *syntax.Dict, opts Options) (pg *
 	return out, nil
 }
 
-// flattenOnWhite 把透明画布按直通 alpha 合成到白底，得到不透明 RGBA 输出。
+// flattenOnWhite composites the transparent canvas onto white with straight alpha, producing opaque RGBA output.
 func flattenOnWhite(c *canvas) *image.RGBA {
 	out := image.NewRGBA(image.Rect(0, 0, c.w, c.h))
 	for i := 0; i < len(c.pix); i += 4 {
@@ -448,26 +451,26 @@ func flattenOnWhite(c *canvas) *image.RGBA {
 	return out
 }
 
-// userToDevice 构造用户空间→设备像素的矩阵（含 /CropBox 原点与 /Rotate）。
+// userToDevice builds the user space -> device pixel matrix (including /CropBox origin and /Rotate).
 func userToDevice(b PageBox, sx, sy float64) matrix {
 	cx1, cy1 := b.X0+b.Width, b.Y0+b.Height
 	switch b.Rotate {
 	case 90:
-		// px = (y-y0)*sx，py = (x-x0)*sy
+		// px = (y-y0)*sx, py = (x-x0)*sy
 		return matrix{0, sy, sx, 0, -sx * b.Y0, -sy * b.X0}
 	case 180:
-		// px = (x1-x)*sx，py = (y-y0)*sy
+		// px = (x1-x)*sx, py = (y-y0)*sy
 		return matrix{-sx, 0, 0, sy, sx * cx1, -sy * b.Y0}
 	case 270:
-		// px = (y1-y)*sx，py = (x1-x)*sy
+		// px = (y1-y)*sx, py = (x1-x)*sy
 		return matrix{0, -sy, -sx, 0, sx * cy1, sy * cx1}
 	default:
-		// px = (x-x0)*sx，py = (y1-y)*sy
+		// px = (x-x0)*sx, py = (y1-y)*sy
 		return matrix{sx, 0, 0, -sy, -sx * b.X0, sy * cy1}
 	}
 }
 
-// pageContent 读取页面 /Contents（单流或流数组，数组拼接为单流）。
+// pageContent reads the page /Contents (single stream or array of streams; arrays are concatenated into one stream).
 func pageContent(pdf *syntax.Document, pageDict *syntax.Dict) []byte {
 	switch c := pdf.Resolve(pageDict.Get("Contents")).(type) {
 	case *syntax.Stream:
@@ -500,7 +503,7 @@ func (r *renderer) popState() {
 	r.stack = r.stack[:len(r.stack)-1]
 }
 
-// colorFromComponents 按色彩空间把 sc/scn/SC/SCN 的分量换算为 RGB 颜色。
+// colorFromComponents converts sc/scn/SC/SCN components to RGB per the color space.
 func colorFromComponents(cs colorSpace, vals []float64) rgbColor {
 	clamp01 := func(v float64) float64 {
 		if v < 0 {
@@ -535,7 +538,7 @@ func colorFromComponents(cs colorSpace, vals []float64) rgbColor {
 			return labToRGB(vals[0], vals[1], vals[2])
 		}
 	}
-	// 未知/缺省：首个分量按灰度，否则黑色
+	// Unknown/default: first component as gray, otherwise black
 	if len(vals) >= 1 {
 		g := uint8(clamp01(vals[0]) * 255)
 		return rgbColor{g, g, g}
@@ -543,7 +546,7 @@ func colorFromComponents(cs colorSpace, vals []float64) rgbColor {
 	return black
 }
 
-// parseExtGState 应用 ExtGState 字典中的常用条目（透明度/线型/混合）。
+// applyExtGState applies common ExtGState dictionary entries (alpha/line style/blending).
 func (r *renderer) applyExtGState(dict *syntax.Dict) {
 	if dict == nil {
 		return
@@ -583,14 +586,14 @@ func (r *renderer) applyExtGState(dict *syntax.Dict) {
 			r.gs.dashPhase = ph
 		}
 	}
-	// 混合模式：/BM 可为单一名字或名字数组（取首个受支持者）。
+	// Blend mode: /BM may be a single name or an array of names (first supported one is used).
 	switch bm := r.resolve(dict.Get("BM")).(type) {
 	case syntax.Name:
 		if m, ok := blendModeOfName(string(bm)); ok {
 			r.gs.blend = m
 		} else {
 			r.gs.blend = blendNormal
-			r.warn("混合模式降级为 Normal（" + string(bm) + "）")
+			r.warn("blend mode fallback to Normal (" + string(bm) + ")")
 		}
 	case syntax.Array:
 		found := false
@@ -617,8 +620,9 @@ func clamp01(v float64) float64 {
 	return v
 }
 
-// drawAnnotations 按 /AP /N 外观流绘制页面注释（表单域、高亮、图章等）。
-// 无外观流的注释（多数简单几何注释可省略）降级跳过。
+// drawAnnotations draws page annotations (form fields, highlights, stamps, etc.)
+// using their /AP /N appearance streams. Annotations without appearance streams
+// (most simple geometric annotations may be omitted) are skipped as fallback.
 func (r *renderer) drawAnnotations(pageDict *syntax.Dict, pageRes *resources) {
 	annots, ok := r.resolve(pageDict.Get("Annots")).(syntax.Array)
 	if !ok || len(annots) == 0 {
@@ -698,7 +702,7 @@ func (r *renderer) drawAnnotations(pageDict *syntax.Dict, pageRes *resources) {
 		if rw <= 0 || rh <= 0 {
 			continue
 		}
-		// 外观 BBox 与 Matrix（缺省 BBox 为 Rect 尺寸、Matrix 单位）
+		// Appearance BBox and Matrix (default BBox is the Rect size, Matrix is identity)
 		bx0, by0, bx1, by1 := 0.0, 0.0, rw, rh
 		if bb, ok := r.resolve(stm.Dict.Get("BBox")).(syntax.Array); ok && len(bb) >= 4 {
 			bx0, _ = numOf(r.resolve(bb[0]))
@@ -714,7 +718,7 @@ func (r *renderer) drawAnnotations(pageDict *syntax.Dict, pageRes *resources) {
 			}
 			mm = matrix{mv[0], mv[1], mv[2], mv[3], mv[4], mv[5]}
 		}
-		// BBox 经 Matrix 变换后的轴对齐包围盒
+		// Axis-aligned bounding box of the BBox transformed by Matrix
 		minX, minY := math.Inf(1), math.Inf(1)
 		maxX, maxY := math.Inf(-1), math.Inf(-1)
 		for _, c := range [4][2]float64{{bx0, by0}, {bx1, by0}, {bx1, by1}, {bx0, by1}} {
@@ -743,7 +747,7 @@ func (r *renderer) drawAnnotations(pageDict *syntax.Dict, pageRes *resources) {
 		savedTm, savedTlm := r.tm, r.tlm
 		r.tm, r.tlm = identity, identity
 		r.gs.ctm = mul(annotToUser, r.userToDev)
-		// 裁剪到外观 BBox（外观坐标经 ctm 变换到设备空间）
+		// Clip to the appearance BBox (appearance coordinates transformed to device space via ctm)
 		p0 := applyPt(r.gs.ctm, bx0, by0)
 		p1 := applyPt(r.gs.ctm, bx1, by0)
 		p2 := applyPt(r.gs.ctm, bx1, by1)
@@ -761,7 +765,7 @@ func (r *renderer) drawAnnotations(pageDict *syntax.Dict, pageRes *resources) {
 	}
 }
 
-// recordImage 在 Analyze 模式记录一次图像绘制及其设备包围盒面积占比。
+// recordImage records one image draw and its device bounding box area ratio in Analyze mode.
 func (r *renderer) recordImage() {
 	if r.stats == nil {
 		return
@@ -784,7 +788,7 @@ func (r *renderer) recordImage() {
 	}
 }
 
-// countAnnotations 在 Analyze 模式统计可见注释数。
+// countAnnotations counts visible annotations in Analyze mode.
 func (r *renderer) countAnnotations(pageDict *syntax.Dict) {
 	annots, ok := r.resolve(pageDict.Get("Annots")).(syntax.Array)
 	if !ok {
@@ -816,7 +820,7 @@ func (r *renderer) countAnnotations(pageDict *syntax.Dict) {
 	}
 }
 
-// sortStrings 为小规模字符串排序（避免在渲染主路径引入额外分配）。
+// sortStrings sorts small string slices (avoids extra allocations on the render hot path).
 func sortStrings(a []string) {
 	for i := 1; i < len(a); i++ {
 		for j := i; j > 0 && a[j] < a[j-1]; j-- {

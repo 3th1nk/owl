@@ -1,14 +1,17 @@
 package assemble
 
-// 无线框表格（stream 对齐策略）：无格线、纯文本列对齐的表格检测。
-// 对线框检测未消耗的行，按 Y 序找连续行组——组内全部行的字形投影
-// 存在一致的内部空白走廊（走廊两侧每行都有内容），即列对齐的表格
-// 行组。保守护栏（防多栏/缩进段落误判）：
-//   - ≥3 行、≥2 列；
-//   - 每条走廊两侧每行均有内容（多栏页的半侧行直接淘汰）；
-//   - 行距在 0.5×字号 与 3×字号 之间（表格行紧凑）；
-//   - 走廊宽度 ≥ max(6pt, 0.8×字号)。
-// 全量语料回归把关由攒批窗口承担（台账既定）。
+// Borderless tables (stream alignment strategy): detects tables with no
+// ruling lines that rely purely on text column alignment. Among lines not
+// consumed by ruled-table detection, contiguous row groups are found in Y
+// order where the glyph projection of all rows shares consistent internal
+// whitespace corridors (with content on both sides in every row). Conservative
+// guards (to avoid misclassifying multi-column layouts or indented paragraphs):
+//   - >= 3 rows, >= 2 columns;
+//   - every row has content on both sides of each corridor (half-side lines
+//     in multi-column pages are rejected outright);
+//   - line pitch between 0.5x and 3x font size (table rows are compact);
+//   - corridor width >= max(6pt, 0.8x font size).
+// Full-corpus regression gating is handled by the batch window (as scheduled).
 
 import (
 	"sort"
@@ -17,26 +20,27 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/interpret"
 )
 
-// 流式检测参数。
+// Stream detection parameters.
 const (
-	streamMinRows   = 3   // 最少行数
-	streamMinCorrW  = 6.0 // 走廊最小宽度（pt）
-	streamCorrFontK = 0.8 // 走廊宽度 ≥ 0.8×字号
-	streamPitchMinK = 0.5 // 行距 ≥ 0.5×字号
-	streamPitchMaxK = 3.0 // 行距 ≤ 3×字号
+	streamMinRows   = 3   // minimum row count
+	streamMinCorrW  = 6.0 // minimum corridor width (pt)
+	streamCorrFontK = 0.8 // corridor width >= 0.8x font size
+	streamPitchMinK = 0.5 // line pitch >= 0.5x font size
+	streamPitchMaxK = 3.0 // line pitch <= 3x font size
 	streamSegBandK  = 0.75
 )
 
-// DetectStreamTables 在无线框行中检测流式对齐表格。lines 为线框检测
-// 未消耗的行（内部按 Y 降序重排）。返回表格与行下标消耗集合
-// （下标对应传入 lines 的原始下标）。
+// DetectStreamTables detects stream-aligned tables among borderless lines.
+// lines are the lines not consumed by ruled-table detection (reordered by Y
+// descending internally). Returns tables and the set of consumed line indices
+// (indices refer to the original positions in lines).
 func DetectStreamTables(lines []Line, glyphs []interpret.Glyph, pageWidth, pageHeight float64) ([]*Table, map[int]bool) {
 	consumed := map[int]bool{}
 	if len(lines) < streamMinRows {
 		return nil, consumed
 	}
 
-	// 段落 → 行桶：段 y 落在行 Y ± 0.75×行字号 内且 x 在行范围内。
+	// Segment -> line buckets: segment y within line Y +/- 0.75x line font size and x within the line range.
 	segByLine := make([][]interpret.Glyph, len(lines))
 	for _, g := range glyphs {
 		for li, ln := range lines {
@@ -57,7 +61,7 @@ func DetectStreamTables(lines []Line, glyphs []interpret.Glyph, pageWidth, pageH
 		}
 	}
 
-	// 按 Y 降序的行下标（表格顶行在前）。
+	// Line indices in descending Y (table top row first).
 	idx := make([]int, len(lines))
 	for i := range idx {
 		idx[i] = i
@@ -65,7 +69,7 @@ func DetectStreamTables(lines []Line, glyphs []interpret.Glyph, pageWidth, pageH
 	sort.Slice(idx, func(a, b int) bool { return lines[idx[a]].Y > lines[idx[b]].Y })
 
 	var tables []*Table
-	used := make([]bool, len(lines)) // idx 域内已入表
+	used := make([]bool, len(lines)) // in-table flags in idx order
 	for ai := 0; ai < len(idx); ai++ {
 		if used[ai] {
 			continue
@@ -74,16 +78,16 @@ func DetectStreamTables(lines []Line, glyphs []interpret.Glyph, pageWidth, pageH
 		size := lines[idx[ai]].Size
 		for bi := ai + 1; bi < len(idx); bi++ {
 			if used[bi] {
-				// 连续性被已入表行打断：组终止（表格行必须相邻）。
+				// Continuity broken by a row already in a table: end the group (table rows must be adjacent).
 				break
 			}
 			cand := idx[bi]
 			pitch := lines[grp[len(grp)-1]].Y - lines[cand].Y
 			if pitch <= 0 {
-				continue // 同 Y 竞争行（双栏另一半）：跳过不终止
+				continue // competing line at same Y (other half of a two-column layout): skip, do not end
 			}
 			if pitch < streamPitchMinK*size || pitch > streamPitchMaxK*size {
-				break // 行距出界：组终止
+				break // pitch out of range: end group
 			}
 			candLines := append(grp, cand)
 			if cs := corridorsFor(candLines, lines, segByLine, size); len(cs) >= 1 {
@@ -92,13 +96,13 @@ func DetectStreamTables(lines []Line, glyphs []interpret.Glyph, pageWidth, pageH
 					size = s
 				}
 			} else {
-				continue // 走廊失配：跳过该候选（噪声容忍；护栏由走廊两侧检查承担）
+				continue // corridor mismatch: skip candidate (noise tolerance; guards come from both-sides checks)
 			}
 		}
 		if len(grp) < streamMinRows {
 			continue
 		}
-		// 走廊最终判定（基于完整组）。
+		// Final corridor check (based on the complete group).
 		cs := corridorsFor(grp, lines, segByLine, size)
 		if len(cs) < 1 {
 			continue
@@ -116,19 +120,21 @@ func DetectStreamTables(lines []Line, glyphs []interpret.Glyph, pageWidth, pageH
 				}
 			}
 		}
-		ai = -1 // 重新扫描（used 已更新）
+		ai = -1 // restart scan (used has been updated)
 	}
 	return tables, consumed
 }
 
-// corridorsFor 计算行组的内部空白走廊（组内所有行的字形投影均为空的
-// x 区间，且走廊两侧每行都有内容）。返回走廊 [left,right] 列表（按 x 升序）。
+// corridorsFor computes the internal whitespace corridors of a row group
+// (x-intervals empty in the glyph projection of every row, with content on
+// both sides in every row). Returns a list of corridors [left,right] sorted
+// by ascending x.
 func corridorsFor(grp []int, lines []Line, segByLine [][]interpret.Glyph, size float64) [][2]float64 {
 	minW := streamCorrFontK * size
 	if minW < streamMinCorrW {
 		minW = streamMinCorrW
 	}
-	// 每行的字形 x 区间（按 X0 排序后合并）。
+	// Glyph x-intervals per row (sorted by X0 and merged).
 	type iv struct{ a, b float64 }
 	perLine := make([][]iv, len(grp))
 	for i, li := range grp {
@@ -152,7 +158,7 @@ func corridorsFor(grp []int, lines []Line, segByLine [][]interpret.Glyph, size f
 		}
 		perLine[i] = merged
 	}
-	// 全组并集。
+	// Union across the whole group.
 	union := append([]iv(nil), perLine[0]...)
 	for _, line := range perLine[1:] {
 		merged := make([]iv, 0, len(union)+len(line))
@@ -181,7 +187,7 @@ func corridorsFor(grp []int, lines []Line, segByLine [][]interpret.Glyph, size f
 		}
 		union = merged
 	}
-	// 并集中的空隙 = 候选走廊；两侧内容 + 宽度过滤。
+	// Gaps in the union are candidate corridors; filter by both-sides content and width.
 	var corridors [][2]float64
 	for k := 0; k+1 < len(union); k++ {
 		left, right := union[k].b, union[k+1].a
@@ -212,13 +218,15 @@ func corridorsFor(grp []int, lines []Line, segByLine [][]interpret.Glyph, size f
 	return corridors
 }
 
-// buildStreamTable 由行组与走廊构建表格：每行按走廊拆格（段中点归格），
-// 行内格按 x 序拼接段文本。
+// buildStreamTable builds a table from a row group and its corridors: each
+// row is split into cells by corridors (segment midpoints assign cells), and
+// text is concatenated in x order within each cell.
 func buildStreamTable(grp []int, idx []int, corridors [][2]float64, lines []Line, segByLine [][]interpret.Glyph, pageWidth float64) (*Table, []int) {
-	// 守卫：格文本长度——双栏布局的"格"是整栏正文（数百字符），
-	// 真表格格内容通常很短；超长格说明是布局误判。
+	// Guard: cell text length -- in a two-column layout a "cell" is an entire
+	// column of body text (hundreds of characters), while real table cells
+	// are usually short; an overly long cell indicates layout misdetection.
 	const maxCellLen = 300
-	// 列边界：左沿、走廊中点、右沿。
+	// Column boundaries: left edge, corridor midpoints, right edge.
 	var colX []float64
 	left, right := 1e308, -1e308
 	for _, li := range grp {
@@ -239,7 +247,7 @@ func buildStreamTable(grp []int, idx []int, corridors [][2]float64, lines []Line
 		return nil, nil
 	}
 
-	// Y 降序的组行（grp 已按 idx 顺序=Y 降序）。
+	// Group rows in descending Y (grp is already in idx order = descending Y).
 	rows := len(grp)
 	rowY := make([]float64, rows+1)
 	for i, li := range grp {
@@ -277,7 +285,7 @@ func buildStreamTable(grp []int, idx []int, corridors [][2]float64, lines []Line
 		for k := 0; k < cols; k++ {
 			txt := strings.TrimSpace(cellTexts[k].String())
 			if len([]rune(txt)) > maxCellLen {
-				return nil, nil // 格文本过长：布局误判（双栏整栏正文）
+				return nil, nil // cell text too long: layout misdetection (full column text in two-column layout)
 			}
 			if txt != "" {
 				multiCol++
@@ -285,15 +293,17 @@ func buildStreamTable(grp []int, idx []int, corridors [][2]float64, lines []Line
 			cells[i][k] = TableCell{Text: txt, RowSpan: 1, ColSpan: 1}
 		}
 		if multiCol < 2 {
-			return nil, nil // 行内容未分布到 ≥2 格：双栏布局而非表格
+			return nil, nil // row content not spread across >= 2 cells: two-column layout, not a table
 		}
 		consumed = append(consumed, li)
 	}
 
-	// 宽度守卫：流式表占满全文本区宽（>60% 页宽）时大概率是双栏布局
-	// 而非表格——双栏栏间隙恰好构成走廊、全宽标题满足两侧检查（实踩：
-	// highlights.pdf 双栏论文被误判为 2 列表格，文本被重切为格后全部
-	// 乱串）。真内联表格通常 ≤60% 页宽。
+	// Width guard: a stream table spanning the full text area width (> 60% of
+	// page width) is likely a two-column layout rather than a table -- the
+	// column gutter forms a corridor and full-width headings pass the
+	// both-sides check (observed: the two-column paper highlights.pdf was
+	// misdetected as a 2-column table and its text was all scrambled after
+	// re-splitting into cells). Real inline tables are usually <= 60% page width.
 	tblW := colX[cols] - colX[0]
 	if tblW > pageWidth*0.6 {
 		return nil, nil

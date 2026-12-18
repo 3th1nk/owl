@@ -1,8 +1,10 @@
 package xls
 
-// XLS 图表相关解析（对照 DocVortex xls/chart.py 与 embedded_chart.py）：
-// 工作表内嵌 / 独立 chart sheet 的 BRAI 源范围解析（chartSourceSelection），
-// 以及嵌入式图表工作簿（Excel.Chart BIFF 与 MSGraph datasheet）数据表提取。
+// XLS chart-related parsing (cross-checked against DocVortex xls/chart.py and
+// embedded_chart.py): BRAI source range parsing for embedded worksheet charts
+// and standalone chart sheets (chartSourceSelection), plus data table
+// extraction for embedded chart workbooks (Excel.Chart BIFF and MSGraph
+// datasheet).
 
 import (
 	"encoding/binary"
@@ -25,7 +27,8 @@ const (
 	chartSubstr     = 0x0020
 )
 
-// ChartTable 为图表数据表（锚点单元格 + 紧凑行列选择网格）。
+// ChartTable is a chart data table (anchor cell + compact selected row/column
+// grid).
 type ChartTable struct {
 	Row     int
 	Col     int
@@ -45,7 +48,8 @@ type chartSelection struct {
 	cols       []int
 }
 
-// buildExternSheets 把 EXTERNSHEET XTI 条目映射为内部工作表索引（-1 表示外部表）。
+// buildExternSheets maps EXTERNSHEET XTI entries to internal worksheet indices
+// (-1 means an external sheet).
 func buildExternSheets(supbooks []bool, payloads [][]byte) []int {
 	var out []int
 	for _, payload := range payloads {
@@ -93,7 +97,8 @@ func chartRange(first, last int) []int {
 	return out
 }
 
-// chartReferenceFromTokens 解析单一 PtgRef/PtgArea 及其 3D 变体的源工作表与行列。
+// chartReferenceFromTokens parses the source sheet, rows and columns of a
+// single PtgRef/PtgArea or its 3D variant.
 func chartReferenceFromTokens(tokens []byte, currentSheet int, extern []int) (int, []int, []int, bool) {
 	if len(tokens) == 0 {
 		return 0, nil, nil, false
@@ -165,7 +170,8 @@ func sortedKeys(m map[int]bool) []int {
 	return out
 }
 
-// chartSourceSelection 合并 chart 名称/分类/数值等 BRAI 引用并要求唯一源工作表。
+// chartSourceSelection merges BRAI references for chart name/category/values
+// etc. and requires a single unique source worksheet.
 func chartSourceSelection(records []biffRecord, currentSheet int, extern []int) (chartSelection, bool) {
 	rows := map[int]bool{}
 	cols := map[int]bool{}
@@ -210,7 +216,8 @@ func chartSourceSelection(records []biffRecord, currentSheet int, extern []int) 
 	}, true
 }
 
-// chartSourceAxes 兼容工作表内嵌 chart，仅接受引用当前工作表的数据。
+// chartSourceAxes supports charts embedded in a worksheet and only accepts data
+// referencing the current worksheet.
 func chartSourceAxes(records []biffRecord, currentSheet int, extern []int) ([]int, []int, bool) {
 	sel, ok := chartSourceSelection(records, currentSheet, extern)
 	if !ok || sel.sheetIndex != currentSheet {
@@ -219,7 +226,8 @@ func chartSourceAxes(records []biffRecord, currentSheet int, extern []int) ([]in
 	return sel.rows, sel.cols, true
 }
 
-// readChartStreamFrom 从 start 起读取一个 BIFF 子流（含 BOF 至匹配 EOF）。
+// readChartStreamFrom reads one BIFF substream starting at start (from BOF to
+// the matching EOF).
 func readChartStreamFrom(workbook []byte, start int) []biffRecord {
 	if start < 0 || start+4 > len(workbook) {
 		return nil
@@ -248,7 +256,8 @@ func readChartStreamFrom(workbook []byte, start int) []biffRecord {
 	return out
 }
 
-// chartTableFromSheet 按选中的源工作表行列集合构造图表数据表。
+// chartTableFromSheet builds a chart data table from the selected source sheet
+// row/column sets.
 func chartTableFromSheet(src *Sheet, rows, cols []int, row, col int) ChartTable {
 	ct := ChartTable{Row: row, Col: col, NumRows: len(rows), NumCols: len(cols)}
 	ct.Cells = make([][]Cell, len(rows))
@@ -264,10 +273,10 @@ func chartTableFromSheet(src *Sheet, rows, cols []int, row, col int) ChartTable 
 	return ct
 }
 
-// ---- 嵌入式图表工作簿（PPT 图表 OLE 对象）数据表提取 ----
+// Embedded chart workbook (PPT chart OLE object) data table extraction.
 
-// ExtractEmbeddedChartTable 从嵌入式图表工作簿流（Excel.Chart BIFF 或
-// MSGraph chart stream）恢复一个可投影的数据表。
+// ExtractEmbeddedChartTable recovers a projectable data table from an embedded
+// chart workbook stream (Excel.Chart BIFF or MSGraph chart stream).
 func ExtractEmbeddedChartTable(stream []byte) (*ChartTable, bool) {
 	if len(stream) < 8 {
 		return nil, false
@@ -287,8 +296,9 @@ func ExtractEmbeddedChartTable(stream []byte) (*ChartTable, bool) {
 	return nil, false
 }
 
-// extractExcelChartTable 解析 Excel.Chart 工作簿：优先可见 chart sheet 的
-// 源范围数据表，唯一非空可见 worksheet 时退回其全量非空范围。
+// extractExcelChartTable parses an Excel.Chart workbook: prefers the
+// source-range data table of a visible chart sheet, and falls back to the full
+// non-empty range when there is a single non-empty visible worksheet.
 func extractExcelChartTable(stream []byte) (*ChartTable, bool) {
 	sheets, err := Parse(stream)
 	if err != nil {
@@ -337,7 +347,7 @@ func chartTableFromNonEmptySheet(src *Sheet) *ChartTable {
 	return &ct
 }
 
-// ---- MSGraph datasheet 解析 ----
+// MSGraph datasheet parsing.
 
 const (
 	graphVersion        = 0x0680
