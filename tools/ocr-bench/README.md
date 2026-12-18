@@ -1,40 +1,44 @@
-# OCR 引擎可行性基准（S0-b 入场探测）
+# OCR Engine Feasibility Benchmarks (S0-b entry probes)
 
-对标 PaddleOCR 官方 PP-OCRv6（检测 / 识别 / 方向分类三个模型）的纯 Go 推理可行性实测工具。
-本目录只做度量，不含任何解析逻辑。
+Pure-Go inference feasibility measurement tools benchmarked against the official
+PaddleOCR PP-OCRv6 (detection / recognition / text-line orientation classification).
+This directory only measures; it contains no parsing logic.
 
-## 前提
+## Prerequisites
 
-- **本目录随主模块编译**（2026-12-12 M0 起并入：主模块 Go 1.27，gomlx 依赖入主 go.mod），
-  `go build ./...` 包含这里；探测期为独立模块的旧说明已废。
-- **SIMD 靠构建标志开启**：gomlx 的 SIMD 核以 `GOEXPERIMENT=simd` 门控，不设会被静默
-  编译掉，没有任何告警，慢一到两个数量级。下文 Go 侧数字除注明外，都是
-  `GOEXPERIMENT=simd` 加 channels-last 布局的结果。当前构建的核级别可用根包
-  `ocr.Capabilities()` 查询。
-- Python 脚本需要 `onnxruntime` 与 `numpy`。
-- 模型取自 ModelScope `RapidAI/RapidOCR` 的 `onnx/` 目录，保持原文件名：
-  `bash fetch_models.sh <目录>`。
+- **This directory is built with the main module** (merged since M0 on 2026-12-12: main
+  module Go 1.27, gomlx dependency in the main go.mod), so `go build ./...` includes it;
+  the old note about a standalone module during the probe phase is obsolete.
+- **SIMD is enabled by build flag**: gomlx SIMD kernels are gated by `GOEXPERIMENT=simd`;
+  without it they are silently compiled out with no warning, one to two orders of
+  magnitude slower. The Go-side numbers below, unless noted, are with
+  `GOEXPERIMENT=simd` and channels-last layout. The kernel tier of the current build can
+  be queried via the root package `ocr.Capabilities()`.
+- Python scripts require `onnxruntime` and `numpy`.
+- Models come from the ModelScope `RapidAI/RapidOCR` `onnx/` directory, keeping original
+  file names: `bash fetch_models.sh <dir>`.
 
-## Go 侧
+## Go side
 
-| 程序 | 量什么 | 台账对应 |
+| Program | Measures | Ledger entry |
 |---|---|---|
-| `conv` | 同一组卷积形状在 NCHW 与 channels-last 两种布局下的速度 | 卷积核实测 |
-| `convprof` | channels-last 卷积实际调用的 SIMD 核名 | 卷积核实测（M4 走 SME 核的说明） |
-| `dwconv` | 自写深度卷积核原型：标量参照对可移植 `simd` 实现，含数值比对 | 自写深度卷积核原型 |
-| `chain` | 39 层串行 1×1 卷积的逐算子开销，对照同运算量的单个大卷积 | Go 侧对照 ③ |
-| `convcheck` | 卷积建图方式对朴素循环的数值校验 | Go 侧对照 ① |
-| `synctest` | 执行是否同步返回：单次计时对循环均值 | Go 侧对照 ① |
-| `bigcheck` | 大尺寸 1×1 卷积落盘，交 `bigcheck.py` 用 numpy 比对 | Go 侧对照 ① |
+| `conv` | Speed of the same convolution shapes under NCHW and channels-last layouts | Convolution kernel measurements |
+| `convprof` | Names of the SIMD kernels actually invoked by channels-last convolution | Convolution kernel measurements (note on M4 using SME kernels) |
+| `dwconv` | Hand-written depthwise convolution kernel prototype: scalar reference vs portable `simd` implementation, including numerical comparison | Hand-written depthwise kernel prototype |
+| `chain` | Per-operator overhead of 39 serial 1×1 convolutions vs a single large convolution of the same work | Go-side comparison ③ |
+| `convcheck` | Numerical check of convolution graph building against a naive loop | Go-side comparison ① |
+| `synctest` | Whether execution returns synchronously: single timing vs loop mean | Go-side comparison ① |
+| `bigcheck` | Writes a large 1×1 convolution output to disk for numpy comparison via `bigcheck.py` | Go-side comparison ① |
 
-一键跑（A 至 I 各段，Apple M4 上实测约 3 分钟；二进制与 profile 写临时目录，不落在仓库里）：
+One-shot run (sections A to I, about 3 minutes measured on Apple M4; binaries and
+profiles are written to a temporary directory, not the repository):
 
 ```sh
 bash run_go.sh
 ```
 
-单个程序：`GOEXPERIMENT=simd go run ./chain [GOMAXPROCS]`。`bigcheck` 不在一键脚本里
-（需要 Python），单独跑：
+Single program: `GOEXPERIMENT=simd go run ./chain [GOMAXPROCS]`. `bigcheck` is not part
+of the one-shot script (requires Python); run it separately:
 
 ```sh
 d=$(mktemp -d)
@@ -42,27 +46,30 @@ GOEXPERIMENT=simd go run ./bigcheck "$d" && python3 bigcheck.py "$d"
 rm -rf "$d"
 ```
 
-## onnxruntime 侧（同机参照）
+## onnxruntime side (same-machine reference)
 
-| 脚本 | 量什么 | 台账对应 |
+| Script | Measures | Ledger entry |
 |---|---|---|
-| `ort_bench.py <模型目录>` | 整模型的全核与单线程延迟 | onnxruntime 同口径基线 |
-| `ort_profile.py <模型文件> <输入形状> [线程数]` | 按算子类别的耗时分解与有效算力 | onnxruntime 逐算子耗时分解 |
-| `lower_ir.py <源目录> <目标目录> <IR 版本>` | 生成只降 IR 版本的模型副本，供旧版运行时加载 | 同上（版本约束一段） |
-| `lower_ir_check.py <原目录> <副本目录>` | 验证副本通过检查器且输出逐位一致 | 同上 |
+| `ort_bench.py <model-dir>` | Full-model latency with all cores and single-threaded | onnxruntime baseline, same methodology |
+| `ort_profile.py <model-file> <input-shape> [threads]` | Time breakdown by operator class and effective throughput | onnxruntime per-operator time breakdown |
+| `lower_ir.py <src-dir> <dst-dir> <IR version>` | Generates model copies with only the IR version lowered, for loading by older runtimes | Same (version-constraints section) |
+| `lower_ir_check.py <orig-dir> <copy-dir>` | Verifies the copy passes the checker and outputs are bit-identical | Same |
 
-例：`python3 ort_profile.py <模型目录>/PP-OCRv6_det_small.onnx 1,3,1248,1760`。
+Example: `python3 ort_profile.py <model-dir>/PP-OCRv6_det_small.onnx 1,3,1248,1760`.
 
-## 在测试机上建环境
+## Setting up on a test machine
 
-四个脚本的目录参数都必填，文件全部落在该目录内，不改系统环境，删除目录即清理。
-脚本需先拷到目标机器（例如整个 `tools/ocr-bench` 目录）。
+All four scripts require the directory argument; all files go into that directory
+without modifying the system environment, and deleting the directory cleans up
+everything. Copy the scripts to the target machine first (for example the whole
+`tools/ocr-bench` directory).
 
-| 脚本 | 准备什么 |
+| Script | What it prepares |
 |---|---|
-| `setup_go.sh <目录>` | 隔离的 Go 工具链（linux-amd64），生成 `<目录>/env.sh`；跑 Go 侧基准前先 `source` 它 |
-| `fetch_models.sh <目录>` | 从 ModelScope 下载 5 个模型 |
-| `ort_env.sh <目录> [Python 版本]` | 用系统 Python 装 onnxruntime 1.16.3（不经 pip）并下载模型、生成降 IR 版本的副本；适合 glibc 2.17 这类装不了新版的旧机器，系统 Python 为 3.7 时装 1.14.1 |
-| `ort_env_new.sh <目录>` | 用 Miniforge 装独立 Python 与当前版 onnxruntime，并下载模型；要求 glibc ≥ 2.28 |
+| `setup_go.sh <dir>` | Isolated Go toolchain (linux-amd64); generates `<dir>/env.sh`; `source` it before running Go-side benchmarks |
+| `fetch_models.sh <dir>` | Downloads 5 models from ModelScope |
+| `ort_env.sh <dir> [Python version]` | Installs onnxruntime 1.16.3 with system Python (without pip), downloads models, and generates IR-lowered copies; for old machines such as glibc 2.17 that cannot install newer versions; installs 1.14.1 on system Python 3.7 |
+| `ort_env_new.sh <dir>` | Installs a standalone Python and current onnxruntime with Miniforge, and downloads models; requires glibc ≥ 2.28 |
 
-两个 `ort_env` 脚本准备好后只打印运行命令，不直接跑基准（整模型基线在慢机器上要十分钟）。
+After setup, the two `ort_env` scripts only print the run commands and do not run
+benchmarks directly (the full-model baseline takes ten minutes on slow machines).
