@@ -8,10 +8,11 @@ import (
 )
 
 // RecognizeImage 识别一张标准库图像（image.Decode 的任意产物），返回排序
-// 后的文本行。Recognize 的便利入口：参数为公开类型，模块外业务方无需
-// 自行做像素布局转换（内部先经白底合成转 H×W×3 RGB）。
+// 后的文本行。Recognize 的便利入口：参数为标准库类型（内部先经白底
+// 合成转 H×W×3 RGB），透明区域按白色处理。
 func (e *Engine) RecognizeImage(img image.Image) ([]Line, error) {
-	return e.Recognize(imageToImops(img))
+	im := imageToImops(img)
+	return e.Recognize(im.W, im.H, im.RGB)
 }
 
 // imageToImops 把标准库图像统一转为 H×W×3 RGB（经 RGBA 白底合成，透明

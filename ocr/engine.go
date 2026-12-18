@@ -133,8 +133,10 @@ func New(opts ...Option) (*Engine, error) {
 	return e, nil
 }
 
-// Recognize 识别一张图,返回排序后的文本行。
-func (e *Engine) Recognize(im *imops.Image) ([]Line, error) {
+// Recognize 识别一张图,返回排序后的文本行。rgb 为 8 位 RGB,行优先
+// H×W×3,坐标与 w/h 同一像素坐标系。
+func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
+	im := &imops.Image{W: w, H: h, RGB: rgb}
 	// ---- 倾斜矫正（WithDeskew）：小角度扫描页旋回水平后再检测 ----
 	if e.opts.Deskew {
 		im, _ = imops.Deskew(im)
@@ -261,6 +263,10 @@ func (e *Engine) Recognize(im *imops.Image) ([]Line, error) {
 }
 
 // Close 释放全部编译产物。
+// Close 释放引擎编译缓存（det/rec/cls/table 的 exec）。GPU 后端
+// （mps/cuda）的显存、cuBLAS 句柄与驱动资源的释放在上游 compute
+// 后端的 Finalize 语义内（goroutine-safe、幂等、无错误返回），故
+// Close 不返回 error。
 func (e *Engine) Close() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -379,7 +385,7 @@ func flatF32(t *tensors.Tensor) ([]float32, error) {
 // RecognizePage 实现根包 owl.OCR 接口：整页 RGB 图像识别出阅读序文
 // 本行。供业务方把 Engine 传入 owl.WithOCR。
 func (e *Engine) RecognizePage(w, h int, rgb []uint8) ([]owl.OCRLine, error) {
-	lines, err := e.Recognize(&imops.Image{W: w, H: h, RGB: rgb})
+	lines, err := e.Recognize(w, h, rgb)
 	if err != nil {
 		return nil, err
 	}

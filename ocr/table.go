@@ -98,7 +98,8 @@ func (e *Engine) loadTable() error {
 
 // RecognizeTable 识别一张表格区域图。lines 为该区域内已有的文本行
 // （坐标为 im 的像素系）；nil 时只出结构不出文本。
-func (e *Engine) RecognizeTable(im *imops.Image, lines []Line) (*TableResult, error) {
+func (e *Engine) RecognizeTable(w, h int, rgb []uint8, lines []Line) (*TableResult, error) {
+	im := &imops.Image{W: w, H: h, RGB: rgb}
 	if err := e.loadTable(); err != nil {
 		return nil, err
 	}

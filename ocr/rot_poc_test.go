@@ -4,8 +4,6 @@ import (
 	"image/png"
 	"os"
 	"testing"
-
-	"github.com/3th1nk/owl/internal/ocr/imops"
 )
 
 // 旋转表 PoC：同一表格裁剪，原样（页面内旋转 90°）vs 转正，SLANet 结构对比。
@@ -36,7 +34,7 @@ func TestRotatedTablePoC(t *testing.T) {
 				rgb[(y*w+x)*3+2] = uint8(bb >> 8)
 			}
 		}
-		res, err := e.RecognizeTable(&imops.Image{W: w, H: h, RGB: rgb}, nil)
+		res, err := e.RecognizeTable(w, h, rgb, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

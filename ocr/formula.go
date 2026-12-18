@@ -71,8 +71,10 @@ type formulaEngine struct {
 	names []string
 }
 
-// RecognizeFormula 识别一张公式裁剪图，返回 LaTeX 文本。
-func (e *Engine) RecognizeFormula(im *imops.Image) (string, error) {
+// RecognizeFormula 识别一张公式裁剪图，返回 LaTeX 文本。rgb 为 8 位
+// RGB，行优先 H×W×3。
+func (e *Engine) RecognizeFormula(w, h int, rgb []uint8) (string, error) {
+	im := &imops.Image{W: w, H: h, RGB: rgb}
 	fe, err := e.formulaInit()
 	if err != nil {
 		return "", err
@@ -141,5 +143,5 @@ func (e *Engine) RecognizeFormulaRegion(w, h int, rgb []uint8, box [4]float64) (
 		srcOff := ((y+y0)*w + x0) * 3
 		copy(crop.RGB[y*crop.W*3:(y+1)*crop.W*3], rgb[srcOff:srcOff+crop.W*3])
 	}
-	return e.RecognizeFormula(crop)
+	return e.RecognizeFormula(crop.W, crop.H, crop.RGB)
 }

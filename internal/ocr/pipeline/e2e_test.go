@@ -74,7 +74,7 @@ func TestO7Eval(t *testing.T) {
 			}
 			var err2 error
 			var lines2 []ocr.Line
-			lines2, err2 = engine.Recognize(rgb)
+			lines2, err2 = engine.Recognize(rgb.W, rgb.H, rgb.RGB)
 			if err2 != nil {
 				t.Errorf("%s: 识别失败: %v", base, err2)
 				continue
@@ -88,7 +88,7 @@ func TestO7Eval(t *testing.T) {
 				t.Errorf("%s: 原图被就地修改!sum %d -> %d", base, sumBefore, sumAfter)
 			}
 		} else {
-			lines, err = engine.Recognize(rgb)
+			lines, err = engine.Recognize(rgb.W, rgb.H, rgb.RGB)
 			if err != nil {
 				t.Errorf("%s: 识别失败: %v", base, err)
 				continue

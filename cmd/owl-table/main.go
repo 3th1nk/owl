@@ -241,14 +241,14 @@ func runOne(eng *ocr.Engine, pagesDir string, it item) outItem {
 	}
 	tim := &imops.Image{W: rect.Dx(), H: rect.Dy(), RGB: crgb}
 
-	lines, err := eng.Recognize(tim)
+	lines, err := eng.Recognize(tim.W, tim.H, tim.RGB)
 	if err != nil {
 		oi.Error = "OCR: " + err.Error()
 		return oi
 	}
 	// 走共用入口（含方向归正，与生产路径同款——旋转表在单变量口径下
 	// 此前因缺这一步而被系统性低估）
-	res, err := eng.RecognizeTableCrop(tim, lines)
+	res, err := eng.RecognizeTableCrop(tim.W, tim.H, tim.RGB, lines)
 	if err != nil {
 		oi.Error = "表格: " + err.Error()
 		return oi

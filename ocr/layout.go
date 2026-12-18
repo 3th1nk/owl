@@ -67,8 +67,10 @@ func (e *Engine) layout() (*build.LayoutCompiled, error) {
 	return exec, nil
 }
 
-// RecognizeLayout 识别一张图的版面区域（坐标为原图像素）。
-func (e *Engine) RecognizeLayout(im *imops.Image) ([]owl.LayoutRegion, error) {
+// RecognizeLayout 识别一张图的版面区域（坐标为原图像素）。rgb 为
+// 8 位 RGB，行优先 H×W×3。
+func (e *Engine) RecognizeLayout(w, h int, rgb []uint8) ([]owl.LayoutRegion, error) {
+	im := &imops.Image{W: w, H: h, RGB: rgb}
 	exec, err := e.layout()
 	if err != nil {
 		return nil, err
@@ -138,7 +140,7 @@ func (e *Engine) RecognizeLayout(im *imops.Image) ([]owl.LayoutRegion, error) {
 
 // RecognizeLayoutPage 实现 owl.LayoutEngine 接口。
 func (e *Engine) RecognizeLayoutPage(w, h int, rgb []uint8) ([]owl.LayoutRegion, error) {
-	return e.RecognizeLayout(&imops.Image{W: w, H: h, RGB: rgb})
+	return e.RecognizeLayout(w, h, rgb)
 }
 
 // RecognizeTableRegion 实现 owl.TableRecognizer 接口：裁剪版面表格区域，
@@ -200,7 +202,7 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 		fmt.Fprintf(os.Stderr, "[dbg] 表格区域 %v 行=%d 竖行=%d sumV=%.0f sumH=%.0f\n", box, len(cropLines), countVerticalLines(cropLines), sumV, sumH)
 	}
 	// 旋转表与 wire-less 表兜底统一由 RecognizeTableCrop 处理
-	res, err := e.RecognizeTableCrop(&imops.Image{W: cw, H: ch, RGB: crop}, cropLines)
+	res, err := e.RecognizeTableCrop(cw, ch, crop, cropLines)
 	if err != nil {
 		return nil, err
 	}
@@ -227,10 +229,11 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 //
 // wire-less 表（无格线、点线或空白分列）由 RecognizeTable 内部的几何
 // 兜底处理（见 table_geo.go）。
-func (e *Engine) RecognizeTableCrop(im *imops.Image, lines []Line) (*TableResult, error) {
-	if im == nil || im.W <= 0 || im.H <= 0 {
+func (e *Engine) RecognizeTableCrop(w, h int, rgb []uint8, lines []Line) (*TableResult, error) {
+	if w <= 0 || h <= 0 || len(rgb) == 0 {
 		return nil, nil
 	}
+	im := &imops.Image{W: w, H: h, RGB: rgb}
 	vertical := countVerticalLines(lines)
 	if len(lines) > 0 && vertical*2 > len(lines) {
 		bestScore := -1
@@ -239,7 +242,7 @@ func (e *Engine) RecognizeTableCrop(im *imops.Image, lines []Line) (*TableResult
 		for di, cwDir := range [2]bool{true, false} {
 			rc, rw, rh := rotCrop(im.RGB, im.W, im.H, cwDir)
 			rl := rotLines(lines, im.W, im.H, cwDir)
-			r2, err := e.RecognizeTable(&imops.Image{W: rw, H: rh, RGB: rc}, rl)
+			r2, err := e.RecognizeTable(rw, rh, rc, rl)
 			if err != nil || r2 == nil {
 				continue
 			}
@@ -253,7 +256,7 @@ func (e *Engine) RecognizeTableCrop(im *imops.Image, lines []Line) (*TableResult
 		}
 		return res, nil
 	}
-	return e.RecognizeTable(im, lines)
+	return e.RecognizeTable(im.W, im.H, im.RGB, lines)
 }
 
 // countVerticalLines 统计竖排行数（包围盒高 > 2×宽）——旋转表的判据。

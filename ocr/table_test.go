@@ -74,7 +74,7 @@ func TestTableSmoke(t *testing.T) {
 	defer eng.Close()
 
 	im := syntheticTable(360, 240)
-	res, err := eng.RecognizeTable(im, nil)
+	res, err := eng.RecognizeTable(im.W, im.H, im.RGB, nil)
 	if err != nil {
 		t.Fatalf("RecognizeTable: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestTableMatchLines(t *testing.T) {
 			})
 		}
 	}
-	res, err := eng.RecognizeTable(im, lines)
+	res, err := eng.RecognizeTable(im.W, im.H, im.RGB, lines)
 	if err != nil {
 		t.Fatalf("RecognizeTable: %v", err)
 	}
@@ -178,13 +178,13 @@ func TestTableOmniDocBench(t *testing.T) {
 	tim := &imops.Image{W: b.Dx(), H: b.Dy(), RGB: crgb}
 
 	// OCR 识别该区域的文本行
-	lines, err := eng.Recognize(tim)
+	lines, err := eng.Recognize(tim.W, tim.H, tim.RGB)
 	if err != nil {
 		t.Fatalf("OCR: %v", err)
 	}
 	t.Logf("OCR 行数: %d", len(lines))
 
-	res, err := eng.RecognizeTable(tim, lines)
+	res, err := eng.RecognizeTable(tim.W, tim.H, tim.RGB, lines)
 	if err != nil {
 		t.Fatalf("RecognizeTable: %v", err)
 	}
