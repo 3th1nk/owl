@@ -366,8 +366,8 @@ func (r *renderer) buildSimple(rf *renderFont, fd *syntax.Dict, subtype string) 
 			rf.hasOutline = true
 			return
 		}
+		// 数据损坏：回退替代字体而不是放弃绘制。
 		r.warn("嵌入 Type1C(CFF) 解析失败")
-		return
 	case progType1:
 		if t1, err := parseType1(prog.data); err == nil {
 			rf.t1 = t1
@@ -375,7 +375,6 @@ func (r *renderer) buildSimple(rf *renderFont, fd *syntax.Dict, subtype string) 
 			return
 		}
 		r.warn("嵌入 Type1 解析失败")
-		return
 	}
 	// 非嵌入或无法解析：用 Go 字体替代
 	if sub := substituteFont(rf.name, subtype); sub != nil {
@@ -467,11 +466,27 @@ func (r *renderer) buildType0(rf *renderFont, fd *syntax.Dict) {
 		if cf, err := parseCFF(prog.data); err == nil {
 			rf.cff = cf
 			rf.hasOutline = true
+		} else if sf, err2 := newSFNT(prog.data); err2 == nil {
+			// 部分生成器把 OpenType/TrueType 标为 CIDFontType0C。
+			rf.sf = sf
+			rf.hasOutline = true
+		} else if tt, err3 := parseTT(prog.data); err3 == nil {
+			rf.tt = tt
+			rf.hasOutline = true
 		} else {
 			r.warn("CID 嵌入 CFF 解析失败")
 		}
 	case progType1:
-		r.warn("CID 嵌入 Type1 轮廓未支持（仅推进）")
+		// FontFile 中同样可能误放 CFF 数据（以 0x01 头部识别）。
+		if cf, err := parseCFF(prog.data); err == nil {
+			rf.cff = cf
+			rf.hasOutline = true
+		} else if t1, err2 := parseType1(prog.data); err2 == nil {
+			rf.t1 = t1
+			rf.hasOutline = true
+		} else {
+			r.warn("CID 嵌入 Type1 轮廓未支持（仅推进）")
+		}
 	}
 }
 
@@ -767,15 +782,20 @@ func (r *renderer) advanceGlyph(w float64, isSpace bool) {
 // Type3 走 drawType3Glyph 直接执行）。
 func (r *renderer) glyphPath(f *renderFont, code int, trm matrix) path {
 	if f.t1 != nil {
-		var diffName string
-		if f.diffNames != nil {
-			diffName = f.diffNames[byte(code)]
+		var name string
+		if f.type0 {
+			name = f.t1.glyphForCID(code)
+		} else {
+			var diffName string
+			if f.diffNames != nil {
+				diffName = f.diffNames[byte(code)]
+			}
+			var ru rune
+			if f.decodeRune != nil && code >= 0 && code < 256 {
+				ru = f.decodeRune[code]
+			}
+			name = f.t1.glyphForCode(diffName, ru)
 		}
-		var ru rune
-		if f.decodeRune != nil && code >= 0 && code < 256 {
-			ru = f.decodeRune[code]
-		}
-		name := f.t1.glyphForCode(diffName, ru)
 		if name == "" {
 			return nil
 		}

@@ -12,9 +12,10 @@ import (
 // charstring 解释器绘出轮廓。语义参照 fontTools psCharStrings 与
 // Type 1 规范（Adobe TN 5015）。
 type type1Font struct {
-	glyphs map[string][]byte
-	subrs  [][]byte
-	runeN  map[rune]string
+	glyphs   map[string][]byte
+	subrs    [][]byte
+	runeN    map[rune]string
+	encoding []string // Type1 内置 Encoding（`dup N /name put`），CID Type1 用
 }
 
 // type1Decrypt 执行 Type 1 加密逆运算（cipher → plain）。
@@ -49,7 +50,7 @@ func parseType1(data []byte) (*type1Font, error) {
 			lenIV = n
 		}
 	}
-	f := &type1Font{glyphs: map[string][]byte{}, runeN: map[rune]string{}}
+	f := &type1Font{glyphs: map[string][]byte{}, runeN: map[rune]string{}, encoding: parseType1Encoding(clearPart)}
 	// Subrs：在 /Subrs 之后找 dup 条目，直到 /CharStrings 或非 dup 词元。
 	if idx := bytes.Index(body, []byte("/Subrs")); idx >= 0 {
 		pos := idx + len("/Subrs")
@@ -307,6 +308,55 @@ func readType1RD(b []byte, pos *int, n int) ([]byte, bool) {
 	data := b[*pos : *pos+n]
 	*pos += n
 	return data, true
+}
+
+// parseType1Encoding 从 Type1 明文段解析内置 Encoding 数组
+// （`dup <code> /<name> put`）；无显式数组时返回 nil。
+func parseType1Encoding(clear []byte) []string {
+	idx := bytes.Index(clear, []byte("/Encoding"))
+	if idx < 0 {
+		return nil
+	}
+	rest := clear[idx+len("/Encoding"):]
+	var enc []string
+	for pos := 0; pos < len(rest); {
+		i := bytes.Index(rest[pos:], []byte("dup"))
+		if i < 0 {
+			break
+		}
+		pos += i + 3
+		// 确保是词元边界（前面是空白或行首）
+		skipType1Space(rest, &pos)
+		code, ok := readType1Int(rest, &pos)
+		if !ok {
+			continue
+		}
+		skipType1Space(rest, &pos)
+		if pos >= len(rest) || rest[pos] != '/' {
+			continue
+		}
+		pos++
+		start := pos
+		for pos < len(rest) && !isType1Delim(rest[pos]) {
+			pos++
+		}
+		if pos == start || code < 0 || code >= 256 {
+			continue
+		}
+		if enc == nil {
+			enc = make([]string, 256)
+		}
+		enc[code] = string(rest[start:pos])
+	}
+	return enc
+}
+
+// glyphForCID 按 CID 取 Type1 内置编码槽位对应的字形名。
+func (t *type1Font) glyphForCID(cid int) string {
+	if t.encoding != nil && cid >= 0 && cid < len(t.encoding) {
+		return t.encoding[cid]
+	}
+	return ""
 }
 
 // type1GlyphForCode 按 PDF 编码（Differences 名或 Unicode）选字形名。

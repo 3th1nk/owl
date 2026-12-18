@@ -423,8 +423,8 @@ func (d *Document) fillStreamData(stm *Stream, num, gen int) {
 	case Real:
 		length = int64(v)
 	}
-	if length < 0 || stm.dataOffset+length > int64(len(d.data)) {
-		// 容错：扫描 endstream。
+	if length <= 0 || stm.dataOffset+length > int64(len(d.data)) {
+		// 容错：Length 缺失/非正（部分生成器写 0）或越界时扫描 endstream。
 		idx := bytes.Index(d.data[stm.dataOffset:], []byte("endstream"))
 		if idx < 0 {
 			return

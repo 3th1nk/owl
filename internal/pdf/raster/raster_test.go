@@ -463,4 +463,263 @@ func TestRenderTextClipMode(t *testing.T) {
 	}
 }
 
+func TestRenderMeshShadingType4SharedEdge(t *testing.T) {
+	var b bytes.Buffer
+	rec := func(flag, x, y, r, g, bl int) {
+		b.Write([]byte{byte(flag), byte(x), byte(y), byte(r), byte(g), byte(bl)})
+	}
+	// 三角形 ABC + 共享边 BC 的第二个三角形（flag=1）
+	rec(0, 0, 0, 255, 0, 0)
+	rec(0, 255, 0, 0, 255, 0)
+	rec(0, 128, 255, 0, 0, 255)
+	rec(1, 255, 255, 255, 255, 0)
+	content := `/Sh1 sh`
+	objs := map[int][]byte{
+		1: []byte("<< /Type /Catalog /Pages 2 0 R >>"),
+		2: []byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+		3: []byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Shading << /Sh1 5 0 R >> >> /Contents 4 0 R >>"),
+		4: streamBody("", []byte(content)),
+		5: streamBody("/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 100 0 100 0 1 0 1 0 1]", b.Bytes()),
+	}
+	pg, _ := renderTestPDF(t, objs, 72)
+	if len(pg.Warnings) != 0 {
+		t.Fatalf("自由三角网格不应有告警: %v", pg.Warnings)
+	}
+	// PDF(10,10) 重心 (0.85, 0.05, 0.10) → 约 (217,13,26)
+	if c := px(pg, 10, 89); c.R < 180 || c.G > 60 || c.B > 70 {
+		t.Fatalf("第一个三角形近红角应为红: %+v", c)
+	}
+	// PDF(95,95) 在共享三角形内近黄角 → 约 (217,230,26)
+	if c := px(pg, 95, 5); c.R < 180 || c.G < 180 || c.B > 80 {
+		t.Fatalf("共享边第二个三角形近黄角应为黄: %+v", c)
+	}
+}
+
+func TestRenderMeshShadingType5Lattice(t *testing.T) {
+	var b bytes.Buffer
+	pt := func(x, y, r, g, bl int) {
+		b.Write([]byte{byte(x), byte(y), byte(r), byte(g), byte(bl)})
+	}
+	// 2×2 格点：上行红绿，下行蓝黄（PDF 坐标 y 向上）
+	pt(0, 255, 255, 0, 0)
+	pt(255, 255, 0, 255, 0)
+	pt(0, 0, 0, 0, 255)
+	pt(255, 0, 255, 255, 0)
+	objs := map[int][]byte{
+		1: []byte("<< /Type /Catalog /Pages 2 0 R >>"),
+		2: []byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+		3: []byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Shading << /Sh1 5 0 R >> >> /Contents 4 0 R >>"),
+		4: streamBody("", []byte(`/Sh1 sh`)),
+		5: streamBody("/ShadingType 5 /VerticesPerRow 2 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /Decode [0 100 0 100 0 1 0 1 0 1]", b.Bytes()),
+	}
+	pg, _ := renderTestPDF(t, objs, 72)
+	if len(pg.Warnings) != 0 {
+		t.Fatalf("格点网格不应有告警: %v", pg.Warnings)
+	}
+	if c := px(pg, 2, 2); c.R < 200 || c.G > 80 || c.B > 80 {
+		t.Fatalf("左上角应近红: %+v", c)
+	}
+	if c := px(pg, 97, 2); c.G < 200 || c.R > 80 || c.B > 80 {
+		t.Fatalf("右上角应近绿: %+v", c)
+	}
+	if c := px(pg, 2, 97); c.B < 200 || c.R > 80 || c.G > 80 {
+		t.Fatalf("左下角应近蓝: %+v", c)
+	}
+	if c := px(pg, 97, 97); c.R < 200 || c.G < 200 || c.B > 80 {
+		t.Fatalf("右下角应近黄: %+v", c)
+	}
+}
+
+func TestRenderMeshShadingPatchTypes(t *testing.T) {
+	// 单位正方形控制网（3 细分点 → 0/85/170/255），四角颜色：
+	// (0,0) 红、(0,100) 蓝、(100,100) 黄、(100,0) 绿。
+	perimeter := [][2]int{
+		{0, 0}, {0, 85}, {0, 170}, {0, 255},
+		{85, 255}, {170, 255}, {255, 255}, {255, 170},
+		{255, 85}, {255, 0}, {170, 0}, {85, 0},
+	}
+	interior := [][2]int{
+		{85, 85}, {85, 170}, {170, 170}, {170, 85},
+	}
+	for _, tc := range []struct {
+		name string
+		st   int
+	}{
+		{"Coons", 6},
+		{"Tensor", 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b bytes.Buffer
+			b.WriteByte(0) // flag
+			pts := perimeter
+			if tc.st == 7 {
+				pts = append(append([][2]int{}, perimeter...), interior...)
+			}
+			for _, p := range pts {
+				b.WriteByte(byte(p[0]))
+				b.WriteByte(byte(p[1]))
+			}
+			// 颜色流顺序：c00 红、c03 蓝、c33 黄、c30 绿
+			for _, c := range [][3]int{{255, 0, 0}, {0, 0, 255}, {255, 255, 0}, {0, 255, 0}} {
+				b.Write([]byte{byte(c[0]), byte(c[1]), byte(c[2])})
+			}
+			objs := map[int][]byte{
+				1: []byte("<< /Type /Catalog /Pages 2 0 R >>"),
+				2: []byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+				3: []byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Shading << /Sh1 5 0 R >> >> /Contents 4 0 R >>"),
+				4: streamBody("", []byte(`/Sh1 sh`)),
+				5: streamBody(fmt.Sprintf("/ShadingType %d /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 100 0 100 0 1 0 1 0 1]", tc.st), b.Bytes()),
+			}
+			pg, _ := renderTestPDF(t, objs, 72)
+			if len(pg.Warnings) != 0 {
+				t.Fatalf("面片网格不应有告警: %v", pg.Warnings)
+			}
+			// 设备左上是 PDF(0,100) 蓝，右上是 PDF(100,100) 黄，
+			// 左下是 PDF(0,0) 红，右下是 PDF(100,0) 绿。
+			if c := px(pg, 5, 5); c.B < 200 || c.R > 80 || c.G > 80 {
+				t.Fatalf("左上角应近蓝: %+v", c)
+			}
+			if c := px(pg, 95, 5); c.R < 200 || c.G < 200 || c.B > 80 {
+				t.Fatalf("右上角应近黄: %+v", c)
+			}
+			if c := px(pg, 5, 95); c.R < 200 || c.G > 80 || c.B > 80 {
+				t.Fatalf("左下角应近红: %+v", c)
+			}
+			if c := px(pg, 95, 95); c.G < 200 || c.R > 80 || c.B > 80 {
+				t.Fatalf("右下角应近绿: %+v", c)
+			}
+		})
+	}
+}
+
+func TestRenderMeshShadingWithFunction(t *testing.T) {
+	var b bytes.Buffer
+	rec := func(flag, x, y, tv int) {
+		b.Write([]byte{byte(flag), byte(x), byte(y), byte(tv)})
+	}
+	rec(0, 0, 0, 0)
+	rec(0, 255, 0, 255)
+	rec(0, 0, 255, 0)
+	objs := map[int][]byte{
+		1: []byte("<< /Type /Catalog /Pages 2 0 R >>"),
+		2: []byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+		3: []byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Shading << /Sh1 5 0 R >> >> /Contents 4 0 R >>"),
+		4: streamBody("", []byte(`/Sh1 sh`)),
+		5: streamBody("/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 100 0 100 0 1] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>", b.Bytes()),
+	}
+	pg, _ := renderTestPDF(t, objs, 72)
+	if len(pg.Warnings) != 0 {
+		t.Fatalf("带 Function 的网格不应有告警: %v", pg.Warnings)
+	}
+	// 底边中点 PDF(50,5) t≈0.5 → 红蓝混合
+	if c := px(pg, 50, 95); c.R < 90 || c.B < 90 || c.G > 40 {
+		t.Fatalf("函数网格底边中点应红蓝混合: %+v", c)
+	}
+}
+
+func TestRenderShadingPatternIgnoresCurrentCTM(t *testing.T) {
+	// 渐变图案 Matrix 位于父内容流默认用户空间，不被内容流 cm 缩放
+	content := `q 0.5 0 0 0.5 0 0 cm /Pattern cs /P1 scn 0 0 200 200 re f Q`
+	objs := map[int][]byte{
+		1: []byte("<< /Type /Catalog /Pages 2 0 R >>"),
+		2: []byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+		3: []byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Pattern << /P1 5 0 R >> >> /Contents 4 0 R >>"),
+		4: streamBody("", []byte(content)),
+		5: []byte("<< /PatternType 2 /Shading 6 0 R /Matrix [1 0 0 1 0 0] >>"),
+		6: []byte("<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>"),
+	}
+	pg, _ := renderTestPDF(t, objs, 72)
+	// x=40/100 处未缩放渐变约为 R=153/B=102；若被 0.5 缩放则为 R≈51/B≈204
+	if c := px(pg, 40, 50); c.R < 120 || c.B > 140 {
+		t.Fatalf("渐变图案在 x=40 应未被 CTM 缩放（偏红）: %+v", c)
+	}
+	if c := px(pg, 95, 50); c.B < 180 || c.R > 80 {
+		t.Fatalf("渐变图案右端应偏蓝: %+v", c)
+	}
+}
+
+func TestRenderTransparencyGroupIsolation(t *testing.T) {
+	content := `1 0 0 rg 0 0 50 100 re f /Fm Do`
+	form := `/GSd gs 0 0 1 rg 0 0 100 100 re f`
+	for _, tc := range []struct {
+		name     string
+		isolated bool
+	}{
+		{"Isolated", true},
+		{"NonIsolated", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			group := "/Group << /S /Transparency /CS /DeviceRGB /I false /K false >>"
+			if tc.isolated {
+				group = "/Group << /S /Transparency /CS /DeviceRGB /I true /K false >>"
+			}
+			objs := map[int][]byte{
+				1: []byte("<< /Type /Catalog /Pages 2 0 R >>"),
+				2: []byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+				3: []byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Fm 5 0 R >> >> /Contents 4 0 R >>"),
+				4: streamBody("", []byte(content)),
+				5: streamBody("/Type /XObject /Subtype /Form /BBox [0 0 100 100] "+group+" /Resources << /ExtGState << /GSd << /BM /Difference >> >> >>", []byte(form)),
+			}
+			pg, _ := renderTestPDF(t, objs, 72)
+			if tc.isolated {
+				// 隔离组内初始背景透明，Difference 不改变蓝色
+				if c := px(pg, 25, 50); c.B < 200 || c.R > 80 || c.G > 80 {
+					t.Fatalf("隔离组左侧应保持蓝: %+v", c)
+				}
+			} else {
+				// 非隔离组内 Difference 与页面红底合成 → 洋红
+				if c := px(pg, 25, 50); c.R < 200 || c.B < 200 || c.G > 80 {
+					t.Fatalf("非隔离组左侧红与蓝 Difference 应为洋红: %+v", c)
+				}
+			}
+			if c := px(pg, 75, 50); c.B < 200 || c.R > 80 || c.G > 80 {
+				t.Fatalf("透明背景区应保持蓝: %+v", c)
+			}
+		})
+	}
+}
+
+func TestRenderTransparencyGroupKnockout(t *testing.T) {
+	content := `1 0 0 rg 0 0 60 100 re f /GSm gs 0 0 1 rg 30 0 60 100 re f`
+	form := "/GSk gs " + content
+	objs := map[int][]byte{
+		1: []byte("<< /Type /Catalog /Pages 2 0 R >>"),
+		2: []byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+		3: []byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Fm 5 0 R >> >> /Contents 4 0 R >>"),
+		4: streamBody("", []byte(`/Fm Do`)),
+		5: streamBody("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceRGB /I true /K true >> /Resources << /ExtGState << /GSm << /BM /Multiply >> /GSk << /BM /Normal >> >> >>", []byte(form)),
+	}
+	pg, _ := renderTestPDF(t, objs, 72)
+	// 第一元素红方块：x<30 红
+	if c := px(pg, 20, 50); c.R < 200 || c.G > 80 || c.B > 80 {
+		t.Fatalf("敲除组红方块应为红: %+v", c)
+	}
+	// 第二元素蓝方块 Multiply：初始背景透明 → 不产生黑，敲除红方块后为蓝
+	if c := px(pg, 45, 50); c.B < 200 || c.R > 80 || c.G > 80 {
+		t.Fatalf("敲除组第二元素应敲除红块为蓝: %+v", c)
+	}
+	if c := px(pg, 75, 50); c.B < 200 || c.R > 80 || c.G > 80 {
+		t.Fatalf("敲除组第二元素右半应为蓝: %+v", c)
+	}
+}
+
+func TestRenderTransparencyGroupAlpha(t *testing.T) {
+	content := `1 0 0 rg 0 0 50 100 re f /GSa gs /Fm Do`
+	objs := map[int][]byte{
+		1: []byte("<< /Type /Catalog /Pages 2 0 R >>"),
+		2: []byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+		3: []byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /ExtGState << /GSa << /ca 0.5 >> >> /XObject << /Fm 5 0 R >> >> /Contents 4 0 R >>"),
+		4: streamBody("", []byte(content)),
+		5: streamBody("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceRGB /I false /K false >> /Resources << >>", []byte(`0 0 1 rg 0 0 100 100 re f`)),
+	}
+	pg, _ := renderTestPDF(t, objs, 72)
+	// 非隔离组背景含红底，蓝色组以 ca=0.5 合成：左≈(127,0,127)，右透明底压白≈(127,127,255)
+	if c := px(pg, 25, 50); c.R < 100 || c.R > 160 || c.G > 60 || c.B < 100 || c.B > 160 {
+		t.Fatalf("组 alpha 叠红底应约洋红: %+v", c)
+	}
+	if c := px(pg, 75, 50); c.R < 100 || c.R > 160 || c.G < 100 || c.G > 160 || c.B < 220 {
+		t.Fatalf("组 alpha 叠白底应约浅蓝: %+v", c)
+	}
+}
+
 var _ = image.Rect

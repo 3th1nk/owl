@@ -29,12 +29,15 @@ func TestDecompressionBomb(t *testing.T) {
 	}
 
 	// RunLength：0xFE 重复后一字节 3 次，两对 6 字节未超上限；
-	// 四对 12 字节超上限 10 则截断。
+	// 四对 12 字节超上限 10 则截断。字面量长度字节表示后随长度+1 字节。
 	if got := runLengthDecode([]byte{0xFE, 0x00, 0xFE, 0x00}, 10); len(got) != 6 {
 		t.Errorf("RunLength 未超限不应截断: %d", len(got))
 	}
 	if got := runLengthDecode([]byte{0xFE, 0x00, 0xFE, 0x00, 0xFE, 0x00, 0xFE, 0x00}, 10); len(got) != 10 {
 		t.Errorf("RunLength 超限应截断: %d", len(got))
+	}
+	if got := runLengthDecode([]byte{2, 'a', 'b', 'c'}, 100); string(got) != "abc" {
+		t.Errorf("RunLength 字面量长度+1 = %q", got)
 	}
 
 	// LZW 分支（本批顺带接回 decodeFilters——实现自欠账清扫批就在，

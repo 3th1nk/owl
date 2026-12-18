@@ -1586,3 +1586,105 @@ Apache-2.0），以及 OCR 路径接入（`AnalyzePage` 判定单张整页图保
   （SMask 已折入裁剪蒙版，普通非隔离组合成）。
 - **测试**：`gofmt -l .` 空、`go vet ./...` 通过、`go test ./... -count=1`
   全绿（含新增 raster 单测与 OCR 混排/多图/旋转映射单测）。
+
+## 2026-12-18 · P3 渲染余项批（网格渐变/透明组/图像与字体容错）
+
+承接同日「P3 页面渲染器起步批 + 补全批」的余项，本轮清偿：
+
+**① 网格渐变 ShadingType 4–7**（新增 `internal/pdf/raster/mesh.go`）：
+自由/格点 Gouraud 三角网（Type 4/5，flag 0/1/2 共享边）与 Coons/
+张量积 Bezier 面片（Type 6/7，flag 0–3 共享边界，Type 6 内部 4 控制
+点按 Coons 公式合成），面片按 TRIANGLE_DENSITY=20 细分为 3–20 段
+格点双三角形（pdf.js 同参数）；支持 /Function（单输入域映射）与
+/Decode 逐分量缩放；渲染按 2×2 子采样重心插值、像素带缓冲累积后
+一次混合（透明组/图案填充共用）。单测覆盖 Type 4 共享边、Type 5
+格点、Type 6/7 面片四角颜色、带 Function 的网格。顺带修正渐变图案
+（PatternType 2）的 Matrix 基准：位于父内容流默认用户空间、不受内
+容流 `cm` 影响（ISO 32000 8.7.3，GS 一致；此前被 `cm` 缩放）。
+
+**② 透明组语义**（`group.go` + 画布改造）：页面画布改为透明底 +
+绘制完成压平白底输出——非隔离组的混合模式按规范对真实背景合成
+（此前白底不透明画布上 Difference/非隔离组系统性偏差）；Form
+/Group /Transparency 走独立图层：隔离/敲除/灰度组或组对象带非平凡
+alpha/混合模式时离屏渲染，非隔离组复制父画布当前内容为组内初始背
+景、结束时按组 alpha/混合模式替换合成；敲除组（/K true）以组初始
+背景为混合背景逐元素覆盖（后画敲除先画）；灰度组转灰度后合成。
+GS 对照（pdf.js 透明组语料 17 文件首页 72 DPI）：transparency_group
+MAE 11.3→2.9、knockout_smask 10.8→0.17、knockout_groups_test
+7.7→5.5、perf_transparency_group_stacks 17.9→2.0、
+perf_transparency_groups 6.1→1.0。
+
+**③ 图像与滤镜容错**（`internal/pdf/raster/image.go`、
+`internal/pdf/syntax/filter.go`）：
+- **RunLengthDecode 字面量长度语义修复**：长度字节表示「后随
+  字节数 −1」（RFC 2051/PDF 规范），此前按字面量 n 字节解码导致
+  每个字面量包丢 1 字节——perf_codecs_legacy_filters 六图与 qpdf
+  解码输出逐字节不一致，修复后 MD5 全部一致、整页与 GS 逐像素一致
+  （MAE 0.0）。这是一处真 bug：所有含字面量包的 RunLength 流均受
+  影响（文本路径 /Contents 未用该滤镜不受影响）。
+- **TIFF Predictor 2（Predictor 2）分量步进修复**：差分累加按同色
+  分量通道（步长 Colors）而非行内前一字节，且 /DecodeParms 按滤镜
+  链位置 idx 取参（此前恒取首项，多滤镜链中第二滤镜的 Predictor
+  落空）；PNG Predictor 同样改为逐滤镜生效。
+- **流 Length=0 容错**：`/Length 0`（multiple-filters-length-zero
+  等生成器输出）回退扫描 endstream。
+- **JPX /SMaskInData**：1 直通 alpha、2 按 /Matte 反预乘（此前
+  alpha 被丢弃、Matte 未处理，jpx_smaskindata 整页 MAE 41→0.84、
+  frac>32 归零）；SMaskInData 时 `image.RGBA` 的 alpha 不再被
+  toStraightRGBA 强制 255。
+- **JPX DeviceN/Separation**：/ColorSpace 为 DeviceN/Separation 数
+  组时改用 JPX 库浮点分量接口（支持任意分量数）解码并按 tint
+  transform（FunctionType 4）逐像素变换到交替色彩空间——2/5 分量
+  JPX 此前整体解码失败（jpx_numcomps/jpx_subsampling 的 DeviceN
+  单元 MAE 87→0.1–0.2）。
+- **超大 JPX 降分辨率解码**：超 32M 像素上限时按 ReduceResolution
+  逐级减半到上限内（issue19517 12608×16806 从整页拒绝到正常渲染）。
+- **截断 JPEG 容错**：缺 EOI（ffd9）时补上重试（issue12841_reduced
+  全页 MAE 42→2.8）。
+
+**④ 字体容错**（`internal/pdf/raster/font.go`、`type1.go`、`cff.go`）：
+- CIDFontType0（FontFile3 CIDFontType0C）误嵌 OpenType/TrueType 时
+  按 SFNT/TT 兜底解析（issue6782 OTTO 头、issue9949 TrueType 头，
+  与 GS 对比 MAE 0.2/0.38）。
+- CIDFontType0 的 FontFile 为裸 Type 1 时按内置 Encoding 数组做
+  CID→字形名映射（新增 `parseType1Encoding` 解析 `dup N /name put`；
+  issue11740_reduced 与 GS 渲染对齐）或误嵌 CFF 时按 CFF 解析
+  （issue5751）。
+- 简单字体嵌入 CFF 数据损坏时不再放弃绘制、回退 base14 替代字体
+  （bug866395）。
+
+**⑤ 页面资源合并**：页面自带残缺 /Resources（如仅有空 /XObject）
+时不再遮蔽祖先 Pages 的 /Resources——页面字典优先、祖先链回退
+（pdf.js issue5954 同款修复；issue5954 从字体缺失空白到正常出字）。
+
+**⑥ Luminosity 软蒙版 /BC 缺省 backdrop**：按 11.6.5.2 取组色彩空
+间初始值（/G 组 /CS DeviceCMYK 全零 = 白色；RGB/Gray = 黑），此前
+一律按黑处理导致 CMYK 组软蒙版整体不可见（issue14200 修复后与 GS
+暗像素 985 vs 994、MAE 3.3）。
+
+**语料冒烟（pdf.js 1127 文件首页 72 DPI）**：RenderPage 成功
+1106/1106 不变；空白首页 **107→94**；告警 `sh` 跳过 **25→1**
+（唯一剩余 = issue22630 的 BitsPerCoordinate=0 病态声明）、图案渐
+变解析失败 **7→0**、图像解码失败 **9→4**、CID 嵌入 CFF 解析失败
+**2→0**、CID 嵌入 Type1 未支持 **2→0**、字体缺失 12→11、混合模式
+告警保持 0。对剩余 94 页空白做 Ghostscript（36 DPI）对照：GS 有内
+容而 owl 空白 **52→15 页**，剩余全部为已知边界类——非嵌入 CJK/CID
+字体无内置替代字形（issue11555/issue12705/issue5801/issue2128r/
+noembed-identity-2/perf_text_cjk_nonembedded 等）、非嵌入
+ZapfDingbats 字形（issue15716）、截断内容流的查看器修复行为
+（issue6069 流截断于字符串中间且无 Tj；issue3521 GS 自身报 Page
+drawing error）、子集 TrueType 的空格码映射到含轮廓字形
+（issue8234）。
+
+透明组/网格渐变语料 GS 对照余项：jpx_numcomps/jpx_subsampling 中
+无 ColorSpace 的原生多分量 JPX 与 SMaskInData=1 的 3 分量组合仍存
+在色块差异（第三方 JPX 库对无 altCS 多分量码流按 NRGBA 输出的语义
+差异）；knockout_groups_test 残余 5.5 MAE 来自敲除组内混合模式与
+背景交互的细粒度差。
+
+**测试**：新增网格渐变 4 组、透明组隔离/敲除/组 alpha 3 组、渐变
+图案 CTM 无关性 1 组单测；`internal/pdf/syntax` RunLength/
+Predictor 断言更新。`gofmt -l .` 空、`go vet ./...` 通过、
+`go test ./... -count=1` 全绿；linux/amd64、windows/amd64 交叉编译
+通过。OmniDocBench 1651 页 AnalyzePage 仍全部命中单张整页图快速路
+径（Analyze 模式不触画布，基线不受影响）。

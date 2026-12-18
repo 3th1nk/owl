@@ -62,13 +62,12 @@ func decodeFiltersStream(raw []byte, dict *Dict, resolve func(Object) Object, li
 			// 未知滤镜：返回当前结果，消费方按内容自行降级。
 			return out
 		}
+		out = applyPredictor(out, dict, resolve, i)
 		if int64(len(out)) > maxOut {
-			out = out[:maxOut] // 超限截断：滤波链后续步不再有意义
-			return applyPredictor(out, dict, resolve)
+			return out[:maxOut] // 超限截断：滤波链后续步不再有意义
 		}
 	}
-	// 预测器作用于滤镜链之后（/DecodeParms）。
-	return applyPredictor(out, dict, resolve)
+	return out
 }
 
 // ascii85Decode 解码 ASCII85（'~>' 结束、'z' 简写零组）。
@@ -126,11 +125,11 @@ func runLengthDecode(raw []byte, maxOut int64) []byte {
 		i++
 		switch {
 		case l < 128:
-			if i+l > len(raw) {
+			if i+l+1 > len(raw) {
 				return out
 			}
-			out = append(out, raw[i:i+l]...)
-			i += l
+			out = append(out, raw[i:i+l+1]...)
+			i += l + 1
 		case l == 128:
 			return out // EOD
 		default:
@@ -267,10 +266,10 @@ func boolOf(v Object) bool {
 
 // applyPredictor 按 /DecodeParms 的 Predictor 字段对解压后的数据做
 // 差分还原。支持 Predictor 2（TIFF）与 10–15（PNG 子集）。
-func applyPredictor(data []byte, dict *Dict, resolve func(Object) Object) []byte {
+func applyPredictor(data []byte, dict *Dict, resolve func(Object) Object, idx int) []byte {
 	predictor := 1
 	colors, bpc, columns := 1, 8, 1
-	parms := filterParmDict(dict, resolve, 0)
+	parms := filterParmDict(dict, resolve, idx)
 	if parms != nil {
 		predictor = int(toInt(parms.Get("Predictor")))
 		colors = intOrDefault(parms.Get("Colors"), 1)
@@ -289,27 +288,27 @@ func applyPredictor(data []byte, dict *Dict, resolve func(Object) Object) []byte
 	return data
 }
 
-// tiffPredictor 实现 Predictor 2（逐样本字节累加，BitsPerComponent=8）。
+// tiffPredictor 实现 Predictor 2（按分量通道累加，BitsPerComponent=8）。
 func tiffPredictor(data []byte, colors, bpc, columns int) []byte {
 	if bpc != 8 {
 		return data // 非字节对齐的 TIFF 预测不支持，原样返回
 	}
+	if colors <= 0 || columns <= 0 {
+		return data
+	}
 	out := make([]byte, len(data))
 	rowLen := columns * colors
-	for row := 0; row*rowLen < len(data); row++ {
-		base := row * rowLen
+	for base := 0; base < len(data); base += rowLen {
 		end := base + rowLen
 		if end > len(data) {
 			end = len(data)
 		}
-		pred := byte(0)
 		for i := base; i < end; i++ {
-			if (i-base)%colors == 0 {
-				pred = data[i]
+			if i-base < colors {
+				out[i] = data[i]
 			} else {
-				pred = byte(data[i] + pred)
+				out[i] = data[i] + out[i-colors]
 			}
-			out[i] = pred
 		}
 	}
 	return out

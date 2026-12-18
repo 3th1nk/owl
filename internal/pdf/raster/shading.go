@@ -14,7 +14,8 @@ type shadeFunc interface {
 	eval(in []float64, out []float64)
 }
 
-// shading 为解析后的渐变着色（ShadingType 1 函数式、2 轴向、3 径向）。
+// shading 为解析后的渐变着色（ShadingType 1 函数式、2 轴向、3 径向、
+// 4–7 网格渐变）。
 type shading struct {
 	kind       int
 	cs         colorSpace
@@ -24,6 +25,7 @@ type shading struct {
 	extend     [2]bool
 	matrix     matrix // Type 1 的 /Matrix（shading space → user space）
 	background *rgbColor
+	mesh       *meshData // ShadingType 4–7
 }
 
 // patternSpec 为填充/描边图案（PatternType 1 平铺图案 / 2 渐变图案）。
@@ -65,26 +67,47 @@ func (r *renderer) matrixOf(v syntax.Object) matrix {
 	return matrix{arr[0], arr[1], arr[2], arr[3], arr[4], arr[5]}
 }
 
-// parseShading 解析 /Shading 字典（类型 4–7 网格渐变暂不支持，返回错误降级）。
+// parseShading 解析 /Shading 字典（类型 1–7：函数/轴/径向/网格渐变）。
 func (r *renderer) parseShading(obj syntax.Object) (*shading, error) {
 	if obj == nil {
 		return nil, errors.New("shading: 缺失")
 	}
 	obj = r.resolve(obj)
 	var dict *syntax.Dict
+	var stm *syntax.Stream
 	switch t := obj.(type) {
 	case *syntax.Stream:
-		dict = t.Dict
+		dict, stm = t.Dict, t
 	case *syntax.Dict:
 		dict = t
 	default:
 		return nil, errors.New("shading: 非字典")
 	}
 	st := int(intOf(r.resolve(dict.Get("ShadingType"))))
-	if st < 1 || st > 3 {
+	if st < 1 || st > 7 {
 		return nil, errors.New("shading: 类型未支持")
 	}
 	sh := &shading{kind: st, cs: r.parseColorSpace(dict.Get("ColorSpace")), matrix: identity}
+	if bg := r.floatArray(dict.Get("Background")); len(bg) > 0 {
+		c := csValsToRGB(sh.cs, bg)
+		sh.background = &c
+	}
+	if st >= 4 {
+		if stm == nil {
+			return nil, errors.New("shading: 网格渐变缺流")
+		}
+		if fobj := dict.Get("Function"); fobj != nil {
+			fn, err := r.parseFunction(fobj, 0)
+			if err != nil || fn == nil {
+				return nil, errors.New("shading: Function 非法")
+			}
+			sh.fn = fn
+		}
+		if err := r.parseMeshShading(sh, stm, st); err != nil {
+			return nil, err
+		}
+		return sh, nil
+	}
 	if st == 1 {
 		if arr := r.floatArray(dict.Get("Domain")); len(arr) >= 2 {
 			sh.domain = arr
@@ -116,10 +139,6 @@ func (r *renderer) parseShading(obj syntax.Object) (*shading, error) {
 		return nil, errors.New("shading: Function 缺失/非法")
 	}
 	sh.fn = fn
-	if bg := r.floatArray(dict.Get("Background")); len(bg) > 0 {
-		c := csValsToRGB(sh.cs, bg)
-		sh.background = &c
-	}
 	return sh, nil
 }
 
@@ -341,6 +360,10 @@ func (r *renderer) paintShading(sh *shading, shadeToDev matrix, clip *clipMask, 
 	if sh == nil || alpha <= 0 {
 		return
 	}
+	if sh.mesh != nil {
+		r.paintMeshShading(sh, shadeToDev, clip, nil, alpha, mode)
+		return
+	}
 	devToShade, ok := shadeToDev.invert()
 	if !ok {
 		return
@@ -423,13 +446,19 @@ func (r *renderer) fillPathWithPattern(p path, rule fillRule, pat *patternSpec, 
 		return
 	}
 	sh := pat.shading
-	shadeToDev := shadingToDevice(sh, pat.matrix, r.gs.ctm)
-	devToShade, ok := shadeToDev.invert()
-	if !ok {
-		return
-	}
+	// 渐变图案（PatternType 2）的 Matrix 位于父内容流默认用户空间，
+	// 不受当前 CTM 的内容流 cm 影响（ISO 32000 8.7.3；与 Ghostscript 一致）。
+	shadeToDev := shadingToDevice(sh, pat.matrix, r.baseCTM)
 	cov := rasterize(closeForFill(p), rule, r.cw, r.ch)
 	if cov == nil {
+		return
+	}
+	if sh.mesh != nil {
+		r.paintMeshShading(sh, shadeToDev, clip, cov, alpha, mode)
+		return
+	}
+	devToShade, ok := shadeToDev.invert()
+	if !ok {
 		return
 	}
 	inBuf := make([]float64, 2)
@@ -509,6 +538,7 @@ func (r *renderer) fillPathWithTiling(p path, rule fillRule, pat *patternSpec, a
 		limits:    r.limits,
 		maxPixels: r.maxPixels,
 		userToDev: tileDev,
+		baseCTM:   tileDev,
 		fontCache: r.fontCache,
 		sfntCache: r.sfntCache,
 		active:    map[*syntax.Stream]bool{},

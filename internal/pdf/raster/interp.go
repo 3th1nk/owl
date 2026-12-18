@@ -1206,7 +1206,7 @@ func (r *renderer) execInlineImage(dict *syntax.Dict, data []byte) {
 	r.drawImage(img, r.gs.ctm, r.gs.fill, r.gs.fillAlpha, r.gs.clip, r.gs.blend)
 }
 
-// runForm 递归执行 Form XObject：应用 /Matrix、/BBox 裁剪与本地资源。
+// runForm 递归执行 Form XObject：递归/环引用保护，透明组走独立图层合成。
 func (r *renderer) runForm(stm *syntax.Stream, parent *resources) {
 	if r.depth >= 24 || r.active[stm] {
 		r.warn("Form 递归过深/环引用跳过")
@@ -1214,25 +1214,30 @@ func (r *renderer) runForm(stm *syntax.Stream, parent *resources) {
 	}
 	r.active[stm] = true
 	defer delete(r.active, stm)
+	r.depth++
+	defer func() { r.depth-- }()
+	if g := r.transparencyGroup(stm); g != nil && !r.analyze && r.groupNeedsLayer(g) {
+		r.runFormLayer(stm, parent, g)
+		return
+	}
+	r.runFormContent(stm, parent)
+}
+
+// runFormContent 执行 Form XObject 内容：应用 /Matrix、/BBox 裁剪与本地资源。
+func (r *renderer) runFormContent(stm *syntax.Stream, parent *resources) {
 	savedGS := r.gs.clone()
 	stackBase := len(r.stack)
-	r.depth++
 	defer func() {
-		r.depth--
 		r.gs = savedGS
 		if len(r.stack) > stackBase {
 			r.stack = r.stack[:stackBase]
 		}
 	}()
-	fm := identity
-	if arr, ok := r.resolve(stm.Dict.Get("Matrix")).(syntax.Array); ok && len(arr) == 6 {
-		var m [6]float64
-		for i := range arr {
-			m[i], _ = numOf(r.resolve(arr[i]))
-		}
-		fm = matrix{m[0], m[1], m[2], m[3], m[4], m[5]}
-	}
+	fm := formMatrix(r, stm)
 	r.gs.ctm = mul(fm, r.gs.ctm)
+	savedBase := r.baseCTM
+	r.baseCTM = r.gs.ctm
+	defer func() { r.baseCTM = savedBase }()
 	child := parent
 	if rd, ok := r.resolve(stm.Dict.Get("Resources")).(*syntax.Dict); ok {
 		child = &resources{r: r, dict: rd, parent: parent}

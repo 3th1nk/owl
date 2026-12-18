@@ -148,6 +148,29 @@ func inheritedObj(pdf *syntax.Document, dict *syntax.Dict, key string) syntax.Ob
 	return nil
 }
 
+// pageResources 构造页面级资源查找链：页面自带 /Resources 优先，
+// 祖先 Pages 的 /Resources 作为回退（部分生成器在页面写残缺 Resources
+// 遮蔽继承项，如 pdf.js issue5954；查看器普遍按合并处理）。
+func pageResources(pdf *syntax.Document, pageDict *syntax.Dict) (head, parent *syntax.Dict) {
+	if v := pdf.Resolve(pageDict.Get("Resources")); v != nil {
+		if d, ok := v.(*syntax.Dict); ok {
+			for cur, depth := pdf.Resolve(pageDict.Get("Parent")).(*syntax.Dict), 0; cur != nil && depth < 64; depth++ {
+				if pv := pdf.Resolve(cur.Get("Resources")); pv != nil {
+					if pd, ok := pv.(*syntax.Dict); ok {
+						return d, pd
+					}
+				}
+				next, _ := pdf.Resolve(cur.Get("Parent")).(*syntax.Dict)
+				cur = next
+			}
+			return d, nil
+		}
+	}
+	v := inheritedObj(pdf, pageDict, "Resources")
+	d, _ := v.(*syntax.Dict)
+	return d, nil
+}
+
 func inheritedBox(pdf *syntax.Document, dict *syntax.Dict, key string) []float64 {
 	arr, ok := inheritedObj(pdf, dict, key).(syntax.Array)
 	if !ok || len(arr) != 4 {
@@ -222,6 +245,7 @@ type renderer struct {
 	limits    syntax.Limits
 	maxPixels int
 	userToDev matrix
+	baseCTM   matrix // 当前内容流默认用户空间→设备（图案 Matrix 基准）
 	gs        gstate
 	stack     []gstate
 	res       *resources
@@ -342,8 +366,11 @@ func RenderPage(pdf *syntax.Document, pageDict *syntax.Dict, opts Options) (pg *
 	sy := float64(H) / hpt
 	u2d := userToDevice(box, sx, sy)
 	r.userToDev = u2d
+	r.baseCTM = u2d
 	if !r.analyze {
-		r.canvas = newCanvas(W, H)
+		// PDF 页面初始背景对混合模式而言是透明黑（白纸是最后的展示底），
+		// 内容全部绘制完成后再压平到白底输出。
+		r.canvas = newTransparentCanvas(W, H)
 	}
 	r.gs = gstate{
 		ctm:         u2d,
@@ -357,10 +384,12 @@ func RenderPage(pdf *syntax.Document, pageDict *syntax.Dict, opts Options) (pg *
 		miterLimit:  10,
 		hScale:      1,
 	}
-	// 页面资源（/Resources 可继承）
-	resObj := inheritedObj(pdf, pageDict, "Resources")
-	resDict, _ := resObj.(*syntax.Dict)
-	pageRes := &resources{r: r, dict: resDict}
+	// 页面资源（页面 /Resources 优先，祖先 Pages 的作回退）
+	headRes, parentRes := pageResources(pdf, pageDict)
+	pageRes := &resources{r: r, dict: headRes}
+	if parentRes != nil && parentRes != headRes {
+		pageRes.parent = &resources{r: r, dict: parentRes}
+	}
 	r.res = pageRes
 	content := pageContent(pdf, pageDict)
 	if len(content) > 0 {
@@ -381,7 +410,7 @@ func RenderPage(pdf *syntax.Document, pageDict *syntax.Dict, opts Options) (pg *
 	}
 	var rgba *image.RGBA
 	if !r.analyze {
-		rgba = &image.RGBA{Pix: r.canvas.pix, Stride: W * 4, Rect: image.Rect(0, 0, W, H)}
+		rgba = flattenOnWhite(r.canvas)
 	}
 	out := &Page{Image: rgba, Width: W, Height: H, PageW: wpt, PageH: hpt, Rotate: box.Rotate, devToUs: d2u}
 	if r.analyze {
@@ -394,6 +423,28 @@ func RenderPage(pdf *syntax.Document, pageDict *syntax.Dict, opts Options) (pg *
 		}
 	}
 	return out, nil
+}
+
+// flattenOnWhite 把透明画布按直通 alpha 合成到白底，得到不透明 RGBA 输出。
+func flattenOnWhite(c *canvas) *image.RGBA {
+	out := image.NewRGBA(image.Rect(0, 0, c.w, c.h))
+	for i := 0; i < len(c.pix); i += 4 {
+		a := uint32(c.pix[i+3])
+		if a == 255 {
+			out.Pix[i], out.Pix[i+1], out.Pix[i+2], out.Pix[i+3] = c.pix[i], c.pix[i+1], c.pix[i+2], 255
+			continue
+		}
+		if a == 0 {
+			out.Pix[i], out.Pix[i+1], out.Pix[i+2], out.Pix[i+3] = 255, 255, 255, 255
+			continue
+		}
+		inv := 255 - a
+		out.Pix[i] = uint8((uint32(c.pix[i])*a + 255*inv + 127) / 255)
+		out.Pix[i+1] = uint8((uint32(c.pix[i+1])*a + 255*inv + 127) / 255)
+		out.Pix[i+2] = uint8((uint32(c.pix[i+2])*a + 255*inv + 127) / 255)
+		out.Pix[i+3] = 255
+	}
+	return out
 }
 
 // userToDevice 构造用户空间→设备像素的矩阵（含 /CropBox 原点与 /Rotate）。

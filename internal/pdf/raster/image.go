@@ -222,7 +222,27 @@ func decodeJPXImage(data []byte, maxPixels int) (img image.Image, err error) {
 		}
 	}()
 	if md, e := jp2primary.DecodeMetadata(bytes.NewReader(data)); e == nil && md != nil {
-		if md.Width <= 0 || md.Height <= 0 || int64(md.Width)*int64(md.Height) > int64(maxPixels) {
+		if md.Width <= 0 || md.Height <= 0 {
+			return nil, errors.New("image: JPX 尺寸非法")
+		}
+		if int64(md.Width)*int64(md.Height) > int64(maxPixels) {
+			// 超大 JPX：优先降分辨率解码（跳过若干小波层）到像素上限内，
+			// OCR 级消费侧放大绘制即可，避免整幅拒绝或内存爆炸。
+			w, h := md.Width, md.Height
+			reduce := 0
+			for int64(w)*int64(h) > int64(maxPixels) && reduce < 16 {
+				reduce++
+				w = (w + 1) / 2
+				h = (h + 1) / 2
+			}
+			if int64(w)*int64(h) <= int64(maxPixels) {
+				if im, e2 := jp2primary.DecodeConfig(bytes.NewReader(data), &jp2primary.Config{ReduceResolution: reduce}); e2 == nil {
+					b := im.Bounds()
+					if b.Dx() > 0 && b.Dy() > 0 && int64(b.Dx())*int64(b.Dy()) <= int64(maxPixels) {
+						return im, nil
+					}
+				}
+			}
 			return nil, errors.New("image: JPX 尺寸超上限")
 		}
 	}
@@ -246,6 +266,148 @@ func decodeJPXImage(data []byte, maxPixels int) (img image.Image, err error) {
 	return nil, err
 }
 
+// decodeJPEG 解码 DCT 数据；缺失 EOI（ffd9）被截断的 JPEG 容错补上再试。
+func decodeJPEG(data []byte) (image.Image, error) {
+	img, err := jpeg.Decode(bytes.NewReader(data))
+	if err == nil {
+		return img, nil
+	}
+	if len(data) >= 2 && data[0] == 0xff && data[1] == 0xd8 &&
+		!(len(data) >= 2 && data[len(data)-2] == 0xff && data[len(data)-1] == 0xd9) {
+		buf := make([]byte, len(data)+2)
+		copy(buf, data)
+		buf[len(data)], buf[len(data)+1] = 0xff, 0xd9
+		if img2, err2 := jpeg.Decode(bytes.NewReader(buf)); err2 == nil {
+			return img2, nil
+		}
+	}
+	return nil, err
+}
+
+// applyJPXAlpha 处理 /SMaskInData（0/缺省忽略 alpha；1 直通 alpha；
+// 2 颜色与 /Matte（缺省黑）预乘，需反预乘还原直通颜色）。
+func applyJPXAlpha(pix []uint8, smaskInData int, matte []float64) {
+	if smaskInData != 1 && smaskInData != 2 {
+		for i := 3; i < len(pix); i += 4 {
+			pix[i] = 255
+		}
+		return
+	}
+	if smaskInData == 1 {
+		return
+	}
+	mr, mg, mb := 0.0, 0.0, 0.0
+	if len(matte) >= 3 {
+		mr, mg, mb = matte[0], matte[1], matte[2]
+	} else if len(matte) == 1 {
+		mr, mg, mb = matte[0], matte[0], matte[0]
+	}
+	unpre := func(v uint8, alpha, m float64) uint8 {
+		c := (float64(v)/255 - (1-alpha)*m) / alpha
+		if c < 0 {
+			return 0
+		}
+		if c > 1 {
+			return 255
+		}
+		return uint8(c*255 + 0.5)
+	}
+	for i := 0; i+3 < len(pix); i += 4 {
+		alpha := float64(pix[i+3]) / 255
+		if alpha <= 0 {
+			pix[i], pix[i+1], pix[i+2], pix[i+3] = 0, 0, 0, 0
+			continue
+		}
+		pix[i] = unpre(pix[i], alpha, mr)
+		pix[i+1] = unpre(pix[i+1], alpha, mg)
+		pix[i+2] = unpre(pix[i+2], alpha, mb)
+	}
+}
+
+// jpxDeviceNTint 识别 /ColorSpace 为 DeviceN / Separation 数组，解析
+// 名称数与色调变换函数（返回 fn/交替色彩空间/期望输入分量数）。
+func (r *renderer) jpxDeviceNTint(dict *syntax.Dict) (shadeFunc, colorSpace, int, bool) {
+	arr, ok := r.resolve(dict.Get("ColorSpace")).(syntax.Array)
+	if !ok || len(arr) < 4 {
+		return nil, colorSpace{}, 0, false
+	}
+	kind := nameOf(r.resolve(arr[0]))
+	var comps int
+	switch kind {
+	case "DeviceN":
+		names, _ := r.resolve(arr[1]).(syntax.Array)
+		comps = len(names)
+	case "Separation":
+		comps = 1
+	default:
+		return nil, colorSpace{}, 0, false
+	}
+	if comps == 0 {
+		return nil, colorSpace{}, 0, false
+	}
+	fn, err := r.parseFunction(arr[3], 0)
+	if err != nil || fn == nil {
+		return nil, colorSpace{}, 0, false
+	}
+	alt := r.parseColorSpaceDepth(arr[2], 0)
+	return fn, alt, comps, true
+}
+
+// decodeJPXDeviceN 用 JPX 库的浮点分量接口（支持任意分量数）解码
+// DeviceN/Separation 图像，按色调变换函数逐像素转换为交替色彩空间。
+func (r *renderer) decodeJPXDeviceN(data []byte, fn shadeFunc, alt colorSpace, expected int) (img *decodedImage, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			img, err = nil, errors.New("image: JPX 浮点解码 panic")
+		}
+	}()
+	if md, e := jp2primary.DecodeMetadata(bytes.NewReader(data)); e == nil && md != nil {
+		if md.Width <= 0 || md.Height <= 0 || int64(md.Width)*int64(md.Height) > int64(r.maxPixels) {
+			return nil, errors.New("image: JPX 尺寸超上限")
+		}
+	}
+	fi, e := jp2primary.DecodeFloat(bytes.NewReader(data))
+	if e != nil || fi == nil {
+		if e == nil {
+			e = errors.New("image: JPX 浮点解码失败")
+		}
+		return nil, e
+	}
+	planes := fi.Components
+	if len(planes) != expected || fi.Width <= 0 || fi.Height <= 0 {
+		return nil, errors.New("image: JPX 分量数与色彩空间不匹配")
+	}
+	w, h := fi.Width, fi.Height
+	if int64(w)*int64(h) > int64(r.maxPixels) {
+		return nil, errors.New("image: 像素数超上限")
+	}
+	bitDepth := fi.BitDepth
+	if bitDepth <= 0 || bitDepth > 31 {
+		bitDepth = 8
+	}
+	maxVal := float64((int64(1) << uint(bitDepth)) - 1)
+	inBuf := make([]float64, expected)
+	outN := r.outComps(alt)
+	outBuf := make([]float64, outN)
+	pix := make([]uint8, w*h*4)
+	for i := 0; i < w*h; i++ {
+		for c := 0; c < expected; c++ {
+			if i < len(planes[c]) {
+				inBuf[c] = clamp01(float64(planes[c][i]) / maxVal)
+			} else {
+				inBuf[c] = 0
+			}
+		}
+		for c := range outBuf {
+			outBuf[c] = 0
+		}
+		fn.eval(inBuf, outBuf)
+		col := csValsToRGB(alt, outBuf)
+		pix[i*4], pix[i*4+1], pix[i*4+2], pix[i*4+3] = col.r, col.g, col.b, 255
+	}
+	return &decodedImage{w: w, h: h, pix: pix}, nil
+}
+
 // decodeImage 解码图像字典 + 已解滤镜数据（或原始编码数据）为像素。
 // encoded 为真时材料尚未过滤镜链（内联图像）。
 func (r *renderer) decodeImage(dict *syntax.Dict, data []byte, encoded bool) (*decodedImage, error) {
@@ -257,7 +419,8 @@ func (r *renderer) decodeImage(dict *syntax.Dict, data []byte, encoded bool) (*d
 	if w <= 0 || h <= 0 || w > 1<<20 || h > 1<<20 {
 		return nil, errors.New("image: 尺寸非法")
 	}
-	if int64(w)*int64(h) > int64(r.maxPixels) {
+	// JPX 超限由解码器降分辨率处理；其余位图仍按像素上限拦截。
+	if int64(w)*int64(h) > int64(r.maxPixels) && !r.filterHasJPX(dict) {
 		return nil, errors.New("image: 像素数超上限")
 	}
 	if encoded {
@@ -275,19 +438,29 @@ func (r *renderer) decodeImage(dict *syntax.Dict, data []byte, encoded bool) (*d
 	}
 	var out *decodedImage
 	if r.filterHasDCT(dict) {
-		img, err := jpeg.Decode(bytes.NewReader(data))
+		img, err := decodeJPEG(data)
 		if err != nil {
 			return nil, err
 		}
 		pix, iw, ih := toStraightRGBA(img)
 		out = &decodedImage{w: iw, h: ih, pix: pix}
 	} else if r.filterHasJPX(dict) {
-		img, err := decodeJPXImage(data, r.maxPixels)
-		if err != nil {
-			return nil, err
+		if fn, alt, expected, ok := r.jpxDeviceNTint(dict); ok {
+			dn, err := r.decodeJPXDeviceN(data, fn, alt, expected)
+			if err != nil {
+				return nil, err
+			}
+			out = dn
+		} else {
+			img, err := decodeJPXImage(data, r.maxPixels)
+			if err != nil {
+				return nil, err
+			}
+			pix, iw, ih := toStraightRGBA(img)
+			smaskInData := int(intOf(r.resolve(dict.Get("SMaskInData"))))
+			applyJPXAlpha(pix, smaskInData, r.floatArray(dict.Get("Matte")))
+			out = &decodedImage{w: iw, h: ih, pix: pix}
 		}
-		pix, iw, ih := toStraightRGBA(img)
-		out = &decodedImage{w: iw, h: ih, pix: pix}
 	} else {
 		cs := r.parseColorSpace(dict.Get("ColorSpace"))
 		if cs.kind == csIndexed && len(cs.palette) == 0 {
@@ -397,7 +570,7 @@ func (r *renderer) decodeMaskStream(stm *syntax.Stream, w, h int) ([]uint8, erro
 		}
 		cs := r.parseColorSpace(stm.Dict.Get("ColorSpace"))
 		if r.filterHasDCT(stm.Dict) {
-			img, err := jpeg.Decode(bytes.NewReader(data))
+			img, err := decodeJPEG(data)
 			if err != nil {
 				return nil, err
 			}
@@ -743,7 +916,7 @@ func toStraightRGBA(img image.Image) ([]uint8, int, int) {
 			for x := 0; x < w; x++ {
 				off := src.PixOffset(b.Min.X+x, b.Min.Y+y)
 				o := (y*w + x) * 4
-				out[o], out[o+1], out[o+2], out[o+3] = src.Pix[off], src.Pix[off+1], src.Pix[off+2], 255
+				out[o], out[o+1], out[o+2], out[o+3] = src.Pix[off], src.Pix[off+1], src.Pix[off+2], src.Pix[off+3]
 			}
 		}
 	case *image.NRGBA:

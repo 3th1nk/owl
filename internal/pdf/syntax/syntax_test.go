@@ -349,8 +349,8 @@ func TestLZWDecode(t *testing.T) {
 	if got := lzwDecode(raw, true, 1<<20); string(got) != "AB" {
 		t.Errorf("LZW = %q, 期望 AB", got)
 	}
-	// RunLength 与 ASCII85 简验。
-	if got := runLengthDecode([]byte{1, 'x', 0xFE, 'y', 128}, 1<<20); string(got) != "x"+strings.Repeat("y", 3) {
+	// RunLength 与 ASCII85 简验：字面量长度 0 表示复制后 1 字节。
+	if got := runLengthDecode([]byte{0, 'x', 0xFE, 'y', 128}, 1<<20); string(got) != "x"+strings.Repeat("y", 3) {
 		t.Errorf("RunLength = %q", got)
 	}
 	if got := ascii85Decode([]byte("87cUR@~")); string(got) != "Hell" {

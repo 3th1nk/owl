@@ -21,11 +21,14 @@ const (
 	fillEvenOdd
 )
 
-// canvas 为页面位图：不透明 RGBA（白底）或透明背景（图案单元瓦片）。
+// canvas 为页面位图：不透明 RGBA（白底）或透明背景（图案单元瓦片/透明组）。
 type canvas struct {
 	w, h   int
 	pix    []uint8
 	opaque bool
+	// knock 非空表示敲除组（/K true）：每次混合以该初始背景像素为
+	// 背景计算并覆盖目标，使后绘制元素敲除先前元素。
+	knock []uint8
 }
 
 func newCanvas(w, h int) *canvas {
@@ -240,23 +243,52 @@ func (c *canvas) blend(x, y int, col rgbColor, alpha float64, mode blendMode) {
 		alpha = 1
 	}
 	i := (y*c.w + x) * 4
-	if c.opaque && mode == blendNormal {
-		if alpha >= 1 {
-			c.pix[i], c.pix[i+1], c.pix[i+2] = col.r, col.g, col.b
+	if mode == blendNormal && c.knock == nil {
+		if c.opaque {
+			if alpha >= 1 {
+				c.pix[i], c.pix[i+1], c.pix[i+2] = col.r, col.g, col.b
+				return
+			}
+			a := uint32(alpha*65535 + 0.5)
+			inv := 65535 - a
+			c.pix[i] = uint8((uint32(col.r)*a + uint32(c.pix[i])*inv + 32767) / 65535)
+			c.pix[i+1] = uint8((uint32(col.g)*a + uint32(c.pix[i+1])*inv + 32767) / 65535)
+			c.pix[i+2] = uint8((uint32(col.b)*a + uint32(c.pix[i+2])*inv + 32767) / 65535)
 			return
 		}
-		a := uint32(alpha*65535 + 0.5)
-		inv := 65535 - a
-		c.pix[i] = uint8((uint32(col.r)*a + uint32(c.pix[i])*inv + 32767) / 65535)
-		c.pix[i+1] = uint8((uint32(col.g)*a + uint32(c.pix[i+1])*inv + 32767) / 65535)
-		c.pix[i+2] = uint8((uint32(col.b)*a + uint32(c.pix[i+2])*inv + 32767) / 65535)
-		return
+		// 透明画布：已完全不透明的像素与空像素可直接走整数快路径。
+		switch c.pix[i+3] {
+		case 255:
+			if alpha >= 1 {
+				c.pix[i], c.pix[i+1], c.pix[i+2], c.pix[i+3] = col.r, col.g, col.b, 255
+				return
+			}
+			a := uint32(alpha*65535 + 0.5)
+			inv := 65535 - a
+			c.pix[i] = uint8((uint32(col.r)*a + uint32(c.pix[i])*inv + 32767) / 65535)
+			c.pix[i+1] = uint8((uint32(col.g)*a + uint32(c.pix[i+1])*inv + 32767) / 65535)
+			c.pix[i+2] = uint8((uint32(col.b)*a + uint32(c.pix[i+2])*inv + 32767) / 65535)
+			return
+		case 0:
+			c.pix[i], c.pix[i+1], c.pix[i+2] = col.r, col.g, col.b
+			c.pix[i+3] = uint8(alpha*255 + 0.5)
+			return
+		}
 	}
 	da := 1.0
-	if !c.opaque {
+	br, bg, bb := float64(c.pix[i])/255, float64(c.pix[i+1])/255, float64(c.pix[i+2])/255
+	if c.knock != nil {
+		ko := i
+		if ko+3 < len(c.knock) {
+			da = float64(c.knock[ko+3]) / 255
+			br, bg, bb = float64(c.knock[ko])/255, float64(c.knock[ko+1])/255, float64(c.knock[ko+2])/255
+		} else {
+			da = 0
+			br, bg, bb = 0, 0, 0
+		}
+	} else if !c.opaque {
 		da = float64(c.pix[i+3]) / 255
 	}
-	br, bg, bb := float64(c.pix[i])/255, float64(c.pix[i+1])/255, float64(c.pix[i+2])/255
 	sr, sg, sb := float64(col.r)/255, float64(col.g)/255, float64(col.b)/255
 	var r, g, b float64
 	if mode == blendNormal {

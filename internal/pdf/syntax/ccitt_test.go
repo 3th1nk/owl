@@ -344,8 +344,8 @@ func TestDecodeFiltersCCITT(t *testing.T) {
 	ccittWant(t, "单滤镜", got, want)
 
 	// 滤镜数组 + 参数数组按位对齐：先 RunLength 再 CCITT（首项参数 null）。
-	rl := append([]byte{byte(len(raw))}, raw...)
-	rl = append(rl, 128) // EOD
+	rl := append([]byte{byte(len(raw) - 1)}, raw...) // 字面量长度字节=字节数-1
+	rl = append(rl, 128)                             // EOD
 	dict2 := NewDict()
 	dict2.Set("Filter", Array{Name("RunLengthDecode"), Name("CCITTFaxDecode")})
 	dict2.Set("DecodeParms", Array{nil, parms(nil)})

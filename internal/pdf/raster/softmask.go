@@ -29,6 +29,7 @@ func (r *renderer) applySoftMask(sd *syntax.Dict) {
 		limits:    r.limits,
 		maxPixels: r.maxPixels,
 		userToDev: r.gs.ctm,
+		baseCTM:   r.gs.ctm,
 		fontCache: r.fontCache,
 		sfntCache: r.sfntCache,
 		active:    map[*syntax.Stream]bool{},
@@ -61,6 +62,15 @@ func (r *renderer) applySoftMask(sd *syntax.Dict) {
 			cs = colorSpace{kind: csCMYK, comps: 4}
 		}
 		bc = csValsToRGB(cs, arr)
+	} else if mode == "Luminosity" {
+		// /BC 缺省：backdrop 取组色彩空间的初始值（11.6.5.2）——
+		// DeviceCMYK 全零即白色（issue14200），RGB/Gray 全零为黑。
+		cs := colorSpace{kind: csGray, comps: 1}
+		if gd, ok := r.resolve(gStm.Dict.Get("Group")).(*syntax.Dict); ok {
+			cs = r.parseColorSpace(gd.Get("CS"))
+		}
+		zeros := make([]float64, max(cs.comps, 1))
+		bc = csValsToRGB(cs, zeros)
 	}
 	mask := &clipMask{w: w, h: h, a: make([]uint8, w*h)}
 	minX, minY, maxX, maxY := w, h, -1, -1
