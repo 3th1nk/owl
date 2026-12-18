@@ -337,3 +337,54 @@ func TestBenchModel(t *testing.T) {
 		})
 	}
 }
+
+// TestBatchNormRank3ChannelAxis guards the rank-3 logical BatchNormalization
+// path (PP-OCRv6 rec tiny squeezes the 1x3 spatial axis before a 1D BN, so
+// the channel axis is 1, not the last physical NHWC axis).
+func TestBatchNormRank3ChannelAxis(t *testing.T) {
+	scale := &onnx.Tensor{Name: "scale", Dims: []int64{2}, DataType: onnx.Float, FloatData: []float32{4, 3}}
+	bias := &onnx.Tensor{Name: "bias", Dims: []int64{2}, DataType: onnx.Float, FloatData: []float32{1, -1}}
+	mean := &onnx.Tensor{Name: "mean", Dims: []int64{2}, DataType: onnx.Float, FloatData: []float32{10, 20}}
+	varr := &onnx.Tensor{Name: "var", Dims: []int64{2}, DataType: onnx.Float, FloatData: []float32{4, 9}}
+	m := &onnx.Model{
+		Opsets: []onnx.OperatorSet{{Version: 15}},
+		Graph: &onnx.Graph{
+			Inputs:       []onnx.ValueInfo{{Name: "x", ElemType: onnx.Float, Shape: []onnx.Dim{{Value: 1}, {Value: 2}, {Value: 2}}}},
+			Outputs:      []onnx.ValueInfo{{Name: "y"}},
+			Initializers: []*onnx.Tensor{scale, bias, mean, varr},
+			Nodes: []*onnx.Node{{
+				Name:    "bn",
+				OpType:  "BatchNormalization",
+				Inputs:  []string{"x", "scale", "bias", "mean", "var"},
+				Outputs: []string{"y"},
+				Attrs:   []onnx.Attribute{{Name: "epsilon", Kind: onnx.KindFloat, F: 0}},
+			}},
+		},
+	}
+	backend, err := gobackend.New("")
+	if err != nil {
+		t.Fatalf("backend: %v", err)
+	}
+	compiled, err := Compile(backend.(compute.Backend), m, Options{BatchSize: 1, InputNCHW: []int{1, 2, 2}})
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	defer compiled.Finalize()
+	// Logical [N=1, C=2, T=2]: c0={10,12}, c1={20,22}.
+	// scale'=scale/sqrt(var) => {2,1}; bias'=bias-mean*scale' => {-19,-21}.
+	in := tensors.FromFlatDataAndDimensions([]float32{10, 12, 20, 22}, 1, 2, 2)
+	out := compiled.MustRun(in)
+	var got []float32
+	if err := out.ConstFlatData(func(f any) { got = f.([]float32) }); err != nil {
+		t.Fatalf("read output: %v", err)
+	}
+	want := []float32{1, 5, -1, 1}
+	if len(got) != len(want) {
+		t.Fatalf("output size %d != %d", len(got), len(want))
+	}
+	for i := range want {
+		if math.Abs(float64(got[i]-want[i])) > 1e-5 {
+			t.Fatalf("output[%d] = %g, want %g (all %v)", i, got[i], want[i], got)
+		}
+	}
+}

@@ -260,7 +260,11 @@ func (b *builder) run(inputs []*graph.Node) ([]*graph.Node, error) {
 			return nil, fmt.Errorf("node %s(%s): %w", n.Name, n.OpType, err)
 		}
 		b.vals[n.Outputs[0]] = out
-		b.layouts[n.Outputs[0]] = b.inferLayout(n)
+		if out.Rank() == 4 {
+			b.layouts[n.Outputs[0]] = b.inferLayout(n)
+		} else {
+			b.layouts[n.Outputs[0]] = "logical"
+		}
 		if dbg {
 			b.debugShape(n, out)
 		}

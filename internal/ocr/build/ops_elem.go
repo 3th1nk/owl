@@ -12,7 +12,9 @@ import (
 
 // batchNorm folds inference-time BN: BN(x) = x*scale' + bias',
 // scale'[c] = scale[c]/sqrt(var[c]+eps), bias'[c] = bias[c] - mean[c]*scale'[c].
-// Parameters are initializer constants; folding is done in Go. Input is physically NHWC.
+// Parameters are initializer constants; folding is done in Go. Rank-4 input is
+// physically NHWC (channel is the last axis); lower-rank inputs stay in the
+// logical domain (channel is axis 1, ONNX N,C,... convention).
 func (b *builder) batchNorm(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 	if len(n.Inputs) != 5 {
 		return nil, fmt.Errorf("BatchNormalization inputs %d != 5", len(n.Inputs))
@@ -35,11 +37,20 @@ func (b *builder) batchNorm(n *onnx.Node, x *graph.Node) (*graph.Node, error) {
 		scaleN[i] = s
 		biasN[i] = bf[i] - mf[i]*s
 	}
-	// broadcast to the physical NHWC last axis
 	dims := x.Shape().Dimensions
-	phys := append(append([]int{}, dims[:len(dims)-1]...), c)
-	scNode := b.broadcastToEnd(graph.Const(b.g, scaleN), phys)
-	biNode := b.broadcastToEnd(graph.Const(b.g, biasN), phys)
+	var scNode, biNode *graph.Node
+	if x.Rank() == 4 {
+		// broadcast to the physical NHWC last axis
+		phys := append(append([]int{}, dims[:len(dims)-1]...), c)
+		scNode = b.broadcastToEnd(graph.Const(b.g, scaleN), phys)
+		biNode = b.broadcastToEnd(graph.Const(b.g, biasN), phys)
+	} else {
+		if len(dims) < 2 || dims[1] != c {
+			return nil, fmt.Errorf("BN input shape %v channel dim != %d", dims, c)
+		}
+		scNode = b.broadcastAtAxis(graph.Const(b.g, scaleN), dims, 1)
+		biNode = b.broadcastAtAxis(graph.Const(b.g, biasN), dims, 1)
+	}
 	return graph.Add(graph.Mul(x, scNode), biNode), nil
 }
 
