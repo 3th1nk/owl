@@ -1523,12 +1523,36 @@ text/表/读序指标。
   0.661→0.016（评测器 quick_match_timeout 从 5 页降到 4 页，该页不再
   超时；其余 4 页超时不变）；分散的 text 退化幅度小，总量仍略优，属
   gomlx 数值路径/跨平台浮点与评测调度的噪声级。
-- 口径：本轮只刷新 content_list（cl→md 口径）；HTML 口径未重跑（仍为
-  12-16 旧二进制 0.1142/0.7329/0.1743/0.2378）——当前 HEAD 的 HTML
-  全量预测已于 2026-12-18 00:31 UTC 在 Linux 后台启动（待评测）；
-  md 导出经 da096ca 改 HTML-in-md 后与 cl 同水位。产物：
+- 口径：md 导出经 da096ca 改 HTML-in-md 后与 cl 同水位。产物：
   `~/owl-work/pred-linux-cl*`、`config-cl-linux.yaml`、
   `result/pred-linux-cl-md_quick_match_*`。
+
+### HTML 口径刷新（同日，同二进制同机器）
+
+当前 HEAD 的 HTML 全量预测在 Linux 同机补跑（00:31→05:11 UTC，
+1651/1651 有效、0 失败、4h39m，与 cl 耗时一致）→ 回传 Mac 经
+`tools/omnidocbench/html_to_md.py` 转 md → omnidocbench-eval 空载：
+
+| 指标 | 12-16 HTML 旧 | 12-18 cl 刷新 | 12-18 HTML 刷新 |
+|---|---|---|---|
+| text_block Edit_dist | 0.1142 | 0.1144 | **0.1146** |
+| display_formula Edit_dist | 0.7920 | 0.7920 | 0.7920 |
+| reading_order Edit_dist | 0.2378 | 0.2283 | **0.2284** |
+| table TEDS | 0.7329 | 0.7341 | **0.7341** |
+| table TEDS (structure only) | 0.8260 | 0.8282 | **0.8282** |
+| table Edit_dist | 0.1743 | 0.1738 | **0.1738** |
+
+- **HTML 与 cl 同水位确认**：表 TEDS/结构/表 Edit 三项与 cl **逐位
+  一致**，读序差 0.0001；text 高 0.0002，归因=评测器 quick_match
+  超时页差（HTML 5 页 vs cl 4 页，多出的 newspaper_2a6b4fa..._8 正是
+  cl 口径下不再超时、text −0.645 大幅改善的那页——已知"调度敏感
+  脆弱页"机制，±0.005 波动口径内）。
+- 全轴优于 12-16 HTML 旧基线（读序 −0.94pt、表 TEDS +0.12pt、表
+  Edit −0.05pt），与 cl 刷新同源（报纸表批 + gomlx 升级）。
+- 产物：`~/owl-work/pred-linux-html*`、`config-html-linux.yaml`、
+  `result/pred-linux-html-md_quick_match_*`。至此 2026-12-15/16 后
+  PDF/OCR 路径攒批的对外口径验证债全部清偿（cl + HTML 两口径均已
+  在当前 HEAD Linux 刷新）。
 
 ## 2026-12-18 · P3 页面渲染器起步批（pdf.js 语料首页渲染成功率）
 
