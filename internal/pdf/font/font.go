@@ -236,6 +236,29 @@ func (f *Font) mapCIDsToText(cids, codes []uint32, mapped []bool) string {
 	return b.String()
 }
 
+// CIDToRune 把单个 CID 按 ToUnicode 优先 → Ordering 表 → 回退语义映射
+// 为 Unicode，供渲染侧为非嵌入 Type0 字体选择替代字形（与 Decode 的
+// 文本路径同源）。无任何映射源时 CID 恒等直通（poppler 对无 ToUnicode
+// 的 CID 字体实测恒等直通）；有映射源而未命中时返回 0（缺字形）。
+func (f *Font) CIDToRune(cid uint32) rune {
+	if cid <= 0xFFFF && f.ToUnicode != nil {
+		if s, ok := f.ToUnicode.lookup(uint16(cid)); ok && s != "" {
+			for _, r := range s {
+				return r
+			}
+		}
+	}
+	if f.predefUni != nil {
+		if r, ok := f.predefUni.cidToUnicode(cid); ok {
+			return r
+		}
+	}
+	if f.ToUnicode == nil && f.predefUni == nil && cid >= 0x20 {
+		return rune(cid)
+	}
+	return 0
+}
+
 // decodeCID 按双字节 CID 映射：预定义 CMap 路径优先，无 ToUnicode
 // 时以 CID 值恒等作为码点（对齐 poppler 的回退行为，保留字符顺序信息）。
 func (f *Font) decodeCID(data []byte) (string, bool) {

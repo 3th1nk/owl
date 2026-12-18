@@ -255,3 +255,18 @@ design.md 风险登记 #9），以自有测试与对拍语料为准。
    pdf.js 行为重写为 Go；internal/pdf/raster/stdnames.go 为
    StandardEncoding 字形名 Go 数据表（seac 组件名）。
    登记日期：2026-12-18
+21. 非嵌入字体替代字形字体（内嵌资源）
+   来源：Droid Sans Fallback（The Android Open Source Project 的
+   Droid 字体；经 Ghostscript ghostpdl 的 Resource/CIDFSubst 分发，
+   FontForge 处理版，许可条款不变）。GS/MuPDF 对非嵌入 CID 字体
+   的回退同用该字体。
+   地址：https://github.com/ArtifexSoftware/ghostpdl
+         （Resource/CIDFSubst/DroidSansFallback.ttf）
+         https://github.com/aosp-mirror/platform_frameworks_base
+   许可：Apache License 2.0
+   版本：SHA-256 378dd3c2eba2932639b98adcad726d03fbb34ec4c42b4936fa6cc4044ab976e0
+         （3927096 字节，2026-12-18 取用）
+   用法：internal/pdf/raster/data/DroidSansFallback.ttf 内嵌
+   （go:embed），非嵌入 Type0/CID 与 Symbol/ZapfDingbats 的替代
+   字形来源，未修改字体数据。
+   登记日期：2026-12-18

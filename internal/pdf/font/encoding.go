@@ -282,6 +282,16 @@ func GlyphNameRune(name string) rune {
 	return -1
 }
 
+// DingbatsNameRune 把 ZapfDingbats 专属字形名（aNN，AGL 不含）解析为
+// Rune；查不到返回 0。仅限 ZapfDingbats 字体上下文调用——aNN 也是
+// Type 3 等字体的码位命名约定，全局映射会张冠李戴。
+func DingbatsNameRune(name string) rune {
+	if r, ok := dingbatsNames[name]; ok {
+		return r
+	}
+	return 0
+}
+
 // WinAnsiRunes 返回 WinAnsiEncoding（CP1252）的 0–255 码位 → rune
 // 表（写出方向用：rune 反查码位再取字宽/写内容流）。表与解码路径
 // 同源（winAnsiDiff + Latin-1 缺省），0 号位为 0。

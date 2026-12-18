@@ -411,6 +411,19 @@ func (d *Document) objstmPairTable(objstmNum int, stm *Stream) map[int]int {
 	return t
 }
 
+// atStreamEnd 判断位置 p（流数据声明结尾）跳过 EOL 后是否紧跟
+// "endstream"。
+func atStreamEnd(data []byte, p int64) bool {
+	i := int(p)
+	if i < 0 || i > len(data) {
+		return false
+	}
+	for i < len(data) && (data[i] == '\r' || data[i] == '\n') {
+		i++
+	}
+	return bytes.HasPrefix(data[i:], []byte("endstream"))
+}
+
 // fillStreamData 读取、解密并解码流数据（Length 允许间接引用）。
 func (d *Document) fillStreamData(stm *Stream, num, gen int) {
 	if stm == nil || stm.Dict == nil || stm.dataOffset < 0 {
@@ -423,8 +436,10 @@ func (d *Document) fillStreamData(stm *Stream, num, gen int) {
 	case Real:
 		length = int64(v)
 	}
-	if length <= 0 || stm.dataOffset+length > int64(len(d.data)) {
-		// 容错：Length 缺失/非正（部分生成器写 0）或越界时扫描 endstream。
+	if length <= 0 || stm.dataOffset+length > int64(len(d.data)) || !atStreamEnd(d.data, stm.dataOffset+length) {
+		// 容错：Length 缺失/非正（部分生成器写 0）、越界，或声明位置
+		// 不是 endstream（issue6069 的 /Length 截断于字符串中间）——
+		// 按 endstream 扫描恢复，qpdf/GS 修复行为一致。
 		idx := bytes.Index(d.data[stm.dataOffset:], []byte("endstream"))
 		if idx < 0 {
 			return

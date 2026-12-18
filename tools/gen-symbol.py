@@ -108,6 +108,14 @@ def main():
     symbol_enc, symbol_w, m1 = build("SymbolSetEncoding", "Symbol")
     dingbat_enc, dingbat_w, m2 = build("ZapfDingbatsEncoding", "ZapfDingbats")
 
+    # Dingbats 专属字形名（aNN）→ Rune：/Differences 数组直接给字形名
+    # （issue15716 的 [1 /a109 …]），AGL 不含此类名，GlyphNameRune 解不
+    # 出。名与码位无算术关系（a109 在 0xAB），按 pdf.js 名表原样生成；
+    # 调用方须限定 ZapfDingbats 字体上下文（aNN 也是 Type 3 等字体的
+    # 码位命名约定，全局映射会张冠李戴）。
+    dingbats_names = {k: v for k, v in dingbats_names.items()
+                      if k.startswith("a") and k[1:].isdigit()}
+
     for (kind, code), want in CHECK.items():
         table = {"symbol": symbol_enc, "dingbats": dingbat_enc}[kind]
         if table[code] != want:
@@ -143,6 +151,13 @@ def main():
     lines.append("var zapfDingbatsWidths = [256]uint16{")
     for i in range(0, 256, 20):
         lines.append("\t" + ", ".join(str(w) for w in dingbat_w[i:i + 20]) + ",")
+    lines.append("}")
+    lines.append("")
+    lines.append("// dingbatsNames 为 Dingbats 专属字形名（aNN）→ Rune（AGL 不含；")
+    lines.append("// 仅限 ZapfDingbats 字体上下文使用，见 buildSimple）。")
+    lines.append("var dingbatsNames = map[string]rune{")
+    for k in sorted(dingbats_names):
+        lines.append(f"\t\"{k}\": 0x{dingbats_names[k]:04X},")
     lines.append("}")
     lines.append("")
     open(OUT, "w").write("\n".join(lines))

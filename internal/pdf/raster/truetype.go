@@ -172,26 +172,31 @@ func (t *ttFont) parseCmap() {
 			continue
 		}
 		add := func(code, gid int) {
-			if gid == 0 {
-				return
-			}
 			switch target {
 			case 0:
+				if gid == 0 {
+					return
+				}
 				if _, dup := t.cmapMap[rune(code)]; !dup {
 					t.cmapMap[rune(code)] = gid
 				}
-			case 1:
-				if _, dup := t.macMap[code]; !dup {
-					t.macMap[code] = gid
-				}
-			case 2:
-				if _, dup := t.symMap[code]; !dup {
-					t.symMap[code] = gid
-				}
-				// 符号字体常见 0xF000+code 约定：同时收低字节码位
-				if code >= 0xF000 && code <= 0xF0FF {
-					if _, dup := t.symMap[code&0xFF]; !dup {
-						t.symMap[code&0xFF] = gid
+			case 1, 2:
+				// MacRoman/Symbol 表保留 GID0 条目：cmap 显式映射到
+				// .notdef 位的含轮廓字形（issue8234 类子集字体藏字形于
+				// 空格码）需与"键不存在"区分，glyphForPDFCode 据此绘制。
+				if target == 2 {
+					if _, dup := t.symMap[code]; !dup {
+						t.symMap[code] = gid
+					}
+					// 符号字体常见 0xF000+code 约定：同时收低字节码位
+					if code >= 0xF000 && code <= 0xF0FF {
+						if _, dup := t.symMap[code&0xFF]; !dup {
+							t.symMap[code&0xFF] = gid
+						}
+					}
+				} else {
+					if _, dup := t.macMap[code]; !dup {
+						t.macMap[code] = gid
 					}
 				}
 			}
@@ -382,23 +387,27 @@ func (t *ttFont) glyphForRune(r rune) int {
 }
 
 // glyphForPDFCode 按 PDF 字符码直接查 MacRoman(1,0) / Symbol(3,0) cmap。
-func (t *ttFont) glyphForPDFCode(code int) int {
-	if code < 0 {
-		return 0
+// 第二个返回值表示 cmap 显式命中（含映射到 GID0 的字形——issue8234
+// 类子集字体把空格码映射到含轮廓字形；与"查不到返回 0"区分）。
+func (t *ttFont) glyphForPDFCode(code int) (int, bool) {
+	if code <= 0 {
+		// 码 0 不绘制（与文本路径控制码不产出同口径；cmap 常以
+		// 0→GID0 段收尾，不视为显式命中）。
+		return 0, false
 	}
 	t.parseCmap()
 	if gid, ok := t.symMap[code]; ok {
-		return gid
+		return gid, true
 	}
 	if code <= 0xFF {
 		if gid, ok := t.symMap[0xF000|code]; ok {
-			return gid
+			return gid, true
 		}
 	}
 	if gid, ok := t.macMap[code]; ok {
-		return gid
+		return gid, true
 	}
-	return 0
+	return 0, false
 }
 
 func (t *ttFont) glyphByName(name string) int {

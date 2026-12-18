@@ -252,6 +252,7 @@ type renderer struct {
 	fontCache map[*syntax.Dict]*renderFont
 	sfntCache map[*syntax.Dict]*sfntFont
 	depth     int
+	t3Glyph   int // Type3 字形流嵌套深度（>0 时颜色算子忽略）
 	active    map[*syntax.Stream]bool
 
 	tm, tlm matrix

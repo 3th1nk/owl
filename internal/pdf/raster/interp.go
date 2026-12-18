@@ -698,6 +698,11 @@ func truthy(v syntax.Object) bool {
 
 // exec 执行单个非 BI 算子。
 func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
+	if r.t3Glyph > 0 && t3ColorOps[op] {
+		// Type3 字形流内颜色算子忽略：字形按调用时的填充/描边色绘制
+		//（poppler/GS 同口径，见 t3ColorOps 注释）。
+		return
+	}
 	switch op {
 	// ---- 图形状态 ----
 	case "q":
@@ -1076,6 +1081,14 @@ func (r *renderer) exec(op string, ops []syntax.Object, res *resources) {
 	case "BMC", "BDC", "EMC", "MP", "DP", "BX", "EX":
 		// 标注内容/兼容性包装：不影响渲染
 	}
+}
+
+// t3ColorOps 为 Type3 字形流内被忽略的颜色算子：字形按调用时的
+// 填充/描边色绘制（poppler/GS 同口径；issue12705 的字形流以 rg 白色
+// 覆盖页面黑色导致字形不可见）。
+var t3ColorOps = map[string]bool{
+	"g": true, "G": true, "rg": true, "RG": true, "k": true, "K": true,
+	"cs": true, "CS": true, "sc": true, "scn": true, "SC": true, "SCN": true,
 }
 
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }

@@ -48,16 +48,19 @@ func newSFNT(data []byte) (*sfntFont, error) {
 
 // glyphForPDFCode 按 PDF 字符码经 MacRoman(1,0)/Symbol(3,0) cmap 查 GID
 // （无字形名且 Unicode cmap 不覆盖的子集 TrueType 简单字体兜底）。
-func (sf *sfntFont) glyphForPDFCode(code int) sfnt.GlyphIndex {
+// 第二个返回值表示 cmap 显式命中（含 GID0——issue8234 的子集字体把
+// 空格码映射到含轮廓字形；与"查不到返回 0"区分）。
+func (sf *sfntFont) glyphForPDFCode(code int) (sfnt.GlyphIndex, bool) {
 	sf.codeOnce.Do(func() {
 		if tt, err := parseTT(sf.rawData); err == nil {
 			sf.codeFont = tt
 		}
 	})
 	if sf.codeFont == nil {
-		return 0
+		return 0, false
 	}
-	return sfnt.GlyphIndex(sf.codeFont.glyphForPDFCode(code))
+	g, hit := sf.codeFont.glyphForPDFCode(code)
+	return sfnt.GlyphIndex(g), hit
 }
 
 func (sf *sfntFont) numGlyphs() int { return sf.f.NumGlyphs() }
@@ -190,6 +193,13 @@ type renderFont struct {
 	// Type0 非恒等编码：嵌入 CMap 流或预定义 CMap 名（code→CID）
 	encCMap    *font.EncodingCMap
 	predefCMap string
+	// 非嵌入 Type0 的替代：CID→Unicode 语义桥（font.Font，ToUnicode →
+	// Ordering 表 → 恒等回退，与文本路径同源）与 Droid 替代字形，
+	// cidRunes 为 CID→rune 惰性缓存。
+	encName  string
+	cidFont  *font.Font
+	cidSubs  *sfntFont
+	cidRunes map[int]rune
 	// 简单嵌入 TrueType/OpenType 的替代标记：嵌入轮廓存在与否
 	hasOutline bool
 }
@@ -340,6 +350,17 @@ func (r *renderer) buildSimple(rf *renderFont, fd *syntax.Dict, subtype string) 
 		}
 	}
 	rf.decodeRune = &table
+	// ZapfDingbats 的专属字形名（aNN）不在 AGL：DecodeEx 解不出的差异
+	// 码位按名表补齐（issue15716 的 /Differences [1 /a109 …]）。
+	if containsASCII(lowerASCII(rf.name), "dingbat") {
+		for c, name := range names {
+			if table[c] == 0 {
+				if r := font.DingbatsNameRune(name); r != 0 {
+					table[c] = r
+				}
+			}
+		}
+	}
 	// 轮廓来源：嵌入 TrueType/OpenType 优先；否则按 base14/Go 字体替代。
 	switch prog.kind {
 	case progTrueType, progOpenType:
@@ -380,6 +401,13 @@ func (r *renderer) buildSimple(rf *renderFont, fd *syntax.Dict, subtype string) 
 	if sub := substituteFont(rf.name, subtype); sub != nil {
 		rf.subsIdx = sub
 		rf.subsMode = 1
+	} else if containsASCII(lowerASCII(rf.name), "symbol") || containsASCII(lowerASCII(rf.name), "dingbat") {
+		// Symbol/ZapfDingbats：Go 字体无 dingbat/数学符号字形，用 Droid
+		//（其 dingbats 区覆盖 174/192，项目符号/勾叉/星形全命中）。
+		if d := droidSFNT(); d != nil {
+			rf.subsIdx = d
+			rf.subsMode = 1
+		}
 	}
 }
 
@@ -389,6 +417,7 @@ func (r *renderer) buildType0(rf *renderFont, fd *syntax.Dict) {
 	switch t := encObj.(type) {
 	case syntax.Name:
 		name := string(t)
+		rf.encName = name
 		switch name {
 		case "OneByteIdentityH":
 			rf.codeBytes = 1
@@ -437,6 +466,28 @@ func (r *renderer) buildType0(rf *renderFont, fd *syntax.Dict) {
 		}
 	}
 	rf.widths = font.ParseCIDWidths(dw, entries)
+	if !rf.hasOutline {
+		// 非嵌入（无 FontFile 轮廓）：CID→Unicode 走 font.Font
+		//（ToUnicode 优先 → Ordering 表 → 恒等回退，与文本路径同语义），
+		// 字形用内嵌 Droid Sans Fallback 替代——GS/MuPDF 对非嵌入
+		// CID 字体统一替换该字体（CIDFSubst），行为口径一致。
+		var cmapData []byte
+		if tu, ok := r.resolve(fd.Get("ToUnicode")).(*syntax.Stream); ok {
+			cmapData = r.pdf.ReadStreamData(tu)
+		}
+		ordering := ""
+		if desc != nil {
+			if cs, ok := r.resolve(desc.Get("CIDSystemInfo")).(*syntax.Dict); ok {
+				if s, ok := r.resolve(cs.Get("Ordering")).(syntax.String); ok {
+					ordering = syntax.TextString(s)
+				}
+			}
+		}
+		ff := font.FromDict("Type0", rf.encName, nil, nil, cmapData, nil)
+		font.AttachPredef(ff, rf.encName, ordering)
+		rf.cidFont = ff
+		rf.cidSubs = droidSFNT()
+	}
 	if desc == nil {
 		return
 	}
@@ -736,6 +787,23 @@ func (r *renderer) codeIsSimple() bool {
 	return r.gs.font == nil || !r.gs.font.type0
 }
 
+// cidRune 把 Type0 的 CID 映射为 Unicode（cidFont 语义桥，惰性缓存；
+// 0 为缺字形）。
+func (f *renderFont) cidRune(cid int) rune {
+	if r, ok := f.cidRunes[cid]; ok {
+		return r
+	}
+	var r rune
+	if f.cidFont != nil {
+		r = f.cidFont.CIDToRune(uint32(cid))
+	}
+	if f.cidRunes == nil {
+		f.cidRunes = map[int]rune{}
+	}
+	f.cidRunes[cid] = r
+	return r
+}
+
 // showCode 绘制单个字符码并推进文本矩阵。
 func (r *renderer) showCode(f *renderFont, code int, isSpace bool) {
 	// 文本渲染矩阵 Trm = [Tfs*Th 0 0 Tfs 0 Ts] × Tm × CTM
@@ -836,6 +904,7 @@ func (r *renderer) glyphPath(f *renderFont, code int, trm matrix) path {
 	}
 	if f.tt != nil {
 		gid := -1
+		ttExplicit := false
 		if f.type0 {
 			cid := code
 			if f.cidToGID != nil {
@@ -854,10 +923,13 @@ func (r *renderer) glyphPath(f *renderFont, code int, trm matrix) path {
 				gid = f.tt.glyphByName(f.diffNames[byte(code)])
 			}
 			if gid <= 0 {
-				gid = f.tt.glyphForPDFCode(code)
+				if g, hit := f.tt.glyphForPDFCode(code); hit {
+					// cmap 显式命中（含 GID0 的轮廓字形，issue8234）。
+					gid, ttExplicit = g, true
+				}
 			}
 		}
-		if gid <= 0 {
+		if gid <= 0 && !ttExplicit {
 			return nil
 		}
 		contours := f.tt.glyphContours(gid)
@@ -870,6 +942,7 @@ func (r *renderer) glyphPath(f *renderFont, code int, trm matrix) path {
 	}
 	var sf *sfntFont
 	var gid sfnt.GlyphIndex
+	var sfExplicit bool
 	switch {
 	case f.sf != nil:
 		sf = f.sf
@@ -891,7 +964,9 @@ func (r *renderer) glyphPath(f *renderFont, code int, trm matrix) path {
 				gid = sf.glyphByName(f.diffNames[byte(code)])
 			}
 			if gid == 0 {
-				gid = sf.glyphForPDFCode(code)
+				if g, hit := sf.glyphForPDFCode(code); hit {
+					gid, sfExplicit = g, true
+				}
 			}
 		}
 	case f.subsMode == 1 && f.subsIdx != nil:
@@ -899,10 +974,14 @@ func (r *renderer) glyphPath(f *renderFont, code int, trm matrix) path {
 		if f.decodeRune != nil && code >= 0 && code < 256 {
 			gid = sf.glyphForRune(f.decodeRune[code])
 		}
+	case f.cidSubs != nil:
+		// 非嵌入 Type0：CID→Unicode（文本路径同语义）→ Droid 字形。
+		sf = f.cidSubs
+		gid = sf.glyphForRune(f.cidRune(code))
 	default:
 		return nil
 	}
-	if sf == nil || gid == 0 {
+	if sf == nil || gid == 0 && !sfExplicit {
 		return nil
 	}
 	segs, err := sf.f.LoadGlyph(&sf.buf, gid, 64, nil)
@@ -1012,6 +1091,7 @@ func (r *renderer) drawType3Glyph(f *renderFont, code byte, trm matrix) {
 	savedGS := r.gs.clone()
 	stackBase := len(r.stack)
 	r.depth++
+	r.t3Glyph++
 	savedRes := r.res
 	if f.t3.resDict != nil {
 		r.res = &resources{r: r, dict: f.t3.resDict, parent: r.res}
@@ -1024,6 +1104,7 @@ func (r *renderer) drawType3Glyph(f *renderFont, code byte, trm matrix) {
 	r.tm, r.tlm = savedTm, savedTlm
 	r.res = savedRes
 	r.depth--
+	r.t3Glyph--
 	r.gs = savedGS
 	if len(r.stack) > stackBase {
 		r.stack = r.stack[:stackBase]

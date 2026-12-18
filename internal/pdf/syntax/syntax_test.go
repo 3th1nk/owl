@@ -674,3 +674,27 @@ func TestEncryptedR5Corpus(t *testing.T) {
 		t.Errorf("空密码应返回 ErrWrongPassword, 得到 %v", werr)
 	}
 }
+
+// /Length 声明偏小（截断于字符串中间）时按 endstream 扫描恢复
+// （issue6069，qpdf/GS 修复行为一致）。
+func TestStreamLengthRecovery(t *testing.T) {
+	content := "BT /F1 12 Tf (Missing value for startxref) Tj ET"
+	b := newPDFBuilder(1).
+		add(1, `<< /Type /Catalog /Pages 2 0 R >>`).
+		add(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 50] /Contents 4 0 R >>`).
+		add(3, `<< /Type /Page /Parent 2 0 R >>`)
+	// 手工放对象：/Length 故意写小（声明位置在字符串中间）。
+	b.objects[4] = fmt.Sprintf("4 0 obj\n<< /Length %d >>\nstream\n%s\nendstream\nendobj", 10, content)
+	data := b.build()
+
+	doc, err := Open(data, DefaultLimits())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	pages := doc.Resolve(doc.Root().Get("Pages")).(*Dict)
+	contents := doc.Resolve(pages.Get("Contents")).(*Stream)
+	got := string(doc.ReadStreamData(contents))
+	if got != content {
+		t.Errorf("流恢复失败：got %q want %q", got, content)
+	}
+}

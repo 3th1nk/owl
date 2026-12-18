@@ -1712,3 +1712,82 @@ Predictor 断言更新。`gofmt -l .` 空、`go vet ./...` 通过、
 `go test ./... -count=1` 全绿；linux/amd64、windows/amd64 交叉编译
 通过。OmniDocBench 1651 页 AnalyzePage 仍全部命中单张整页图快速路
 径（Analyze 模式不触画布，基线不受影响）。
+
+## 2026-12-18 · P3 渲染长尾收口批（非嵌入字体替代字形与容错）
+
+承接同日「P3 渲染余项批」登记的余项：GS 对照 15 页「GS 有内容而 owl
+空白」的可修项全部清偿。
+
+**① 非嵌入 Type0/CID 字体替代字形**（`internal/pdf/raster/font.go` +
+新增 `cjkfont.go`）：内嵌 Droid Sans Fallback（Apache-2.0，GS/MuPDF
+的 CIDFSubst 回退同款字体，3.9MB，NOTICE 第 21 项）作替代字形来源；
+CID→Unicode 复用文本路径同源语义——`font.Font` 按 /Encoding 名与
+DescendantFont /CIDSystemInfo/Ordering 接线预定义 CMap（font 包新增
+`AttachPredef` 公开调用与 `CIDToRune` 公开方法：ToUnicode 优先 →
+Ordering 表 → 无映射源恒等直通，与 Decode 同口径），CID 惰性缓存为
+rune 后经 Droid cmap→glyf 绘制；宽度沿用 PDF 声明（/W//DW）。受益
+样本：issue11555（90ms-RKSJ-V+Japan1）、issue5801、issue2128r、
+noembed-identity-2（Identity 恒等直通）、perf_text_cjk_nonembedded。
+
+**② 非嵌入 Symbol/ZapfDingbats**（issue15716）：Go 基础字体无
+dingbat 字形、此前替代直接放弃绘制；改用 Droid（dingbats 区覆盖
+174/192，花色/勾叉/星形/项目符号全命中）。/Differences 的 Dingbats
+专属字形名（aNN，AGL 不含且**名后缀与码位无算术关系**——a109 在
+0xAB）由 gen-symbol.py 顺带生成 `dingbatsNames` 名表（重生成既有表
+逐位不变，miss=0），font 包 `DingbatsNameRune` 仅限 ZapfDingbats
+字体上下文调用（aNN 也是 Type 3 等字体的码位命名约定，全局映射会
+张冠李戴）。
+
+**③ 子集 TrueType 的 GID0 显式命中**（issue8234）：字体 cmap 只含
+Symbol(3,0) 平台且把空格码 0x20 映射到 0xF020→GID0（构造者把 ä 的
+复合字形藏在 .notdef 位）；此前 `glyphForPDFCode` 与 cmap add 闭包
+把 GID0 当"查不到"丢弃。改法：add 闭包对 MacRoman/Symbol 表保留
+GID0 条目（Unicode 表语义不变），`glyphForPDFCode` 返回显式命中
+标志（码 ≤0 一律 miss，防 cmap 0→GID0 收尾段的噪声），glyphPath
+显式命中时绘制 GID0 轮廓——与 pdf.js/GS 一致。ttFont/sfntFont 两
+路径同步。
+
+**④ 流 /Length 截断恢复**（`internal/pdf/syntax/doc.go`，issue6069）：
+/Length 非零且不越界但声明位置不是 endstream（issue6069 的 /Length
+43 截断于字符串中间且文件无 startxref）时，按 endstream 扫描恢复——
+qpdf/GS 修复行为一致。正常文件每流仅多一次 O(1) 端点校验；xref
+stream 读取路径（readRawStreamAt）不改（二进制条目截断表现为打开
+失败而非空白，回归面不同）。issue6069 文本层 0→56 字符（此前整行
+丢失），**同族样本 issue6108（ASCIIHexDecode + small Length）顺带
+修复且与 poppler 100% 一致**。
+
+**⑤ Type3 字形流颜色锁**（`internal/pdf/raster/interp.go`，issue12705）：
+样本字形流以 `1 1 1 rg` 白色覆盖页面黑色致字形不可见；poppler/GS
+一致忽略 Type3 字形流内的颜色算子（字形用调用时填充/描边色绘制，
+poppler 实测画黑）。glyphPath 执行 CharProc 期间（t3Glyph 深度计数）
+跳过 g/G/rg/RG/k/K/cs/CS/sc/scn/SC/SCN。
+
+**语料冒烟（pdf.js 1127 文件首页 72 DPI）**：RenderPage 成功
+1106/1106 不变（0 panic/error）；空白首页 **94→61**；告警无新增
+类别（字体缺失 11、sh 1、图像解码 4、CID CFF 0 等与上批持平）。
+**对剩余 61 页空白做 Ghostscript（36 DPI）对照：GS 有内容而 owl
+空白 15→0 页**——61 页 GS 亦无内容（真空白/损坏/刻意样本）。目标
+样本 owl vs GS 像素量级：issue8234 6396 vs 5975、issue12705 979 vs
+1224（poppler 1029）、issue15716 18948 vs 15276、issue11555 538 vs
+1224（字体风格差），目检字形/位置/平铺均一致（issue8234 的 ä 与 GS
+逐像素同形）。
+
+**文本路径全量对拍（owlcmp 1127，新旧二进制 worktree 同批对照）**：
+不崩溃率 98.1%（21 失败）不变；干净 dump diff **1104/1106 逐字节
+一致**，仅 issue6069（0→56 字符）与 issue6108（0→69 字符，同族
+small Length 修复，与 poppler 100%）两处真收益；双侧有文本子集
+410→412（两修复样本进入子集），trigram 93.8→93.6/反向 92.2→92.1/
+相似度 82.0→81.5 的微降纯属分母扩大（短文本样本稀释），非退化。
+透明组语料 GS MAE 复测（6 文件 36 DPI）新旧二进制逐位一致——本批
+不触画布/混合路径，防回归通过。
+
+**测试**：raster 新增 fallback_test.go 六组（非嵌入 predef 链/合成
+Identity-H 中文/GID0/流恢复/dingbats 图案/Type3 颜色锁，样本入库
+testdata/pdf/pdfjs-issue\*，SHA 记 testdata/README.md）；syntax 新增
+TestStreamLengthRecovery（/Length 偏小恢复）。`gofmt -l .` 空、
+`go vet ./...` 通过、`go test ./... -count=1` 全绿。OmniDocBench
+1651 页 AnalyzePage 快路径不受影响（Analyze 不触画布）。
+
+**余项**（登记入 AGENTS.md 欠账）：ICC 色彩管理精确转换、无 altCS
+多分量 JPX 与 SMaskInData=1 的 3 分量组合色块差（第三方 JPX 库语义）、
+全页逐页语料渲染与 hayro 视觉回归对拍、公共渲染 API（所有者决策项）。

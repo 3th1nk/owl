@@ -281,3 +281,27 @@ TestPPTChartMap。
 eca36ade6aded153fd90d83b35ba39f3d6eb370d3fa5cc626b6346ce3d23e4a1  xls/sample-xls-chart.xls
 0ae3cda977bd806b4b9a3079882e58a902aaa24fb0741dff5cde98eb4691248c  xls/sample-xls-comment.xls
 ```
+
+### P3 渲染长尾收口样本（2026-12-18）
+
+来源：pdf.js test/pdfs 语料（Apache-2.0），各样本对应一个渲染容错
+根因，断言 internal/pdf/raster/fallback_test.go：
+
+- `pdf/pdfjs-issue11555-noembedcid.pdf`：非嵌入 Type0（90ms-RKSJ-V +
+  Japan1，无 FontFile）——Droid 替代字形链路锚点。
+- `pdf/pdfjs-issue12705-type3color.pdf`：Type3（iSQP 生成器，希伯来
+  内容），字形流内 rg 白色覆盖调用色——Type3 颜色锁锚点。
+- `pdf/pdfjs-issue15716-dingbats.pdf`：平铺图案内容流内非嵌入
+  ZapfDingbats（/Differences a109-a112）——dingbats 名表锚点。
+- `pdf/pdfjs-issue8234-gid0.pdf`：子集 TrueType（Symbol-only cmap）
+  把空格码映射到含轮廓的 GID0——GID0 显式命中锚点。
+- `pdf/pdfjs-issue6069-truncstream.pdf`：/Length 截断于字符串中间
+  （无 startxref）——流长度恢复锚点（syntax 层另有单测）。
+
+```
+41f4ecbf71f0ad13f558ce11e34e41d64a0a5347e225c8e6bdae20263f83a173  pdf/pdfjs-issue11555-noembedcid.pdf
+440945a5ac7e97d15a706b290b5f46bf7745f342477efe4437f0bd6e8a00cdec  pdf/pdfjs-issue12705-type3color.pdf
+81d7216e1c1bafc3b728a056edcf21c9f3de76e043e218dfc81618486a8035a8  pdf/pdfjs-issue15716-dingbats.pdf
+40a5a310ed3abff8c69b1c0d6a2bb4bcf66cae563b2ec7e71a3e212184f4e25e  pdf/pdfjs-issue6069-truncstream.pdf
+5c0f01979272d8d690f13232b66c77ee3b27eb8d5b96807cd46f390b02b5f2e8  pdf/pdfjs-issue8234-gid0.pdf
+```
