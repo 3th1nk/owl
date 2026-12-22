@@ -1,19 +1,16 @@
 package pipeline
 
 import (
-	"fmt"
 	"math"
 	"strings"
 
 	"github.com/3th1nk/owl/internal/ocr/imops"
-	"github.com/3th1nk/owl/internal/ocr/onnx"
 )
 
-// Table structure recognition (SLANet-plus). The model has two parts: encoder
-// (CNN, truncated compilation in the build package) and decoding head (ONNX Loop
-// autoregressive GRU; this file hand-writes decoding from Loop payload weights).
-// Pre/post-processing semantics aligned with RapidTable's TablePreprocess /
-// TableLabelDecode / TableMatch (behavior taken from reference, not code).
+// Table structure recognition (SLANet-plus). Pre/post-processing semantics
+// aligned with RapidTable's TablePreprocess / TableLabelDecode / TableMatch
+// (behavior taken from reference, not code); the model itself runs end-to-end
+// through onnx-gomlx (ocr/table.go).
 
 // TableSideLen is the input side limit (official default 488; narrow tall tables
 // improve significantly at higher input sizes, see the size sweep experiments
@@ -23,82 +20,6 @@ const TableSideLen = 488
 // tableMaxSteps is the decoding step limit: Loop iteration limit is 1024, but
 // token/bbox buffers are 501 long (discarded once full), so output is at most 501 steps.
 const tableMaxSteps = 501
-
-// TableWeights holds decoding head weights (engine extracts them from the model
-// Loop payload; the two GRU matrices are pre-transposed to row-major [in,out]
-// here following the subgraph's MatMul(x, W.T) semantics).
-type TableWeights struct {
-	// attention: score = tanh(encProj + h*HiddenProjW+b)*AttnW; ctx = score^T*encFeat
-	HiddenProjW, HiddenProjB []float32 // [256,256] [256]
-	AttnW                    []float32 // [256,1]
-	// GRU (Paddle gate order [r, z, n]):
-	//   r=sigmoid(xg[:256]+hg[:256]), z=sigmoid(xg[256:512]+hg[256:512]),
-	//   n=tanh(xg[512:768]+r*hg[512:768]), h'=z*h+(1-z)*n
-	GRUInT, GRUInB []float32 // GRUInT [146,768] (transposed)
-	GRUHhT, GRUHhB []float32 // GRUHhT [256,768]
-	// dual output heads: token = (h*TokenMidW+b)*TokenOutW+b; bbox = sigmoid((h*BBoxMidW+b)*BBoxOutW+b)
-	TokenMidW, TokenMidB []float32 // [256,256] [256]
-	TokenOutW, TokenOutB []float32 // [256,50]  [50]
-	BBoxMidW, BBoxMidB   []float32 // [256,256] [256]
-	BBoxOutW, BBoxOutB   []float32 // [256,8]   [8]
-
-	Classes int // token class count (50 = BOS + vocab + EOS)
-	EOS     int // EOS token id (49)
-}
-
-// tableWeightSpec is the Loop payload weight extraction list (onnx initializer names).
-var tableWeightSpec = []struct {
-	name      string
-	transpose bool // ONNX stores [out,in]; transpose before use
-	dst       func(w *TableWeights) *[]float32
-}{
-	{"linear_1.w_0", false, func(w *TableWeights) *[]float32 { return &w.HiddenProjW }},
-	{"linear_1.b_0", false, func(w *TableWeights) *[]float32 { return &w.HiddenProjB }},
-	{"linear_2.w_0", false, func(w *TableWeights) *[]float32 { return &w.AttnW }},
-	{"gru_cell_0.w_0", true, func(w *TableWeights) *[]float32 { return &w.GRUInT }},
-	{"gru_cell_0.b_0", false, func(w *TableWeights) *[]float32 { return &w.GRUInB }},
-	{"gru_cell_0.w_1", true, func(w *TableWeights) *[]float32 { return &w.GRUHhT }},
-	{"gru_cell_0.b_1", false, func(w *TableWeights) *[]float32 { return &w.GRUHhB }},
-	{"linear_3.w_0", false, func(w *TableWeights) *[]float32 { return &w.TokenMidW }},
-	{"linear_3.b_0", false, func(w *TableWeights) *[]float32 { return &w.TokenMidB }},
-	{"linear_4.w_0", false, func(w *TableWeights) *[]float32 { return &w.TokenOutW }},
-	{"linear_4.b_0", false, func(w *TableWeights) *[]float32 { return &w.TokenOutB }},
-	{"linear_5.w_0", false, func(w *TableWeights) *[]float32 { return &w.BBoxMidW }},
-	{"linear_5.b_0", false, func(w *TableWeights) *[]float32 { return &w.BBoxMidB }},
-	{"linear_6.w_0", false, func(w *TableWeights) *[]float32 { return &w.BBoxOutW }},
-	{"linear_6.b_0", false, func(w *TableWeights) *[]float32 { return &w.BBoxOutB }},
-}
-
-// NewTableWeights extracts decoding head weights from the model. The vocab is
-// the character key in model metadata (48 rows), plus BOS/EOS = 50 classes.
-func NewTableWeights(m *onnx.Model) (*TableWeights, error) {
-	w := &TableWeights{}
-	for _, spec := range tableWeightSpec {
-		t := m.Graph.Initializer(spec.name)
-		if t == nil {
-			return nil, fmt.Errorf("ocr: table model missing weight %s", spec.name)
-		}
-		vals := t.Floats()
-		rows := int(t.Dims[0])
-		if spec.transpose {
-			cols := int(t.Dims[1])
-			if len(vals) != rows*cols {
-				return nil, fmt.Errorf("ocr: weight %s shape mismatch %v", spec.name, t.Dims)
-			}
-			tv := make([]float32, len(vals))
-			for r := 0; r < rows; r++ {
-				for c := 0; c < cols; c++ {
-					tv[c*rows+r] = vals[r*cols+c]
-				}
-			}
-			vals = tv
-		}
-		*spec.dst(w) = vals
-	}
-	w.Classes = int(m.Graph.Initializer("linear_4.w_0").Dims[1])
-	w.EOS = w.Classes - 1 // [BOS, vocab..., EOS]
-	return w, nil
-}
 
 // TablePreprocess preprocesses: resize proportionally within the side limit
 // (bilinear), ImageNet normalize, pad right/bottom with zeros to square; returns
@@ -137,114 +58,6 @@ type TableSeq struct {
 	Tokens []int        // argmax token id per step
 	Logits [][]float32  // raw 50-class logits per step (caller softmaxes as needed)
 	Boxes  [][8]float32 // per-step cell bbox (sigmoid-normalized to [0,1], x1y1x2y2x3y3x4y4)
-}
-
-// TableDecode performs autoregressive decoding. encProj is [HW,256] projected
-// features, encFeat is [HW,96] raw features (the two segments of encoder forward
-// output), hw is the sequence length.
-// Semantics aligned with Loop subgraph: attention -> GRU gates ([r,z,n]) -> dual
-// heads; terminates on EOS (including the first step); initial token = BOS(0),
-// hidden state zero.
-func TableDecode(w *TableWeights, encProj, encFeat []float32, hw int) *TableSeq {
-	cls := w.Classes
-	nIn := len(w.GRUInT) / 768 // 146
-	h := make([]float32, 256)
-	hg := make([]float32, 768)
-	xg := make([]float32, 768)
-	hp := make([]float32, 256)
-	score := make([]float32, hw)
-	ctx := make([]float32, 96)
-	input := make([]float32, nIn) // [ctx(96) | onehot(50)]
-	copy(input[:96], ctx)
-	onehot := input[96:]
-	mid := make([]float32, 256)
-
-	seq := &TableSeq{}
-	prev := 0 // BOS
-	for step := 0; step < tableMaxSteps; step++ {
-		// attention
-		for c := range hp {
-			hp[c] = w.HiddenProjB[c]
-		}
-		matVecAcc(hp, h, w.HiddenProjW, 256)
-		for i := 0; i < hw; i++ {
-			var s float32
-			row := encProj[i*256 : (i+1)*256]
-			for c := 0; c < 256; c++ {
-				s += tanhf(row[c]+hp[c]) * w.AttnW[c]
-			}
-			score[i] = s
-		}
-		softmaxF32(score)
-		for c := range ctx {
-			ctx[c] = 0
-		}
-		for i := 0; i < hw; i++ {
-			if p := score[i]; p != 0 {
-				row := encFeat[i*96 : (i+1)*96]
-				for c := 0; c < 96; c++ {
-					ctx[c] += p * row[c]
-				}
-			}
-		}
-		// GRU input = [ctx(96), onehot(prev)(50)]
-		copy(input[:96], ctx)
-		for i := 0; i < cls; i++ {
-			if i == prev {
-				onehot[i] = 1
-			} else {
-				onehot[i] = 0
-			}
-		}
-		for c := range xg {
-			xg[c] = w.GRUInB[c]
-		}
-		matVecAcc(xg, input, w.GRUInT, 768)
-		for c := range hg {
-			hg[c] = w.GRUHhB[c]
-		}
-		matVecAcc(hg, h, w.GRUHhT, 768)
-		for c := 0; c < 256; c++ {
-			r := sigmoidf(xg[c] + hg[c])
-			n := tanhf(xg[512+c] + r*hg[512+c])
-			z := sigmoidf(xg[256+c] + hg[256+c])
-			h[c] = z*h[c] + (1-z)*n
-		}
-		// token head
-		for c := range mid {
-			mid[c] = w.TokenMidB[c]
-		}
-		matVecAcc(mid, h, w.TokenMidW, 256)
-		logits := make([]float32, cls)
-		copy(logits, w.TokenOutB)
-		matVecAcc(logits, mid, w.TokenOutW, cls)
-		// bbox head
-		for c := range mid {
-			mid[c] = w.BBoxMidB[c]
-		}
-		matVecAcc(mid, h, w.BBoxMidW, 256)
-		var box [8]float32
-		copy(box[:], w.BBoxOutB)
-		matVecAcc(box[:], mid, w.BBoxOutW, 8)
-		for i := range box {
-			box[i] = sigmoidf(box[i])
-		}
-		// argmax
-		best, bi := float32(-1), 0
-		for i, v := range logits {
-			if v > best {
-				best, bi = v, i
-			}
-		}
-		seq.Tokens = append(seq.Tokens, bi)
-		seq.Logits = append(seq.Logits, logits)
-		seq.Boxes = append(seq.Boxes, box)
-		if bi == w.EOS {
-			break
-		}
-		prev = bi
-	}
-	return seq
 }
 
 // TableCell is one decoded cell: logical grid position and geometry box.
@@ -472,52 +285,4 @@ func iouBox(a, b [4]float64) float64 {
 		return 0
 	}
 	return inter / union
-}
-
-// Numeric helpers (float32, avoiding float64 conversions each time).
-
-func tanhf(x float32) float32 { return float32(math.Tanh(float64(x))) }
-
-func sigmoidf(x float32) float32 {
-	return float32(1 / (1 + math.Exp(-float64(x))))
-}
-
-// softmaxF32 normalizes in place (numerically stable).
-func softmaxF32(v []float32) {
-	max := v[0]
-	for _, x := range v[1:] {
-		if x > max {
-			max = x
-		}
-	}
-	var sum float64
-	for i := range v {
-		v[i] = float32(math.Exp(float64(v[i] - max)))
-		sum += float64(v[i])
-	}
-	if sum == 0 {
-		return
-	}
-	s := float32(sum)
-	for i := range v {
-		v[i] /= s
-	}
-}
-
-// matVecAcc accumulates out += vec*mat (mat row-major [len(vec), n], dot product
-// row by row into output columns).
-// Semantics out[n] += sum_k vec[k]*mat[k*n+n].
-func matVecAcc(out, vec []float32, mat []float32, n int) {
-	if vec == nil {
-		return
-	}
-	for k, v := range vec {
-		if v == 0 {
-			continue
-		}
-		row := mat[k*n : (k+1)*n]
-		for c := 0; c < n; c++ {
-			out[c] += v * row[c]
-		}
-	}
 }

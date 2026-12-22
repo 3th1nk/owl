@@ -61,9 +61,10 @@ mixed or multi-image pages are rasterized with `raster` and passed to OCR.
 
 The public `ocr` subpackage implements pure-Go inference without `cgo`:
 
-- `internal/ocr/onnx` reads ONNX protobuf models (including Loop subgraphs).
-- `internal/ocr/build` compiles ONNX graphs into gomlx computation graphs; SIMD CPU kernels
-  come from the `gomlx` backend (`GOEXPERIMENT=simd` enables the SIMD path).
+- `internal/ocr/infer` loads ONNX models via onnx-gomlx and compiles per-shape
+  executors on the selected `compute` backend (model conversion, operator
+  coverage and graph fusion are upstream's onnx-gomlx; SIMD CPU kernels come
+  from the `gobackend` backend, enabled by `GOEXPERIMENT=simd`).
 - `internal/ocr/pipeline` implements PP-OCRv6 detection, text-line orientation
   classification and recognition, plus SLANet-plus table structure recognition.
 - Optional models are loaded from local directories: PP-DocLayoutV2 layout detection,
@@ -157,7 +158,7 @@ owl/
 │   └── weights/            Embedded PP-OCRv6 small + SLANet-plus weights
 ├── internal/               Implementation packages (not importable by users)
 │   ├── pdf/{syntax,font,interpret,assemble,raster}
-│   ├── ocr/{onnx,build,geom,imops,pipeline}
+│   ├── ocr/{infer,geom,imops,pipeline}
 │   ├── ooxml/{docx,pptx,xlsx}
 │   ├── cfb, doc, xls, ppt, officeart, rtf, html, mathml, xycut, detect
 ├── cmd/owl                 CLI parser/exporter

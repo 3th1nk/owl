@@ -5,22 +5,21 @@
 // docs/models.md; tokenizer.json is derived from inference.yml by
 // tools/gen-formula-tokenizer.py).
 // Pipeline: preprocessing (pipeline.FormulaPreprocess, same lineage as
-// MinerU/RapidDoc) -> one encoder forward (gomlx-compiled, outputs 12 groups of
-// cross-attention K/V) -> MBart decoder autoregression (hand-written Go, KV
-// cache) -> BPE decode to LaTeX.
+// MinerU/RapidDoc) -> one full-model forward through onnx-gomlx (encoder CNN +
+// autoregressive MBart Loop decode, formerly a truncated encoder compile plus
+// a hand-written decoder) -> BPE decode to LaTeX.
 package ocr
 
 import (
 	"fmt"
 
-	"github.com/3th1nk/owl/internal/ocr/build"
 	"github.com/3th1nk/owl/internal/ocr/imops"
-	"github.com/3th1nk/owl/internal/ocr/onnx"
+	"github.com/3th1nk/owl/internal/ocr/infer"
 	"github.com/3th1nk/owl/internal/ocr/pipeline"
 	"github.com/gomlx/gomlx/core/tensors"
 )
 
-// formulaInit lazily loads the formula model (encoder compilation + decoder weights + vocabulary).
+// formulaInit lazily loads the formula model (full-graph compile + vocabulary).
 func (e *Engine) formulaInit() (*formulaEngine, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -34,43 +33,29 @@ func (e *Engine) formulaInit() (*formulaEngine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ocr: formula model: %w", err)
 	}
-	m, err := onnx.Parse(data)
+	m, err := infer.Load(data)
 	if err != nil {
-		return nil, fmt.Errorf("ocr: parse formula model: %w", err)
+		return nil, fmt.Errorf("ocr: formula model: %w", err)
 	}
-	comp, err := build.CompileFormulaEncoder(e.backend, m, build.Options{BatchSize: 1, DwGrouped: e.dwGrouped})
+	exec, err := m.Compile(e.backend, []int{1, pipeline.FormulaInputSize, pipeline.FormulaInputSize, 1})
 	if err != nil {
-		return nil, fmt.Errorf("ocr: compile formula encoder: %w", err)
-	}
-	var loop *onnx.Node
-	for _, n := range m.Graph.Nodes {
-		if n.OpType == "Loop" {
-			loop = n
-		}
-	}
-	if loop == nil || loop.Attr("body") == nil || loop.Attr("body").G == nil {
-		comp.Finalize()
-		return nil, fmt.Errorf("ocr: formula model has no Loop subgraph")
-	}
-	w, err := pipeline.ExtractFormulaDecoderWeights(m, loop.Attr("body").G)
-	if err != nil {
-		comp.Finalize()
-		return nil, err
+		m.Finalize()
+		return nil, fmt.Errorf("ocr: compile formula model: %w", err)
 	}
 	tok, err := pipeline.LoadFormulaTokenizer(e.opts.FormulaModelDir)
 	if err != nil {
-		comp.Finalize()
+		exec.Finalize()
+		m.Finalize()
 		return nil, err
 	}
-	e.formula = &formulaEngine{comp: comp, w: w, tok: tok, names: comp.CapturedNames()}
+	e.formula = &formulaEngine{model: m, exec: exec, tok: tok}
 	return e.formula, nil
 }
 
 type formulaEngine struct {
-	comp  *build.FormulaCompiled
-	w     *pipeline.FormulaDecoderWeights
+	model *infer.Model
+	exec  *infer.Exec
 	tok   *pipeline.FormulaTokenizer
-	names []string
 }
 
 // RecognizeFormula recognizes a cropped formula image and returns LaTeX text.
@@ -85,37 +70,18 @@ func (e *Engine) RecognizeFormula(w, h int, rgb []uint8) (string, error) {
 	if inp == nil {
 		return "", nil
 	}
-	in := tensors.FromFlatDataAndDimensions(inp, 1, pipeline.FormulaInputSize, pipeline.FormulaInputSize, 1)
-	outs := fe.comp.MustRunFormula(in)
-	if len(outs) != 12 {
-		return "", fmt.Errorf("ocr: formula encoder outputs %d != 12", len(outs))
-	}
-	encT := outs[0].Shape().Dimensions[2]
-	cross := make([]float32, 0, 12*encT*512)
-	for _, o := range outs {
-		if err := o.ConstFlatData(func(v any) {
-			cross = append(cross, v.([]float32)...)
-		}); err != nil {
-			return "", err
-		}
-	}
-	dec, err := pipeline.NewFormulaDecoder(fe.w, encT, cross)
+	outs := fe.exec.MustRun(tensors.FromFlatDataAndDimensions(inp, 1, pipeline.FormulaInputSize, pipeline.FormulaInputSize, 1))
+	ids, err := flatInts(outs[0])
 	if err != nil {
 		return "", err
 	}
-	defer dec.Reset()
-	// Autoregressive decode: start at BOS, stop at EOS or max steps (embedding table 2562 rows - start offset = 2560 positions)
-	const maxSteps = 2560
-	tok := 0
-	toks := make([]int, 0, 128)
-	for step := 0; step < maxSteps; step++ {
-		logits := dec.Step(tok, step)
-		next := pipeline.ArgMax(logits)
-		if next == pipeline.FormulaEOSID {
-			break
+	// The model's Loop emits BOS/EOS itself; the BPE decode skips EOS but not
+	// BOS, so drop both explicitly.
+	toks := make([]int, 0, len(ids))
+	for _, id := range ids {
+		if id != pipeline.FormulaBOSID && id != pipeline.FormulaEOSID {
+			toks = append(toks, id)
 		}
-		toks = append(toks, next)
-		tok = next
 	}
 	return fe.tok.Decode(toks), nil
 }
@@ -147,4 +113,34 @@ func (e *Engine) RecognizeFormulaRegion(w, h int, rgb []uint8, box [4]float64) (
 		copy(crop.RGB[y*crop.W*3:(y+1)*crop.W*3], rgb[srcOff:srcOff+crop.W*3])
 	}
 	return e.RecognizeFormula(crop.W, crop.H, crop.RGB)
+}
+
+// closeFormula releases the formula model (called by Close).
+func (e *Engine) closeFormula() {
+	if e.formula == nil {
+		return
+	}
+	e.formula.exec.Finalize()
+	e.formula.model.Finalize()
+	e.formula = nil
+}
+
+// flatInts reads an integer tensor (formula token ids) as []int.
+func flatInts(t *tensors.Tensor) ([]int, error) {
+	var out []int
+	err := t.ConstFlatData(func(v any) {
+		switch x := v.(type) {
+		case []int32:
+			out = make([]int, len(x))
+			for i, n := range x {
+				out[i] = int(n)
+			}
+		case []int64:
+			out = make([]int, len(x))
+			for i, n := range x {
+				out[i] = int(n)
+			}
+		}
+	})
+	return out, err
 }

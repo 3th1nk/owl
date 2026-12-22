@@ -49,7 +49,7 @@ func (e *Engine) recognizeCrops(crops []*imops.Image) ([]string, error) {
 			data = append(data, it.Data...)
 		}
 		inT := tensors.FromFlatDataAndDimensions(data, len(batch), pipeline.REC_H, batch[0].W, 3)
-		out := rec.MustRun(inT)
+		out := rec.MustRun(inT)[0]
 		f, err := flatF32(out)
 		if err != nil {
 			return nil, err

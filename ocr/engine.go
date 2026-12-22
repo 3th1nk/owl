@@ -12,9 +12,8 @@ import (
 	"github.com/gomlx/gomlx/core/tensors"
 
 	"github.com/3th1nk/owl"
-	"github.com/3th1nk/owl/internal/ocr/build"
 	"github.com/3th1nk/owl/internal/ocr/imops"
-	"github.com/3th1nk/owl/internal/ocr/onnx"
+	"github.com/3th1nk/owl/internal/ocr/infer"
 	"github.com/3th1nk/owl/internal/ocr/pipeline"
 )
 
@@ -31,26 +30,28 @@ type Line struct {
 
 // Engine is the PP-OCRv6 small three-model inference engine.
 type Engine struct {
-	opts      Options
-	chars     []string
-	dwGrouped bool // depthwise conv uses generic 2D grouped conv: since compute v0.1.45 2D depthwise has SIMD kernels and is faster than 1D unrolling; mps supports only 2D conv
+	opts  Options
+	chars []string
 
 	backend compute.Backend
 
-	// recModel is the parsed external recognition model (multilingual tier):
-	// parsed once in New and reused for the character table and compilation to
-	// avoid re-parsing.
-	recModel *onnx.Model
+	// recModel is the active recognition model (multilingual tier loaded in
+	// New, or the embedded one loaded lazily), parsed once and reused for the
+	// character table and per-width compilation.
+	recModel *infer.Model
 
-	mu         sync.Mutex
-	detCache   map[[2]int]*build.Compiled
-	recCache   map[int]*build.Compiled
-	clsExec    *build.Compiled
-	tableW     *pipeline.TableWeights // table structure recognition (SLANet), lazily loaded
-	tableChars []string
-	tableExec  *build.Compiled       // encoder (fixed input width 488; non-488 input is out of model distribution, see ledger)
-	layoutExec *build.LayoutCompiled // layout detection (PP-DocLayoutV2, lazily loaded from external directory)
-	formula    *formulaEngine        // formula recognition (PP-FormulaNet, lazily loaded from external directory)
+	mu          sync.Mutex
+	detModel    *infer.Model
+	detCache    map[[2]int]*infer.Exec
+	recCache    map[int]*infer.Exec
+	clsModel    *infer.Model
+	clsExec     *infer.Exec
+	tableModel  *infer.Model
+	tableChars  []string
+	tableExec   *infer.Exec // full table model (encoder + Loop decode; fixed input width 488, non-488 input is out of model distribution, see ledger)
+	layoutModel *infer.Model
+	layoutExec  *infer.Exec    // layout detection (PP-DocLayoutV2, lazily loaded from external directory)
+	formula     *formulaEngine // formula recognition (PP-FormulaNet, lazily loaded from external directory)
 }
 
 // New builds the engine from options and loads models; invalid options return an error.
@@ -64,8 +65,8 @@ func New(opts ...Option) (*Engine, error) {
 	}
 	e := &Engine{
 		opts:     o,
-		detCache: map[[2]int]*build.Compiled{},
-		recCache: map[int]*build.Compiled{},
+		detCache: map[[2]int]*infer.Exec{},
+		recCache: map[int]*infer.Exec{},
 	}
 	name := backendName(o.Backend)
 	if name == "" {
@@ -86,7 +87,6 @@ func New(opts ...Option) (*Engine, error) {
 		return nil, fmt.Errorf("ocr: inference backend: %w", err)
 	}
 	e.backend = b
-	e.dwGrouped = true
 	// Character table: blank + dict lines + space (CTCLabelDecode layout).
 	// An external recognition model (multilingual) carries its own character
 	// table and takes precedence: users only need to ship the onnx, and
@@ -96,12 +96,12 @@ func New(opts ...Option) (*Engine, error) {
 		if err != nil {
 			return nil, fmt.Errorf("ocr: rec model: %w", err)
 		}
-		m, err := onnx.Parse(recData)
+		m, err := infer.Load(recData)
 		if err != nil {
 			return nil, fmt.Errorf("ocr: rec model: %w", err)
 		}
 		e.recModel = m
-		if ch := m.Metadata["character"]; ch != "" {
+		if ch := m.Metadata("character"); ch != "" {
 			dict, err := parseDict([]byte(ch))
 			if err != nil {
 				return nil, fmt.Errorf("ocr: rec model character table: %w", err)
@@ -122,18 +122,53 @@ func New(opts ...Option) (*Engine, error) {
 		e.chars = append([]string{"blank"}, dict...)
 		e.chars = append(e.chars, " ")
 	}
+	// det model: parsed once, compiled per size in detExec.
+	detData, err := readModel(o.ModelDir, "det.onnx")
+	if err != nil {
+		return nil, fmt.Errorf("ocr: det model: %w", err)
+	}
+	if e.detModel, err = infer.Load(detData); err != nil {
+		return nil, fmt.Errorf("ocr: det model: %w", err)
+	}
 	// cls is fixed 80x160; precompile it
 	clsData, err := readModel(o.ModelDir, "cls.onnx")
 	if err != nil {
 		return nil, fmt.Errorf("ocr: cls model: %w", err)
 	}
-	cls, err := e.compileData(clsData, o.ClsBatchSize, []int{o.ClsBatchSize, 3, pipeline.CLS_H, pipeline.CLS_W})
+	clsModel, err := infer.Load(clsData)
 	if err != nil {
 		return nil, fmt.Errorf("ocr: cls model: %w", err)
 	}
-	e.clsExec = cls
+	cls, err := clsModel.Compile(b, batchDims(o.ClsBatchSize, pipeline.CLS_H, pipeline.CLS_W))
+	if err != nil {
+		return nil, fmt.Errorf("ocr: cls model: %w", err)
+	}
+	e.clsModel, e.clsExec = clsModel, cls
+	// Construction-time backend smoke: execute one minimal det forward so a
+	// backend that cannot run the converted models (e.g. mps rejecting
+	// zero-size buffers, see backend_mps.go) fails here, with a clear error,
+	// instead of panicking mid-Recognize.
+	smoke, err := e.detExec([2]int{32, 32})
+	if err == nil {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					err = fmt.Errorf("ocr: inference backend %q smoke test: %v", name, r)
+				}
+			}()
+			smoke.MustRun(tensors.FromFlatDataAndDimensions(make([]float32, 32*32*3), 1, 32, 32, 3))
+		}()
+	}
+	if err != nil {
+		e.Close()
+		return nil, err
+	}
 	return e, nil
 }
+
+// batchDims returns the NHWC input dims the engine feeds for one image input
+// with the given batch/height/width and 3 channels.
+func batchDims(batch, h, w int) []int { return []int{batch, h, w, 3} }
 
 // Recognize recognizes one image and returns sorted text lines. rgb is 8-bit
 // RGB in row-major HxWx3; coordinates share the pixel coordinate system of w/h.
@@ -154,7 +189,7 @@ func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
 		return nil, err
 	}
 	inT := tensors.FromFlatDataAndDimensions(in.Data, 1, in.H, in.W, 3)
-	out := det.MustRun(inT)
+	out := det.MustRun(inT)[0]
 	prob, err := flatF32(out)
 	if err != nil {
 		return nil, err
@@ -195,7 +230,7 @@ func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
 			}
 			data := pipeline.ClsPreprocess(crops[s:t])
 			inT := tensors.FromFlatDataAndDimensions(data, t-s, pipeline.CLS_H, pipeline.CLS_W, 3)
-			out := e.clsExec.MustRun(inT)
+			out := e.clsExec.MustRun(inT)[0]
 			f, err := flatF32(out)
 			if err != nil {
 				return nil, err
@@ -233,7 +268,7 @@ func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
 			data = append(data, it.Data...)
 		}
 		inT := tensors.FromFlatDataAndDimensions(data, len(batch), pipeline.REC_H, batch[0].W, 3)
-		out := rec.MustRun(inT)
+		out := rec.MustRun(inT)[0]
 		f, err := flatF32(out)
 		if err != nil {
 			return nil, err
@@ -265,10 +300,11 @@ func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
 	return lines, nil
 }
 
-// Close releases the engine compile caches (det/rec/cls/table exec). GPU
-// backend (mps/cuda) memory, cuBLAS handles and driver resources are released
-// within the upstream compute backend's Finalize semantics (goroutine-safe,
-// idempotent, no error return), so Close returns no error.
+// Close releases the engine compile caches and loaded models (det/rec/cls/
+// table/layout/formula exec). GPU backend (mps/cuda) memory, cuBLAS handles
+// and driver resources are released within the upstream compute backend's
+// Finalize semantics (goroutine-safe, idempotent, no error return), so Close
+// returns no error.
 func (e *Engine) Close() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -281,23 +317,27 @@ func (e *Engine) Close() {
 	if e.clsExec != nil {
 		e.clsExec.Finalize()
 	}
-	e.detCache = map[[2]int]*build.Compiled{}
-	e.recCache = map[int]*build.Compiled{}
+	e.detCache = map[[2]int]*infer.Exec{}
+	e.recCache = map[int]*infer.Exec{}
 	e.clsExec = nil
 	e.closeTable()
+	e.closeLayout()
+	e.closeFormula()
+	for _, m := range []*infer.Model{e.detModel, e.clsModel, e.recModel, e.tableModel, e.layoutModel} {
+		if m != nil {
+			m.Finalize()
+		}
+	}
+	e.detModel, e.clsModel, e.recModel, e.tableModel, e.layoutModel = nil, nil, nil, nil, nil
 }
 
-func (e *Engine) detExec(size [2]int) (*build.Compiled, error) {
+func (e *Engine) detExec(size [2]int) (*infer.Exec, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if c, ok := e.detCache[size]; ok {
 		return c, nil
 	}
-	data, err := readModel(e.opts.ModelDir, "det.onnx")
-	if err != nil {
-		return nil, fmt.Errorf("ocr: det model: %w", err)
-	}
-	c, err := e.compileData(data, 1, []int{1, 3, size[1], size[0]})
+	c, err := e.detModel.Compile(e.backend, []int{1, size[1], size[0], 3})
 	if err != nil {
 		return nil, fmt.Errorf("ocr: det model: %w", err)
 	}
@@ -305,41 +345,29 @@ func (e *Engine) detExec(size [2]int) (*build.Compiled, error) {
 	return c, nil
 }
 
-func (e *Engine) recExec(width int) (*build.Compiled, error) {
+func (e *Engine) recExec(width int) (*infer.Exec, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if c, ok := e.recCache[width]; ok {
 		return c, nil
 	}
-	var m *onnx.Model
-	if e.recModel != nil {
-		m = e.recModel
-	} else {
+	if e.recModel == nil {
 		data, err := readModel(e.opts.ModelDir, "rec.onnx")
 		if err != nil {
 			return nil, fmt.Errorf("ocr: rec model: %w", err)
 		}
-		m, err = onnx.Parse(data)
+		m, err := infer.Load(data)
 		if err != nil {
 			return nil, fmt.Errorf("ocr: rec model: %w", err)
 		}
+		e.recModel = m
 	}
-	c, err := build.Compile(e.backend.(compute.Backend), m, build.Options{
-		BatchSize: e.opts.RecBatchSize, InputNCHW: []int{e.opts.RecBatchSize, 3, pipeline.REC_H, width}, DwGrouped: e.dwGrouped,
-	})
+	c, err := e.recModel.Compile(e.backend, []int{e.opts.RecBatchSize, pipeline.REC_H, width, 3})
 	if err != nil {
 		return nil, fmt.Errorf("ocr: rec model: %w", err)
 	}
 	e.recCache[width] = c
 	return c, nil
-}
-
-func (e *Engine) compileData(data []byte, batch int, nchw []int) (*build.Compiled, error) {
-	m, err := onnx.Parse(data)
-	if err != nil {
-		return nil, err
-	}
-	return build.Compile(e.backend.(compute.Backend), m, build.Options{BatchSize: batch, InputNCHW: nchw, DwGrouped: e.dwGrouped})
 }
 
 // backendName returns the backend registration name (without the ":config" part).

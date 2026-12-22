@@ -5,12 +5,10 @@ package ocr
 // for scans, from the PDF text layer for digital PDFs), outputs the logical
 // grid (rows/cols/spans) and per-cell text.
 //
-// The model has two parts: the encoder (CNN) is truncated by
-// build.CompileTableEncoder and compiled as a gomlx forward; the decoder head
-// is an ONNX Loop autoregressive GRU, inexpressible as a static graph, so it
-// is hand-written over weights by pipeline.TableDecode. Post-processing
-// (structure tokens -> logical grid, text lines -> cell matching) aligns with
-// RapidTable semantics.
+// The model runs end-to-end through onnx-gomlx (encoder CNN + autoregressive
+// Loop decode head, formerly a truncated compile plus a hand-written GRU
+// decoder). Post-processing (structure tokens -> logical grid, text lines ->
+// cell matching) aligns with RapidTable semantics.
 //
 // Input side length is fixed at 488 (official criterion). Non-488 input is out
 // of model distribution -- on 2026-12-14, cross-checked against onnxruntime on
@@ -22,9 +20,8 @@ import (
 
 	"github.com/gomlx/gomlx/core/tensors"
 
-	"github.com/3th1nk/owl/internal/ocr/build"
 	"github.com/3th1nk/owl/internal/ocr/imops"
-	"github.com/3th1nk/owl/internal/ocr/onnx"
+	"github.com/3th1nk/owl/internal/ocr/infer"
 	"github.com/3th1nk/owl/internal/ocr/pipeline"
 )
 
@@ -43,40 +40,40 @@ type TableResult struct {
 	Cells []TableCell
 }
 
-// tableEncoderOut is the table model encoder output tensor name (fixed Paddle
-// export name); tableProjName is the decoder-head attention shared linear
-// projection weight name ([96,256]).
-const (
-	tableEncoderOut = "transpose_0.tmp_0.0"
-	tableProjName   = "linear_0.w_0"
-	tableModelFile  = "table.onnx"
-)
+const tableModelFile = "table.onnx"
 
-// loadTable lazily loads: parses weights and vocabulary, compiles the encoder
-// (input fixed 488x488, compiled once and reused for the engine lifetime).
+// loadTable lazily loads the full table model: parses weights and vocabulary,
+// compiles once (input fixed 488x488, reused for the engine lifetime).
 func (e *Engine) loadTable() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.tableW != nil {
+	if e.tableExec != nil {
 		return nil
 	}
 	data, err := readModel(e.opts.ModelDir, tableModelFile)
 	if err != nil {
 		return fmt.Errorf("ocr: table model: %w", err)
 	}
-	m, err := onnx.Parse(data)
+	m, err := infer.Load(data)
 	if err != nil {
 		return fmt.Errorf("ocr: table model: %w", err)
 	}
-	w, err := pipeline.NewTableWeights(m)
-	if err != nil {
-		return fmt.Errorf("ocr: table model: %w", err)
+	// Token class count from the declared logits output width (static even
+	// though the step count is dynamic).
+	classes := 0
+	for i := 0; i < m.NumOutputs(); i++ {
+		d := m.OutputDims(i)
+		if len(d) == 3 && d[2] > classes {
+			classes = d[2]
+		}
 	}
-	// Vocabulary: BOS + metadata character (line by line) + EOS, Classes entries total
-	chars := make([]string, 0, w.Classes+2)
-	chars = append(chars, "sos")
-	if line := m.Metadata["character"]; line != "" {
-		for start, i := 0, 0; i <= len(line) && len(chars) < w.Classes; i++ {
+	if classes == 0 {
+		return fmt.Errorf("ocr: table model token output not found")
+	}
+	// Vocabulary: sos + metadata character (line by line) + eos.
+	chars := []string{"sos"}
+	if line := m.Metadata("character"); line != "" {
+		for start, i := 0, 0; i <= len(line) && len(chars) < classes; i++ {
 			if i == len(line) || line[i] == '\n' {
 				if i > start {
 					chars = append(chars, line[start:i])
@@ -86,18 +83,25 @@ func (e *Engine) loadTable() error {
 		}
 	}
 	chars = append(chars, "eos")
-	if len(chars) != w.Classes {
-		return fmt.Errorf("ocr: table vocab %d entries != class count %d", len(chars), w.Classes)
+	if len(chars) != classes {
+		return fmt.Errorf("ocr: table vocab %d entries != class count %d", len(chars), classes)
 	}
-	exec, err := build.CompileTableEncoder(e.backend, m, build.Options{
-		BatchSize: 1,
-		InputNCHW: []int{1, 3, pipeline.TableSideLen, pipeline.TableSideLen},
-		DwGrouped: e.dwGrouped,
-	}, tableEncoderOut, tableProjName)
+	exec, err := m.Compile(e.backend, []int{1, pipeline.TableSideLen, pipeline.TableSideLen, 3})
 	if err != nil {
 		return fmt.Errorf("ocr: table model: %w", err)
 	}
-	e.tableW, e.tableChars, e.tableExec = w, chars, exec
+	e.tableModel, e.tableChars, e.tableExec = m, chars, exec
+	return nil
+}
+
+// tableOutputOf picks the [.,.,width] output by last-dimension width.
+func tableOutputOf(outs []*tensors.Tensor, width int) *tensors.Tensor {
+	for _, o := range outs {
+		dims := o.Shape().Dimensions
+		if len(dims) == 3 && dims[len(dims)-1] == width {
+			return o
+		}
+	}
 	return nil
 }
 
@@ -113,23 +117,39 @@ func (e *Engine) RecognizeTable(w, h int, rgb []uint8, lines []Line) (*TableResu
 	e.mu.Lock()
 	exec := e.tableExec
 	e.mu.Unlock()
-	out := exec.MustRun(tensors.FromFlatDataAndDimensions(data, 1, pipeline.TableSideLen, pipeline.TableSideLen, 3))
-	f, err := flatF32(out)
+	outs := exec.MustRun(tensors.FromFlatDataAndDimensions(data, 1, pipeline.TableSideLen, pipeline.TableSideLen, 3))
+	logitsT := tableOutputOf(outs, 50)
+	boxesT := tableOutputOf(outs, 8)
+	if logitsT == nil || boxesT == nil {
+		return nil, fmt.Errorf("ocr: table model outputs mismatch")
+	}
+	logits, err := flatF32(logitsT)
 	if err != nil {
 		return nil, err
 	}
-	shape := out.Shape().Dimensions // [1, HW, 352]: first 256 projected features, last 96 raw features
-	if len(shape) != 3 || shape[2] != 256+96 {
-		return nil, fmt.Errorf("ocr: table encoder output shape %v mismatch", shape)
+	boxes, err := flatF32(boxesT)
+	if err != nil {
+		return nil, err
 	}
-	hw := shape[1]
-	encProj := make([]float32, hw*256)
-	encFeat := make([]float32, hw*96)
-	for i := 0; i < hw; i++ {
-		copy(encProj[i*256:(i+1)*256], f[i*(256+96):i*(256+96)+256])
-		copy(encFeat[i*96:(i+1)*96], f[i*(256+96)+256:(i+1)*(256+96)])
+	steps := logitsT.Shape().Dimensions[1]
+	classes := logitsT.Shape().Dimensions[2]
+	seq := &pipeline.TableSeq{
+		Tokens: make([]int, steps),
+		Logits: make([][]float32, steps),
+		Boxes:  make([][8]float32, steps),
 	}
-	seq := pipeline.TableDecode(e.tableW, encProj, encFeat, hw)
+	for t := 0; t < steps; t++ {
+		row := logits[t*classes : (t+1)*classes]
+		best, bi := float32(-1), 0
+		for i, v := range row {
+			if v > best {
+				best, bi = v, i
+			}
+		}
+		seq.Tokens[t] = bi
+		seq.Logits[t] = append([]float32(nil), row...)
+		copy(seq.Boxes[t][:], boxes[t*8:(t+1)*8])
+	}
 	st := pipeline.TableStructure(seq, e.tableChars, im.W, im.H)
 
 	// Fallback: when SLANet degrades (whole table collapses to 1-2 rows), rebuild
@@ -169,5 +189,5 @@ func (e *Engine) closeTable() {
 		e.tableExec.Finalize()
 	}
 	e.tableExec = nil
-	e.tableW = nil
+	e.tableModel = nil
 }

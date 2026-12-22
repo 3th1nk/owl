@@ -18,9 +18,8 @@ import (
 	"github.com/gomlx/gomlx/core/tensors"
 
 	"github.com/3th1nk/owl"
-	"github.com/3th1nk/owl/internal/ocr/build"
 	"github.com/3th1nk/owl/internal/ocr/imops"
-	"github.com/3th1nk/owl/internal/ocr/onnx"
+	"github.com/3th1nk/owl/internal/ocr/infer"
 )
 
 // layoutSide is the fixed input side length of the layout model.
@@ -44,7 +43,7 @@ var layoutThresh = map[int]float64{
 const layoutDefaultThresh = 0.45
 
 // layout lazily compiles the layout model (loaded from external directory).
-func (e *Engine) layout() (*build.LayoutCompiled, error) {
+func (e *Engine) layout() (*infer.Exec, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.layoutExec != nil {
@@ -57,15 +56,18 @@ func (e *Engine) layout() (*build.LayoutCompiled, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ocr: layout model: %w", err)
 	}
-	m, err := onnx.Parse(data)
+	m, err := infer.Load(data)
 	if err != nil {
-		return nil, fmt.Errorf("ocr: parse layout model: %w", err)
+		return nil, fmt.Errorf("ocr: layout model: %w", err)
 	}
-	exec, err := build.CompileLayout(e.backend, m, build.Options{BatchSize: 1, DwGrouped: e.dwGrouped})
+	// Input order matches the model declarations (V2: im_shape/image/
+	// scale_factor); the image is fed NHWC and transposed in-graph.
+	exec, err := m.Compile(e.backend, []int{1, 2}, []int{1, layoutSide, layoutSide, 3}, []int{1, 2})
 	if err != nil {
+		m.Finalize()
 		return nil, fmt.Errorf("ocr: compile layout model: %w", err)
 	}
-	e.layoutExec = exec
+	e.layoutModel, e.layoutExec = m, exec
 	return exec, nil
 }
 
@@ -96,7 +98,7 @@ func (e *Engine) RecognizeLayout(w, h int, rgb []uint8) ([]owl.LayoutRegion, err
 		os.WriteFile(p+"_arr.f32", b, 0644)
 		os.WriteFile(p+"_meta.txt", []byte(fmt.Sprintf("%d %d\n", im.W, im.H)), 0644)
 	}
-	outs := exec.MustRunLayout(
+	outs := exec.MustRun(
 		tensors.FromFlatDataAndDimensions(imShape, 1, 2),
 		tensors.FromFlatDataAndDimensions(arr, 1, layoutSide, layoutSide, 3),
 		tensors.FromFlatDataAndDimensions(scale, 1, 2),
@@ -376,4 +378,13 @@ func iouAABB(a, b [4]float64) float64 {
 	}
 	inter := iw * ih
 	return inter / ((a[2]-a[0])*(a[3]-a[1]) + (b[2]-b[0])*(b[3]-b[1]) - inter)
+}
+
+// closeLayout releases the layout model (called by Close).
+func (e *Engine) closeLayout() {
+	if e.layoutExec != nil {
+		e.layoutExec.Finalize()
+	}
+	e.layoutExec = nil
+	e.layoutModel = nil
 }
