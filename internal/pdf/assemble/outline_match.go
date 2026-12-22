@@ -2,6 +2,7 @@ package assemble
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
@@ -61,22 +62,38 @@ func ApplyOutlineLevels(classified [][]ClassifiedLine, items []syntax.OutlineIte
 // bestBookmark finds the best unused bookmark on the same page whose normalized
 // text mutually contains the line text; with strict, requires equality or
 // strong containment (prevents body sentences that happen to contain bookmark
-// words from being promoted).
+// words from being promoted). Matching is case-insensitive: uppercase display
+// styling (all-caps section headings) must not block the pairing with the
+// author-cased bookmark title.
 func bestBookmark(byPage map[int][]int, items []syntax.OutlineItem, used []bool, page int, text string, strict bool) (int, bool) {
 	t := NormalizeText(text)
 	if t == "" {
 		return 0, false
 	}
+	t = strings.ToLower(t)
 	best, bestSim := -1, -1
 	for _, i := range byPage[page] {
 		if used[i] {
 			continue
 		}
-		b := NormalizeText(items[i].Title)
+		b := strings.ToLower(NormalizeText(items[i].Title))
 		if b == "" {
 			continue
 		}
 		if t != b && !strings.Contains(t, b) && !strings.Contains(b, t) {
+			continue
+		}
+		// Degenerate-containment guard: a tiny line fragment (stray math glyph
+		// misread as a title) is contained in nearly any same-page bookmark and
+		// steals it, leaving the real heading unanchored (measured: a lone "n"
+		// line consumed a full section bookmark, arXiv 2612.16736v1). Require
+		// the shorter side to carry a minimum number of runes; equality always
+		// passes.
+		short, long := t, b
+		if len(short) > len(long) {
+			short, long = long, short
+		}
+		if short != long && runeLen(short) < minMatchRunes {
 			continue
 		}
 		if strict && !strongPair(t, b) {
@@ -104,6 +121,13 @@ func strongPair(a, b string) bool {
 	}
 	return m >= 6 && m*5 >= n*3
 }
+
+// minMatchRunes is the minimum rune count of the shorter side for a non-equal
+// containment match (see the degenerate-containment guard in bestBookmark).
+const minMatchRunes = 4
+
+// runeLen counts runes without allocating (strings are short here).
+func runeLen(s string) int { return utf8.RuneCountInString(s) }
 
 // commonPrefixLen is the longest common prefix of normalized text (byte-level;
 // UTF-8 self-synchronization ensures prefix bytes are prefix characters).

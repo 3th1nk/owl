@@ -53,6 +53,46 @@ func TestTitleLevels(t *testing.T) {
 	}
 }
 
+func TestNumberedNestingBelowDocTitle(t *testing.T) {
+	// Numbered headings strictly below the document title band nest under it
+	// (+1); a lone numbered heading (no title band) keeps the numbering depth.
+	pages := [][]Line{
+		{
+			lineAt(700, 18, 792, "Design Document", 1), // title band
+			lineAt(650, 12, 792, "1 Overview", 1),      // numbered below -> 2
+			lineAt(650, 10, 792, "The quick brown fox jumps over", 1),
+			lineAt(630, 10, 792, "Second body line for the base size", 1),
+		},
+		{
+			lineAt(700, 14, 792, "2.1 Details", 2), // numbered below -> 3
+			lineAt(650, 10, 792, "Body paragraph follows right here", 2),
+		},
+	}
+	out := Classify(pages)
+	if out[0][0].Kind != KindTitle || !out[0][0].DocTitle || out[0][0].Level != 1 {
+		t.Errorf("title = %+v, want DocTitle level 1", out[0][0])
+	}
+	if out[0][1].Kind != KindTitle || out[0][1].Level != 2 {
+		t.Errorf("numbered below title = %+v, want level 2", out[0][1])
+	}
+	if out[1][0].Kind != KindTitle || out[1][0].Level != 3 {
+		t.Errorf("depth-2 numbered below title = %+v, want level 3", out[1][0])
+	}
+
+	// Peer case: no unnumbered title band, so the numbering depth stands.
+	pages2 := [][]Line{
+		{
+			lineAt(700, 16, 792, "1 Overview", 1),
+			lineAt(650, 10, 792, "Body text for the base font size", 1),
+			lineAt(630, 10, 792, "More body text for the base size", 1),
+		},
+	}
+	out2 := Classify(pages2)
+	if out2[0][0].Kind != KindTitle || out2[0][0].Level != 1 {
+		t.Errorf("lone numbered title = %+v, want level 1 (no title band)", out2[0][0])
+	}
+}
+
 func TestListDetection(t *testing.T) {
 	pages := [][]Line{
 		{
@@ -159,8 +199,9 @@ func TestDisplayMathExcludedFromTitles(t *testing.T) {
 	if out[0][3].Kind != KindTitle || !out[0][3].DocTitle {
 		t.Errorf("real title should be DocTitle: %+v", out[0][3])
 	}
-	if out[0][4].Kind != KindTitle || out[0][4].Level != 2 {
-		t.Errorf("explicitly numbered title should stay level 2: %+v", out[0][4])
+	if out[0][4].Kind != KindTitle || out[0][4].Level != 3 {
+		// Numbering depth 2 nested under the 18pt document title band: 2 + 1.
+		t.Errorf("explicitly numbered title should nest below the doc title: %+v", out[0][4])
 	}
 	if out[0][5].Kind != KindTitle {
 		t.Errorf("ordinary title containing C++ should be kept: %+v", out[0][5])

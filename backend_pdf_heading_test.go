@@ -57,7 +57,8 @@ func buildHeadingSignalsPDF(t *testing.T) []byte {
 }
 
 // TestPDFHeadingSignals verifies detection of same-size bold subsections,
-// numbering levels, and exclusion of the rotated stamp.
+// numbering levels nested under the document title band, and exclusion of the
+// rotated stamp.
 func TestPDFHeadingSignals(t *testing.T) {
 	doc := parseSourceBytes(t, "signals.pdf", buildHeadingSignalsPDF(t))
 	levels := map[string]int{}
@@ -76,8 +77,8 @@ func TestPDFHeadingSignals(t *testing.T) {
 	}
 	for text, want := range map[string]int{
 		"Big Title":   1,
-		"1 Overview":  1,
-		"2.1 Details": 2,
+		"1 Overview":  2,
+		"2.1 Details": 3,
 	} {
 		if got, ok := levels[text]; !ok {
 			t.Errorf("missing heading %q; detected set: %v", text, levels)

@@ -132,6 +132,7 @@ func Classify(pages [][]Line) [][]ClassifiedLine {
 	// arXiv corpus measured 12pt sections landing in band 4 and being dropped).
 	levels := map[[2]int]int{}
 	numbered := map[[2]int]int{}
+	numberShift := 0
 	for _, c := range cands {
 		if nl := headingNumberLevel(pages[c.pageIdx][c.lineIdx].Text); nl > 0 {
 			numbered[[2]int{c.pageIdx, c.lineIdx}] = nl
@@ -161,6 +162,27 @@ func Classify(pages [][]Line) [][]ClassifiedLine {
 			}
 			levels[key] = pos
 		}
+		// Title-inclusive nesting: when a document title band exists and every
+		// numbered heading sits strictly below it, the numbered scheme nests
+		// under the title (+1): documents title themselves above chapter
+		// numbering, and the mainstream untagged-PDF convention nests the same
+		// way (measured on MinerU / pymupdf4llm; dig1 sample: title H1,
+		// sections H2). Numbered headings sharing the title band are peers and
+		// keep the numbering depth. Bookmarked or tagged documents correct the
+		// level afterwards (ApplyOutlineLevels / ApplyStructLevels override with
+		// the authoritative depth), so anchored corpora are unaffected.
+		if len(bands) > 0 && len(numbered) > 0 {
+			below := true
+			for _, c := range cands {
+				if numbered[[2]int{c.pageIdx, c.lineIdx}] > 0 && c.size >= bands[0]*(1-bandRatio) {
+					below = false
+					break
+				}
+			}
+			if below {
+				numberShift = 1
+			}
+		}
 	}
 
 	// Emit classifications line by line.
@@ -185,7 +207,7 @@ func Classify(pages [][]Line) [][]ClassifiedLine {
 			}
 			if nl, ok := numbered[[2]int{pi, li}]; ok {
 				cl.Kind = KindTitle
-				cl.Level = nl
+				cl.Level = nl + numberShift
 				out[pi][li] = cl
 				prevList = false
 				continue
