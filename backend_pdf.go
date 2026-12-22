@@ -498,18 +498,25 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		proj.curPage = pageSizes[pi]
 		proj.lineNum = 0
 		proj.list = 0 // list container breaks at page boundaries
-		for _, tb := range pageTables[pi] {
-			proj.table(tb)
-		}
-		// Structure-tree tables and Alt images insert in reading order: project them
-		// when the current line's top edge passes theirs (observed on bug2014080:
-		// caption text above a table was moved after it, edit-distance similarity
-		// 68% -> 17%). Top edges use the same flipped page coordinates.
-		sti, ai, mi := 0, 0, 0
+		// Reading order across a page's tables: ruled tables arrive sorted
+		// top-down from DetectTables, but borderless stream tables are appended
+		// afterwards; restore the top-down order for interleaving.
+		tb := pageTables[pi]
+		sort.SliceStable(tb, func(i, j int) bool { return tb[i].Y1 > tb[j].Y1 })
+		// Structure-tree tables, ruled tables and Alt images insert in reading
+		// order: project them when the current line's top edge passes theirs
+		// (observed on bug2014080: caption text above a table was moved after
+		// it, edit-distance similarity 68% -> 17%). Top edges use the same
+		// flipped page coordinates.
+		sti, ai, mi, ti := 0, 0, 0, 0
 		for _, cl := range lines {
 			lineTop := 0.0
 			if page := proj.sizes[pi]; page.Height > 0 {
 				lineTop = page.Height - cl.Y - cl.Size*0.8
+			}
+			for ti < len(tb) && proj.sizes[pi].Height-tb[ti].Y1 <= lineTop {
+				proj.table(tb[ti])
+				ti++
 			}
 			for sti < len(pageStructTables[pi]) && pageStructTables[pi][sti].bbox.Y0 <= lineTop {
 				proj.dataTable(pageStructTables[pi][sti].td, pageStructTables[pi][sti].bbox)
@@ -537,6 +544,9 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			default:
 				proj.body(cl.ListText, cl.Line)
 			}
+		}
+		for ; ti < len(tb); ti++ {
+			proj.table(tb[ti]) // tables whose top edge is below the last line
 		}
 		for sti < len(pageStructTables[pi]) {
 			proj.dataTable(pageStructTables[pi][sti].td, pageStructTables[pi][sti].bbox)

@@ -43,7 +43,9 @@ const (
 
 // DetectTables detects ruled tables from vector segments, identifying merged
 // cells (spans where a ruling line is missing), and returns cell text plus
-// the set of consumed line indices.
+// the set of consumed line indices. Ruling lines are split into connected
+// components first (rules that intersect), so separate tables on one page come
+// out as separate tables (sorted top-down); each component forms one grid.
 //
 // Cell text is assigned per **glyph** (multiple cells on one table row are
 // grouped by GroupLines into a single Line, and the line-level center can only
@@ -62,12 +64,92 @@ func DetectTables(segs []interpret.Seg, glyphs []interpret.Glyph, lines []Line, 
 		return nil, consumed
 	}
 
-	ys := centers(hLines)
+	var tables []*Table
+	for _, comp := range ruleComponents(hLines, vLines) {
+		if t := componentTable(comp[0], comp[1], glyphs, lines, consumed); t != nil {
+			tables = append(tables, t)
+		}
+	}
+	if len(tables) == 0 {
+		return nil, consumed
+	}
+	// Deterministic top-down reading order (then left-right).
+	sort.SliceStable(tables, func(i, j int) bool {
+		if tables[i].Y1 != tables[j].Y1 {
+			return tables[i].Y1 > tables[j].Y1
+		}
+		return tables[i].X0 < tables[j].X0
+	})
+	return tables, consumed
+}
+
+// ruleComponents splits ruling lines into connected components: a horizontal
+// and a vertical rule connect when they intersect (cross or corner). Distinct
+// ruled tables never share a rule, so each component is one table's rule set.
+// Building one page-level grid fused them (measured: two stacked GB-standard
+// tables came out as a single table with the caption between them swallowed as
+// a colspan row, and the union of both tables' column positions inflated the
+// colspan grid).
+func ruleComponents(hLines, vLines []span) [][2][]span {
+	H := len(hLines)
+	parent := make([]int, H+len(vLines))
+	for i := range parent {
+		parent[i] = i
+	}
+	var find func(int) int
+	find = func(x int) int {
+		for parent[x] != x {
+			parent[x] = parent[parent[x]]
+			x = parent[x]
+		}
+		return x
+	}
+	for i, h := range hLines {
+		for j, v := range vLines {
+			if v.pos >= h.from-sameLineTol && v.pos <= h.to+sameLineTol &&
+				h.pos >= v.from-sameLineTol && h.pos <= v.to+sameLineTol {
+				ra, rb := find(i), find(H+j)
+				if ra != rb {
+					parent[ra] = rb
+				}
+			}
+		}
+	}
+	comps := map[int][2][]span{}
+	for i, h := range hLines {
+		r := find(i)
+		c := comps[r]
+		c[0] = append(c[0], h)
+		comps[r] = c
+	}
+	for j, v := range vLines {
+		r := find(H + j)
+		c := comps[r]
+		c[1] = append(c[1], v)
+		comps[r] = c
+	}
+	// Deterministic order: by top edge (first horizontal line position) descending.
+	out := make([][2][]span, 0, len(comps))
+	for _, c := range comps {
+		out = append(out, c)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i][0][0].pos > out[j][0][0].pos })
+	return out
+}
+
+// componentTable builds one grid from a connected component's rules and
+// assigns glyph text and line consumption. Returns nil for non-tables
+// (decorative frames, single-row/column grids) without consuming lines.
+func componentTable(hc, vc []span, glyphs []interpret.Glyph, lines []Line, consumed map[int]bool) *Table {
+	if len(hc) < 2 || len(vc) < 2 {
+		return nil
+	}
+	ys := centers(hc)
 	// Row boundaries in descending y (PDF user space y points up, top row first); columns ascending x.
 	sort.Sort(sort.Reverse(sort.Float64Slice(ys)))
-	xs := centers(vLines)
+	xs := centers(vc)
 	if len(ys)-1 < 1 || len(xs)-1 < 1 || len(ys) > maxRowsCols+1 || len(xs) > maxRowsCols+1 {
-		return nil, consumed
+		return nil
 	}
 
 	rows, cols := len(ys)-1, len(xs)-1
@@ -79,14 +161,14 @@ func DetectTables(segs []interpret.Seg, glyphs []interpret.Glyph, lines []Line, 
 	for r := range vCover {
 		vCover[r] = make([]bool, cols)
 		for k := 1; k < cols; k++ {
-			vCover[r][k] = coveredSpan(vLines, xs[k], ys[r+1], ys[r])
+			vCover[r][k] = coveredSpan(vc, xs[k], ys[r+1], ys[r])
 		}
 	}
 	hCover := make([][]bool, rows)
 	for rk := 1; rk < rows; rk++ {
 		hCover[rk] = make([]bool, cols)
 		for c := 0; c < cols; c++ {
-			hCover[rk][c] = coveredSpan(hLines, ys[rk], xs[c], xs[c+1])
+			hCover[rk][c] = coveredSpan(hc, ys[rk], xs[c], xs[c+1])
 		}
 	}
 
@@ -169,7 +251,9 @@ func DetectTables(segs []interpret.Seg, glyphs []interpret.Glyph, lines []Line, 
 	// Line-level consumption: line center falls inside a holder-cell rectangle
 	// (columns use the holder range, so a merged cell covers its full width --
 	// only a coarser cell granularity compared with the old per-cell findSpan).
+	// Consumption commits only when the grid turns out to be a real table.
 	hitCells := 0
+	localConsumed := map[int]bool{}
 	for i := range lines {
 		cx := (lines[i].X0 + lines[i].X1) / 2
 		cy := lines[i].Y
@@ -177,20 +261,23 @@ func DetectTables(segs []interpret.Seg, glyphs []interpret.Glyph, lines []Line, 
 			if cy < ys[hd.r+hd.rs] || cy > ys[hd.r] || cx < xs[hd.c] || cx > xs[hd.c+hd.cs] {
 				continue
 			}
-			consumed[i] = true
+			localConsumed[i] = true
 			hitCells++
 			break
 		}
 	}
-	// Too few cells contain glyphs: treat as decorative lines and undo
-	// consumption. A single-row or single-column grid has no table semantics
-	// -- text-box borders, graphic frames, and vertical dividers for figures
-	// commonly appear in this form and fall back to the text flow (matching
-	// structure-tree table fallback for 1x1 and single-content-column cases).
+	// Too few cells contain glyphs: treat as decorative lines. A single-row or
+	// single-column grid has no table semantics -- text-box borders, graphic
+	// frames, and vertical dividers for figures commonly appear in this form
+	// and fall back to the text flow (matching structure-tree table fallback
+	// for 1x1 and single-content-column cases).
 	if hitCells < 2 || rows == 1 || cols == 1 {
-		return nil, map[int]bool{}
+		return nil
 	}
-	return []*Table{t}, consumed
+	for i := range localConsumed {
+		consumed[i] = true
+	}
+	return t
 }
 
 // glyphsToText aggregates glyphs in a cell into text: group rows by y
@@ -354,14 +441,20 @@ func mergeSpans(raw []span) []span {
 		cur = s
 	}
 	out = append(out, cur)
-	// Deduplicate: keep one span per merged position.
+	// Deduplicate: keep one span per position, but only merge extents that
+	// overlap or nearly touch. Bridging separate extents here fused stacked
+	// tables' independent border rules into one continuous line (measured:
+	// dig2's two tables 44pt apart came out fused through their x=72/x=492
+	// borders), so the same gap rule as the first pass applies.
 	var dedup []span
 	for i, s := range out {
-		if i > 0 && math.Abs(s.pos-dedup[len(dedup)-1].pos) <= sameLineTol {
+		if i > 0 {
 			last := &dedup[len(dedup)-1]
-			last.from = math.Min(last.from, s.from)
-			last.to = math.Max(last.to, s.to)
-			continue
+			if math.Abs(s.pos-last.pos) <= sameLineTol && s.from <= last.to+mergeGap {
+				last.from = math.Min(last.from, s.from)
+				last.to = math.Max(last.to, s.to)
+				continue
+			}
 		}
 		dedup = append(dedup, s)
 	}

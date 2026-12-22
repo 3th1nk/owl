@@ -171,6 +171,61 @@ func TestDetectTableRejectsDecorativeLines(t *testing.T) {
 	}
 }
 
+func TestDetectTwoStackedTables(t *testing.T) {
+	// Two stacked 2x2 tables sharing x range but with separated borders (the
+	// dig2 shape): they must come out as two tables, each with its own clean
+	// grid -- a shared-border merge previously fused them and swallowed the
+	// caption between as a colspan row.
+	var segs []interpret.Seg
+	// Upper table: horizontal lines at 600/570/540, columns 72/300/528.
+	for _, y := range []float64{600, 570, 540} {
+		segs = append(segs, segAt(72, y, 528, y))
+	}
+	for _, x := range []float64{72, 300, 528} {
+		segs = append(segs, segAt(x, 540, x, 600))
+	}
+	// Lower table: horizontal lines at 500/470/440, same columns; borders
+	// offset by half a point so the merge tolerance is exercised at the gap.
+	for _, y := range []float64{500, 470, 440} {
+		segs = append(segs, segAt(72, y, 528, y))
+	}
+	for _, x := range []float64{72, 300, 528} {
+		segs = append(segs, segAt(x, 440, x, 500))
+	}
+	glyphs := []interpret.Glyph{
+		glyphAt("H1", 100, 585, 10), glyphAt("H2", 320, 585, 10),
+		glyphAt("a", 100, 555, 10), glyphAt("b", 320, 555, 10),
+		glyphAt("K1", 100, 485, 10), glyphAt("K2", 320, 485, 10),
+		glyphAt("c", 100, 455, 10), glyphAt("d", 320, 455, 10),
+	}
+	lines := []Line{
+		{Text: "H1 H2", X0: 100, X1: 360, Y: 585, Size: 10, PageHeight: 792},
+		{Text: "a b", X0: 100, X1: 340, Y: 555, Size: 10, PageHeight: 792},
+		{Text: "K1 K2", X0: 100, X1: 360, Y: 485, Size: 10, PageHeight: 792},
+		{Text: "c d", X0: 100, X1: 340, Y: 455, Size: 10, PageHeight: 792},
+	}
+	tables, _ := DetectTables(segs, glyphs, lines, 612, 792)
+	if len(tables) != 2 {
+		t.Fatalf("stacked tables should be separate, got %d", len(tables))
+	}
+	top, bot := tables[0], tables[1]
+	if top.Cells[0][0].Text != "H1" || bot.Cells[0][0].Text != "K1" {
+		t.Errorf("tables should be ordered top-down with own cells: %q / %q", top.Cells[0][0].Text, bot.Cells[0][0].Text)
+	}
+	for _, tb := range tables {
+		if len(tb.Cells) != 2 || len(tb.Cells[0]) != 2 {
+			t.Errorf("each table should be 2x2 without colspan inflation: %+v", tb.Cells)
+		}
+		for _, row := range tb.Cells {
+			for _, c := range row {
+				if c.ColSpan != 1 || c.RowSpan != 1 {
+					t.Errorf("clean grid must have unit spans: %+v", c)
+				}
+			}
+		}
+	}
+}
+
 func TestShortSegmentsFiltered(t *testing.T) {
 	// Short horizontal segments (below minimum length) are filtered out: no table.
 	var segs []interpret.Seg
