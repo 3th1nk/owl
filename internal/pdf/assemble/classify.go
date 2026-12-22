@@ -50,11 +50,16 @@ var (
 
 // List marker patterns.
 var (
-	bulletRe    = regexp.MustCompile(`^[-–—•●◦‣▪·○*]\s+`)
-	numItemRe   = regexp.MustCompile(`^\d{1,3}[.、)]\s+`)
-	alphaItemRe = regexp.MustCompile(`^[A-Za-z][.、)]\s+`)
+	bulletRe  = regexp.MustCompile(`^[-–—•●◦‣▪·○*]\s+`)
+	numItemRe = regexp.MustCompile(`^\d{1,3}[.、)]\s+`)
+	// Dot-form alpha markers count only in lowercase: an uppercase single
+	// letter + dot is a person's initial or a heading abbreviation far more
+	// often than a list marker (measured: "D. Tardon (RedHat)" credit lines
+	// lost their initials; lowercased "a. item" lists keep their markers).
+	alphaItemRe = regexp.MustCompile(`^[A-Za-z][)]\s+`)
+	alphaDotRe  = regexp.MustCompile(`^[a-z][.、]\s+`)
 	cjkItemRe   = regexp.MustCompile(`^[一二三四五六七八九十]+[、.]\s*`)
-	listRules   = []*regexp.Regexp{bulletRe, numItemRe, alphaItemRe, cjkItemRe}
+	listRules   = []*regexp.Regexp{bulletRe, numItemRe, alphaItemRe, alphaDotRe, cjkItemRe}
 )
 
 // Classify performs assembly classification on all document lines (input ordered
@@ -62,21 +67,39 @@ var (
 func Classify(pages [][]Line) [][]ClassifiedLine {
 	baseSize := BaseFontSize(pages)
 
-	// Header/footer candidates: lines in edge zones, counting pages per normalized text.
-	repeat := map[string]int{}
-	for _, lines := range pages {
-		seen := map[string]bool{}
+	// Header/footer candidates: lines in edge zones, counting how many pages
+	// with DIFFERENT body content carry each normalized text. The page
+	// fingerprint covers non-edge-zone lines only: pages that repeat in their
+	// body (form/fixture documents, measured: calgray spec rows and
+	// hidden_whitespace label rows -- per-page-varying headers made full-page
+	// fingerprints differ) carry no running-header evidence, so their content
+	// rows stay out of the furniture layer.
+	fp := make([]string, len(pages))
+	keyFPs := map[string]map[string]bool{}
+	for pi, lines := range pages {
+		texts := make([]string, 0, len(lines))
+		for _, ln := range lines {
+			if inEdgeZone(ln) {
+				continue
+			}
+			texts = append(texts, NormalizeText(ln.Text))
+		}
+		sort.Strings(texts)
+		fp[pi] = strings.Join(texts, "\x00")
 		for _, ln := range lines {
 			if !inEdgeZone(ln) {
 				continue
 			}
 			key := NormalizeText(ln.Text)
-			if seen[key] {
-				continue
+			if keyFPs[key] == nil {
+				keyFPs[key] = map[string]bool{}
 			}
-			seen[key] = true
-			repeat[key]++
+			keyFPs[key][fp[pi]] = true
 		}
+	}
+	repeat := make(map[string]int, len(keyFPs))
+	for k, m := range keyFPs {
+		repeat[k] = len(m)
 	}
 
 	// Title candidates: size meets threshold or bold/italic at the same size
@@ -190,20 +213,31 @@ func Classify(pages [][]Line) [][]ClassifiedLine {
 	titleAssigned := false
 	for pi, lines := range pages {
 		out[pi] = make([]ClassifiedLine, len(lines))
+		bodyPitch := medianLinePitch(lines)
 		prevList := false
 		firstListX := math.Inf(1)
 		for li, ln := range lines {
 			cl := ClassifiedLine{Line: ln, ListText: ln.Text}
 			key := NormalizeText(ln.Text)
 			if inEdgeZone(ln) && (repeat[key] >= 2 || isPageNumber(ln.Text)) {
-				if ln.Y >= ln.PageHeight*(1-headerZone) {
-					cl.Kind = KindHeader
-				} else {
-					cl.Kind = KindFooter
+				// A repeated line still participating in the body's line
+				// rhythm is a content row (the first/last row of a grid or
+				// table flowing from the page edge), not a running header:
+				// its gap to the adjacent body line matches the body pitch,
+				// while a running header sits across a rhythm break (measured:
+				// hidden_whitespace "U+0020 SPACE" and calgray "WhitePoint"
+				// spec rows sat one body pitch above their grid rows and
+				// vanished as headers).
+				if !inBodyFlow(lines, li, bodyPitch) {
+					if ln.Y >= ln.PageHeight*(1-headerZone) {
+						cl.Kind = KindHeader
+					} else {
+						cl.Kind = KindFooter
+					}
+					out[pi][li] = cl
+					prevList = false
+					continue
 				}
-				out[pi][li] = cl
-				prevList = false
-				continue
 			}
 			if nl, ok := numbered[[2]int{pi, li}]; ok {
 				cl.Kind = KindTitle
@@ -290,6 +324,66 @@ func inEdgeZone(ln Line) bool {
 	}
 	ratio := ln.Y / ln.PageHeight
 	return ratio >= 1-headerZone || ratio < footerZone
+}
+
+// medianLinePitch is the median y distance between consecutive distinct
+// non-edge-zone lines on a page: the body's line rhythm. 0 without samples.
+func medianLinePitch(lines []Line) float64 {
+	var ys []float64
+	for _, ln := range lines {
+		if inEdgeZone(ln) {
+			continue
+		}
+		ys = append(ys, ln.Y)
+	}
+	if len(ys) < 2 {
+		return 0
+	}
+	sort.Float64s(ys)
+	var diffs []float64
+	prev := ys[0]
+	for _, y := range ys[1:] {
+		if y-prev > 2 {
+			diffs = append(diffs, y-prev)
+		}
+		if y > prev {
+			prev = y
+		}
+	}
+	if len(diffs) == 0 {
+		return 0
+	}
+	sort.Float64s(diffs)
+	return diffs[len(diffs)/2]
+}
+
+// inBodyFlow reports whether the edge-zone line at lines[li] participates in
+// the body's line rhythm: its gap to the adjacent body line (below for a
+// header candidate, above for a footer candidate) is within 1.5x the body
+// pitch. bodyPitch <= 0 (no body rhythm) keeps the furniture classification.
+func inBodyFlow(lines []Line, li int, bodyPitch float64) bool {
+	if bodyPitch <= 0 {
+		return false
+	}
+	ln := lines[li]
+	top := ln.Y >= ln.PageHeight*(1-headerZone)
+	lim := bodyPitch * 1.5
+	for i, other := range lines {
+		if i == li || other.PageHeight != ln.PageHeight {
+			continue
+		}
+		if inEdgeZone(other) {
+			continue
+		}
+		gap := ln.Y - other.Y
+		if top && gap > 0 && gap <= lim {
+			return true
+		}
+		if !top && gap < 0 && -gap <= lim {
+			return true
+		}
+	}
+	return false
 }
 
 // isPageNumber reports whether the text matches a pure page number pattern.
