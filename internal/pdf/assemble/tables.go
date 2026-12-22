@@ -128,12 +128,13 @@ func ruleComponents(hLines, vLines []span) [][2][]span {
 		c[1] = append(c[1], v)
 		comps[r] = c
 	}
-	// Deterministic order: by top edge (first horizontal line position) descending.
+	// Component order is irrelevant: isolated fragments (a decorative vertical
+	// rule alone) are rejected per component, and DetectTables sorts the
+	// surviving tables by position.
 	out := make([][2][]span, 0, len(comps))
 	for _, c := range comps {
 		out = append(out, c)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i][0][0].pos > out[j][0][0].pos })
 	return out
 }
 

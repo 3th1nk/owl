@@ -155,6 +155,33 @@ func TestDetectSmallTable(t *testing.T) {
 	}
 }
 
+func TestDetectIsolatedVerticalRule(t *testing.T) {
+	// An isolated vertical rule (decorative divider) next to a real table: the
+	// rule forms a vertical-only connected component, which must be rejected
+	// without disturbing the table (and without panicking on the component
+	// sort, the regression this test pins).
+	segs := []interpret.Seg{
+		segAt(72, 600, 620, 600), segAt(72, 550, 620, 550), segAt(72, 500, 620, 500),
+		segAt(72, 500, 72, 600), segAt(300, 500, 300, 600), segAt(620, 500, 620, 600),
+		segAt(400, 100, 400, 300), // isolated vertical divider, touches no table rule
+	}
+	glyphs := []interpret.Glyph{
+		glyphAt("Name", 100, 570, 12),
+		glyphAt("A", 100, 520, 12),
+	}
+	lines := []Line{
+		{Text: "Name", X0: 100, X1: 140, Y: 570, Size: 12, PageHeight: 792},
+		{Text: "A", X0: 100, X1: 120, Y: 520, Size: 12, PageHeight: 792},
+	}
+	tables, _ := DetectTables(segs, glyphs, lines, 612, 792)
+	if len(tables) != 1 {
+		t.Fatalf("table should be detected despite the isolated rule, got %d", len(tables))
+	}
+	if len(tables[0].Cells) != 2 || len(tables[0].Cells[0]) != 2 {
+		t.Errorf("unexpected grid: %+v", tables[0].Cells)
+	}
+}
+
 func TestDetectTableRejectsDecorativeLines(t *testing.T) {
 	// Single decorative horizontal line + arbitrary text: not a table.
 	segs := []interpret.Seg{segAt(72, 300, 620, 300)}
