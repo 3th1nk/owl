@@ -311,7 +311,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 				}
 			}
 		}
-		lines := assemble.OrderColumns(assemble.GroupLines(glyphs, pageNums[pi], w, h), w)
+		lines := assemble.OrderColumns(assemble.GroupLinesOrdered(glyphs, pageNums[pi], w, h), w)
 		// Structure-tree table lines are claimed first (>= half coverage): excluded from ruled-table detection and text flow.
 		var unclaimed []assemble.Line
 		if tableMarks != nil {
