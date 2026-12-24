@@ -22,7 +22,7 @@ known boundaries and evaluation methodology live in
   RTF and OFD — OLE equations (MTEF) on demand, PPT master/placeholder style
   inheritance, ODT master-page pagination, XLS rich-text runs, DOC revision metadata
   and OFD layout details; also EML attachment media.
-- **Parsing and extraction quality**: heading hierarchy and reading order, table structure recovery (including borderless and note-style tables), caption association and text-spacing edge cases. Add selective OCR fallback for spans whose text-layer Unicode mapping is unreliable, detected per character/span rather than by re-OCRing whole pages; extend Tagged-PDF structure-tree anchoring from heading/list context to reading order on tagged pages.
+- **Parsing and extraction quality**: heading hierarchy and reading order, table structure recovery (including borderless and note-style tables), caption association and text-spacing edge cases; extend Tagged-PDF structure-tree anchoring from heading/list context to reading order on tagged pages. (Selective per-line OCR fallback for unreliable text-layer Unicode mappings shipped 2026-12-24: decode-layer evidence marks spans, and confident recognition replaces them; rescue coverage is bounded by the injected recognition models.)
 - **API and contracts toward v1.0**: stabilize the IR schema, document contracts and
   keep the import surface small and idiomatic.
 

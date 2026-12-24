@@ -15,6 +15,8 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/3th1nk/owl/internal/pdf/assemble"
 	"github.com/3th1nk/owl/internal/pdf/raster"
@@ -694,6 +696,289 @@ func (p *pdfProjector) ocrBlock(b ocrBlock, iw, ih int) {
 	case b.table != nil:
 		p.table(b.table)
 	}
+}
+
+// Selective OCR fallback for unreliable text-layer Unicode mappings.
+const (
+	// ocrFallbackMinChars is the smallest line (decoded characters) considered
+	// for re-recognition: shorter lines carry too little evidence to judge.
+	ocrFallbackMinChars = 4
+	// ocrFallbackMinScore is the recognition confidence a replacement must reach
+	// (mean per-character CTC probability from the rec model).
+	ocrFallbackMinScore = 0.85
+	// Implausibility gate: a line whose strongest single script class falls
+	// below ocrFallbackScriptShare of its letter characters is garbage-looking
+	// (mixed exotic scripts), unless CJK and Latin jointly cover
+	// ocrFallbackCJKLatinShare (normal technical prose). Lines with fewer than
+	// ocrFallbackMinLetters letter characters are never implausible.
+	ocrFallbackScriptShare   = 0.6
+	ocrFallbackCJKLatinShare = 0.85
+	ocrFallbackMinLetters    = 6
+)
+
+// scoredRegionRecognizer is the optional confidence-reporting variant of
+// TextRegionRecognizer (implemented by ocr.Engine); without it the fallback
+// falls back to length sanity checks instead of the confidence gate.
+type scoredRegionRecognizer interface {
+	RecognizeTextRegionScored(w, h int, rgb []uint8, box [4]float64) (string, float64, error)
+}
+
+// applySelectiveOCRFallback re-recognizes lines whose text-layer Unicode
+// mapping is unreliable (decode-layer evidence carried per glyph: a Unicode
+// source that missed, or identity CID passthrough with no Unicode source; see
+// interpret.Glyph.Untrusted) from the rendered page, one crop per line, and
+// replaces the line text when the recognition passes every gate: untrusted
+// dominance in the line, statistically implausible original text, non-empty
+// recognition, confidence (when reported) and length sanity. Any gate failing
+// keeps the original text, so the fallback cannot fire when OCR is absent,
+// wrong or unsure. Like applyDigitalLayout this is an enhancement path: render
+// or recognition failures keep the original assembly.
+func applySelectiveOCRFallback(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions, lines []assemble.Line, pw, ph float64) []assemble.Line {
+	tr, ok := opts.ocr.(TextRegionRecognizer)
+	if !ok {
+		return lines
+	}
+	sr, hasScore := opts.ocr.(scoredRegionRecognizer)
+	idx := make([]int, 0, len(lines))
+	for i, ln := range lines {
+		if ocrFallbackCandidate(ln) {
+			idx = append(idx, i)
+		}
+	}
+	if len(idx) == 0 {
+		return lines
+	}
+	pg, err := raster.RenderPage(pdf, pageDict, raster.Options{DPI: opts.renderDPI, Context: pdf.Context()})
+	if err != nil || pg == nil || pg.Image == nil {
+		if os.Getenv("OWL_OCR_DEBUG") != "" {
+			fmt.Println("[dbg] ocr fallback: page render failed:", err)
+		}
+		return lines
+	}
+	iw, ih := pg.Width, pg.Height
+	rgb := rgbaToRGB3(pg.Image)
+	sx, sy := float64(iw)/pw, float64(ih)/ph
+	dbg := os.Getenv("OWL_OCR_DEBUG") != ""
+	for _, i := range idx {
+		ln := &lines[i]
+		text, score, reason := ocrFallbackLine(tr, sr, hasScore, iw, ih, rgb, sx, sy, *ln)
+		if text == "" {
+			if dbg {
+				fmt.Printf("[dbg] ocr fallback: keep original (%s): %q\n", reason, ln.Text)
+			}
+			continue
+		}
+		if dbg {
+			fmt.Printf("[dbg] ocr fallback: %q -> %q (score %.3f)\n", ln.Text, text, score)
+		}
+		ln.Text = text
+	}
+	return lines
+}
+
+// ocrFallbackCandidate reports whether a line is a re-recognition candidate:
+// dominated by untrusted decodes, long enough to judge, horizontal, and
+// statistically implausible as text.
+func ocrFallbackCandidate(ln assemble.Line) bool {
+	if ln.Rotated || ln.Chars < ocrFallbackMinChars {
+		return false
+	}
+	return ln.UntrustedChars*2 >= ln.Chars && implausibleLineText(ln.Text)
+}
+
+// inkExtent refines a line crop's horizontal bounds by the actual ink in the
+// band rows: it returns the first/last ink column within the scan window (plus
+// a small margin), clamped to the image. rgb is row-major HxWx3. When the band
+// has no ink (blank/invisible text) the scan bounds are returned unchanged.
+func inkExtent(rgb []uint8, w int, row0, row1 int, scan0, scan1 float64) (float64, float64) {
+	if row0 < 0 {
+		row0 = 0
+	}
+	gx0, gx1 := int(scan0)-4, int(scan1)+4
+	if gx0 < 0 {
+		gx0 = 0
+	}
+	if gx1 > w {
+		gx1 = w
+	}
+	if gx0 >= gx1 {
+		return scan0, scan1
+	}
+	first, last := -1, -1
+	for y := row0; y <= row1 && y*w*3 < len(rgb); y++ {
+		base := y * w * 3
+		for x := gx0; x < gx1; x++ {
+			off := base + x*3
+			if off+2 < len(rgb) && (rgb[off] < 160 || rgb[off+1] < 160 || rgb[off+2] < 160) {
+				// Both bounds take min/max over the whole band: rows only catch
+				// parts of the line (ascender tops, sparse below-baseline marks),
+				// so a single row's first/last column would clip the extent.
+				if first < 0 || x < first {
+					first = x
+				}
+				if x > last {
+					last = x
+				}
+			}
+		}
+	}
+	if first < 0 {
+		return scan0, scan1
+	}
+	out0, out1 := float64(first)-4, float64(last+1)+4
+	if out0 < 0 {
+		out0 = 0
+	}
+	if out1 > float64(w) {
+		out1 = float64(w)
+	}
+	return out0, out1
+}
+
+// ocrFallbackLine re-recognizes one line's crop and returns the replacement
+// text ("" = keep the original), its confidence, and the rejection reason when
+// empty (for OWL_OCR_DEBUG observability).
+func ocrFallbackLine(tr TextRegionRecognizer, sr scoredRegionRecognizer, hasScore bool, iw, ih int, rgb []uint8, sx, sy float64, ln assemble.Line) (string, float64, string) {
+	// Crop the line with vertical margins around the baseline center (ascender/
+	// descender room; recognition tolerates moderate slack). Horizontal padding
+	// scales with the line width: rendering lays out glyphs with the substitute
+	// font's metrics, which drifts against the text layer's declared widths over
+	// a long line. User space is y-up, pixels are y-down.
+	asc, desc := 1.1*ln.Size, 0.4*ln.Size
+	pad := 16 * sx
+	if p := 0.10 * (ln.X1 - ln.X0) * sx; p > pad {
+		pad = p
+	}
+	x0 := ln.X0*sx - pad
+	x1 := ln.X1*sx + pad
+	y0 := float64(ih) - (ln.Y+asc)*sy
+	y1 := float64(ih) - (ln.Y-desc)*sy
+	if y1 < y0 {
+		y0, y1 = y1, y0
+	}
+	// Refine the horizontal extent by the band's actual ink: rendering lays out
+	// glyphs with its own metrics, so the rendered line can drift far from the
+	// text layer's declared extents (lines without usable advance widths render
+	// spread over the full page while their decoded X range stays tiny). The
+	// scan window covers the decoded span widened by the decoded character
+	// count, and the band's first/last ink columns are the line's true extent.
+	// The line's y-band contains no other content, so no run selection is
+	// needed. No ink (blank/invisible text): the padded guess stands.
+	scan := float64(ln.Chars) * ln.Size * sx
+	x0, x1 = inkExtent(rgb, iw, int(y0), int(y1), x0-scan, x1+scan)
+	box := [4]float64{x0, y0, x1, y1}
+	if os.Getenv("OWL_OCR_DEBUG") != "" {
+		fmt.Printf("[dbg] ocr fallback crop: %v (image %dx%d) chars=%d size=%.2f x=[%.1f %.1f] for %q\n", box, iw, ih, ln.Chars, ln.Size, ln.X0, ln.X1, ln.Text)
+	}
+	if hasScore {
+		text, score, err := sr.RecognizeTextRegionScored(iw, ih, rgb, box)
+		if err != nil {
+			return "", 0, "rec error: " + err.Error()
+		}
+		if text == "" {
+			return "", 0, "rec empty"
+		}
+		if score < ocrFallbackMinScore {
+			return "", 0, fmt.Sprintf("rec score %.3f < %.2f", score, ocrFallbackMinScore)
+		}
+		return strings.TrimSpace(text), score, ""
+	}
+	// No confidence available: rely on non-empty plus length sanity (the
+	// recognition must not collapse or wildly inflate the line).
+	text, err := tr.RecognizeTextRegion(iw, ih, rgb, box)
+	if err != nil {
+		return "", 0, "rec error: " + err.Error()
+	}
+	if text == "" {
+		return "", 0, "rec empty"
+	}
+	if n, m := utf8.RuneCountInString(strings.TrimSpace(text)), ln.Chars; n*4 < m || n > m*3+4 {
+		return "", 0, fmt.Sprintf("rec length %d vs %d decoded chars", n, m)
+	}
+	return strings.TrimSpace(text), 0, ""
+}
+
+// Script classes for the implausibility gate.
+const (
+	clsLatin = iota
+	clsGreek
+	clsCyrillic
+	clsCJK // East Asian: ideographs, kana, hangul, fullwidth forms
+	clsArabic
+	clsHebrew
+	clsIndic
+	clsSEA // Thai, Lao, Myanmar, Khmer
+	clsOtherLetter
+)
+
+// scriptClass buckets a rune into a script class; -1 for neutral characters
+// (spaces, digits, punctuation, symbols) that do not vote in the gate.
+func scriptClass(r rune) int {
+	switch {
+	case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z',
+		r >= 0x00C0 && r <= 0x024F, // Latin-1 supplement, extended A/B, IPA modifiers
+		r >= 0x1E00 && r <= 0x1EFF, // Latin extended additional (Vietnamese etc.)
+		r >= 0x2C60 && r <= 0x2C7F: // Latin extended-C
+		return clsLatin
+	case r >= 0x0370 && r <= 0x03FF, r >= 0x1F00 && r <= 0x1FFF:
+		return clsGreek
+	case r >= 0x0400 && r <= 0x052F:
+		return clsCyrillic
+	case r >= 0x2E80 && r <= 0x9FFF, r >= 0xAC00 && r <= 0xD7AF,
+		r >= 0xF900 && r <= 0xFAFF, r >= 0xFF00 && r <= 0xFFEF,
+		r >= 0x1100 && r <= 0x11FF, r >= 0x20000 && r <= 0x2FFFF:
+		return clsCJK
+	case r >= 0x0600 && r <= 0x077F, r >= 0xFB50 && r <= 0xFDFF, r >= 0xFE70 && r <= 0xFEFF:
+		return clsArabic
+	case r >= 0x0590 && r <= 0x05FF, r >= 0xFB1D && r <= 0xFB4F:
+		return clsHebrew
+	case r >= 0x0900 && r <= 0x0DFF, r >= 0x0F00 && r <= 0x0FFF:
+		return clsIndic
+	case r >= 0x0E00 && r <= 0x0EFF, r >= 0x1000 && r <= 0x109F, r >= 0x1780 && r <= 0x17FF:
+		return clsSEA
+	case unicode.IsLetter(r):
+		return clsOtherLetter
+	default:
+		return -1 // spaces, digits, punctuation, symbols: neutral
+	}
+}
+
+// implausibleLineText reports whether a line reads as decode garbage rather
+// than real text: real text is dominated by one script (or the common CJK+Latin
+// technical-prose pairing), while CID-passthrough garbage mixes scripts from
+// glyph idents with no script consistency.
+func implausibleLineText(s string) bool {
+	var counts [clsOtherLetter + 1]int
+	letters := 0
+	for _, r := range s {
+		if r == 0xFFFD {
+			return true // explicit unmapped-glyph evidence
+		}
+		if c := scriptClass(r); c >= 0 {
+			counts[c]++
+			letters++
+		}
+	}
+	if letters < ocrFallbackMinLetters {
+		return false
+	}
+	best, secondBest, bestCls, secondCls := 0, 0, -1, -1
+	for c, n := range counts {
+		if n > best {
+			secondBest, secondCls = best, bestCls
+			best, bestCls = n, c
+		} else if n > secondBest {
+			secondBest, secondCls = n, c
+		}
+	}
+	if float64(best) >= ocrFallbackScriptShare*float64(letters) {
+		return false
+	}
+	pair := (bestCls == clsCJK && secondCls == clsLatin) || (bestCls == clsLatin && secondCls == clsCJK)
+	if pair && float64(best+secondBest) >= ocrFallbackCJKLatinShare*float64(letters) {
+		return false
+	}
+	return true
 }
 
 // formulaRegion projects a layout formula region to a LabelFormula node. box is

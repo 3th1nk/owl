@@ -143,6 +143,7 @@ deliberate difference: `partial_ratio` uses a Levenshtein free-start DP
 (substitution cost 1) instead of rapidfuzz's Indel distance (substitution cost
 2), so scores are tracked only against owl's own baseline. The two math
 categories (KaTeX rendering) are not implemented; the score averages the five
-implemented categories (baseline 0.421 as of 2026-12-15, **0.440** as of
-2026-12-24 after the glyph xy-cut / ruled-table / OCR-inference batches;
-CI regression gate 0.40).
+implemented categories (baseline 0.421 as of 2026-12-15, **0.454** as of
+2026-12-24, re-measured with a cleared extraction cache after an earlier
+same-day 0.440 was found to reuse stale cache entries; CI regression gate
+0.40).

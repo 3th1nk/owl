@@ -313,6 +313,13 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			}
 		}
 		lines := assemble.OrderColumns(assemble.GroupLinesOrdered(glyphs, pageNums[pi], w, h), w)
+		// Selective OCR fallback (WithOCR injected): lines whose text-layer
+		// Unicode mapping is unreliable per decode-layer evidence are
+		// re-recognized from the rendered page, one crop per line; every gate
+		// keeps the original text on doubt (see applySelectiveOCRFallback).
+		if opts.ocr != nil && len(lines) > 0 {
+			lines = applySelectiveOCRFallback(pdf, pageDict, opts, lines, w, h)
+		}
 		// Structure-tree table lines are claimed first (>= half coverage): excluded from ruled-table detection and text flow.
 		var unclaimed []assemble.Line
 		if tableMarks != nil {

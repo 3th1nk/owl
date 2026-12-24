@@ -43,6 +43,11 @@ type Glyph struct {
 	// (SP, MCID).
 	SP   int
 	MCID int
+	// Untrusted is true when the decode produced this text without positive
+	// mapping evidence (Unicode source missed, or identity CID passthrough
+	// without any Unicode source); it does not change the text, but lets the
+	// backend re-recognize such spans via OCR when one is injected.
+	Untrusted bool
 }
 
 // FontProvider returns the font (with widths) for a resource name.
@@ -627,17 +632,20 @@ func (in *Interpreter) showText(data []byte) {
 
 	text := ""
 	logical := false
+	untrusted := false
 	fontName := ""
 	if f := in.fonts(in.tf); f != nil {
-		text, logical = f.DecodeEx(data)
+		text, logical, untrusted = f.DecodeExState(data)
 		fontName = f.Name
 	} else {
+		// No font resource at all: raw byte passthrough, mapping unproven.
 		text = strings.Map(func(r rune) rune {
 			if r < 0x20 {
 				return -1
 			}
 			return r
 		}, string(data))
+		untrusted = true
 	}
 	// Whitespace-only segments (standalone space glyphs inside TJ are normal
 	// typesetting for word separation) still emit glyphs: dropping them glues
@@ -662,14 +670,16 @@ func (in *Interpreter) showText(data []byte) {
 			if act.used {
 				text = ""
 			} else {
+				// /ActualText is explicit replacement text: mapping evidence is moot.
 				text = act.text
 				logical = true
+				untrusted = false
 				act.used = true
 			}
 			break
 		}
 	}
-	in.out = append(in.out, Glyph{Text: text, X: startX, Y: startY, X1: endX, Size: size, FontRef: in.tf, Logical: logical, FontName: fontName, Rotated: startTm[1] != 0, SP: in.sp, MCID: in.mcid})
+	in.out = append(in.out, Glyph{Text: text, X: startX, Y: startY, X1: endX, Size: size, FontRef: in.tf, Logical: logical, FontName: fontName, Rotated: startTm[1] != 0, SP: in.sp, MCID: in.mcid, Untrusted: untrusted})
 }
 
 // advanceText advances the text matrix by widths and returns the horizontal advance in user space.

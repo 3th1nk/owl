@@ -12,6 +12,7 @@ extracts, what is exported, and where the deliberate boundaries are.
 |---|---|
 | Digital text extraction | Object layer with xref/xref-stream parsing and recovery; Flate/LZW/RunLength/CCITT/JBIG2/JPX filters; standard encryption R2–R6 |
 | Fonts and encodings | Base-14 (AFM metrics and encodings), predefined CMaps, embedded TrueType/OpenType/CFF/Type 1/Type 3, ToUnicode, Symbol/ZapfDingbats |
+| Unreliable text layers | With `WithOCR(engine)`, lines decoded without positive mapping evidence (ToUnicode/Ordering misses, identity CID passthrough) are re-recognized from the rendered page, one crop per line; the original text is kept unless the recognition is confident (per-character score gate), so decorations the models cannot read stay untouched |
 | Structure | Two-stage word segmentation, RTL bidi (visual/logical mode selectable), multi-column reading order, tagged-PDF structure tree (headings, lists, tables, cross-page continuations, `/ActualText`, `/Alt`), bookmarks for heading levels |
 | Tables | Ruled tables with merged cells and header detection, wireless/stream-aligned tables |
 | Annotations and media | Annotation text; optional image extraction (`WithPDFMedia` + store) with caption association |

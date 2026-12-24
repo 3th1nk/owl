@@ -92,8 +92,19 @@ func (f *Font) Decode(data []byte) string {
 // visual-order byte string (emitted code by code), where RTL lines need
 // in-run reversal.
 func (f *Font) DecodeEx(data []byte) (string, bool) {
+	t, logical, _ := f.DecodeExState(data)
+	return t, logical
+}
+
+// DecodeExState is DecodeEx with a decode-reliability report: untrusted is
+// true when the text was produced without positive mapping evidence -- a
+// Unicode source (ToUnicode/Ordering) that missed, or identity CID passthrough
+// with no Unicode source at all (poppler-compatible output, but the mapping is
+// unproven). It drives the selective OCR fallback for spans whose text-layer
+// Unicode mapping is unreliable; it does not change the decoded text.
+func (f *Font) DecodeExState(data []byte) (string, bool, bool) {
 	if f == nil {
-		return string(data), false
+		return string(data), false, true
 	}
 	if f.Kind == KindType0 {
 		return f.decodeCID(data)
@@ -104,7 +115,11 @@ func (f *Font) DecodeEx(data []byte) (string, bool) {
 // decodeSimple maps single-byte codes (/Differences first), then overrides
 // with ToUnicode. Without a declared BaseEncoding, the embedded CFF font's
 // built-in encoding is the base table (ISO 32000 9.6.6).
-func (f *Font) decodeSimple(data []byte) (string, bool) {
+func (f *Font) decodeSimple(data []byte) (string, bool, bool) {
+	// A declared encoding table or an embedded font program's built-in encoding
+	// (or ToUnicode) is positive mapping evidence; decoding a table-less font
+	// off the default StandardEncoding guess is speculative.
+	untrusted := f.ToUnicode == nil && f.Builtin == nil && f.Encoding == ""
 	var b strings.Builder
 	for _, c := range data {
 		if r, ok := f.Differences[c]; ok {
@@ -132,9 +147,9 @@ func (f *Font) decodeSimple(data []byte) (string, bool) {
 		b.WriteRune(simpleRune(f.Encoding, c))
 	}
 	if f.ToUnicode != nil {
-		return f.ToUnicode.OverrideSingle(data, b.String()), false
+		return f.ToUnicode.OverrideSingle(data, b.String()), false, untrusted
 	}
-	return b.String(), false
+	return b.String(), false, untrusted
 }
 
 // AttachPredef wires predefined CMap tables by /Encoding name and the
@@ -166,7 +181,7 @@ func AttachPredef(f *Font, encoding, ordering string) {
 // back to identity -- the earlier identity passthrough was the correct
 // decoding for these samples and must not be poisoned by the predef path
 // (verified by full regression).
-func (f *Font) decodePredefCID(data []byte) (string, bool) {
+func (f *Font) decodePredefCID(data []byte) (string, bool, bool) {
 	var codes []uint32
 	var mapped []bool
 	if f.predefCode != nil {
@@ -181,7 +196,8 @@ func (f *Font) decodePredefCID(data []byte) (string, bool) {
 			codes = append(codes, uint32(data[i])<<8|uint32(data[i+1]))
 		}
 	}
-	return f.mapCIDsToText(codes, codes, mapped), false
+	s, untrusted := f.mapCIDsToText(codes, codes, mapped)
+	return s, false, untrusted
 }
 
 // mapCIDsToText is the shared CID -> Unicode mapping: ToUnicode first, then
@@ -192,8 +208,9 @@ func (f *Font) decodePredefCID(data []byte) (string, bool) {
 // the CID passes through identically -- poppler emits identity for CID
 // TrueType without ToUnicode (ThuluthFeatures' GID=Unicode synthetic font,
 // and PerfSansCMap likewise).
-func (f *Font) mapCIDsToText(cids, codes []uint32, mapped []bool) string {
+func (f *Font) mapCIDsToText(cids, codes []uint32, mapped []bool) (string, bool) {
 	var b strings.Builder
+	untrusted := false
 	for k, code := range codes {
 		cidMapped := mapped != nil && mapped[k]
 		cid := cids[k]
@@ -223,6 +240,7 @@ func (f *Font) mapCIDsToText(cids, codes []uint32, mapped []bool) string {
 		}
 		if f.ToUnicode != nil || f.predefUni != nil {
 			// Mapping source exists but missed.
+			untrusted = true
 			if cidMapped {
 				b.WriteRune('\uFFFD')
 			} else if code >= 0x20 {
@@ -233,6 +251,7 @@ func (f *Font) mapCIDsToText(cids, codes []uint32, mapped []bool) string {
 			continue
 		}
 		// No Unicode mapping source: CID passes through identically.
+		untrusted = true
 		if cidMapped {
 			if cid >= 0x20 {
 				b.WriteRune(rune(cid))
@@ -245,7 +264,7 @@ func (f *Font) mapCIDsToText(cids, codes []uint32, mapped []bool) string {
 			b.WriteRune('\uFFFD')
 		}
 	}
-	return b.String()
+	return b.String(), untrusted
 }
 
 // CIDToRune maps a single CID to Unicode using the same ToUnicode first,
@@ -275,10 +294,11 @@ func (f *Font) CIDToRune(cid uint32) rune {
 // decodeCID maps 2-byte CIDs: predefined CMap path first; without ToUnicode
 // the CID value is used as the code point (matches poppler's fallback and
 // preserves glyph order information).
-func (f *Font) decodeCID(data []byte) (string, bool) {
+func (f *Font) decodeCID(data []byte) (string, bool, bool) {
 	if f.encCMap != nil {
 		cids, codes, mapped := f.encCMap.Decode(data)
-		return f.mapCIDsToText(cids, codes, mapped), false
+		s, untrusted := f.mapCIDsToText(cids, codes, mapped)
+		return s, false, untrusted
 	}
 	if f.cidWidth < 0 {
 		// UTF-8 variable-length codes (Uni-Utf8-like embedded CMap): the byte
@@ -287,17 +307,19 @@ func (f *Font) decodeCID(data []byte) (string, bool) {
 		// form often carries legacy Ordering values like CNS, and 2-byte
 		// predefined tables misdecode variable-length codes entirely.
 		var b strings.Builder
+		untrusted := false
 		for i := 0; i < len(data); {
 			r, n := utf8.DecodeRune(data[i:])
 			if r == utf8.RuneError && n <= 1 {
 				i++
 				b.WriteRune('\uFFFD')
+				untrusted = true
 				continue
 			}
 			b.WriteRune(r)
 			i += n
 		}
-		return b.String(), false
+		return b.String(), false, untrusted
 	}
 	if f.predefCode != nil || f.predefUni != nil {
 		return f.decodePredefCID(data)
@@ -305,6 +327,7 @@ func (f *Font) decodeCID(data []byte) (string, bool) {
 	if f.cidWidth == 1 {
 		// Embedded OneByteIdentityH CMap: 1-byte code -> CID (identity).
 		var b strings.Builder
+		untrusted := f.ToUnicode == nil
 		for _, c := range data {
 			if f.ToUnicode != nil {
 				b.WriteString(f.ToUnicode.OverrideSingle([]byte{c}, string(rune(c))))
@@ -316,19 +339,21 @@ func (f *Font) decodeCID(data []byte) (string, bool) {
 				b.WriteRune(rune(c))
 			}
 		}
-		return b.String(), false
+		return b.String(), false, untrusted
 	}
 	if f.ToUnicode != nil {
-		return f.ToUnicode.DecodeDouble(data, f.DstLogical)
+		s, logical, uncovered := f.ToUnicode.DecodeDoubleState(data, f.DstLogical)
+		return s, logical, uncovered
 	}
+	// Identity passthrough includes low code points: poppler emits control
+	// bytes verbatim for CID fonts without ToUnicode (ThuluthFeatures'
+	// \x03; owl previously emitted FFFD and was off by 420 characters).
+	// No Unicode source: the mapping is unproven (CID assumed to be Unicode).
 	var b strings.Builder
 	for i := 0; i+1 < len(data); i += 2 {
-		// Identity passthrough includes low code points: poppler emits control
-		// bytes verbatim for CID fonts without ToUnicode (ThuluthFeatures'
-		// \x03; owl previously emitted FFFD and was off by 420 characters).
 		b.WriteRune(rune(data[i])<<8 | rune(data[i+1]))
 	}
-	return b.String(), false
+	return b.String(), false, true
 }
 
 // simpleRune returns the rune for a single byte according to the encoding.

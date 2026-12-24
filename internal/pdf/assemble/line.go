@@ -27,6 +27,12 @@ type Line struct {
 	// character count, non-nil only for Tagged PDF documents (keys encoded by
 	// syntax.MarkKey), used to anchor titles in the structure tree.
 	Marks map[int64]int
+	// Chars is the number of decoded characters in the line (inserted word
+	// spaces excluded); UntrustedChars counts those decoded without positive
+	// mapping evidence. Together they drive the selective OCR fallback: only
+	// lines dominated by untrusted decodes are re-recognition candidates.
+	Chars          int
+	UntrustedChars int
 }
 
 // GroupLines groups character facts into lines: cluster by y center (tolerance
@@ -229,13 +235,19 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 	// Base font name is the largest by character share; rotated when more than
 	// half of character facts are rotated. Marked-content histogram is
 	// accumulated in the same pass (only Tagged PDF glyphs carry non-negative
-	// SP/MCID).
+	// SP/MCID); character counts feed the selective OCR fallback.
 	fontCounts := map[string]int{}
 	var marks map[int64]int
 	rotated := 0
+	chars, untrusted := 0, 0
 	for _, g := range cur {
+		n := len([]rune(g.Text))
+		chars += n
+		if g.Untrusted {
+			untrusted += n
+		}
 		if g.FontName != "" {
-			fontCounts[g.FontName] += len([]rune(g.Text))
+			fontCounts[g.FontName] += n
 		}
 		if g.Rotated {
 			rotated++
@@ -244,7 +256,7 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 			if marks == nil {
 				marks = map[int64]int{}
 			}
-			marks[syntax.MarkKey(g.SP, g.MCID)] += len([]rune(g.Text))
+			marks[syntax.MarkKey(g.SP, g.MCID)] += n
 		}
 	}
 	fontName := ""
@@ -255,17 +267,19 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 		}
 	}
 	return Line{
-		Text:       text.String(),
-		X0:         x0,
-		X1:         x1,
-		Y:          cur[0].Y,
-		Size:       size,
-		Page:       pageNum,
-		PageWidth:  pageWidth,
-		PageHeight: pageHeight,
-		FontName:   fontName,
-		Rotated:    rotated*2 > len(cur),
-		Marks:      marks,
+		Text:           text.String(),
+		X0:             x0,
+		X1:             x1,
+		Y:              cur[0].Y,
+		Size:           size,
+		Page:           pageNum,
+		PageWidth:      pageWidth,
+		PageHeight:     pageHeight,
+		FontName:       fontName,
+		Rotated:        rotated*2 > len(cur),
+		Marks:          marks,
+		Chars:          chars,
+		UntrustedChars: untrusted,
 	}
 }
 

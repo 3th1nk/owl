@@ -19,30 +19,41 @@ import (
 // (HxWx3), box is the region in pixel coordinates (top-left origin). Returns
 // an empty string if the region is too small.
 func (e *Engine) RecognizeTextRegion(w, h int, rgb []uint8, box [4]float64) (string, error) {
-	crop := cropRGB(rgb, w, h, box)
-	if crop == nil {
-		return "", nil
-	}
-	texts, err := e.recognizeCrops([]*imops.Image{crop})
-	if err != nil {
-		return "", err
-	}
-	if len(texts) == 0 {
-		return "", nil
-	}
-	return texts[0], nil
+	text, _, err := e.RecognizeTextRegionScored(w, h, rgb, box)
+	return text, err
 }
 
-// recognizeCrops runs text recognition (rec) on several crops and returns the text per image.
-func (e *Engine) recognizeCrops(crops []*imops.Image) ([]string, error) {
+// RecognizeTextRegionScored is RecognizeTextRegion that also reports the mean
+// per-character recognition confidence (CTC decode mean prob; 0 when the region
+// is too small or nothing was recognized). The selective OCR fallback gates
+// text replacement on it.
+func (e *Engine) RecognizeTextRegionScored(w, h int, rgb []uint8, box [4]float64) (string, float64, error) {
+	crop := cropRGB(rgb, w, h, box)
+	if crop == nil {
+		return "", 0, nil
+	}
+	texts, scores, err := e.recognizeCrops([]*imops.Image{crop})
+	if err != nil {
+		return "", 0, err
+	}
+	if len(texts) == 0 {
+		return "", 0, nil
+	}
+	return texts[0], scores[0], nil
+}
+
+// recognizeCrops runs text recognition (rec) on several crops and returns the
+// text and mean per-character confidence per image.
+func (e *Engine) recognizeCrops(crops []*imops.Image) ([]string, []float64, error) {
 	texts := make([]string, len(crops))
+	scores := make([]float64, len(crops))
 	if len(crops) == 0 {
-		return texts, nil
+		return texts, scores, nil
 	}
 	for _, batch := range pipeline.RecBatch(crops, e.opts.RecBatchSize) {
 		rec, err := e.recExec(batch[0].W)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		data := make([]float32, 0, len(batch)*pipeline.REC_H*batch[0].W*3)
 		for _, it := range batch {
@@ -52,16 +63,17 @@ func (e *Engine) recognizeCrops(crops []*imops.Image) ([]string, error) {
 		out := rec.MustRun(inT)[0]
 		f, err := flatF32(out)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		shape := out.Shape().Dimensions
 		steps, classes := shape[1], shape[2]
 		for k, it := range batch {
-			text, _ := pipeline.CTCDecode(f[k*steps*classes:(k+1)*steps*classes], steps, classes, e.chars)
+			text, score := pipeline.CTCDecode(f[k*steps*classes:(k+1)*steps*classes], steps, classes, e.chars)
 			texts[it.Index] = text
+			scores[it.Index] = score
 		}
 	}
-	return texts, nil
+	return texts, scores, nil
 }
 
 // cropRGB crops a block from the full-page RGB by box, clamping out-of-bounds

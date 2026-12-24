@@ -168,7 +168,7 @@ func parseBFRange(toks []string, i int, m *CMap) int {
 // produce nothing -- poppler also skips ToUnicode misses (issue5874: owl's
 // FFFD was pure noise absent on the poppler side).
 func (m *CMap) MapDouble(data []byte) string {
-	s, _ := m.DecodeDouble(data, false)
+	s, _, _ := m.DecodeDoubleState(data, false)
 	return s
 }
 
@@ -184,8 +184,17 @@ func (m *CMap) MapDouble(data []byte) string {
 // statically, so follow poppler's convention (always false); dual-mode
 // detection is left for later.
 func (m *CMap) DecodeDouble(data []byte, logicalEnabled bool) (string, bool) {
+	s, logical, _ := m.DecodeDoubleState(data, logicalEnabled)
+	return s, logical
+}
+
+// DecodeDoubleState is DecodeDouble that also reports uncovered CIDs: a miss
+// produces nothing (poppler parity) but is positive evidence that the
+// text-layer mapping is unreliable (the selective OCR fallback consumes it).
+func (m *CMap) DecodeDoubleState(data []byte, logicalEnabled bool) (string, bool, bool) {
 	var b strings.Builder
 	logical := false
+	uncovered := false
 	for i := 0; i+1 < len(data); i += 2 {
 		cid := uint16(data[i])<<8 | uint16(data[i+1])
 		if s, ok := m.lookup(cid); ok {
@@ -193,9 +202,11 @@ func (m *CMap) DecodeDouble(data []byte, logicalEnabled bool) (string, bool) {
 				logical = true // multi-character dst for one code (ligature): emit dst in logical order
 			}
 			b.WriteString(s)
+			continue
 		}
+		uncovered = true
 	}
-	return b.String(), logical
+	return b.String(), logical, uncovered
 }
 
 // OverrideSingle overrides the built-in encoding's decoded result with a
