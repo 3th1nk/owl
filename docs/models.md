@@ -32,6 +32,68 @@ below; options accept a directory, never an arbitrary file path.
 | License | Apache-2.0 |
 | Loading | `ocr.WithLayoutModelDir(dir)` together with `owl.WithLayout(engine)`; CLI `-layout-model-dir` |
 
+**Layout manifest (`layout.json`).** The per-model inference contract is read from an
+optional `layout.json` in the same directory; without one, the embedded PP-DocLayoutV2
+contract above applies. This allows newer upstream layout generations (PP-DocLayoutV3/V4,
+also Apache-2.0 official ONNX exports) to be adopted by preparing a directory — no code
+change. The manifest is strict: all fields are required, unknown fields are rejected, and
+the declared schema is validated against the ONNX graph declaration at load time.
+
+```json
+{
+  "input_side": 800,
+  "labels": ["abstract", "algorithm", "..."],
+  "default_threshold": 0.45,
+  "per_class_threshold": {"abstract": 0.5, "doc_title": 0.4},
+  "box_format": "aabb",
+  "with_order": true
+}
+```
+
+- `input_side`: square input side the model expects (weights are resized to
+  `input_side x input_side`, BGR, /255 — the PaddleX detection preprocessing).
+- `labels`: class table in model output order; class ids in detections index into it.
+- `default_threshold` / `per_class_threshold`: acceptance thresholds keyed by class name
+  (MinerU defaults for V2: default 0.45; abstract 0.5; display_formula / doc_title /
+  paragraph_title / text / vertical_text 0.4).
+- `box_format`: `"aabb"` rows are `[class_id, score, x1, y1, x2, y2]` (source-image
+  pixels, already scaled inside the graph); `"quad"` rows are
+  `[class_id, score, cx, cy, dx1, dy1, dx2, dy2, dx3, dy3, dx4, dy4]` (corners
+  reconstructed relative to the center; `LayoutRegion.Poly` carries the quad, `Box` its
+  AABB, and region routing tests the line centroid against the quad).
+- `order_columns`: trailing reading-order columns: 0, 1 (single key, ascending) or 2
+  (dual keys, orderA ascending / orderB descending).
+
+### 1b. Layout detection — PP-DocLayoutV3 (via manifest)
+
+Same loading path as V2: a directory containing `layout.onnx` (upstream name
+`inference.onnx`) and a `layout.json` manifest. Schema pinned 2026-12-24 against
+`PaddlePaddle/PP-DocLayoutV3_onnx`: inputs `im_shape/image/scale_factor` (same order and
+semantics as V2), detection rows `[class_id, score, x1, y1, x2, y2, order]` (7 columns,
+coordinates already in source-image pixels), 25 classes in the same order as V2,
+800x800 input, BGR + /255 preprocessing (per upstream `inference.yml`).
+
+| Field | Value |
+|---|---|
+| Size | 130,502,049 B (124 MiB) |
+| SHA-256 | `45bf71750b00739a41fc209f132eb104a4d6b5bb29483c9078164d8b87cf28ba` |
+| Upstream | `PaddlePaddle/PP-DocLayoutV3_onnx` (`inference.onnx`, `inference.yml`) |
+| License | Apache-2.0 |
+| Manifest | `order_columns: 1`; labels and thresholds as V2 (identical label table) |
+
+### 1c. PP-DocLayoutV4 — not usable yet
+
+`PaddlePaddle/PP-DocLayoutV4_onnx` (130.5 MiB, SHA-256
+`47e158c877ba082674a00463e01a52aa84917f3ba5a2c77731688c85eb4b6e75`, Apache-2.0) exports
+raw DETR query outputs (6 tensors: boxes `[N,10]`, per-query values `[N]`, and
+`[N,300]`/`[N,300,300]` order-relation matrices) instead of fused detection rows: the
+post-processing (query selection, quad decoding, order extraction) lives outside the
+graph, and the graph uses the ONNX `EyeLike` op which the gomlx ONNX parser does not
+implement. Adoption needs both a graph-level workaround and a host-side DETR decoder;
+deferred until needed.
+
+As of 2026-12-24 upstream Paddle has no fused-output V4 export and no plan for one (verified: the official consumption path for this ONNX is the paddleocr Python pipeline, which performs the post-processing host-side; the only re-export, 2026-12-15 at opset 17, fixed FP16 LayerNorm overflow without changing the output contract; no issue or roadmap discusses fusing). The host-side decoder is therefore the only adoption path. The reference implementation is PaddleX `paddlex/inference/models/layout_analysis/`: `_split_quad` (`predictor.py`), `nms_quad` / `filter_boxes` (`processors.py`), and `compute_reading_order` (`utils.py`, dual relative + ROOR `[N,N]` relation logits), together with the V4-only `split_formula` and `skip_order_labels` options; the decoder is owl-side work, not onnx-gomlx-side (the submitted upstream op PR is gomlx/onnx-gomlx#169).
+
 ### 2. Formula recognition — PP-FormulaNet_plus-M
 
 | Field | Value |

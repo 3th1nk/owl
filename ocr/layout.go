@@ -4,7 +4,10 @@ package ocr
 // title signals and reading order. Weights are not embedded (204MB):
 // owl.WithLayoutModelDir specifies the directory containing layout.onnx
 // (official Apache-2.0 weights PaddlePaddle/PP-DocLayoutV2_onnx; sources and
-// SHA-256 in docs/models.md). Input 800x800, BGR + x1/255; resizing uses imops
+// SHA-256 in docs/models.md). The per-model contract (input side, label table,
+// thresholds, output schema) comes from the optional layout.json manifest
+// beside the weights (layout_manifest.go); without one the embedded
+// PP-DocLayoutV2 profile applies. Input BGR + x1/255; resizing uses imops
 // bilinear (MinerU uses Lanczos; downsampling difference has negligible impact
 // on mAP). Coordinates are already mapped back to source-image scale via
 // scale_factor inside the graph; no post-processing scaling needed.
@@ -22,26 +25,6 @@ import (
 	"github.com/3th1nk/owl/internal/ocr/infer"
 )
 
-// layoutSide is the fixed input side length of the layout model.
-const layoutSide = 800
-
-// layoutLabels are the 25 layout classes of PP-DocLayoutV2 (inference.yml original order).
-var layoutLabels = [...]string{
-	"abstract", "algorithm", "aside_text", "chart", "content", "display_formula",
-	"doc_title", "figure_title", "footer", "footer_image", "footnote", "formula_number",
-	"header", "header_image", "image", "inline_formula", "number", "paragraph_title",
-	"reference", "reference_content", "seal", "table", "text", "vertical_text",
-	"vision_footnote",
-}
-
-// layoutThresh holds per-class acceptance thresholds (MinerU defaults: abstract
-// 0.5; content/title/display formula/vertical text 0.4; others 0.45).
-var layoutThresh = map[int]float64{
-	0: 0.5, 5: 0.4, 6: 0.4, 17: 0.4, 22: 0.4, 23: 0.4,
-}
-
-const layoutDefaultThresh = 0.45
-
 // layout lazily compiles the layout model (loaded from external directory).
 func (e *Engine) layout() (*infer.Exec, error) {
 	e.mu.Lock()
@@ -52,6 +35,10 @@ func (e *Engine) layout() (*infer.Exec, error) {
 	if e.opts.LayoutModelDir == "" {
 		return nil, errInvalid("layout model not configured: set WithLayoutModelDir to the directory containing layout.onnx")
 	}
+	prof, err := loadLayoutProfile(e.opts.LayoutModelDir)
+	if err != nil {
+		return nil, err
+	}
 	data, err := readModel(e.opts.LayoutModelDir, "layout.onnx")
 	if err != nil {
 		return nil, fmt.Errorf("ocr: layout model: %w", err)
@@ -60,14 +47,19 @@ func (e *Engine) layout() (*infer.Exec, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ocr: layout model: %w", err)
 	}
+	if err := validateProfileGraph(m, prof); err != nil {
+		m.Finalize()
+		return nil, fmt.Errorf("ocr: layout model: %w", err)
+	}
 	// Input order matches the model declarations (V2: im_shape/image/
 	// scale_factor); the image is fed NHWC and transposed in-graph.
-	exec, err := m.Compile(e.backend, []int{1, 2}, []int{1, layoutSide, layoutSide, 3}, []int{1, 2})
+	side := prof.InputSide
+	exec, err := m.Compile(e.backend, []int{1, 2}, []int{1, side, side, 3}, []int{1, 2})
 	if err != nil {
 		m.Finalize()
 		return nil, fmt.Errorf("ocr: compile layout model: %w", err)
 	}
-	e.layoutModel, e.layoutExec = m, exec
+	e.layoutModel, e.layoutExec, e.layoutProf = m, exec, prof
 	return exec, nil
 }
 
@@ -79,16 +71,19 @@ func (e *Engine) RecognizeLayout(w, h int, rgb []uint8) ([]owl.LayoutRegion, err
 	if err != nil {
 		return nil, err
 	}
-	// Preprocessing: bilinear resize to 800x800, RGB->BGR, x1/255, NHWC layout
-	sm := imops.ResizeF32(im, layoutSide, layoutSide)
-	arr := make([]float32, layoutSide*layoutSide*3)
-	for i := 0; i < layoutSide*layoutSide; i++ {
+	prof := e.layoutProf
+	side := prof.InputSide
+	// Preprocessing: bilinear resize to the profile input side, RGB->BGR,
+	// x1/255, NHWC layout
+	sm := imops.ResizeF32(im, side, side)
+	arr := make([]float32, side*side*3)
+	for i := 0; i < side*side; i++ {
 		arr[i*3+0] = sm[i*3+2] / 255
 		arr[i*3+1] = sm[i*3+1] / 255
 		arr[i*3+2] = sm[i*3+0] / 255
 	}
-	imShape := []float32{layoutSide, layoutSide}
-	scale := []float32{float32(layoutSide) / float32(im.H), float32(layoutSide) / float32(im.W)}
+	imShape := []float32{float32(side), float32(side)}
+	scale := []float32{float32(side) / float32(im.H), float32(side) / float32(im.W)}
 	if p := os.Getenv("OWL_LAYOUT_DUMP"); p != "" {
 		os.WriteFile(p+"_rgb.raw", im.RGB, 0644)
 		b := make([]byte, len(arr)*4)
@@ -100,7 +95,7 @@ func (e *Engine) RecognizeLayout(w, h int, rgb []uint8) ([]owl.LayoutRegion, err
 	}
 	outs := exec.MustRun(
 		tensors.FromFlatDataAndDimensions(imShape, 1, 2),
-		tensors.FromFlatDataAndDimensions(arr, 1, layoutSide, layoutSide, 3),
+		tensors.FromFlatDataAndDimensions(arr, 1, side, side, 3),
 		tensors.FromFlatDataAndDimensions(scale, 1, 2),
 	)
 	var dets []float32
@@ -111,35 +106,13 @@ func (e *Engine) RecognizeLayout(w, h int, rgb []uint8) ([]owl.LayoutRegion, err
 	}); err != nil {
 		return nil, err
 	}
-	const cols = 8
-	rows := len(dets) / cols
-	out := make([]owl.LayoutRegion, 0, 32)
-	for i := 0; i < rows; i++ {
-		if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
-			cid := int(dets[i*cols+0])
-			if cid < len(layoutLabels) && dets[i*cols+1] > 0.4 {
-				fmt.Printf("[dbg-region] %s %.2f box=%v\n", layoutLabels[cid], dets[i*cols+1],
-					[4]float64{float64(dets[i*cols+2]), float64(dets[i*cols+3]), float64(dets[i*cols+4]), float64(dets[i*cols+5])})
-			}
+	regions := parseLayoutRows(dets, prof)
+	if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+		for _, r := range regions {
+			fmt.Printf("[dbg-region] %s %.2f box=%v\n", r.Class, r.Score, r.Box)
 		}
-		cid := int(dets[i*cols+0])
-		score := float64(dets[i*cols+1])
-		th := layoutDefaultThresh
-		if t, ok := layoutThresh[cid]; ok {
-			th = t
-		}
-		if score < th || cid >= len(layoutLabels) {
-			continue
-		}
-		out = append(out, owl.LayoutRegion{
-			Class:  layoutLabels[cid],
-			Score:  score,
-			Box:    [4]float64{float64(dets[i*cols+2]), float64(dets[i*cols+3]), float64(dets[i*cols+4]), float64(dets[i*cols+5])},
-			OrderA: float64(dets[i*cols+6]),
-			OrderB: float64(dets[i*cols+7]),
-		})
 	}
-	return out, nil
+	return regions, nil
 }
 
 // RecognizeLayoutPage implements the owl.LayoutEngine interface.

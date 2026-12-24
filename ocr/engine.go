@@ -50,7 +50,8 @@ type Engine struct {
 	tableChars  []string
 	tableExec   *infer.Exec // full table model (encoder + Loop decode; fixed input width 488, non-488 input is out of model distribution, see ledger)
 	layoutModel *infer.Model
-	layoutExec  *infer.Exec    // layout detection (PP-DocLayoutV2, lazily loaded from external directory)
+	layoutExec  *infer.Exec    // layout detection (external directory, lazily loaded)
+	layoutProf  layoutProfile  // active layout contract (manifest beside the weights, or embedded PP-DocLayoutV2 default)
 	formula     *formulaEngine // formula recognition (PP-FormulaNet, lazily loaded from external directory)
 }
 

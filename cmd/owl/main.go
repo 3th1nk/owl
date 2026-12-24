@@ -51,7 +51,7 @@ func main() {
 	defer f.Close()
 
 	opts := []owl.Option{owl.WithPassword(*password), owl.WithAltText(*altText)}
-	if *useOCR {
+	if *useOCR || *layoutModelDir != "" || *formulaModelDir != "" {
 		engOpts := []ocr.Option{}
 		if *ocrModelDir != "" {
 			engOpts = append(engOpts, ocr.WithModelDir(*ocrModelDir))
@@ -77,7 +77,9 @@ func main() {
 			os.Exit(1)
 		}
 		hintRuntime()
-		opts = append(opts, owl.WithOCR(engine))
+		if *useOCR {
+			opts = append(opts, owl.WithOCR(engine))
+		}
 		if *layoutModelDir != "" {
 			opts = append(opts, owl.WithLayout(engine))
 		}

@@ -59,6 +59,16 @@ func (m *Model) Metadata(key string) string {
 // Inputs returns the model input count.
 func (m *Model) NumInputs() int { return len(m.names) }
 
+// InputName returns the declared name of input i ("" when out of range);
+// inputs are fed positionally in declaration order, so the order of these
+// names is the schema the caller must match.
+func (m *Model) InputName(i int) string {
+	if i < 0 || i >= len(m.names) {
+		return ""
+	}
+	return m.names[i]
+}
+
 // OutputDims returns the declared shape of output i (dynamic dims are -1).
 func (m *Model) OutputDims(i int) []int {
 	_, shapes := m.m.Outputs()
