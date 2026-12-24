@@ -330,7 +330,7 @@ func runTable(tc *testcase, md string) (bool, string) {
 					continue
 				}
 				ok := true
-				if tc.Up != "" && !(r > 0 && fuzzy(g[r-1][c], tc.Up)) {
+				if tc.Up != "" && !(r > 0 && c < len(g[r-1]) && fuzzy(g[r-1][c], tc.Up)) {
 					ok = false
 				}
 				if ok && tc.Down != "" && !(r+1 < len(g) && c < len(g[r+1]) && fuzzy(g[r+1][c], tc.Down)) {
