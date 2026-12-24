@@ -16,23 +16,21 @@ known boundaries and evaluation methodology live in
 
 ## Current focus
 
-- **OCR quality and deployment**: benchmark PP-OCRv6 tiers (tiny/small/medium) on
-  quality and latency to settle defaults; broaden multilingual recognition through
-  external PP-OCRv5 models; strengthen layout, table and formula integration.
-- **PDF rendering fidelity**: improve color management (ICC), rare image and filter
-  edge cases, and visual regression coverage beyond the current corpus checks.
+- **OCR quality and deployment**: benchmark PP-OCRv6 tiers (tiny/small/medium) on quality and latency to settle defaults; broaden multilingual recognition through external PP-OCRv5 models; strengthen layout, table and formula integration. Keep the external layout-model directory contract current with upstream PP-DocLayout generations: describe the per-model contract (input side, class set, per-class thresholds, output schema) next to the weights instead of hardcoding the current generation's, so newer models (including quadrilateral boxes and richer reading-order outputs) can be adopted as directory options without code changes. Route pages by confidence so the optional layout model runs only where native text-layer parsing is not already confident.
+- **PDF rendering fidelity**: improve color management (ICC), rare image and filter edge cases, and visual regression coverage beyond the current corpus checks; adaptive rendering resolution for very small pages (bounded dpi upscaling so OCR keeps usable input resolution).
 - **Input format depth**: close remaining gaps in legacy Office (DOC/XLS/PPT), ODF,
   RTF and OFD — OLE equations (MTEF) on demand, PPT master/placeholder style
   inheritance, ODT master-page pagination, XLS rich-text runs, DOC revision metadata
   and OFD layout details; also EML attachment media.
-- **Parsing and extraction quality**: heading hierarchy and reading order, table
-  structure recovery (including borderless and note-style tables), caption association
-  and text-spacing edge cases.
+- **Parsing and extraction quality**: heading hierarchy and reading order, table structure recovery (including borderless and note-style tables), caption association and text-spacing edge cases. Add selective OCR fallback for spans whose text-layer Unicode mapping is unreliable, detected per character/span rather than by re-OCRing whole pages; extend Tagged-PDF structure-tree anchoring from heading/list context to reading order on tagged pages.
 - **API and contracts toward v1.0**: stabilize the IR schema, document contracts and
   keep the import surface small and idiomatic.
 
 ## Later / exploring
 
+- Cross-page table and paragraph merging across page boundaries (newer upstream layout models expose page geometry and reading order that make this tractable).
+- Adaptive pagination for long images and very tall pages, splitting tall tables at row boundaries before OCR.
+- Agent-facing CLI integration surfaces (machine-readable output modes; an MCP server as a possible later step).
 - Optional GPU backend validation on supported hardware.
 - Deeper benchmark coverage across model tiers, languages and document classes.
 - Additional export polish where it improves content fidelity.
@@ -47,6 +45,4 @@ known boundaries and evaluation methodology live in
 
 ## How priorities are evaluated
 
-Layered verification: unit/synthetic tests, targeted samples, single-variable
-quantitative checks, and full-corpus runs when baselines are refreshed. See
-[docs/benchmarks.md](docs/benchmarks.md) for methodology and current numbers.
+Layered verification: unit/synthetic tests, targeted samples, single-variable quantitative checks, and full-corpus runs when baselines are refreshed. Vendor-published benchmark tables are treated as claims until reproduced locally (each major parser now ships its own benchmark). See [docs/benchmarks.md](docs/benchmarks.md) for methodology and current numbers.
