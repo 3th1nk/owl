@@ -81,6 +81,14 @@ coordinates already in source-image pixels), 25 classes in the same order as V2,
 | License | Apache-2.0 |
 | Manifest | `order_columns: 1`; labels and thresholds as V2 (identical label table) |
 
+Single-variable scanned-page eval (2026-12-25, OmniDocBench 1651 pages, V2 baseline
+protocol, V2 MinerU thresholds): V3 regressed text Edit 0.1562 (V2 0.1156) and reading
+order 0.2616 (0.2288) with table/structure/formula within noise; digital-page heading
+routing is equivalent (81.5% / 98.9%, see benchmarks.md). V2 stays the recommended
+default for the scanned-page pipeline; a threshold retune is the known caveat (this run
+reused the V2 MinerU thresholds while V3 upstream draws at 0.5, so the score split may
+shift with per-generation calibration).
+
 ### 1c. PP-DocLayoutV4 — not usable yet
 
 `PaddlePaddle/PP-DocLayoutV4_onnx` (130.5 MiB, SHA-256
@@ -154,6 +162,20 @@ Upstream is ModelScope `RapidAI/RapidOCR`; the benchmark scripts pin
 `tools/ocr-bench/fetch_models.sh` downloads the small and medium det/rec models plus cls
 and the dictionary. Checksums are verified against RapidOCR's `default_models.yaml`; see
 NOTICE item 11.
+
+Measured on OmniDocBench v1.6 (1651 pages, end-to-end OCR pipeline with the V2 layout
+model, 4 workers; Linux; identical binary and protocol per tier, 2026-12-18/25 runs):
+
+| Tier | text Edit | table TEDS | reading order Edit | mean wall per page | total | timeouts (900 s cap) |
+|---|---|---|---|---|---|---|
+| tiny | 0.1176 | 0.7300 | **0.2204** | 19.1 s | 2 h 11 m | 0 |
+| small (default) | **0.1144** | **0.7341** | 0.2283 | 40.6 s | 4 h 39 m | 0 |
+| medium | 0.1510 | 0.6713 | 0.2542 | 238.8 s+ | 31 h 54 m | 98 |
+
+The medium tier is dominated: lower quality on every metric at ~6x the small tier's
+latency (its 98 per-page timeouts at the 900 s cap are included as missing pages). The
+tiny tier trades a small text/table regression for ~0.5x latency; the small tier stays
+the default.
 
 ## Evaluation corpora (not distributed)
 

@@ -63,6 +63,11 @@ official `omnidocbench-eval` 1.6.0 in `content_list` output mode, idle machine, 
 (4 workers; 3h05m per export format in the 2026-12-24 refresh, 4h38m in the 2026-12-18
 baseline). Lower is better for Edit distance / reading order; higher is better for TEDS.
 
+OCR model tiers (identical binary/protocol per tier, 2026-12-18/25 runs; full table in
+[models.md](models.md)): tiny 0.1176 text / 0.7300 TEDS / 0.2204 order at 0.5x latency,
+small 0.1144 / 0.7341 / 0.2283 (default), medium 0.1510 / 0.6713 / 0.2542 at ~6x latency
+with 98 per-page timeouts -- medium is dominated; small stays the default.
+
 | Metric | content_list | HTML |
 |---|---|---|
 | `text_block` Edit distance | **0.1156** | 0.1145 |
