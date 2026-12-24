@@ -29,6 +29,7 @@ similarity 76.5%; owl's failure set is a strict subset of docling-parse's.
 | arXiv, same corpus, digital-page layout routing (PP-DocLayoutV2, opt-in model) | coverage / exact-level agreement | **81.4% / 98.9%** | — |
 | arXiv, same corpus, digital-page layout routing (PP-DocLayoutV3 via manifest) | coverage / exact-level agreement | **81.5% / 98.9%** | — |
 | LibreOffice tagged PDFs, 111 docs (138 ground-truth headings) | recall / precision / F1 | **69.6% / 74.2% / 71.7** | — |
+| LibreOffice tagged exports, 113 docs vs DOCX source block order | adjacent-pair reading-order agreement | **96.2%** (44/46 docs at 100%) | — |
 
 Measured 2026-12-24 (owl at the glyph xy-cut / ruled-table batch). The layout rows
 inject the external layout model: digital pages render and route through region classes
