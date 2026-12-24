@@ -148,6 +148,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	pageIW := make([]int, len(pages))               // full-page image size of OCR pages (for formula region scaling)
 	pageIH := make([]int, len(pages))
 	ocrTables := make([][]*assemble.Table, len(pages))
+	digClasses := make([][]string, len(pages)) // digital-page layout region classes (WithLayout injected)
 	var ag []interpret.Glyph
 	for pi, pageDict := range pages {
 		if err := pdf.Context().Err(); err != nil {
@@ -365,6 +366,12 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 				rest = append(rest, ln)
 			}
 		}
+		// Digital-page layout (WithLayout injected): route the page's text lines
+		// through the layout model (page render + region routing + reading-order
+		// reorder); scanned pages above already ran their own layout pass.
+		if opts.layout != nil && len(rest) > 0 && len(glyphs) > 0 {
+			rest, digClasses[pi] = applyDigitalLayout(pdf, pageDict, opts, rest, w, h)
+		}
 		allLines = append(allLines, rest)
 		// Per-page marked glyph index: structure-tree table row page attribution relies on it (cross-page continued tables).
 		if structTables != nil {
@@ -434,6 +441,9 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	// Word/Acrobat exports agree on both sources); with neither, the heuristic
 	// tier from Classify is kept.
 	classified := assemble.Classify(allLines)
+	// Layout classes anchor digital-page headings/furniture before the canonical
+	// sources (structure tree, outline) apply on top.
+	applyLayoutClasses(classified, digClasses)
 	if structData != nil {
 		assemble.ApplyStructLevels(classified, structData.Headings)
 		assemble.ApplyStructLists(classified, structData.Lists)

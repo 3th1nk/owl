@@ -315,3 +315,107 @@ func TestFormulaConsistent(t *testing.T) {
 		})
 	}
 }
+
+// TestScanPathQuadRouting quad-predicting layout models route lines by
+// point-in-quadrilateral: a line whose centroid lies inside the region AABB but
+// outside the quad itself is not routed to the region.
+func TestScanPathQuadRouting(t *testing.T) {
+	stub := &stubOCR{lines: []OCRLine{
+		{Poly: [4][2]float64{{10, 8}, {30, 8}, {30, 20}, {10, 20}}, Text: "inside"},  // centroid (20,14): inside the quad
+		{Poly: [4][2]float64{{30, 8}, {50, 8}, {50, 20}, {30, 20}}, Text: "outside"}, // centroid (40,14): in the AABB, outside the quad
+	}}
+	layout := &stubLayout{regions: []LayoutRegion{
+		// Wedge-shaped quad: wide at the top, tapering down-left; its AABB is
+		// (10,8)-(50,18) and covers both line centroids.
+		{Class: "paragraph_title", Score: 0.9,
+			Box:  [4]float64{10, 8, 50, 18},
+			Poly: [4][2]float64{{10, 8}, {50, 8}, {50, 10}, {10, 18}}},
+	}}
+	doc, err := Parse(t.Context(), NewSource("scan.pdf", bytes.NewReader(buildScanPDFSize(t, 100, 50))),
+		WithOCR(stub), WithLayout(layout))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	titles := nodesOfType(doc, LabelTitle)
+	if len(titles) != 1 || titles[0].Level != 2 || titles[0].Text != "inside" {
+		t.Fatalf("title nodes = %d, want 1 (inside): %+v", len(titles), titles)
+	}
+	texts := nodesOfType(doc, LabelText)
+	if len(texts) != 1 || texts[0].Text != "outside" {
+		t.Fatalf("body nodes = %d, want 1 (outside)", len(texts))
+	}
+}
+
+// buildDigitalLayoutPDF builds a single-page text PDF (digital, no images):
+// an 18pt title at 72,700, a 12pt line at 72,660 and a 10pt body line at
+// 72,600 on a 612x792 MediaBox.
+func buildDigitalLayoutPDF(t *testing.T) []byte {
+	t.Helper()
+	content := "BT /F1 18 Tf 72 700 Td (Model Title) Tj ET\n" +
+		"BT /F1 12 Tf 72 660 Td (Layout Section) Tj ET\n" +
+		"BT /F1 10 Tf 72 600 Td (Regular body text line) Tj ET\n"
+	var buf bytes.Buffer
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	writeStream := func(num int, dictFmt string, data []byte) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nstream\n", num, fmt.Sprintf(dictFmt, len(data)))
+		buf.Write(data)
+		buf.WriteString("\nendstream\nendobj\n")
+	}
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
+	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>`)
+	writeObj(4, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding /BaseFont /Helvetica >>`)
+	writeStream(5, `<< /Length %d >>`, []byte(content))
+	xref := buf.Len()
+	buf.WriteString("xref\n0 6\n0000000000 65535 f\r\n")
+	for n := 1; n <= 5; n++ {
+		fmt.Fprintf(&buf, "%010d 00000 n\r\n", offsets[n])
+	}
+	buf.WriteString("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
+	return buf.Bytes()
+}
+
+// TestPDFDigitalPageLayout verifies the digital-page layout path: with
+// WithLayout injected (no OCR), page lines route through the layout model in
+// rendered image pixels; doc_title/paragraph_title regions promote titles
+// without touching the body line.
+func TestPDFDigitalPageLayout(t *testing.T) {
+	// Page rendered at 200 dpi: 612x792pt -> 1700x2200px; line image-y bands:
+	// title (700pt -> ~255), section (660pt -> ~367), body (600pt -> ~533).
+	layout := &stubLayout{regions: []LayoutRegion{
+		{Class: "doc_title", Score: 0.9, Box: [4]float64{0, 200, 1700, 300}},
+		{Class: "paragraph_title", Score: 0.9, Box: [4]float64{0, 330, 1700, 400}},
+	}}
+	doc, err := Parse(t.Context(), NewSource("digital.pdf", bytes.NewReader(buildDigitalLayoutPDF(t))), WithLayout(layout))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if layout.calls != 1 {
+		t.Fatalf("layout model calls = %d, want 1", layout.calls)
+	}
+	var docTitle, section bool
+	bodies := 0
+	Walk(doc, func(n *Node) bool {
+		switch {
+		case n.Type == LabelTitle && n.Text == "Model Title":
+			docTitle = n.Level == 1 // DocTitle projects as LabelTitle
+		case n.Type == LabelSectionHeader && n.Text == "Layout Section":
+			section = n.Level == 2
+		case n.Type == LabelText && n.Text == "Regular body text line":
+			bodies++
+		}
+		return true
+	})
+	if !docTitle || !section {
+		t.Fatalf("title anchoring failed: docTitle=%v section=%v", docTitle, section)
+	}
+	if bodies != 1 {
+		t.Fatalf("body line count = %d, want 1", bodies)
+	}
+}

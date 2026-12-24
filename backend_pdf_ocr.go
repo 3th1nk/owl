@@ -7,10 +7,12 @@ package owl
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/draw"
 	"image/jpeg"
 	"math"
+	"os"
 	"sort"
 	"strings"
 
@@ -436,7 +438,7 @@ func ocrRouteRegions(ols []OCRLine, olsIdx []int, regions []LayoutRegion) (class
 		cx /= float64(len(ol.Poly))
 		cy /= float64(len(ol.Poly))
 		for ri, r := range regions {
-			if cx >= r.Box[0] && cx <= r.Box[2] && cy >= r.Box[1] && cy <= r.Box[3] {
+			if regionContains(r, cx, cy) {
 				classes[li] = r.Class
 				regionIdx[li] = ri
 				orderA[li] = r.OrderA
@@ -447,6 +449,138 @@ func ocrRouteRegions(ols []OCRLine, olsIdx []int, regions []LayoutRegion) (class
 		}
 	}
 	return
+}
+
+// regionContains reports whether point (x,y) falls in the region: the
+// quadrilateral for quad-predicting models (LayoutRegion.Poly non-zero), the
+// AABB otherwise.
+func regionContains(r LayoutRegion, x, y float64) bool {
+	if r.Poly == ([4][2]float64{}) {
+		return x >= r.Box[0] && x <= r.Box[2] && y >= r.Box[1] && y <= r.Box[3]
+	}
+	return pointInQuad(r.Poly, x, y)
+}
+
+// pointInQuad is an even-odd ray-cast test against the four corners.
+func pointInQuad(q [4][2]float64, x, y float64) bool {
+	inside := false
+	for i := 0; i < 4; i++ {
+		a, b := q[i], q[(i+1)%4]
+		if (a[1] > y) != (b[1] > y) {
+			if x < a[0]+(b[0]-a[0])*(y-a[1])/(b[1]-a[1]) {
+				inside = !inside
+			}
+		}
+	}
+	return inside
+}
+
+// applyDigitalLayout routes digitally-assembled lines through the injected
+// layout model: the page is rendered at the OCR render DPI, regions are
+// detected, and each line's mapped centroid picks its region class (the same
+// point-in-region rule as the scanned path). On full coverage the page is
+// reordered by the regions' reading-order keys, mirroring ocrAssembleRegions.
+// Layout is an enhancement on this path: render or inference failures keep the
+// original assembly (classes nil), unlike the scanned path where OCR is the
+// only text source. Returns the possibly reordered lines and per-line region
+// classes aligned with them.
+func applyDigitalLayout(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions, lines []assemble.Line, pw, ph float64) ([]assemble.Line, []string) {
+	pg, err := raster.RenderPage(pdf, pageDict, raster.Options{DPI: opts.renderDPI, Context: pdf.Context()})
+	if err != nil || pg == nil || pg.Image == nil {
+		if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+			fmt.Println("[dbg] digital layout: page render failed:", err)
+		}
+		return lines, nil
+	}
+	iw, ih := pg.Width, pg.Height
+	rgb := rgbaToRGB3(pg.Image)
+	regions, err := opts.layout.RecognizeLayoutPage(iw, ih, rgb)
+	if err != nil {
+		if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+			fmt.Println("[dbg] digital layout: region detect failed:", err)
+		}
+		return lines, nil
+	}
+	// Synthesize OCR lines in image pixels for the shared region routing:
+	// line Y is the center in page units (y up), Poly maps the line's AABB.
+	sx, sy := float64(iw)/pw, float64(ih)/ph
+	ols := make([]OCRLine, len(lines))
+	idx := make([]int, len(lines))
+	for i, ln := range lines {
+		half := ln.Size / 2
+		cyTop := (ph - (ln.Y + half)) * sy
+		cyBot := (ph - (ln.Y - half)) * sy
+		ols[i] = OCRLine{Poly: [4][2]float64{
+			{ln.X0 * sx, cyTop}, {ln.X1 * sx, cyTop}, {ln.X1 * sx, cyBot}, {ln.X0 * sx, cyBot},
+		}, Text: ln.Text}
+		idx[i] = i
+	}
+	classes, regionIdx, orderA, orderB, covered := ocrRouteRegions(ols, idx, regions)
+	if covered < len(lines) {
+		return lines, classes // not fully covered: keep original line order (class routing still active)
+	}
+	out, outClass, _, _ := ocrOrderLines(lines, classes, regionIdx, idx, orderA, orderB)
+	return out, outClass
+}
+
+// applyLayoutClasses anchors digital-page classification from the layout
+// model's region classes (applyDigitalLayout): doc_title/paragraph_title
+// become titles (level 1/2); furniture classes become header/footer kinds when
+// position/repetition did not already claim the line. Applied right after
+// Classify and before structure-tree/outline anchoring, so the canonical
+// sources still win; promotion-only -- heuristic titles are not demoted.
+// Reports whether any anchoring took effect; on effect DocTitle is recomputed
+// the same way ApplyStructLevels does (first title of the smallest level).
+func applyLayoutClasses(classified [][]assemble.ClassifiedLine, digClasses [][]string) bool {
+	anchored := false
+	for pi := range classified {
+		classes := digClasses[pi]
+		if len(classes) == 0 || len(classes) != len(classified[pi]) {
+			continue
+		}
+		lines := classified[pi]
+		for i := range lines {
+			switch classes[i] {
+			case "doc_title":
+				lines[i].Kind, lines[i].Level = assemble.KindTitle, 1
+				anchored = true
+			case "paragraph_title":
+				lines[i].Kind, lines[i].Level = assemble.KindTitle, 2
+				anchored = true
+			case "header", "footer", "number", "aside_text", "header_image", "footer_image":
+				if lines[i].Kind == assemble.KindBody {
+					if classes[i] == "footer" {
+						lines[i].Kind = assemble.KindFooter
+					} else {
+						lines[i].Kind = assemble.KindHeader
+					}
+				}
+			}
+		}
+	}
+	if !anchored {
+		return false
+	}
+	minLvl := 1 << 30
+	for _, lines := range classified {
+		for _, cl := range lines {
+			if cl.Kind == assemble.KindTitle && cl.Level > 0 && cl.Level < minLvl {
+				minLvl = cl.Level
+			}
+		}
+	}
+	assigned := false
+	for _, lines := range classified {
+		for li := range lines {
+			cl := &lines[li]
+			cl.DocTitle = false
+			if !assigned && cl.Kind == assemble.KindTitle && cl.Level == minLvl {
+				cl.DocTitle = true
+				assigned = true
+			}
+		}
+	}
+	return true
 }
 
 // ocrOrderLines reorders lines by region reading-order pair: (orderA

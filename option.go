@@ -32,19 +32,22 @@ type options struct {
 
 // LayoutRegion is a region detected by the layout model. Box is in source-image
 // pixel coordinates (x1,y1,x2,y2); OrderA/OrderB are the dual reading-order keys
-// (A ascending, B descending lexicographic).
+// (A ascending, B descending lexicographic). Poly holds the quadrilateral
+// corners for models that predict quads (same coordinate system as Box; Box is
+// its AABB); the zero value means the model predicts axis-aligned boxes.
 type LayoutRegion struct {
 	Class  string
 	Score  float64
 	Box    [4]float64
 	OrderA float64
 	OrderB float64
+	Poly   [4][2]float64
 }
 
 // LayoutEngine is the layout detection engine interface, implemented by the
-// optional ocr subpackage (PP-DocLayoutV2, loaded from an external weights
-// directory). When injected together with OCR (owl.WithLayout), scanned pages
-// are assembled by region.
+// optional ocr subpackage (PP-DocLayoutV2 by default; the loaded generation
+// follows the manifest in the model directory). When injected together with
+// OCR (owl.WithLayout), scanned pages are assembled by region.
 type LayoutEngine interface {
 	// RecognizeLayoutPage detects layout regions of a full-page image. rgb is
 	// 8-bit RGB, row-major H*W*3; coordinates use the same pixel coordinate
