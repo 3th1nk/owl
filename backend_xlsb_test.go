@@ -37,12 +37,20 @@ func TestParseXLSB(t *testing.T) {
 		if row[j].Text != want {
 			t.Errorf("column %d: %q, want %q", j, row[j].Text, want)
 		}
+		if row[j].Row != 2 || row[j].Column != j+1 {
+			t.Errorf("cell %d coordinates = %d,%d, want 2,%d", j, row[j].Row, row[j].Column, j+1)
+		}
 	}
 	if row[1].Value != "0.125" || len(row[0].Links) != 1 || row[0].Links[0] != "https://example.org/" {
 		t.Errorf("missing raw value or link: %+v", row)
 	}
 	if table.Cells[2][0].Text != "" || table.Cells[3][0].ColSpan != 3 || table.Cells[3][3].Text != "-7" {
 		t.Error("sparse coordinates or merge lost")
+	}
+	if table.Cells[2][0].Row != 3 || table.Cells[2][0].Column != 1 ||
+		table.Cells[3][0].Row != 4 || table.Cells[3][0].Column != 1 ||
+		table.Cells[3][3].Row != 4 || table.Cells[3][3].Column != 4 {
+		t.Errorf("sparse/merged coordinates lost: row 3 col 1=%+v, row 4=%+v", table.Cells[2][0], table.Cells[3])
 	}
 	out := Text(doc)
 	for _, want := range []string{"Mango 🥭", "Hola", "1.2345", "-55"} {

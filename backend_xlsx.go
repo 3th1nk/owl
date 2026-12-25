@@ -215,7 +215,7 @@ func buildSheetTable(sh *xlsx.Sheet, styles *xlsx.Styles) *TableData {
 	for _, row := range sh.Rows {
 		cells := make([]Cell, len(row.Cells))
 		for i, c := range row.Cells {
-			oc := Cell{Text: c.Text}
+			oc := Cell{Text: c.Text, Row: c.Row, Column: c.Col}
 			if fs := styles.Font(c.Style); fs != nil {
 				st, ok := styleCache[fs]
 				if !ok {
