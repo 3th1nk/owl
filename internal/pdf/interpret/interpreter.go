@@ -12,6 +12,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/3th1nk/owl/internal/pdf/font"
 	"github.com/3th1nk/owl/internal/pdf/syntax"
@@ -52,6 +53,20 @@ type Glyph struct {
 
 // FontProvider returns the font (with widths) for a resource name.
 type FontProvider func(resourceName string) *font.Font
+
+// TextStats summarizes font-decode outcomes across one page's content stream
+// (Form XObjects included): the decode workload the text layer attempted and
+// what it produced. The gap between them is page-level evidence of a silently
+// broken text layer — decode attempts whose glyphs are skipped leave no Glyph
+// facts, so line/span-level signals cannot see them.
+type TextStats struct {
+	ShowSegs       int // show-operator string segments processed (non-empty)
+	ShowBytes      int // raw bytes fed to font decode
+	EmptyDecodes   int // segments whose decode produced no text (glyph skipped)
+	EmittedChars   int // runes carried by emitted glyphs
+	UntrustedChars int // runes emitted without positive mapping evidence
+	FFFDChars      int // emitted replacement-character runes
+}
 
 // Seg is a user-space line segment (a vector path product, for table border detection).
 type Seg struct {
@@ -112,6 +127,7 @@ type Interpreter struct {
 	mcActual       []*mcActualText                                    // marked-content ActualText stack: BDC pushes per level, EMC pops
 
 	path      []pathPoint // current path points (under construction)
+	stats     TextStats   // decode workload vs production (TextStats)
 	pathRect  *[4]float64 // rectangle built by re (x y w h); nil for non-rect paths
 	hasStroke bool        // whether this path has line segments (vs a single point)
 }
@@ -196,6 +212,10 @@ func (in *Interpreter) Err() error { return in.err }
 
 // Glyphs returns the character facts.
 func (in *Interpreter) Glyphs() []Glyph { return in.out }
+
+// TextStats returns the accumulated font-decode statistics (page level,
+// Forms included).
+func (in *Interpreter) TextStats() TextStats { return in.stats }
 
 // Paths returns the vector path segment set.
 func (in *Interpreter) Paths() []Seg { return in.paths }
@@ -630,6 +650,10 @@ func (in *Interpreter) showText(data []byte) {
 	startX, startY := in.textOrigin()
 	startTm := in.tm
 
+	if len(data) > 0 {
+		in.stats.ShowSegs++
+		in.stats.ShowBytes += len(data)
+	}
 	text := ""
 	logical := false
 	untrusted := false
@@ -652,6 +676,7 @@ func (in *Interpreter) showText(data []byte) {
 	// words together (arial_unicode_en_cidfont's <0001> space segment); poppler
 	// also keeps them. Only empty decode results are skipped.
 	if text == "" {
+		in.stats.EmptyDecodes++
 		in.advanceText(data)
 		return
 	}
@@ -680,6 +705,15 @@ func (in *Interpreter) showText(data []byte) {
 		}
 	}
 	in.out = append(in.out, Glyph{Text: text, X: startX, Y: startY, X1: endX, Size: size, FontRef: in.tf, Logical: logical, FontName: fontName, Rotated: startTm[1] != 0, SP: in.sp, MCID: in.mcid, Untrusted: untrusted})
+	for _, r := range text {
+		if r == 0xFFFD {
+			in.stats.FFFDChars++
+		}
+	}
+	in.stats.EmittedChars += utf8.RuneCountInString(text)
+	if untrusted {
+		in.stats.UntrustedChars += utf8.RuneCountInString(text)
+	}
 }
 
 // advanceText advances the text matrix by widths and returns the horizontal advance in user space.

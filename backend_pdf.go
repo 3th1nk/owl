@@ -149,6 +149,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	pageIH := make([]int, len(pages))
 	ocrTables := make([][]*assemble.Table, len(pages))
 	digClasses := make([][]string, len(pages)) // digital-page layout region classes (WithLayout injected)
+	pageTextStats := make([]interpret.TextStats, len(pages))
 	var ag []interpret.Glyph
 	for pi, pageDict := range pages {
 		if err := pdf.Context().Err(); err != nil {
@@ -157,22 +158,62 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		w, h := pageBox(pdf, pageDict)
 		pageSizes[pi] = Page{Width: w, Height: h}
 		fonts := pageFonts(pdf, pageDict, opts)
-		glyphs, paths := pageGlyphs(pdf, pageDict, fonts, opts, structData != nil, spOf, propsOf, altHook(pi), mediaHook(pi))
+		glyphs, paths, ts := pageGlyphs(pdf, pageDict, fonts, opts, structData != nil, spOf, propsOf, altHook(pi), mediaHook(pi))
+		pageTextStats[pi] = ts
 		// /ActualText replacement text is applied before annotation glyphs are merged (annotation glyphs carry no marks).
 		if structData != nil && len(structData.ActualTexts) > 0 {
 			applyActualText(glyphs, structData.ActualTexts)
 		}
 		annotTexts[pi], ag = pageAnnotations(pdf, pageDict, fonts, opts)
 		glyphs = append(glyphs, ag...)
-		// OCR: scanned pages without a text layer (enabled when WithOCR is injected).
+		// OCR: scanned pages without a text layer (enabled when WithOCR is injected),
+		// plus pages whose text-layer decode is broken at page scale (WithOCR
+		// required either way): the OCR output replaces the page's native text for
+		// that page only (Marker/Docling/MinerU whole-page replacement semantics).
 		// A single full-page image takes the native pixel fast path (existing
 		// behavior); multi-image/mixed text-image/Form-wrapped image/JBIG2/JPX/
 		// rotated or cropped pages are first rasterized as a full page, then OCR'd.
-		if len(glyphs) == 0 && opts.ocr != nil {
-			if iw, ih, rgb, ok := selectOCRPageImage(pdf, pageDict, opts, &w, &h, &pageSizes[pi]); ok {
-				ols, err := opts.ocr.RecognizePage(iw, ih, rgb)
+		routed := false
+		if opts.ocr != nil && len(glyphs) > 0 {
+			var reason string
+			routed, reason = pageTextLayerBroken(glyphs, pageTextStats[pi])
+			if routed && os.Getenv("OWL_OCR_DEBUG") != "" {
+				fmt.Printf("[dbg] page routing: %s text layer (page %d, stats %+v)\n", reason, pageNums[pi], pageTextStats[pi])
+			}
+		}
+		if (len(glyphs) == 0 || routed) && opts.ocr != nil {
+			iw, ih, rgb, ok := selectOCRPageImage(pdf, pageDict, opts, &w, &h, &pageSizes[pi])
+			// Routing requires real raster content (selectOCRPageImage): pages
+			// whose pixels would come only from substitute-font rendering are
+			// measured net-negative for recognition (corpus A/B, 3/3 worse than
+			// their partial native text) and stay native.
+			var ols []OCRLine
+			if ok {
+				var err error
+				ols, err = opts.ocr.RecognizePage(iw, ih, rgb)
 				if err != nil {
 					return fmt.Errorf("pdf: OCR page %d: %w", pageNums[pi], err)
+				}
+			}
+			// Whole-page replacement is gated on the recognition actually
+			// covering the page (the "cannot fire when unsure" principle of the
+			// span fallback): OCR that covers under half of the page's native
+			// text volume (a render missing the body content, or detection
+			// failing on it) keeps the native assembly. Routed pages drop their
+			// glyph/path facts only on replacement: downstream native assembly
+			// (line grouping, tables, classification, digital layout) then
+			// no-ops exactly as it does for glyphless pages.
+			if routed && (!ok || !ocrReplacementViable(ols, glyphVisibleChars(glyphs))) {
+				routed = false
+				if os.Getenv("OWL_OCR_DEBUG") != "" {
+					fmt.Printf("[dbg] page routing: kept native text (page %d, native=%d produced=%d)\n", pageNums[pi], glyphVisibleChars(glyphs), ocrProducedChars(ols))
+				}
+			} else if ok {
+				if routed && os.Getenv("OWL_OCR_DEBUG") != "" {
+					fmt.Printf("[dbg] page routing: replaced (page %d, native=%d produced=%d)\n", pageNums[pi], glyphVisibleChars(glyphs), ocrProducedChars(ols))
+				}
+				if routed {
+					glyphs, paths = nil, nil
 				}
 				// Layout model (WithLayout injected): region routing and reading order
 				var regions []LayoutRegion
@@ -312,6 +353,8 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 				}
 			}
 		}
+		// Routed pages reach here with nil glyph facts (OCR input secured);
+		// native assembly then no-ops exactly as it does for glyphless pages.
 		lines := assemble.OrderColumns(assemble.GroupLinesOrdered(glyphs, pageNums[pi], w, h), w)
 		// Selective OCR fallback (WithOCR injected): lines whose text-layer
 		// Unicode mapping is unreliable per decode-layer evidence are
@@ -1346,10 +1389,10 @@ func parseFontEncoding(pdf *syntax.Document, fd *syntax.Dict) (string, map[byte]
 // entry automatically switches by FormProvider object identity). Single-page
 // fault isolation: an interpreter panic (triggered by bad corpus content)
 // degrades to an empty page instead of failing the whole document.
-func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions, track bool, spOf func(any) int, propsOf func(any, string) *syntax.Dict, altHook func(refNum int, bbox [4]float64), mediaHook func(refNum int, bbox [4]float64)) (glyphs []interpret.Glyph, paths []interpret.Seg) {
+func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions, track bool, spOf func(any) int, propsOf func(any, string) *syntax.Dict, altHook func(refNum int, bbox [4]float64), mediaHook func(refNum int, bbox [4]float64)) (glyphs []interpret.Glyph, paths []interpret.Seg, ts interpret.TextStats) {
 	defer func() {
 		if recover() != nil {
-			glyphs, paths = nil, nil
+			glyphs, paths, ts = nil, nil, interpret.TextStats{}
 		}
 	}()
 	var content []byte
@@ -1364,7 +1407,7 @@ func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.Fon
 		}
 	}
 	if len(content) == 0 {
-		return nil, nil
+		return nil, nil, interpret.TextStats{}
 	}
 	res, _ := pdf.Resolve(pageDict.Get("Resources")).(*syntax.Dict)
 	in := interpret.New([6]float64{1, 0, 0, 1, 0, 0}, fonts, 200_000)
@@ -1400,7 +1443,7 @@ func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.Fon
 		in.SetIdentity(pageDict)
 	}
 	in.Run(content, pdf.Resolve)
-	return in.Glyphs(), in.Paths()
+	return in.Glyphs(), in.Paths(), in.TextStats()
 }
 
 // structParentResolvers builds the two marked-content tracking callbacks:

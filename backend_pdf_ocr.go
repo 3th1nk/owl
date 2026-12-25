@@ -3,7 +3,9 @@ package owl
 // Scanned-page OCR: extraction/decoding of a single full-page image (O6 scope)
 // and assembled recognition lines. Triggered by Parse auto mode when a page has
 // no text layer (0 characters) and has a full-page image; recognized lines do
-// not participate in digital-mode title/table inference.
+// not participate in digital-mode title/table inference. WithOCR also routes
+// pages whose text-layer decode is broken at page scale to the same pipeline
+// (pageTextLayerBroken).
 
 import (
 	"bytes"
@@ -19,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/3th1nk/owl/internal/pdf/assemble"
+	"github.com/3th1nk/owl/internal/pdf/interpret"
 	"github.com/3th1nk/owl/internal/pdf/raster"
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
@@ -696,6 +699,100 @@ func (p *pdfProjector) ocrBlock(b ocrBlock, iw, ih int) {
 	case b.table != nil:
 		p.table(b.table)
 	}
+}
+
+// Page-level text-layer routing: thresholds for pageTextLayerBroken. Every
+// gate carries an absolute workload floor so sparse or degenerate pages stay
+// native (unsure -> native, matching Docling's replace_broken_text_layer
+// conservatism).
+const (
+	// routeSilentEmptyMinBytes / routeSilentEmptyMaxChars: a real text layer's
+	// decode workload with (near-)zero production — the stripped-subset class
+	// (glyph names unparseable -> skipped glyphs leave no line to rescue).
+	routeSilentEmptyMinBytes = 256
+	routeSilentEmptyMaxChars = 8
+	// routeEmptyMajorityMinSegs and the 2/5 ratio: most show segments decode to
+	// nothing while the workload is substantial (broken ToUnicode maps:
+	// corpus-calibrated, the 30-40% band is empty on pdf.js-1130).
+	routeEmptyMajorityMinSegs = 20
+	// routeFFFDMinChars and the 1/2 share: replacement characters dominate the
+	// produced text (ToUnicode maps glyphs to U+FFFD; the untrusted marker does
+	// not fire because the mapping source exists and "hits").
+	routeFFFDMinChars = 32
+)
+
+// glyphVisibleChars counts non-space runes carried by the page's glyphs.
+func glyphVisibleChars(glyphs []interpret.Glyph) int {
+	n := 0
+	for _, g := range glyphs {
+		for _, r := range g.Text {
+			if !unicode.IsSpace(r) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// pageTextLayerBroken reports whether a page's text-layer decode is
+// demonstrably broken at page scale, so the OCR pipeline should replace the
+// page's text (whole-page replacement follows Marker's whole-page promotion,
+// Docling's replace_broken_text_layer and MinerU's post-OCR fallback). The
+// evidence is decode workload vs production (interpret.TextStats), never the
+// untrusted marker alone: unproven-but-correct identity mappings are common
+// (the pdf.js corpus has 415 pages decoding correctly at >=90% untrusted
+// chars) and must stay native. Rotated-dominated pages stay native too:
+// recognition is weakest exactly where their text lives.
+func pageTextLayerBroken(glyphs []interpret.Glyph, ts interpret.TextStats) (bool, string) {
+	rotated, visible := 0, 0
+	for _, g := range glyphs {
+		for _, r := range g.Text {
+			if !unicode.IsSpace(r) {
+				visible++
+				if g.Rotated {
+					rotated++
+				}
+			}
+		}
+	}
+	if rotated*2 >= visible && visible > 0 {
+		return false, ""
+	}
+	if ts.ShowBytes >= routeSilentEmptyMinBytes && ts.EmittedChars <= routeSilentEmptyMaxChars {
+		return true, "silent-empty"
+	}
+	if ts.ShowSegs >= routeEmptyMajorityMinSegs && ts.EmptyDecodes*5 >= ts.ShowSegs*2 {
+		return true, "empty-majority"
+	}
+	if ts.EmittedChars >= routeFFFDMinChars && ts.FFFDChars*2 >= ts.EmittedChars {
+		return true, "fffd-majority"
+	}
+	return false, ""
+}
+
+// ocrReplacementViable gates whole-page replacement: recognition that covers
+// under half of the page's native text volume is a failed recognition, not a
+// replacement -- the page keeps its native text (the same "cannot fire when
+// unsure" principle as the selective span fallback). Pages with (near-)no
+// native text only need some production.
+func ocrReplacementViable(ols []OCRLine, nativeVisible int) bool {
+	if nativeVisible <= routeSilentEmptyMaxChars {
+		return ocrProducedChars(ols) > 0
+	}
+	return ocrProducedChars(ols)*2 >= nativeVisible
+}
+
+// ocrProducedChars counts non-space recognition output runes.
+func ocrProducedChars(ols []OCRLine) int {
+	n := 0
+	for _, ln := range ols {
+		for _, r := range ln.Text {
+			if !unicode.IsSpace(r) {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // Selective OCR fallback for unreliable text-layer Unicode mappings.
