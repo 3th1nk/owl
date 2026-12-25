@@ -25,22 +25,40 @@ func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 	if err != nil {
 		return err
 	}
-	wb, err := xlsx.Read(pkg)
+	var wb *xlsx.Workbook
+	var shared []string
+	var styles *xlsx.Styles
+	remaining := xlsx.BinaryCellLimit
+	if doc.Format == FormatXLSB {
+		wb, shared, styles, err = xlsx.ReadBinary(ctx, pkg)
+	} else {
+		wb, err = xlsx.Read(pkg)
+		if err == nil {
+			shared = xlsx.SharedStrings(pkg)
+			styles = xlsx.ParseStyles(mustPart(pkg, "xl/styles.xml"), wb.Date1904)
+		}
+	}
 	if err != nil {
 		return err
 	}
-	shared := xlsx.SharedStrings(pkg)
-	styles := xlsx.ParseStyles(mustPart(pkg, "xl/styles.xml"), wb.Date1904)
 
 	chars := 0
 	for _, entry := range wb.Sheets {
 		if err := ctxErr(ctx); err != nil {
 			return err
 		}
-		sh, err := xlsx.ReadSheet(pkg, entry, shared, styles)
-		if err != nil {
-			// Single-sheet failure does not bring down the workbook: skip and record.
-			continue
+		var sh *xlsx.Sheet
+		if doc.Format == FormatXLSB {
+			sh, err = xlsx.ReadBinarySheet(ctx, pkg, entry, shared, styles, &remaining)
+			if err != nil {
+				return err
+			}
+		} else {
+			sh, err = xlsx.ReadSheet(pkg, entry, shared, styles)
+			if err != nil {
+				// Keep the existing XML reader's partial-workbook behavior.
+				continue
+			}
 		}
 		// Output total guard: tables whose cumulative characters exceed the limit
 		// are truncated (preserving first-row header appearance).
@@ -108,7 +126,16 @@ func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 		doc.AddChild(groupID, tableID)
 
 		// Comments -> notes layer (located to sheet + cell).
-		if comments := xlsx.ReadComments(pkg, commentsPartName(pkg, entry.Path)); comments != nil {
+		if name := commentsPartName(pkg, entry.Path); name != "" {
+			var comments []xlsx.Comment
+			if doc.Format == FormatXLSB {
+				comments = xlsx.BinaryComments(ctx, pkg, name)
+				if err := ctxErr(ctx); err != nil {
+					return err
+				}
+			} else {
+				comments = xlsx.ReadComments(pkg, name)
+			}
 			for _, c := range comments {
 				noteID := doc.NewNode()
 				n := doc.Node(noteID)

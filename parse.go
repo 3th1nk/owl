@@ -50,7 +50,7 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 		err = parseCSV(ctx, doc, data)
 	case FormatTSV:
 		err = parseTSV(ctx, doc, data)
-	case FormatXLSX:
+	case FormatXLSX, FormatXLSB:
 		err = parseXLSX(ctx, doc, data)
 	case FormatDOCX:
 		err = parseDOCX(ctx, doc, data, o)
@@ -122,6 +122,8 @@ func mimeOf(f Format) string {
 		return "application/pdf"
 	case FormatDOCX:
 		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	case FormatXLSB:
+		return "application/vnd.ms-excel.sheet.binary.macroEnabled.12"
 	case FormatXLSX:
 		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 	case FormatPPTX:
