@@ -98,15 +98,23 @@ func (e *Engine) RecognizeLayout(w, h int, rgb []uint8) ([]owl.LayoutRegion, err
 		tensors.FromFlatDataAndDimensions(arr, 1, side, side, 3),
 		tensors.FromFlatDataAndDimensions(scale, 1, 2),
 	)
-	var dets []float32
-	if err := outs[0].ConstFlatData(func(v any) {
-		if f, ok := v.([]float32); ok {
-			dets = f
+	var regions []owl.LayoutRegion
+	if prof.BoxFormat == "detr" {
+		// Raw query outputs (PP-DocLayoutV4): regions are decoded host-side.
+		if regions, err = decodeLayoutDETR(outs, prof, im.W, im.H); err != nil {
+			return nil, fmt.Errorf("ocr: layout model: %w", err)
 		}
-	}); err != nil {
-		return nil, err
+	} else {
+		var dets []float32
+		if err := outs[0].ConstFlatData(func(v any) {
+			if f, ok := v.([]float32); ok {
+				dets = f
+			}
+		}); err != nil {
+			return nil, err
+		}
+		regions = parseLayoutRows(dets, prof)
 	}
-	regions := parseLayoutRows(dets, prof)
 	if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
 		for _, r := range regions {
 			fmt.Printf("[dbg-region] %s %.2f box=%v\n", r.Class, r.Score, r.Box)

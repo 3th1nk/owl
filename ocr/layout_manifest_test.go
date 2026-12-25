@@ -75,13 +75,34 @@ func TestLoadLayoutProfile(t *testing.T) {
 		t.Fatalf("quad profile misparsed: %+v cols=%d", p, profileCols(p))
 	}
 
+	// A PP-DocLayoutV4-style manifest: raw query outputs, order decoded host-side.
+	detr := `{
+	  "input_side": 800,
+	  "labels": ["text", "table"],
+	  "default_threshold": 0.5,
+	  "box_format": "detr",
+	  "order_columns": 0
+	}`
+	detrDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(detrDir, "layout.json"), []byte(detr), 0644); err != nil {
+		t.Fatal(err)
+	}
+	p, err = loadLayoutProfile(detrDir)
+	if err != nil {
+		t.Fatalf("detr manifest: %v", err)
+	}
+	if p.BoxFormat != "detr" || profileCols(p) != 10 {
+		t.Fatalf("detr profile misparsed: %+v cols=%d", p, profileCols(p))
+	}
+
 	// Typos must fail loudly instead of silently keeping defaults.
 	for name, bad := range map[string]string{
-		"unknown field":  `{"input_side": 800, "labels": ["a"], "default_threshold": 0.4, "box_format": "aabb", "order_columns": 2, "side": 800}`,
-		"bad box format": `{"input_side": 800, "labels": ["a"], "default_threshold": 0.4, "box_format": "polygon", "order_columns": 2}`,
-		"bad threshold":  `{"input_side": 800, "labels": ["a"], "default_threshold": 1.4, "box_format": "aabb", "order_columns": 2}`,
-		"no labels":      `{"input_side": 800, "labels": [], "default_threshold": 0.4, "box_format": "aabb", "order_columns": 2}`,
-		"bad order cols": `{"input_side": 800, "labels": ["a"], "default_threshold": 0.4, "box_format": "aabb", "order_columns": 3}`,
+		"unknown field":      `{"input_side": 800, "labels": ["a"], "default_threshold": 0.4, "box_format": "aabb", "order_columns": 2, "side": 800}`,
+		"bad box format":     `{"input_side": 800, "labels": ["a"], "default_threshold": 0.4, "box_format": "polygon", "order_columns": 2}`,
+		"bad threshold":      `{"input_side": 800, "labels": ["a"], "default_threshold": 1.4, "box_format": "aabb", "order_columns": 2}`,
+		"no labels":          `{"input_side": 800, "labels": [], "default_threshold": 0.4, "box_format": "aabb", "order_columns": 2}`,
+		"bad order cols":     `{"input_side": 800, "labels": ["a"], "default_threshold": 0.4, "box_format": "aabb", "order_columns": 3}`,
+		"detr order columns": `{"input_side": 800, "labels": ["a"], "default_threshold": 0.4, "box_format": "detr", "order_columns": 2}`,
 	} {
 		badDir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(badDir, "layout.json"), []byte(bad), 0644); err != nil {

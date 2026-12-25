@@ -56,11 +56,7 @@ the declared schema is validated against the ONNX graph declaration at load time
 - `default_threshold` / `per_class_threshold`: acceptance thresholds keyed by class name
   (MinerU defaults for V2: default 0.45; abstract 0.5; display_formula / doc_title /
   paragraph_title / text / vertical_text 0.4).
-- `box_format`: `"aabb"` rows are `[class_id, score, x1, y1, x2, y2]` (source-image
-  pixels, already scaled inside the graph); `"quad"` rows are
-  `[class_id, score, cx, cy, dx1, dy1, dx2, dy2, dx3, dy3, dx4, dy4]` (corners
-  reconstructed relative to the center; `LayoutRegion.Poly` carries the quad, `Box` its
-  AABB, and region routing tests the line centroid against the quad).
+- `box_format`: `"aabb"` rows are `[class_id, score, x1, y1, x2, y2]` (source-image pixels, already scaled inside the graph); `"quad"` rows are `[class_id, score, cx, cy, dx1, dy1, dx2, dy2, dx3, dy3, dx4, dy4]` (corners reconstructed relative to the center; `LayoutRegion.Poly` carries the quad, `Box` its AABB, and region routing tests the line centroid against the quad); `"detr"` selects the PP-DocLayoutV4 raw-query decoder of section 1c.
 - `order_columns`: trailing reading-order columns: 0, 1 (single key, ascending) or 2
   (dual keys, orderA ascending / orderB descending).
 
@@ -89,18 +85,24 @@ default for the scanned-page pipeline; a threshold retune is the known caveat (t
 reused the V2 MinerU thresholds while V3 upstream draws at 0.5, so the score split may
 shift with per-generation calibration).
 
-### 1c. PP-DocLayoutV4 — not usable yet
+### 1c. Layout detection — PP-DocLayoutV4 (via manifest)
 
-`PaddlePaddle/PP-DocLayoutV4_onnx` (130.5 MiB, SHA-256
-`47e158c877ba082674a00463e01a52aa84917f3ba5a2c77731688c85eb4b6e75`, Apache-2.0) exports
-raw DETR query outputs (6 tensors: boxes `[N,10]`, per-query values `[N]`, and
-`[N,300]`/`[N,300,300]` order-relation matrices) instead of fused detection rows: the
-post-processing (query selection, quad decoding, order extraction) lives outside the
-graph, and the graph uses the ONNX `EyeLike` op which the gomlx ONNX parser does not
-implement. Adoption needs both a graph-level workaround and a host-side DETR decoder;
-deferred until needed.
+| Field | Value |
+|---|---|
+| Expected file | `layout.onnx` (upstream name: `inference.onnx`) |
+| Size | 136,832,715 B (130.5 MiB) |
+| SHA-256 | `47e158c877ba082674a00463e01a52aa84917f3ba5a2c77731688c85eb4b6e75` |
+| Upstream | `PaddlePaddle/PP-DocLayoutV4_onnx` (`inference.onnx`, `inference.yml`), opset 17 |
+| License | Apache-2.0 |
+| Manifest | `box_format: "detr"`, `order_columns: 0`, `default_threshold: 0.3` (the PaddleOCR-VL pipeline value; the bare `LayoutDetection` module draws at the `inference.yml` `draw_threshold` of 0.5); labels as V2 (identical label table) |
 
-As of 2026-12-24 upstream Paddle has no fused-output V4 export and no plan for one (verified: the official consumption path for this ONNX is the paddleocr Python pipeline, which performs the post-processing host-side; the only re-export, 2026-12-15 at opset 17, fixed FP16 LayerNorm overflow without changing the output contract; no issue or roadmap discusses fusing). The host-side decoder is therefore the only adoption path. The reference implementation is PaddleX `paddlex/inference/models/layout_analysis/`: `_split_quad` (`predictor.py`), `nms_quad` / `filter_boxes` (`processors.py`), and `compute_reading_order` (`utils.py`, dual relative + ROOR `[N,N]` relation logits), together with the V4-only `split_formula` and `skip_order_labels` options; the decoder is owl-side work, not onnx-gomlx-side (the submitted upstream op PR is gomlx/onnx-gomlx#169).
+The official export emits raw DETR query outputs instead of fused detection rows, so the post-processing lives in owl (`ocr/layout_detr.go`): output 0 holds `[label, score, x1, y1, ..., x4, y4]` rows (quadrilateral corners in source-image pixels), output 1 the row count, output 2 each row's query index, outputs 3 and 4 the `[queries x queries]` reading-order relation logits (global relative order and direct successor), and output 5 the page deformation parameters `(roll_deg, quadrant_conf, shear_deg, kx, ky)`, which owl does not use. The decoder follows the pipeline the model authors ship for it (PaddleX `layout_analysis` with the PaddleOCR-VL layout settings, commit `2528f220`): rows above the threshold; D2RO reading order (successor edges with positive logits, cycles broken at their least confident edge, a topological sort per connected component with ties broken by precedence votes, components ordered by mean vote); quad NMS (a box suppresses later ones with an IoU of 0.6 within its class or 0.98 across classes); the large-image rule (an `image` box covering more than 82% of a landscape or 93% of a portrait page is dropped unless every kept box is such an image); containment merges (a box with at least 90% of its area inside a chart, display formula, document title, inline formula or paragraph title box is dropped); clamping to the page; and the overlap filter (boxes under 6 px, and of two boxes overlapping by more than 70% of the smaller quad the smaller one, except image/table/seal/chart against another class). Regions come back in reading order, `OrderA` holding the position, `Poly` the predicted quad and `Box` its page-clamped AABB. The pipeline's unclip ratio of 1.0 is the identity; formula splitting and page rectification are optional there and not implemented.
+
+Two deliberate differences from upstream, because owl consumes the region list itself instead of feeding it to a VLM pipeline: the overlap filter keeps inline formulas (owl recognizes them per region) and reference blocks (their text lines need the region), where upstream drops every reference block and every inline formula that a host block covers by more than half (all 112 that survive NMS and merges on 31 sample pages); and a self-intersecting quad counts both of its lobes (upstream's zero-buffer repair keeps one; none occurred in 1034 kept boxes).
+
+Verified 2026-12-26: the graph converts with onnx-gomlx `fee1cb38` (the `EyeLike` op of gomlx/onnx-gomlx#169) and matches onnxruntime on identical inputs (three pages: corners within 0.01 px, relation logits within 3e-3, query indices exact); the decoder reproduces the upstream post-processing executed verbatim on 31 sample pages (1034 boxes above the 0.3 threshold, 3 to 300 per page) under the rules above, ten of which are committed as regression fixtures in `ocr/testdata/layout_detr`; with the bare module default of 0.5 the same pages keep 911 boxes and leave more OCR lines outside every region. Upstream has no fused-output V4 export and no plan for one (verified 2026-12-24: the official consumption path for this ONNX is the paddleocr Python pipeline, which performs the post-processing host-side), so the host-side decoder is the only adoption path.
+
+Single-variable scanned-page eval (2026-12-26, a 240-page stratified random subset of OmniDocBench v1.6: 2532 text blocks, 628 titles, 84 tables, 249 isolated equations; same binary and OCR models for both arms, the layout model the only variable; run on an Apple M4 development machine with a non-SIMD build, so it is an accuracy check and not the Linux full-corpus protocol of [benchmarks.md](benchmarks.md)): V4 against the PP-DocLayoutV2 default scores text Edit distance 0.1073 against 0.1257 (paired difference -0.018, 95% bootstrap interval [-0.037, -0.001]; V4 better on 26 pages, V2 on 7), reading order 0.2185 against 0.2520 (-0.034, [-0.054, -0.016]; 22 against 5), table TEDS 0.8060 against 0.8027 and structure TEDS 0.8931 against 0.8798 (both within noise at 84 tables) and formula Edit distance 0.7643 for both (formula model off, so neither arm emits formula blocks and the metric reflects the missed formulas only). The text gains concentrate on newspaper (-0.11), magazine (-0.06) and research-report (-0.04) pages; V4 is slightly behind on academic literature (+0.02) and slides (+0.02). Two loss modes were traced: a slide title labeled `header` is dropped as furniture (one page), and a single OCR line outside every region (a chart axis label just beyond its quad) makes the whole page fall back to OCR line order, discarding a reading order that V4 had got right. V2 stays the recommended default until a full-corpus run confirms the subset result.
 
 ### 2. Formula recognition — PP-FormulaNet_plus-M
 

@@ -98,6 +98,18 @@ Notes:
 - Text and reading-order scores can vary by ±0.005 due to evaluator timeout behavior on a
   small number of very dense pages.
 
+Layout model check on a 240-page stratified subset (2026-12-26, sampled by data source; development machine, Apple M4 with 4 performance and 6 efficiency cores, macOS, non-SIMD build): an accuracy-only single-variable comparison, not comparable with the Linux full-corpus baseline above. Same binary and OCR models for both arms; the layout model is the only variable (PP-DocLayoutV4 via manifest at threshold 0.3 against the PP-DocLayoutV2 default, see [models.md](models.md)).
+
+| Metric (240 pages) | PP-DocLayoutV4 | PP-DocLayoutV2 |
+|---|---|---|
+| `text_block` Edit distance | **0.1073** | 0.1257 |
+| Reading order Edit distance | **0.2185** | 0.2520 |
+| Table TEDS (84 tables) | 0.8060 | 0.8027 |
+| Table structure TEDS | 0.8931 | 0.8798 |
+| Formula Edit distance (formula model off) | 0.7643 | 0.7643 |
+
+Paired per-page bootstrap: text -0.018 [-0.037, -0.001] and reading order -0.034 [-0.054, -0.016] favor V4; the two table metrics are within noise. V4 is better on 26 pages and V2 on 7 for text, 22 against 5 for reading order, the rest tied.
+
 ## PDF page rendering
 
 Corpus: pdf.js `test/pdfs`, 1130 files (2026-12-24 snapshot): 1112 openable, 18 open

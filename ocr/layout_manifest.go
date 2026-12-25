@@ -26,7 +26,7 @@ type layoutProfile struct {
 	Labels         []string           `json:"labels"`
 	DefaultThresh  float64            `json:"default_threshold"`
 	PerClassThresh map[string]float64 `json:"per_class_threshold,omitempty"`
-	BoxFormat      string             `json:"box_format"`    // "aabb" | "quad"
+	BoxFormat      string             `json:"box_format"`    // "aabb" | "quad" | "detr"
 	OrderColumns   int                `json:"order_columns"` // trailing reading-order columns: 0, 1 (single key) or 2 (dual keys)
 }
 
@@ -96,12 +96,15 @@ func (p *layoutProfile) validate() error {
 		}
 	}
 	switch p.BoxFormat {
-	case "aabb", "quad":
+	case "aabb", "quad", "detr":
 	default:
-		return fmt.Errorf(`box_format must be "aabb" or "quad"`)
+		return fmt.Errorf(`box_format must be "aabb", "quad" or "detr"`)
 	}
 	if p.OrderColumns < 0 || p.OrderColumns > 2 {
 		return fmt.Errorf("order_columns must be 0, 1 or 2")
+	}
+	if p.BoxFormat == "detr" && p.OrderColumns != 0 {
+		return fmt.Errorf(`order_columns must be 0 for box_format "detr": the reading order is decoded from the relation outputs`)
 	}
 	return nil
 }
@@ -109,11 +112,12 @@ func (p *layoutProfile) validate() error {
 // profileCols returns the detection row width implied by the profile:
 // [class_id, score, box..., order columns...].
 func profileCols(p layoutProfile) int {
-	cols := 2
-	if p.BoxFormat == "quad" {
-		cols += 10
-	} else {
-		cols += 4
+	cols := 2 + 4
+	switch p.BoxFormat {
+	case "quad":
+		cols = 2 + 10
+	case "detr":
+		cols = 2 + 8
 	}
 	return cols + p.OrderColumns
 }
@@ -135,6 +139,9 @@ func validateProfileGraph(m *infer.Model, p layoutProfile) error {
 		if last := dims[len(dims)-1]; last > 0 && last != want {
 			return fmt.Errorf("output row width %d does not match the manifest schema (%d columns)", last, want)
 		}
+	}
+	if p.BoxFormat == "detr" {
+		return validateDETRGraph(m)
 	}
 	return nil
 }
