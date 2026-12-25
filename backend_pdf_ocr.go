@@ -400,16 +400,15 @@ func (p *pdfProjector) ocrLine(ln assemble.Line, class string) {
 // ocrAssembleRegions classifies OCR lines by layout region and sorts them by
 // the region reading-order pair. It returns a class slice parallel to lines
 // (empty string = no matching region), region indices, and the original OCR
-// line index for each assembly line. If any line is uncovered by all regions,
-// the whole page falls back to original line order (keeping class routing);
-// region reading order is enabled only on full coverage -- the layout model
-// nearly covers text pages, while uncovered pages are mostly figure pages,
-// where order degradation is safe.
+// line index for each assembly line. A line outside every region stays body
+// text and is ordered with its nearest region, so one stray label (a chart
+// axis value just outside its chart box) does not discard the model's reading
+// order for the whole page.
 func ocrAssembleRegions(ols []OCRLine, regions []LayoutRegion, pw, ph float64, iw, ih int, page int) ([]assemble.Line, []string, []int, []int) {
 	lines, olsIdx := ocrLinesToAssembly(ols, pw, ph, iw, ih, page)
 	classes, regionIdx, orderA, orderB, covered := ocrRouteRegions(ols, olsIdx, regions)
-	if covered < len(lines) {
-		return lines, classes, regionIdx, olsIdx // not fully covered: keep original line order (class routing still active)
+	if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+		fmt.Printf("[dbg] layout coverage: %d/%d lines\n", covered, len(lines))
 	}
 	out, outClass, outRegion, outIdx := ocrOrderLines(lines, classes, regionIdx, olsIdx, orderA, orderB)
 	return out, outClass, outRegion, outIdx
@@ -418,7 +417,8 @@ func ocrAssembleRegions(ols []OCRLine, regions []LayoutRegion, pw, ph float64, i
 // ocrRouteRegions matches layout regions by line center (image pixel
 // coordinates): a line belongs to the region containing its center. Returns
 // each line's region class, region index, the region's reading-order pair, and
-// the number of covered lines.
+// the number of covered lines. A line outside every region keeps an empty
+// class and index -1 but takes the reading-order pair of its nearest region.
 func ocrRouteRegions(ols []OCRLine, olsIdx []int, regions []LayoutRegion) (classes []string, regionIdx []int, orderA, orderB []float64, covered int) {
 	n := len(olsIdx)
 	classes = make([]string, n)
@@ -442,18 +442,43 @@ func ocrRouteRegions(ols []OCRLine, olsIdx []int, regions []LayoutRegion) (class
 		}
 		cx /= float64(len(ol.Poly))
 		cy /= float64(len(ol.Poly))
-		for ri, r := range regions {
+		ri := -1
+		for i, r := range regions {
 			if regionContains(r, cx, cy) {
-				classes[li] = r.Class
-				regionIdx[li] = ri
-				orderA[li] = r.OrderA
-				orderB[li] = r.OrderB
-				covered++
+				ri = i
 				break
 			}
 		}
+		if ri < 0 {
+			// Outside every region: body text (region index stays -1), ordered
+			// with the nearest region by center-to-box distance.
+			best := math.Inf(1)
+			for i, r := range regions {
+				if d := regionDistance(r, cx, cy); d < best {
+					best, ri = d, i
+				}
+			}
+			if ri >= 0 {
+				orderA[li], orderB[li] = regions[ri].OrderA, regions[ri].OrderB
+			}
+			continue
+		}
+		r := regions[ri]
+		classes[li] = r.Class
+		regionIdx[li] = ri
+		orderA[li] = r.OrderA
+		orderB[li] = r.OrderB
+		covered++
 	}
 	return
+}
+
+// regionDistance returns the squared distance from point (x,y) to the region's
+// AABB (zero inside).
+func regionDistance(r LayoutRegion, x, y float64) float64 {
+	dx := math.Max(0, math.Max(r.Box[0]-x, x-r.Box[2]))
+	dy := math.Max(0, math.Max(r.Box[1]-y, y-r.Box[3]))
+	return dx*dx + dy*dy
 }
 
 // regionContains reports whether point (x,y) falls in the region: the
@@ -484,7 +509,10 @@ func pointInQuad(q [4][2]float64, x, y float64) bool {
 // layout model: the page is rendered at the OCR render DPI, regions are
 // detected, and each line's mapped centroid picks its region class (the same
 // point-in-region rule as the scanned path). On full coverage the page is
-// reordered by the regions' reading-order keys, mirroring ocrAssembleRegions.
+// reordered by the regions' reading-order keys; partial coverage keeps the
+// native assembly order, which is already column-aware, where the scanned
+// path falls back to a plain OCR line order and therefore also orders
+// partial pages (ocrAssembleRegions).
 // Layout is an enhancement on this path: render or inference failures keep the
 // original assembly (classes nil), unlike the scanned path where OCR is the
 // only text source. Returns the possibly reordered lines and per-line region

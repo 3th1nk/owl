@@ -290,6 +290,43 @@ func TestScanPathLineOutsideRegion(t *testing.T) {
 	}
 }
 
+// TestScanPathLineOutsideRegionKeepsReadingOrder a line outside every region
+// (a stray label just beyond a region box) keeps body class and is ordered
+// with its nearest region: the model's reading order still applies to the page.
+func TestScanPathLineOutsideRegionKeepsReadingOrder(t *testing.T) {
+	stub := &stubOCR{lines: []OCRLine{
+		{Poly: [4][2]float64{{10, 8}, {50, 8}, {50, 20}, {10, 20}}, Text: "in A"},
+		{Poly: [4][2]float64{{10, 30}, {90, 30}, {90, 40}, {10, 40}}, Text: "in B"},
+		{Poly: [4][2]float64{{96, 30}, {99, 30}, {99, 40}, {96, 40}}, Text: "stray label"}, // 1 px right of region B
+	}}
+	// Region B reads first (OrderA 0), region A second.
+	layout := &stubLayout{regions: []LayoutRegion{
+		{Class: "text", Score: 0.9, Box: [4]float64{5, 5, 95, 20}, OrderA: 1},
+		{Class: "text", Score: 0.9, Box: [4]float64{5, 30, 95, 45}, OrderA: 0},
+	}}
+	doc, err := Parse(t.Context(), NewSource("scan.pdf", bytes.NewReader(buildScanPDFSize(t, 100, 50))),
+		WithOCR(stub), WithLayout(layout))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	texts := nodesOfType(doc, LabelText)
+	want := []string{"in B", "stray label", "in A"}
+	if len(texts) != len(want) {
+		t.Fatalf("body nodes = %d, want %d", len(texts), len(want))
+	}
+	for i, w := range want {
+		if texts[i].Text != w {
+			t.Errorf("body node %d = %q, want %q", i, texts[i].Text, w)
+		}
+	}
+	if _, ok := texts[1].Attrs["layout.class"]; ok {
+		t.Errorf("stray label must keep the body class, got %v", texts[1].Attrs)
+	}
+	if texts[0].Attrs["layout.class"] != "text" {
+		t.Errorf("covered line lost its layout class: %v", texts[0].Attrs)
+	}
+}
+
 // TestFormulaConsistent consistency guard: on overly small/truncated crops the
 // formula model can hallucinate LaTeX unrelated to the image; in that case reject
 // it (keep the original OCR text).
