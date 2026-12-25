@@ -131,6 +131,7 @@ Corpora and models are not bundled. Fetch scripts live in `tools/`:
 | readability test-pages | `tools/fetch-readability-pages.sh --verify` | `tools/readability-pages.sha256` |
 | olmOCR-Bench | `tools/fetch-olmocr-bench.sh --verify` | `tools/olmocr-bench.sha256` |
 | OmniDocBench v1.6 | `tools/fetch-omnidocbench.sh` | requires OpenDataLab credentials |
+| OmniParseBench v1.1 | `tools/fetch-omniparse-bench.sh --verify` | ~5GB; scorer via `omni-parse-bench` package |
 | arXiv heading sample | `tools/fetch_arxiv.py` | sampler |
 
 Example PDF text comparison:
@@ -165,3 +166,30 @@ implemented categories (baseline 0.421 as of 2026-12-15, **0.454** as of
 2026-12-24, re-measured with a cleared extraction cache after an earlier
 same-day 0.440 was found to reuse stale cache entries; CI regression gate
 0.40).
+
+## OmniParseBench v1.1 (text family)
+
+Corpus: OmniParseBench v1.1 (Datalab), 4,532 single pages / 57,697 pass-fail
+tests / 29 suites / 92 languages, graded with the official scorer
+(`omni-parse-bench` 1.13.2). The text family is directly comparable to the
+leaderboard's text-layer rows: pdftotext 36.2, pdftext 36.9. owl runs on
+Xeon Silver 4110 Linux (4 workers, SIMD) in two configurations: bare text
+layer, and `-ocr` (embedded PP-OCRv6 small tier).
+
+| Configuration | text score |
+|---|---|
+| owl, text layer only | **30.9** |
+| owl, `-ocr` | **49.5** |
+| pdftotext (reference, same scorer/dataset) | 36.2 |
+
+OCR rescues the image-bound suites where text-layer tools score near zero
+(docparsing_images 0.03 → 0.76, realdoc_pages 0.05 → 0.70, forms_filled
+0.03 → 0.68, books_bhl 0.07 → 0.69) and passes the digital-page suites where
+poppler's reading order loses (rotation_skew 0.74 vs 0.50, numbers_gov 0.85 vs
+0.73, multiling_finepdfs 0.53 vs 0.38). Remaining gaps against the text layer
+of poppler, each a measured target: `tables_derived` (owl `-ocr` 0.49 < bare
+0.70 < pdftotext 0.89 — OCR replacement hurts pages whose text layer already
+organizes tables), `tiny_plans` (0.28 vs bare 0.75 — tiny text degrades under
+page routing), `olmo_multi_column` (0.52 vs 0.69) and `large_format` (0.64 vs
+0.78). Fetch with `tools/fetch-omniparse-bench.sh`; grading needs the official
+scorer package and the dataset (see the script header).
