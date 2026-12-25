@@ -23,17 +23,20 @@ const (
 	csIndexed
 	csLab
 	csPattern
+	csSeparation
+	csDeviceN
 )
 
 // colorSpace is the color space parsed for image/color operators.
 type colorSpace struct {
 	kind    csKind
-	base    csKind // base color space of Indexed
-	comps   int    // components per pixel (1 for Indexed)
-	hival   int
-	palette []byte
-	palStep int
-	sub     *colorSpace // base color space of Pattern
+	base    csKind      // base color space of Indexed
+	comps   int         // components per pixel (1 for Indexed)
+	hival   int         // Indexed high value
+	palette []byte      // Indexed lookup table
+	palStep int         // Indexed bytes per palette entry
+	sub     *colorSpace // base color space of Pattern / alternate of Separation/DeviceN
+	tint    shadeFunc   // Separation/DeviceN tint transform (nil: gray fallback)
 }
 
 // decodedImage is decoded image pixels (straight RGBA) or a stencil mask.
@@ -138,6 +141,10 @@ func (r *renderer) parseColorSpaceDepth(obj syntax.Object, depth int) colorSpace
 				cs.palStep = 1
 			case csCMYK:
 				cs.palStep = 4
+			case csSeparation, csDeviceN:
+				// Palette entries are colors in the base space: Separation/DeviceN
+				// carry them in the alternate space's component count.
+				cs.palStep = base.comps
 			default:
 				cs.palStep = 3
 			}
@@ -148,8 +155,26 @@ func (r *renderer) parseColorSpaceDepth(obj syntax.Object, depth int) colorSpace
 			}
 			return cs
 		case "Separation":
+			// ISO 32000 8.6.6.6: tint values transform through the tint function
+			// into the alternate space; without a usable function, gray fallback
+			// (legacy behavior).
+			if len(t) >= 4 {
+				alt := r.parseColorSpaceDepth(t[2], depth+1)
+				fn, err := r.parseFunction(r.resolve(t[3]), depth+1)
+				if err == nil && fn != nil {
+					return colorSpace{kind: csSeparation, comps: 1, sub: &alt, tint: fn}
+				}
+			}
 			return colorSpace{kind: csGray, comps: 1}
 		case "DeviceN":
+			if len(t) >= 4 {
+				if arr, ok := r.resolve(t[1]).(syntax.Array); ok && len(arr) > 0 {
+					alt := r.parseColorSpaceDepth(t[2], depth+1)
+					if fn, err := r.parseFunction(r.resolve(t[3]), depth+1); err == nil && fn != nil {
+						return colorSpace{kind: csDeviceN, comps: len(arr), sub: &alt, tint: fn}
+					}
+				}
+			}
 			if len(t) >= 2 {
 				if arr, ok := r.resolve(t[1]).(syntax.Array); ok && len(arr) > 0 {
 					if len(arr) == 1 {

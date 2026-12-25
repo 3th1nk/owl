@@ -723,3 +723,31 @@ func TestRenderTransparencyGroupAlpha(t *testing.T) {
 }
 
 var _ = image.Rect
+
+// TestRenderSeparationTint covers Separation fill color: the tint value must
+// transform through the tint function into the alternate space (ISO 32000
+// 8.6.6.6). Before the tint transform was applied, `1 scn` painted as gray-1.0
+// (white), rendering black-separation text invisible (TAMReview corpus class).
+func TestRenderSeparationTint(t *testing.T) {
+	// Tint function: Type 2 exponential, C0=white, C1=black (tint 1 -> black).
+	fn := "/FunctionType 2 /Domain [0 1] /Range [0 1 0 1 0 1] /C0 [1 1 1] /C1 [0 0 0] /N 1"
+	content := `/Cs8 cs 1 scn
+10 10 30 30 re f
+0 scn
+60 10 30 30 re f
+`
+	objs := map[int][]byte{
+		1: []byte("<< /Type /Catalog /Pages 2 0 R >>"),
+		2: []byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+		3: []byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /ColorSpace << /Cs8 [/Separation /Black /DeviceRGB 5 0 R] >> >> /Contents 4 0 R >>"),
+		4: streamBody("", []byte(content)),
+		5: streamBody(fn, []byte("")),
+	}
+	pg, _ := renderTestPDF(t, objs, 72)
+	if got := px(pg, 25, 75); got.R > 64 || got.G > 64 || got.B > 64 {
+		t.Errorf("tint 1 (Black separation) should paint near-black, got %v", got)
+	}
+	if got := px(pg, 75, 75); got.R < 192 || got.G < 192 || got.B < 192 {
+		t.Errorf("tint 0 should paint white, got %v", got)
+	}
+}

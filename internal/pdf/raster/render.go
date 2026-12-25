@@ -515,6 +515,19 @@ func colorFromComponents(cs colorSpace, vals []float64) rgbColor {
 		return v
 	}
 	switch cs.kind {
+	case csSeparation, csDeviceN:
+		// ISO 32000 8.6.6.6/8.6.6.7: the component (tint) values transform
+		// through the tint function into the alternate space, which then
+		// converts as usual. Without a transform the gray fallback below applies.
+		if cs.tint != nil && cs.sub != nil {
+			out := make([]float64, cs.sub.comps)
+			in := make([]float64, cs.comps)
+			for i := 0; i < cs.comps && i < len(vals); i++ {
+				in[i] = clamp01(vals[i])
+			}
+			cs.tint.eval(in, out)
+			return colorFromComponents(*cs.sub, out)
+		}
 	case csRGB:
 		if len(vals) >= 3 {
 			return rgbColor{uint8(clamp01(vals[0])*255 + 0.5), uint8(clamp01(vals[1])*255 + 0.5), uint8(clamp01(vals[2])*255 + 0.5)}
