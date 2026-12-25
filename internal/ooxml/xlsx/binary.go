@@ -1,0 +1,238 @@
+package xlsx
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"unicode/utf16"
+
+	"github.com/3th1nk/owl/internal/ooxml"
+)
+
+// BIFF12 (MS-XLSB): record types use at most two 7-bit groups, lengths
+// at most four. Never allocate based on a stream's declared item counts.
+func records(ctx context.Context, data []byte, first, last int, visit func(int, []byte) error) error {
+	seen := false
+	for n := 0; len(data) > 0; n++ {
+		if n%1024 == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		id, k := binary.Uvarint(data)
+		if k <= 0 || k > 2 {
+			return errors.New("invalid record type")
+		}
+		data = data[k:]
+		size, k := binary.Uvarint(data)
+		if k <= 0 || k > 4 || size > uint64(len(data)-k) {
+			return io.ErrUnexpectedEOF
+		}
+		data = data[k:]
+		if n == 0 && int(id) != first {
+			return fmt.Errorf("expected opening record %#x, got %#x", first, id)
+		}
+		if seen {
+			return errors.New("data after closing record")
+		}
+		if int(id) == last {
+			seen = true
+		}
+		if err := visit(int(id), data[:size]); err != nil {
+			return fmt.Errorf("record %#x: %w", id, err)
+		}
+		data = data[size:]
+	}
+	if !seen {
+		return fmt.Errorf("missing closing record %#x", last)
+	}
+	return nil
+}
+
+func binaryPart(ctx context.Context, p *ooxml.Package, name string, first, last int, visit func(int, []byte) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	data, err := p.Part(name)
+	if err == nil {
+		err = records(ctx, data, first, last, visit)
+	}
+	if err != nil {
+		return fmt.Errorf("xlsb: %s: %w", name, err)
+	}
+	return nil
+}
+
+var little = binary.LittleEndian
+
+// wide reads XLWideString or XLNullableWideString, counting UTF-16 units.
+func wide(b []byte) (string, []byte, error) {
+	if len(b) < 4 {
+		return "", nil, io.ErrUnexpectedEOF
+	}
+	n := little.Uint32(b)
+	b = b[4:]
+	if n == 0xffffffff {
+		return "", b, nil
+	}
+	if n > 32767 || int(n) > len(b)/2 {
+		return "", nil, errors.New("invalid wide string length")
+	}
+	u := make([]uint16, n)
+	for i := range u {
+		u[i] = little.Uint16(b[i*2:])
+	}
+	return string(utf16.Decode(u)), b[2*n:], nil
+}
+
+func rich(b []byte) (string, error) {
+	if len(b) == 0 {
+		return "", io.ErrUnexpectedEOF
+	}
+	s, _, err := wide(b[1:]) // RichStr flags precede text; run formatting is not part of the value.
+	return s, err
+}
+
+// ReadBinary resolves the workbook through OPC, retaining sheet order and
+// using the same style and shared-string representation as the XML reader.
+func ReadBinary(ctx context.Context, p *ooxml.Package) (*Workbook, []string, *Styles, error) {
+	main, ok := p.ByKind(p.RootRels(), "officeDocument")
+	if !ok {
+		main = "xl/workbook.bin"
+	}
+	rels := p.RelsOf(main)
+	wb := &Workbook{}
+	bundleOffset := 8
+	byID := make(map[string]ooxml.Rel, len(rels))
+	for _, rel := range rels {
+		byID[rel.ID] = rel
+	}
+	err := binaryPart(ctx, p, main, 0x83, 0x84, func(id int, b []byte) error {
+		switch id {
+		case 0x80: // Excel 2007 Beta 2 uses a shorter BrtFileVersion and an extra field in BrtBundleSh.
+			if len(b) == 20 && b[0] == 4 && b[1] == 4 {
+				bundleOffset = 12
+			}
+		case 0x99: // BrtWbProp
+			if len(b) < 4 {
+				return io.ErrUnexpectedEOF
+			}
+			wb.Date1904 = b[0]&1 != 0
+		case 0x9c: // BrtBundleSh
+			if len(b) < bundleOffset {
+				return io.ErrUnexpectedEOF
+			}
+			rid, rest, err := wide(b[bundleOffset:])
+			if err != nil {
+				return err
+			}
+			name, _, err := wide(rest)
+			if err != nil {
+				return err
+			}
+			rel, ok := byID[rid]
+			if !ok || rel.External || rel.Kind() != "worksheet" {
+				return nil
+			}
+			entry := &SheetEntry{Name: name, Path: rel.Target}
+			switch little.Uint32(b) {
+			case 1:
+				entry.State = "hidden"
+			case 2:
+				entry.State = "veryHidden"
+			}
+			if len(wb.Sheets) >= 20000 {
+				return errors.New("too many sheets")
+			}
+			wb.Sheets = append(wb.Sheets, entry)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if len(wb.Sheets) == 0 {
+		return nil, nil, nil, errors.New("xlsb: no worksheet relationships")
+	}
+	var shared []string
+	part := func(kind string) string {
+		if target, ok := p.ByKind(rels, kind); ok {
+			return target
+		}
+		return "xl/" + kind + ".bin"
+	}
+	if name := part("sharedStrings"); p.Has(name) {
+		err = binaryPart(ctx, p, name, 0x9f, 0xa0, func(id int, b []byte) error {
+			if id != 0x13 {
+				return nil
+			}
+			if len(shared) >= maxCells {
+				return errors.New("too many shared strings")
+			}
+			text, err := rich(b)
+			if err == nil {
+				shared = append(shared, text)
+			}
+			return err
+		})
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	styles := &Styles{Date1904: wb.Date1904, numFmts: map[uint64]string{}}
+	if name := part("styles"); p.Has(name) {
+		inCells := false
+		err = binaryPart(ctx, p, name, 0x116, 0x117, func(id int, b []byte) error {
+			switch id {
+			case 0x269:
+				inCells = true
+			case 0x26a:
+				inCells = false
+			case 0x2f: // BrtXF: only cell XFs are indexed by cells.
+				if !inCells {
+					return nil
+				}
+				if len(b) < 6 {
+					return io.ErrUnexpectedEOF
+				}
+				if len(styles.xfFmtIDs) >= 65536 {
+					return errors.New("too many cell formats")
+				}
+				styles.xfFmtIDs = append(styles.xfFmtIDs, uint64(little.Uint16(b[2:])))
+				styles.xfFontIDs = append(styles.xfFontIDs, int(little.Uint16(b[4:])))
+			case 0x2c: // BrtFmt
+				if len(b) < 2 {
+					return io.ErrUnexpectedEOF
+				}
+				code, _, err := wide(b[2:])
+				if err != nil {
+					return err
+				}
+				styles.numFmts[uint64(little.Uint16(b))] = code
+			case 0x2b: // BrtFont
+				if len(b) < 21 {
+					return io.ErrUnexpectedEOF
+				}
+				if len(styles.fonts) >= 65536 {
+					return errors.New("too many fonts")
+				}
+				name, _, err := wide(b[21:])
+				if err != nil {
+					return err
+				}
+				styles.fonts = append(styles.fonts, FontStyle{
+					Name: name, Size: float64(little.Uint16(b)) / 20,
+					Bold: little.Uint16(b[4:]) >= 700 || b[2]&1 != 0, Italic: b[2]&2 != 0,
+				})
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	styles.indexFormats()
+	return wb, shared, styles, nil
+}

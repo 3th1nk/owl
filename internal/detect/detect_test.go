@@ -30,6 +30,8 @@ func TestSniffMagic(t *testing.T) {
 	}{
 		{"pdf magic", []byte("%PDF-1.7\n..."), PDF},
 		{"docx parts", zipBytes(t, "word/document.xml", "[Content_Types].xml"), DOCX},
+		{"xlsb parts", zipBytes(t, "xl/styles.bin", "xl/workbook.bin"), XLSB},
+		{"xlsx with macros", zipBytes(t, "xl/vbaProject.bin", "xl/workbook.xml"), XLSX},
 		{"xlsx parts", zipBytes(t, "xl/workbook.xml", "[Content_Types].xml"), XLSX},
 		{"pptx parts", zipBytes(t, "ppt/slides/slide1.xml", "[Content_Types].xml"), PPTX},
 		{"plain zip is not OOXML", zipBytes(t, "misc/data.txt"), Unknown},
@@ -51,6 +53,7 @@ func TestSniffExtension(t *testing.T) {
 	}{
 		{"manual.pdf", PDF},
 		{"manual.docx", DOCX},
+		{"sales.XLSB", XLSB},
 		{"manual.md", Markdown},
 		{"manual.markdown", Markdown},
 		{"manual.csv", CSV},

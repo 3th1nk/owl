@@ -261,13 +261,17 @@ func ParseStyles(data []byte, date1904 bool) *Styles {
 		return nil
 	})
 	// Format codes are evaluated once after parsing; Styles is not modified while reading worksheets.
+	s.indexFormats()
+	return s
+}
+
+func (s *Styles) indexFormats() {
 	s.formats = map[uint64]*excelFormat{}
 	for _, id := range s.xfFmtIDs {
 		if _, ok := s.formats[id]; !ok {
 			s.formats[id] = s.parseFormatID(id)
 		}
 	}
-	return s
 }
 
 // parseXMLBoolDefaultTrue parses an OOXML boolean attribute (<b/> defaults to
