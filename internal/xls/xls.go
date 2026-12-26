@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -45,15 +46,15 @@ type Cell struct {
 
 // Sheet is a worksheet (including chart sheets).
 type Sheet struct {
-	Name   string
-	Hidden bool
-	Rows   int
-	Cols   int
+	Name          string
+	Hidden        bool
+	Rows          int
+	Cols          int
 	HiddenRows    []int
 	HiddenColumns []int
-	Cells  [][]Cell
-	Images []Image
-	Charts []ChartTable
+	Cells         [][]Cell
+	Images        []Image
+	Charts        []ChartTable
 }
 
 const (
@@ -115,14 +116,14 @@ type xlsCellNote struct {
 }
 
 type sheetBuilder struct {
-	cells  map[int]map[int]rawCell
-	merges [][4]int // r1, r2, c1, c2
+	cells      map[int]map[int]rawCell
+	merges     [][4]int // r1, r2, c1, c2
 	hiddenRows map[int]bool
 	hiddenCols map[int]bool
-	links  map[[2]int]string
-	images []Image
-	charts []xlsChartSpec
-	notes  []xlsCellNote
+	links      map[[2]int]string
+	images     []Image
+	charts     []xlsChartSpec
+	notes      []xlsCellNote
 }
 
 // Parse parses a Workbook stream (BIFF8 or BIFF5).
@@ -671,10 +672,10 @@ func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, fonts []F
 	}
 	sh := Sheet{Name: name, Hidden: hidden, Images: sb.images}
 	for row := range sb.hiddenRows {
-		sh.HiddenRows = append(sh.HiddenRows, row + 1)
+		sh.HiddenRows = append(sh.HiddenRows, row+1)
 	}
 	for col := range sb.hiddenCols {
-		sh.HiddenColumns = append(sh.HiddenColumns, col + 1)
+		sh.HiddenColumns = append(sh.HiddenColumns, col+1)
 	}
 	sort.Ints(sh.HiddenRows)
 	sort.Ints(sh.HiddenColumns)
