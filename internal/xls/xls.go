@@ -34,6 +34,9 @@ type Cell struct {
 	RowSpan       int
 	ColSpan       int
 	Header        bool
+	HiddenRow     bool
+	HiddenColumn  bool
+	DataType      string
 	Style         *Font
 	Link          string // hyperlink URL (HLINK record)
 	Comment       string // cell comment (NOTE + OBJ/TXO)
@@ -46,6 +49,8 @@ type Sheet struct {
 	Hidden bool
 	Rows   int
 	Cols   int
+	HiddenRows    []int
+	HiddenColumns []int
 	Cells  [][]Cell
 	Images []Image
 	Charts []ChartTable
@@ -72,6 +77,8 @@ const (
 	recString      = 0x0207
 	recBoolErr     = 0x0205
 	recMergedCells = 0x00E5
+	recColInfo     = 0x007D
+	recRow         = 0x0208
 	recFilePass    = 0x002F
 	recCodePage    = 0x0042
 )
@@ -110,6 +117,8 @@ type xlsCellNote struct {
 type sheetBuilder struct {
 	cells  map[int]map[int]rawCell
 	merges [][4]int // r1, r2, c1, c2
+	hiddenRows map[int]bool
+	hiddenCols map[int]bool
 	links  map[[2]int]string
 	images []Image
 	charts []xlsChartSpec
@@ -523,6 +532,25 @@ func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFm
 					}
 				}
 			}
+		case recRow:
+			if len(data) >= 14 {
+				row := int(binary.LittleEndian.Uint16(data))
+				flags := binary.LittleEndian.Uint16(data[12:])
+				if flags&(1<<5) != 0 {
+					sb.hiddenRows[row] = true
+				}
+			}
+		case recColInfo:
+			if len(data) >= 12 {
+				first := int(binary.LittleEndian.Uint16(data))
+				last := int(binary.LittleEndian.Uint16(data[2:]))
+				flags := binary.LittleEndian.Uint16(data[8:])
+				if flags&1 != 0 && last >= first {
+					for col := first; col <= last; col++ {
+						sb.hiddenCols[col] = true
+					}
+				}
+			}
 		case recHLink:
 			applyHLink(sb, data)
 		case recNote:
@@ -642,6 +670,14 @@ func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, fonts []F
 		}
 	}
 	sh := Sheet{Name: name, Hidden: hidden, Images: sb.images}
+	for row := range sb.hiddenRows {
+		sh.HiddenRows = append(sh.HiddenRows, row + 1)
+	}
+	for col := range sb.hiddenCols {
+		sh.HiddenColumns = append(sh.HiddenColumns, col + 1)
+	}
+	sort.Ints(sh.HiddenRows)
+	sort.Ints(sh.HiddenColumns)
 	if maxRow < 0 || maxCol < 0 {
 		return sh
 	}
@@ -683,7 +719,11 @@ func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, fonts []F
 		if m := sb.cells[r]; m != nil {
 			for c, raw := range m {
 				if c <= maxCol {
-					row[c] = Cell{Text: raw.text, Style: fontFor(raw.xf)}
+					dataType := "text"
+					if raw.isValue {
+						dataType = "number"
+					}
+					row[c] = Cell{Text: raw.text, Style: fontFor(raw.xf), DataType: dataType, HiddenRow: sb.hiddenRows[r], HiddenColumn: sb.hiddenCols[c]}
 				}
 			}
 		}
