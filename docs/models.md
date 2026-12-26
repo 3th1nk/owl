@@ -80,10 +80,10 @@ coordinates already in source-image pixels), 25 classes in the same order as V2,
 Single-variable scanned-page eval (2026-12-25, OmniDocBench 1651 pages, V2 baseline
 protocol, V2 MinerU thresholds): V3 regressed text Edit 0.1562 (V2 0.1156) and reading
 order 0.2616 (0.2288) with table/structure/formula within noise; digital-page heading
-routing is equivalent (81.5% / 98.9%, see benchmarks.md). V2 stays the recommended
-default for the scanned-page pipeline; a threshold retune is the known caveat (this run
-reused the V2 MinerU thresholds while V3 upstream draws at 0.5, so the score split may
-shift with per-generation calibration).
+routing is equivalent (81.5% / 98.9%, see benchmarks.md). PP-DocLayoutV4 is the
+recommended layout model for the scanned-page pipeline (see 1c); a threshold retune is
+the known caveat for V3 (this run reused the V2 MinerU thresholds while V3 upstream
+draws at 0.5, so the score split may shift with per-generation calibration).
 
 ### 1c. Layout detection — PP-DocLayoutV4 (via manifest)
 
@@ -102,7 +102,9 @@ Two deliberate differences from upstream, because owl consumes the region list i
 
 Verified 2026-12-26: the graph converts with onnx-gomlx `fee1cb38` (the `EyeLike` op of gomlx/onnx-gomlx#169) and matches onnxruntime on identical inputs (three pages: corners within 0.01 px, relation logits within 3e-3, query indices exact); the decoder reproduces the upstream post-processing executed verbatim on 31 sample pages (1034 boxes above the 0.3 threshold, 3 to 300 per page) under the rules above, ten of which are committed as regression fixtures in `ocr/testdata/layout_detr`; with the bare module default of 0.5 the same pages keep 911 boxes and leave more OCR lines outside every region. Upstream has no fused-output V4 export and no plan for one (verified 2026-12-24: the official consumption path for this ONNX is the paddleocr Python pipeline, which performs the post-processing host-side), so the host-side decoder is the only adoption path.
 
-Single-variable scanned-page eval (2026-12-26, a 240-page stratified random subset of OmniDocBench v1.6: 2532 text blocks, 628 titles, 84 tables, 249 isolated equations; same binary and OCR models for both arms, the layout model the only variable; run on an Apple M4 development machine with a non-SIMD build, so it is an accuracy check and not the Linux full-corpus protocol of [benchmarks.md](benchmarks.md)): V4 against the PP-DocLayoutV2 default scores text Edit distance 0.1073 against 0.1257 (paired difference -0.018, 95% bootstrap interval [-0.037, -0.001]; V4 better on 26 pages, V2 on 7), reading order 0.2185 against 0.2520 (-0.034, [-0.054, -0.016]; 22 against 5), table TEDS 0.8060 against 0.8027 and structure TEDS 0.8931 against 0.8798 (both within noise at 84 tables) and formula Edit distance 0.7643 for both (formula model off, so neither arm emits formula blocks and the metric reflects the missed formulas only). The text gains concentrate on newspaper (-0.11), magazine (-0.06) and research-report (-0.04) pages; V4 is slightly behind on academic literature (+0.02) and slides (+0.02). Two loss modes were traced: a slide title labeled `header` is dropped as furniture (one page), and a single OCR line outside every region (a chart axis label just beyond its quad) makes the whole page fall back to OCR line order, discarding a reading order that V4 had got right. V2 stays the recommended default until a full-corpus run confirms the subset result.
+Single-variable scanned-page eval (2026-12-26, a 240-page stratified random subset of OmniDocBench v1.6: 2532 text blocks, 628 titles, 84 tables, 249 isolated equations; same binary family and OCR models for every arm, the layout model and the scanned-page reading-order rule the only variables; run on an Apple M4 development machine with a non-SIMD build, so it is an accuracy check and not the Linux full-corpus protocol of [benchmarks.md](benchmarks.md), whose published baseline predates the reading-order change). With OCR lines outside every region ordered by their nearest region (the current rule), V4 against the PP-DocLayoutV2 default scores text Edit distance 0.0747 against 0.0746 (paired difference +0.0001, 95% bootstrap interval [-0.008, +0.009]) and reading order 0.1929 against 0.2052 (-0.012, [-0.022, -0.004]; V4 better on 17 pages, V2 on 6); table TEDS 0.8060 against 0.8027 and structure TEDS 0.8931 against 0.8798 are within noise at 84 tables, and formula Edit distance is 0.7643 for every arm (formula model off, so no formula blocks are emitted and the metric reflects the missed formulas only). Under the earlier full-coverage gate, which left 27 V4 pages and 43 V2 pages of this subset in OCR line order, V4 had led by 0.018 on text and 0.034 on reading order; most of that lead came from V4 covering more pages, not from a better order. One traced V4 loss mode remains: a slide title labeled `header` is dropped as furniture (one page).
+
+Full-corpus confirmation (2026-12-26, OmniDocBench 1651 pages, Linux test machine, the same binary for both arms, nearest-region rule): text Edit distance 0.0720 against the V2 default's 0.0768 (paired difference -0.005, 95% bootstrap interval [-0.008, -0.002]), reading order 0.1771 against 0.1904 (-0.013, [-0.018, -0.008]), table TEDS 0.7529 against 0.7341 (+0.019, [+0.008, +0.030]), structure TEDS 0.8427 against 0.8282 and table Edit distance 0.1645 against 0.1738 -- every quality metric favors V4. The V4 export is also smaller (130.5 MiB against V2's 204 MiB) and ran the corpus faster (3h00m against 3h08m). PP-DocLayoutV4 is the recommended layout model for the scanned-page pipeline; V2 remains the embedded default profile for a bare `layout.onnx` without a manifest.
 
 ### 2. Formula recognition — PP-FormulaNet_plus-M
 
@@ -177,7 +179,9 @@ model, 4 workers; Linux; identical binary and protocol per tier, 2026-12-18/25 r
 The medium tier is dominated: lower quality on every metric at ~6x the small tier's
 latency (its 98 per-page timeouts at the 900 s cap are included as missing pages). The
 tiny tier trades a small text/table regression for ~0.5x latency; the small tier stays
-the default.
+the default. These tier numbers were measured before the 2026-12-26 nearest-region
+reading-order change (which improves text and reading order for the scanned pipeline, see
+[benchmarks.md](benchmarks.md)) and were not re-run per tier.
 
 ## Evaluation corpora (not distributed)
 

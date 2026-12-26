@@ -59,28 +59,35 @@ successfully (all 37 failures are corrupt ZIP archives). Readability title accur
 ## OmniDocBench v1.6 (end-to-end OCR pipeline)
 
 Corpus: OmniDocBench v1.6, 1651 pages (image-only scanned pages). Evaluated with the
-official `omnidocbench-eval` 1.6.0 in `content_list` output mode, idle machine, Linux
-(4 workers; 3h05m per export format in the 2026-12-24 refresh, 4h38m in the 2026-12-18
-baseline). Lower is better for Edit distance / reading order; higher is better for TEDS.
+official `omnidocbench-eval` 1.6.0 in `content_list` and HTML output modes, idle machine,
+Linux (4 workers; each of the four 2026-12-26 arms ran 3h00m-3h08m). Lower is better for
+Edit distance / reading order; higher is better for TEDS.
 
-OCR model tiers (identical binary/protocol per tier, 2026-12-18/25 runs; full table in
+OCR model tiers (identical binary/protocol per tier, 2026-12-18/25 runs, before the
+2026-12-26 reading-order change and not re-run per tier; full table in
 [models.md](models.md)): tiny 0.1176 text / 0.7300 TEDS / 0.2204 order at 0.5x latency,
 small 0.1144 / 0.7341 / 0.2283 (default), medium 0.1510 / 0.6713 / 0.2542 at ~6x latency
 with 98 per-page timeouts -- medium is dominated; small stays the default.
 
 | Metric | content_list | HTML |
 |---|---|---|
-| `text_block` Edit distance | **0.1156** | 0.1145 |
-| Reading order Edit distance | **0.2288** | 0.2284 |
-| Table TEDS (end-to-end) | **0.7341** | 0.7341 |
-| Table structure TEDS | **0.8282** | 0.8282 |
-| Table Edit distance | **0.1738** | 0.1738 |
-| Formula Edit distance | 0.7922 | 0.7922 |
+| `text_block` Edit distance | **0.0720** | **0.0718** |
+| Reading order Edit distance | **0.1771** | **0.1768** |
+| Table TEDS (end-to-end) | **0.7529** | **0.7529** |
+| Table structure TEDS | **0.8427** | **0.8427** |
+| Table Edit distance | **0.1645** | **0.1645** |
+| Formula Edit distance | 0.7927 | 0.7927 |
 
-Refreshed 2026-12-24 at the glyph xy-cut / ruled-table / onnx-gomlx inference batch:
-tables and formulas are unchanged (the ruled-table work targets the digital-PDF vector
-path, which this scanned-page benchmark does not exercise), and text/reading-order moved
-within the evaluator-noise band noted below.
+Refreshed 2026-12-26 with the nearest-region reading-order rule (an OCR line outside
+every layout region joins its nearest region for ordering instead of discarding the
+model's order for the whole page) and PP-DocLayoutV4 as the recommended layout model;
+both columns are the V4 arms on one binary, in the two export formats. The V2 controls
+under the same protocol score 0.0768 text / 0.1904 order / 0.7341 TEDS / 0.8282 structure
+/ 0.1738 table Edit (`content_list`) and 0.0765 / 0.1902 / the same table scores (HTML) --
+every quality metric favors V4, with paired bootstrap intervals excluding zero. Against
+the 2026-12-18/24 baselines the rule change alone, measured on the V2 controls, accounts
+for text -0.038 to -0.039 and reading order -0.038 in both formats; table and formula
+scores are unchanged.
 
 Notes:
 
@@ -98,17 +105,17 @@ Notes:
 - Text and reading-order scores can vary by ±0.005 due to evaluator timeout behavior on a
   small number of very dense pages.
 
-Layout model check on a 240-page stratified subset (2026-12-26, sampled by data source; development machine, Apple M4 with 4 performance and 6 efficiency cores, macOS, non-SIMD build): an accuracy-only single-variable comparison, not comparable with the Linux full-corpus baseline above. Same binary and OCR models for both arms; the layout model is the only variable (PP-DocLayoutV4 via manifest at threshold 0.3 against the PP-DocLayoutV2 default, see [models.md](models.md)).
+Layout model and reading-order check on a 240-page stratified subset (2026-12-26, sampled by data source; development machine, Apple M4 with 4 performance and 6 efficiency cores, macOS, non-SIMD build): an accuracy-only comparison that is not comparable with the Linux full-corpus baseline above, which predates the ordering change described here. The same binary family and OCR models serve every arm; the variables are the layout model (PP-DocLayoutV4 via manifest at threshold 0.3 against the PP-DocLayoutV2 default, see [models.md](models.md)) and the reading-order rule of the scanned-page path. Under the strict rule the model's reading order is applied only when every OCR line falls inside a region; under the nearest-region rule, the current behavior, a line outside every region joins its nearest region for ordering.
 
-| Metric (240 pages) | PP-DocLayoutV4 | PP-DocLayoutV2 |
-|---|---|---|
-| `text_block` Edit distance | **0.1073** | 0.1257 |
-| Reading order Edit distance | **0.2185** | 0.2520 |
-| Table TEDS (84 tables) | 0.8060 | 0.8027 |
-| Table structure TEDS | 0.8931 | 0.8798 |
-| Formula Edit distance (formula model off) | 0.7643 | 0.7643 |
+| Metric (240 pages) | V2 strict | V2 nearest-region | V4 strict | V4 nearest-region |
+|---|---|---|---|---|
+| `text_block` Edit distance | 0.1257 | **0.0746** | 0.1073 | **0.0747** |
+| Reading order Edit distance | 0.2520 | 0.2052 | 0.2185 | **0.1929** |
+| Table TEDS (84 tables) | 0.8027 | 0.8027 | 0.8060 | 0.8060 |
+| Table structure TEDS | 0.8798 | 0.8798 | 0.8931 | 0.8931 |
+| Formula Edit distance (formula model off) | 0.7643 | 0.7643 | 0.7643 | 0.7643 |
 
-Paired per-page bootstrap: text -0.018 [-0.037, -0.001] and reading order -0.034 [-0.054, -0.016] favor V4; the two table metrics are within noise. V4 is better on 26 pages and V2 on 7 for text, 22 against 5 for reading order, the rest tied.
+Strict coverage left 43 of 240 pages (V2) and 27 (V4) in OCR line order, 19 of the V4 pages for a single uncovered line. Paired per-page bootstrap against the strict rule: V2 text -0.051 [-0.076, -0.030] (23 pages better, 1 worse) and reading order -0.047 [-0.071, -0.026] (21 against 2); V4 text -0.033 [-0.053, -0.015] (14 against 0) and reading order -0.026 [-0.043, -0.011] (11 against 0). Output on the 410 fully covered page runs is identical under both rules. With the nearest-region rule the two models tie on text (+0.0001 [-0.008, +0.009]) and V4 leads on reading order (-0.012 [-0.022, -0.004]).
 
 ## PDF page rendering
 

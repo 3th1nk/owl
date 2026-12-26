@@ -187,9 +187,9 @@ owl -format docx -o book.docx document.epub
 
 ## 模型与资源
 
-默认 OCR/表格模型内嵌在二进制中，零配置可用。版面检测（PP-DocLayoutV2）、公式识别
-（PP-FormulaNet_plus-M）与多语言 PP-OCRv5 识别模型需另行下载，清单记录了 SHA-256 校验值。
-来源、约定文件名与加载选项见 [docs/models.md](docs/models.md)。
+默认 OCR/表格模型内嵌在二进制中，零配置可用。版面检测（扫描页推荐 PP-DocLayoutV4，V2/V3
+经清单同样支持）、公式识别（PP-FormulaNet_plus-M）与多语言 PP-OCRv5 识别模型需另行下载，
+清单记录了 SHA-256 校验值。来源、约定文件名与加载选项见 [docs/models.md](docs/models.md)。
 
 ## 基准
 
@@ -198,7 +198,7 @@ owl -format docx -o book.docx document.epub
 | PDF 文本路径（pdf.js 语料 1127 文件） | 不崩溃率 98.1%；双侧有文本 410 文件相对 poppler trigram 覆盖 93.8% / 相似度 82.0% |
 | 标题层级（arXiv 150 篇） | 覆盖率 66.6%，命中层级精确一致 97.4% |
 | OOXML 解析（POI test-data 582 件） | 成功率 93.6%（失败全部为损坏 ZIP） |
-| OmniDocBench v1.6（1651 页，content_list） | text Edit 0.1144 · 读序 0.2283 · 表 TEDS 0.7341（结构 0.8282） |
+| OmniDocBench v1.6（1651 页，content_list，PP-DocLayoutV4） | text Edit 0.0720 · 读序 0.1771 · 表 TEDS 0.7529（结构 0.8427） |
 | PDF 渲染（pdf.js 语料） | 首页 1106/1106 全部成功；全页验证 1985/1985 页零失败 |
 
 口径、各语料细节与复现命令见 [docs/benchmarks.md](docs/benchmarks.md)。
