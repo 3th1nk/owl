@@ -53,6 +53,7 @@ type Options struct {
 	RecScoreThresh float64
 	RecBatchSize   int
 	ClsBatchSize   int
+	ClsThresh      float64
 
 	// TableSideLen is the input side-length cap for table structure
 	// recognition (official default 488; narrow tall tables improve with higher
@@ -78,6 +79,7 @@ func defaultOptions() Options {
 		RecScoreThresh:      0.0,
 		RecBatchSize:        6,
 		ClsBatchSize:        6,
+		ClsThresh:           0.9,
 	}
 }
 
@@ -188,6 +190,11 @@ func WithClsBatchSize(n int) Option {
 	return func(o *Options) { o.ClsBatchSize = n }
 }
 
+// WithClsThresh sets the confidence threshold required to rotate a text line 180 degrees (official cls_thresh, default 0.9).
+func WithClsThresh(v float64) Option {
+	return func(o *Options) { o.ClsThresh = v }
+}
+
 // WithThreads limits the number of inference threads (official cpu_threads;
 // 0 means unlimited, sized to physical cores). Effective only for the go backend.
 func WithThreads(n int) Option {
@@ -195,10 +202,11 @@ func WithThreads(n int) Option {
 }
 
 // WithBackend selects the inference backend (compute registration name,
-// optionally with ":config"; default "go", the gobackend CPU path). "mps" is
-// the optional GPU backend on darwin (Apple MPSGraph/Metal, via
-// gomlx/go-darwinml); "cuda" is the optional GPU backend on Linux (amd64/arm64)
-// and Windows (amd64) (pure Go, via gomlx/compute-cuda). Any other unregistered
+// optionally with ":config"; when omitted/empty, New prefers "cuda" and falls
+// back to "go", the gobackend CPU path). "mps" is the optional GPU backend on
+// darwin (Apple MPSGraph/Metal, via gomlx/go-darwinml); "cuda" is the optional
+// GPU backend on Linux (amd64/arm64) and Windows (amd64) (pure Go, via
+// gomlx/compute-cuda). Any explicitly requested unregistered or unavailable
 // backend fails at construction.
 //
 // This option covers only one axis: the execution backend of the same engine;
@@ -239,6 +247,9 @@ func (o *Options) validate() error {
 	}
 	if o.ClsBatchSize <= 0 {
 		return errInvalid("ClsBatchSize must be positive")
+	}
+	if o.ClsThresh < 0 || o.ClsThresh > 1 {
+		return errInvalid("ClsThresh must be in [0,1]")
 	}
 	if o.Threads < 0 {
 		return errInvalid("Threads must not be negative")

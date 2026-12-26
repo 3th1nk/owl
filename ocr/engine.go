@@ -30,8 +30,9 @@ type Line struct {
 
 // Engine is the PP-OCRv6 small three-model inference engine.
 type Engine struct {
-	opts  Options
-	chars []string
+	opts          Options
+	activeBackend string
+	chars         []string
 
 	backend compute.Backend
 
@@ -63,12 +64,23 @@ func New(opts ...Option) (*Engine, error) {
 	if err := o.validate(); err != nil {
 		return nil, err
 	}
+	// If no backend was explicitly specified, prefer CUDA and fall back to CPU ("go").
+	if o.Backend == "" {
+		if cudaEng, err := newWithBackend(o, "cuda"); err == nil {
+			return cudaEng, nil
+		}
+		return newWithBackend(o, "go")
+	}
+	return newWithBackend(o, o.Backend)
+}
+
+func newWithBackend(o Options, backendSpec string) (*Engine, error) {
 	e := &Engine{
 		opts:     o,
 		detCache: map[[2]int]*infer.Exec{},
 		recCache: map[int]*infer.Exec{},
 	}
-	name := backendName(o.Backend)
+	name := backendName(backendSpec)
 	if name == "" {
 		name = "go"
 	}
@@ -81,12 +93,13 @@ func New(opts ...Option) (*Engine, error) {
 		}
 		b, err = gobackendNew(cfg)
 	} else {
-		b, err = newComputeBackend(o.Backend)
+		b, err = newComputeBackend(backendSpec)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("ocr: inference backend: %w", err)
 	}
 	e.backend = b
+	e.activeBackend = name
 	// Character table: blank + dict lines + space (CTCLabelDecode layout).
 	// An external recognition model (multilingual) carries its own character
 	// table and takes precedence: users only need to ship the onnx, and
@@ -219,9 +232,12 @@ func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
 		keep = append(keep, poly)
 	}
 
-	// Orientation classification
+	// Orientation classification (official PaddleOCR ClsPostProcess uses thresh=0.9
+	// for 180-degree rotation so uncertain ~0.5 scores on short/symmetric tokens stay upright).
 	if e.opts.TextlineOrientation && len(crops) > 0 {
 		angles := make([]int, 0, len(crops))
+		scores180 := make([]float32, 0, len(crops))
+		uprightCount := 0
 		bs := e.opts.ClsBatchSize
 		for s := 0; s < len(crops); s += bs {
 			t := s + bs
@@ -238,17 +254,26 @@ func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
 			n := t - s
 			steps := len(f) / n
 			for k := 0; k < n; k++ {
-				best, bi := float32(-1), 0
-				for c2 := 0; c2 < 2; c2++ {
-					if v := f[k*steps+c2]; v > best {
-						best, bi = v, c2
-					}
+				p0, p1 := f[k*steps], f[k*steps+1]
+				angle := 0
+				if p1 > p0 && p1 >= float32(e.opts.ClsThresh) {
+					angle = 1
+				} else {
+					uprightCount++
 				}
-				angles = append(angles, bi)
+				angles = append(angles, angle)
+				scores180 = append(scores180, p1)
 			}
 		}
+		// Page-level upright consensus: when >=85% of lines on a multi-line page are
+		// upright, require very high confidence (>=0.98) before flipping an isolated
+		// horizontal box upside-down.
+		pageUpright := len(crops) >= 10 && float64(uprightCount)/float64(len(crops)) >= 0.85
 		for i := range crops {
 			if angles[i] == 1 {
+				if pageUpright && scores180[i] < 0.98 && crops[i].W >= crops[i].H {
+					continue
+				}
 				crops[i] = imops.Rot180(crops[i])
 			}
 		}
@@ -411,6 +436,11 @@ func flatF32(t *tensors.Tensor) ([]float32, error) {
 		out = flat.([]float32)
 	})
 	return out, err
+}
+
+// Backend returns the active inference backend registration name (e.g. "cuda", "go", "mps").
+func (e *Engine) Backend() string {
+	return e.activeBackend
 }
 
 // RecognizePage implements the root-package owl.OCR interface: recognizes a

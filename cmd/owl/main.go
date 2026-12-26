@@ -23,7 +23,7 @@ func main() {
 	renderDPI := flag.Int("render-dpi", 0, "rasterization DPI for scanned-page OCR (default 200; only applies to mixed/multi-image pages needing full-page rendering)")
 	ocrModelDir := flag.String("ocr-model-dir", "", "OCR model directory (det.onnx/rec.onnx/cls.onnx/dict.txt; default uses embedded small weights)")
 	ocrRecModelDir := flag.String("ocr-rec-model-dir", "", "recognition model directory (rec.onnx; for multilingual recognition, takes precedence over the rec.onnx in -ocr-model-dir; the model carries its own character table so no dict.txt is needed; det/cls keep embedded weights)")
-	ocrBackend := flag.String("ocr-backend", "", "OCR inference backend (compute registered name, e.g. mps, cuda; default go=gobackend CPU)")
+	ocrBackend := flag.String("ocr-backend", "", "OCR inference backend (compute registered name, e.g. cuda, go, mps; default prefers cuda and falls back to go CPU)")
 	layoutModelDir := flag.String("layout-model-dir", "", "layout model directory (layout.onnx, official PP-DocLayoutV2 ONNX; when set, scanned pages/images are assembled by layout region: region routing, heading promotion, reading order)")
 	formulaModelDir := flag.String("formula-model-dir", "", "formula model directory (formula.onnx + tokenizer.json, PP-FormulaNet_plus-M; requires -layout-model-dir; display_formula regions emit LaTeX blocks, inline_formula regions are written back into the line text)")
 	altText := flag.Bool("alt", true, "emit Tagged PDF /Alt alternative text (readable descriptions of images/formulas) as body content")
