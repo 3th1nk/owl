@@ -10,6 +10,7 @@ const (
 	FormatPDF      = detect.PDF
 	FormatDOCX     = detect.DOCX
 	FormatXLSX     = detect.XLSX
+	FormatXLSB     = detect.XLSB
 	FormatPPTX     = detect.PPTX
 	FormatHTML     = detect.HTML
 	FormatMarkdown = detect.Markdown

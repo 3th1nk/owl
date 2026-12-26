@@ -165,7 +165,7 @@ Useful flags: `-format text|md|html|epub|docx|pdf|content_list|json`, `-ocr`,
 | Input | Formats |
 |---|---|
 | PDF | Digital text path (encryption R2–R6, xref recovery, fonts/CMaps, tagged structure tree, tables, multi-column reading order) and scanned pages via OCR |
-| Office (OOXML) | DOCX, XLSX, PPTX |
+| Office (OOXML) | DOCX, XLSX, XLSB (cached formula values), PPTX |
 | Office (legacy binary) | DOC, XLS (BIFF5/BIFF8), PPT |
 | OpenDocument | ODT, ODS, ODP |
 | Markup / text | HTML (Readability + DOM fallback), Markdown, TXT, CSV, TSV, RTF |

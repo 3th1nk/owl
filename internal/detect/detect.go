@@ -18,6 +18,7 @@ const (
 	PDF      Format = "pdf"
 	DOCX     Format = "docx"
 	XLSX     Format = "xlsx"
+	XLSB     Format = "xlsb"
 	PPTX     Format = "pptx"
 	HTML     Format = "html"
 	Markdown Format = "markdown"
@@ -47,7 +48,7 @@ func Sniff(name string, data []byte) Format {
 		return f
 	}
 	switch ext {
-	case "pdf", "docx", "xlsx", "pptx", "html", "htm", "xhtml", "md", "markdown", "csv", "tsv", "txt",
+	case "pdf", "docx", "xlsx", "xlsb", "pptx", "html", "htm", "xhtml", "md", "markdown", "csv", "tsv", "txt",
 		"jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp",
 		"rtf", "mht", "mhtml", "eml", "epub", "odt", "ods", "odp", "ofd", "doc", "xls", "ppt":
 		return byExt(ext)
@@ -122,6 +123,8 @@ func byExt(ext string) Format {
 		return PDF
 	case "docx":
 		return DOCX
+	case "xlsb":
+		return XLSB
 	case "xlsx":
 		return XLSX
 	case "pptx":
@@ -176,6 +179,8 @@ func sniffZip(data []byte) Format {
 	for _, f := range zr.File {
 		name := path.Clean(strings.TrimPrefix(f.Name, "/"))
 		switch {
+		case strings.EqualFold(name, "xl/workbook.bin"):
+			return XLSB
 		case name == "mimetype":
 			if m := readZipHead(f, 128); m != "" {
 				switch {
@@ -240,6 +245,9 @@ func looksLikeRTF(data []byte) bool {
 
 // sniffCFB distinguishes the three legacy Office formats by compound document stream names.
 func sniffCFB(data []byte) Format {
+	if IsEncryptedOOXML(data) {
+		return XLSX
+	}
 	switch cfb.Kind(data) {
 	case "doc":
 		return DOC
@@ -249,6 +257,13 @@ func sniffCFB(data []byte) Format {
 		return PPT
 	}
 	return Unknown
+}
+
+// IsEncryptedOOXML reports whether a compound document contains the streams
+// used by Office to wrap an encrypted OOXML package.
+func IsEncryptedOOXML(data []byte) bool {
+	f, err := cfb.Open(data)
+	return err == nil && f.Has("EncryptionInfo") && f.Has("EncryptedPackage")
 }
 
 // looksLikeMIME recognizes MIME headers (MHTML and EML): MIME-Version or a

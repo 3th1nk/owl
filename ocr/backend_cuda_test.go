@@ -27,7 +27,7 @@ func newCUDAEngine(t *testing.T) *ocr.Engine {
 
 func TestCUDABackendMatchesCPU(t *testing.T) {
 	cEng := newCUDAEngine(t)
-	cpuEng, err := ocr.New()
+	cpuEng, err := ocr.New(ocr.WithBackend("go"))
 	if err != nil {
 		t.Fatalf("ocr.New(go): %v", err)
 	}

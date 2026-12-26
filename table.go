@@ -44,6 +44,8 @@ const (
 // table cell models).
 type Cell struct {
 	Text    string `json:"text,omitempty"`
+	Row     int    `json:"row,omitempty"`    // 1-based source row when available
+	Column  int    `json:"column,omitempty"` // 1-based source column when available
 	RowSpan int    `json:"rowspan,omitempty"` // row span; defaults to 1
 	ColSpan int    `json:"colspan,omitempty"` // column span; defaults to 1
 	Header  bool   `json:"header,omitempty"`  // whether this is a header cell
