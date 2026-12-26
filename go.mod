@@ -11,6 +11,7 @@ require (
 	github.com/gomlx/gomlx v0.28.53-0.20261222121713-2c16429b3782
 	github.com/gomlx/onnx-gomlx v0.5.50-0.20261222121805-27b75dc4363b
 	github.com/mrjoshuak/go-jpeg2000 v1.5.13-0.20260823160216-2948150e9dea
+	github.com/xuri/excelize/v2 v2.11.1
 	github.com/yuin/goldmark v1.8.8
 	golang.org/x/image v0.49.0
 	golang.org/x/net v0.65.0
@@ -24,6 +25,12 @@ require (
 	github.com/gomlx/exceptions v0.0.3 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
+	github.com/richardlehane/mscfb v1.0.9 // indirect
+	github.com/richardlehane/msoleps v1.0.6 // indirect
+	github.com/tiendc/go-deepcopy v1.7.2 // indirect
+	github.com/xuri/efp v0.0.3-0.20260924042702-217b81952dec // indirect
+	github.com/xuri/nfp v0.0.2-0.20250530014748-2ddeb826f9a9 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/exp v0.0.0-20260908205506-85c1c2202aba // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect

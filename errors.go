@@ -9,4 +9,6 @@ var (
 	ErrUnknownFormat = errors.New("owl: unrecognized format")
 	// ErrEmptySource means the input is empty.
 	ErrEmptySource = errors.New("owl: empty input")
+	// ErrPasswordRequired means an encrypted Office document could not be opened.
+	ErrPasswordRequired = errors.New("owl: password required for encrypted document")
 )

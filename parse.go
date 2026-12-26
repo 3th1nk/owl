@@ -51,7 +51,7 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	case FormatTSV:
 		err = parseTSV(ctx, doc, data)
 	case FormatXLSX, FormatXLSB:
-		err = parseXLSX(ctx, doc, data)
+		err = parseXLSX(ctx, doc, data, o.password)
 	case FormatDOCX:
 		err = parseDOCX(ctx, doc, data, o)
 	case FormatPPTX:

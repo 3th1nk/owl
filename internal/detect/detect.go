@@ -245,6 +245,9 @@ func looksLikeRTF(data []byte) bool {
 
 // sniffCFB distinguishes the three legacy Office formats by compound document stream names.
 func sniffCFB(data []byte) Format {
+	if IsEncryptedOOXML(data) {
+		return XLSX
+	}
 	switch cfb.Kind(data) {
 	case "doc":
 		return DOC
@@ -254,6 +257,13 @@ func sniffCFB(data []byte) Format {
 		return PPT
 	}
 	return Unknown
+}
+
+// IsEncryptedOOXML reports whether a compound document contains the streams
+// used by Office to wrap an encrypted OOXML package.
+func IsEncryptedOOXML(data []byte) bool {
+	f, err := cfb.Open(data)
+	return err == nil && f.Has("EncryptionInfo") && f.Has("EncryptedPackage")
 }
 
 // looksLikeMIME recognizes MIME headers (MHTML and EML): MIME-Version or a

@@ -1,14 +1,20 @@
 package owl
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/3th1nk/owl/internal/detect"
 	"github.com/3th1nk/owl/internal/ooxml"
 	"github.com/3th1nk/owl/internal/ooxml/xlsx"
+	"github.com/xuri/excelize/v2"
 )
+
+const defaultOfficePassword = "VelvetSweatshop"
 
 // maxSheetTextChars is the document-level total output character guard:
 // single-value amplification of shared strings (poc-shared-strings.xlsx: a
@@ -20,7 +26,15 @@ const maxSheetTextChars = 64 << 20 // 64M characters (~128MB UTF-16)
 // parseXLSX projects a workbook into IR: one container node per worksheet, with
 // a table node under it. Merged cells become top-left spans; the first row is
 // marked as header when all text.
-func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
+
+func parseXLSX(ctx context.Context, doc *Document, data []byte, password string) error {
+	if detect.IsEncryptedOOXML(data) {
+		decrypted, err := decryptOOXML(data, password)
+		if err != nil {
+			return err
+		}
+		data = decrypted
+	}
 	pkg, err := ooxml.Open(data, ooxml.DefaultLimits())
 	if err != nil {
 		return err
@@ -152,6 +166,27 @@ func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 		}
 	}
 	return nil
+}
+
+func decryptOOXML(data []byte, password string) ([]byte, error) {
+	if password == "" {
+		password = defaultOfficePassword
+	}
+	workbook, err := excelize.OpenReader(bytes.NewReader(data), excelize.Options{
+		Password:          password,
+		UnzipSizeLimit:    128 << 20,
+		UnzipXMLSizeLimit: 16 << 20,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPasswordRequired, err)
+	}
+	defer workbook.Close()
+
+	var clearWorkbook bytes.Buffer
+	if err := workbook.Write(&clearWorkbook, excelize.Options{}); err != nil {
+		return nil, fmt.Errorf("rewrite decrypted OOXML workbook: %w", err)
+	}
+	return clearWorkbook.Bytes(), nil
 }
 
 // truncateSheet truncates a table to at most maxChars characters (cropping by
