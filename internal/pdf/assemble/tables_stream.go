@@ -40,6 +40,71 @@ func DetectStreamTables(lines []Line, glyphs []interpret.Glyph, pageWidth, pageH
 		return nil, consumed
 	}
 
+	// Under block-growth assembly a table row arrives as one line per cell:
+	// cells never x-overlap, so proximity block growth splits what the old
+	// y-band collector fused, and the corridor analysis below (which needs
+	// full-row glyph projections) loses its input. Merge lines sharing a
+	// baseline with disjoint x-extents back into row lines first; the
+	// corridor guards decide afterwards whether the rows are a table.
+	type rowMembers struct {
+		line    Line
+		members []int // indices into the original lines slice
+	}
+	var rows []rowMembers
+	{
+		order := make([]int, len(lines))
+		for i := range order {
+			order[i] = i
+		}
+		sort.Slice(order, func(a, b int) bool {
+			if lines[order[a]].Y != lines[order[b]].Y {
+				return lines[order[a]].Y > lines[order[b]].Y
+			}
+			return lines[order[a]].X0 < lines[order[b]].X0
+		})
+		for _, i := range order {
+			ln := lines[i]
+			merged := false
+			for ri := range rows {
+				r := &rows[ri]
+				band := streamPitchMinK * r.line.Size
+				if band < 2 {
+					band = 2
+				}
+				if ln.Y > r.line.Y+band || ln.Y < r.line.Y-band {
+					continue
+				}
+				// Disjoint x-extents: row cells never overlap; overlapping
+				// same-baseline runs stay separate lines.
+				if ln.X0 < r.line.X1 && ln.X1 > r.line.X0 {
+					continue
+				}
+				if ln.X0 < r.line.X0 {
+					r.line.X0 = ln.X0
+				}
+				if ln.X1 > r.line.X1 {
+					r.line.X1 = ln.X1
+				}
+				if ln.Size > r.line.Size {
+					r.line.Size = ln.Size
+				}
+				r.members = append(r.members, i)
+				merged = true
+				break
+			}
+			if !merged {
+				rows = append(rows, rowMembers{line: ln, members: []int{i}})
+			}
+		}
+	}
+	rowLines := make([]Line, len(rows))
+	rowMembersIdx := make([][]int, len(rows))
+	for ri := range rows {
+		rowLines[ri] = rows[ri].line
+		rowMembersIdx[ri] = rows[ri].members
+	}
+	lines = rowLines
+
 	// Segment -> line buckets: segment y within line Y +/- 0.75x line font size and x within the line range.
 	segByLine := make([][]interpret.Glyph, len(lines))
 	for _, g := range glyphs {
@@ -113,7 +178,10 @@ func DetectStreamTables(lines []Line, glyphs []interpret.Glyph, pageWidth, pageH
 		}
 		tables = append(tables, tbl)
 		for _, li := range lineConsumed {
-			consumed[li] = true
+			// Consumed row -> member lines in the caller's index space.
+			for _, mi := range rowMembersIdx[li] {
+				consumed[mi] = true
+			}
 			for ai2, ix := range idx {
 				if ix == li {
 					used[ai2] = true
