@@ -414,3 +414,49 @@ func TestSampleDOCCharStyle(t *testing.T) {
 		t.Errorf("DOC character styles mismatch: bold=%v italic=%v plain=%v", boldOK, italicOK, plainOK)
 	}
 }
+
+func TestSampleDOCRevisions(t *testing.T) {
+	doc := parseFile(t, "testdata/doc/sample-doc-revisions.doc")
+	if doc.Format != FormatDOC {
+		t.Fatalf("Format = %q", doc.Format)
+	}
+	root := doc.Node(doc.Root)
+	if root.Attrs["doc.revision.authors"] != "Alice, Bob" || root.Attrs["doc.revision.count"] != 2 {
+		t.Errorf("root attrs = %v / %v", root.Attrs["doc.revision.authors"], root.Attrs["doc.revision.count"])
+	}
+	var revs []*Node
+	Walk(doc, func(n *Node) bool {
+		if n.Attrs != nil && n.Attrs["doc.part"] == "revision" {
+			revs = append(revs, n)
+		}
+		return true
+	})
+	if len(revs) != 2 {
+		t.Fatalf("revision notes = %d, want 2", len(revs))
+	}
+	if revs[0].Attrs["doc.revision.action"] != "insert" || revs[0].Text != "" ||
+		revs[0].Attrs["doc.revision.author"] != "Alice" || revs[0].Attrs["doc.revision.date"] != "2026-01-15 10:30" {
+		t.Errorf("insert note = %+v text %q", revs[0].Attrs, revs[0].Text)
+	}
+	if revs[1].Attrs["doc.revision.action"] != "delete" || !strings.Contains(revs[1].Text, "Deleted sentence by Bob.") ||
+		revs[1].Attrs["doc.revision.author"] != "Bob" {
+		t.Errorf("delete note = %+v text %q", revs[1].Attrs, revs[1].Text)
+	}
+	// Deletion text is recovered only in the notes layer; the body keeps the
+	// inserted text and drops the deleted text.
+	var bodyHasInserted, bodyHasDeleted bool
+	Walk(doc, func(n *Node) bool {
+		if n.Layer == LayerBody && n.Text != "" {
+			if strings.Contains(n.Text, "Inserted sentence by Alice.") {
+				bodyHasInserted = true
+			}
+			if strings.Contains(n.Text, "Deleted sentence by Bob.") {
+				bodyHasDeleted = true
+			}
+		}
+		return true
+	})
+	if !bodyHasInserted || bodyHasDeleted {
+		t.Errorf("body revision handling wrong: inserted=%v deleted=%v", bodyHasInserted, bodyHasDeleted)
+	}
+}

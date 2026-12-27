@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/3th1nk/owl/internal/cfb"
 	docbin "github.com/3th1nk/owl/internal/doc"
@@ -191,6 +193,43 @@ func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result, st
 		n.Text = text
 		n.Attrs = Attrs{"doc.part": "footnote"}
 		doc.AddChild(doc.Root, id)
+	}
+	if len(res.Revisions) > 0 {
+		authors := map[string]bool{}
+		for _, r := range res.Revisions {
+			if r.Author != "" {
+				authors[r.Author] = true
+			}
+		}
+		root := doc.Node(doc.Root)
+		if root.Attrs == nil {
+			root.Attrs = Attrs{}
+		}
+		names := make([]string, 0, len(authors))
+		for a := range authors {
+			names = append(names, a)
+		}
+		sort.Strings(names)
+		root.Attrs["doc.revision.authors"] = strings.Join(names, ", ")
+		root.Attrs["doc.revision.count"] = len(res.Revisions)
+		for _, r := range res.Revisions {
+			id := doc.NewNode()
+			n := doc.Node(id)
+			n.Layer = LayerNotes
+			n.Type = LabelText
+			// Deletion spans carry the removed text (it is skipped from the
+			// body); insertion spans stay empty -- their text already lives in
+			// the body stream.
+			if r.Action == "delete" {
+				n.Text = r.Text
+			}
+			attrs := Attrs{"doc.part": "revision", "doc.revision.action": r.Action, "doc.revision.author": r.Author}
+			if r.Date != "" {
+				attrs["doc.revision.date"] = r.Date
+			}
+			n.Attrs = attrs
+			doc.AddChild(doc.Root, id)
+		}
 	}
 	return nil
 }

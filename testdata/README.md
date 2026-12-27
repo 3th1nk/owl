@@ -349,3 +349,16 @@ internal/pdf/raster/fallback_test.go:
 40a5a310ed3abff8c69b1c0d6a2bb4bcf66cae563b2ec7e71a3e212184f4e25e  pdf/pdfjs-issue6069-truncstream.pdf
 5c0f01979272d8d690f13232b66c77ee3b27eb8d5b96807cd46f390b02b5f2e8  pdf/pdfjs-issue8234-gid0.pdf
 ```
+
+### DOC revision metadata sample (2026-12-27)
+
+Source: handwritten DOCX with tracked changes (w:ins by Alice
+2026-01-15T10:30:00Z, w:del by Bob 2026-02-20T14:00:00Z over four plain
+paragraphs) converted to DOC via LibreOffice 26.8.3; generation recorded in
+the batch ledger. Assertions in backend_input_breadth_test.go
+(TestSampleDOCRevisions): revision spans (author/date/action/text round trip),
+root attributes and notes-layer projection.
+
+```
+4aa82e73321f7c1c99655b24cad542dfb19cb4c0a1b7bf78bf60fbbe877c1052  doc/sample-doc-revisions.doc
+```

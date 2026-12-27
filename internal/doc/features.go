@@ -202,12 +202,21 @@ type para struct {
 // charProps holds character properties parsed from CHPX (a visible-set subset
 // aligned with DocVortex apply_character_sprms).
 type charProps struct {
-	bold      bool
-	italic    bool
-	hidden    bool
-	deleted   bool
-	picOffset int  // sprmCPicLocation: PICF offset in the Data stream
-	hasPic    bool // whether sprmCPicLocation was set
+	bold            bool
+	italic          bool
+	hidden          bool
+	deleted         bool
+	picOffset       int  // sprmCPicLocation: PICF offset in the Data stream
+	hasPic          bool // whether sprmCPicLocation was set
+	rmark           bool // sprmCFRMark: run was revision-inserted (some writers omit the toggle)
+	rmarkAuthor     int  // sprmCIbstRMark: author index into SttbfRMark
+	rmarkAuthorSeen bool
+	rmarkDTTM       uint32 // sprmCDttmRMark: packed revision date
+	rmarkDTTMSeen   bool
+	delAuthor       int // sprmCIbstRMarkDel: deleting author index
+	delAuthorSeen   bool
+	delDTTM         uint32 // sprmCDttmRMarkDel: packed deletion date
+	delDTTMSeen     bool
 }
 
 // charRun is an FC range and its character properties in a CHPX FKP.
@@ -239,6 +248,28 @@ func parseCharProps(grpprl []byte) charProps {
 			p.italic = chpxToggle(operand[0])
 		case 0x0800: // sprmCFRMarkDel (revision-deleted)
 			p.deleted = chpxToggle(operand[0])
+		case 0x0042: // sprmCFRMark (revision-inserted)
+			p.rmark = chpxToggle(operand[0])
+		case 0x4804: // sprmCIbstRMark (inserting author index into SttbfRMark)
+			if len(operand) >= 2 {
+				p.rmarkAuthor = int(binary.LittleEndian.Uint16(operand))
+				p.rmarkAuthorSeen = true
+			}
+		case 0x6805: // sprmCDttmRMark (packed insertion date)
+			if len(operand) >= 4 {
+				p.rmarkDTTM = binary.LittleEndian.Uint32(operand)
+				p.rmarkDTTMSeen = true
+			}
+		case 0x4863: // sprmCIbstRMarkDel (deleting author index)
+			if len(operand) >= 2 {
+				p.delAuthor = int(binary.LittleEndian.Uint16(operand))
+				p.delAuthorSeen = true
+			}
+		case 0x6864: // sprmCDttmRMarkDel (packed deletion date)
+			if len(operand) >= 4 {
+				p.delDTTM = binary.LittleEndian.Uint32(operand)
+				p.delDTTMSeen = true
+			}
 		case 0x083C: // sprmCFVanish (hidden text)
 			p.hidden = chpxToggle(operand[0])
 		case 0x6A03: // sprmCPicLocation (inline picture offset in Data stream)

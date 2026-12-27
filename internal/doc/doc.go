@@ -61,6 +61,10 @@ type Result struct {
 	Headers   []string
 	Footers   []string
 	Footnotes []string
+	// Revisions lists tracked-change regions of the main text (insertion and
+	// deletion spans with author/date from SttbfRMark); empty when the
+	// document has no tracked changes.
+	Revisions []RevisionSpan
 }
 
 // Parse parses the WordDocument, table stream (0Table/1Table), and Data stream
@@ -116,6 +120,10 @@ func Parse(wordDoc, table, data []byte) (*Result, error) {
 	if ccpHdd > 0 {
 		base := ccpText + ccpFtn
 		res.Headers, res.Footers = headerFooterTexts(raw, pieces, wordDoc, table, base, ccpHdd)
+	}
+	if fc, lcb := fibPair(wordDoc, 51); lcb > 0 && fc >= 0 && fc+lcb <= len(table) {
+		authors := sttbStrings(table[fc : fc+lcb])
+		res.Revisions = revisionSpans(wordDoc, pieces, charRuns, ccpText, authors)
 	}
 	return res, nil
 }

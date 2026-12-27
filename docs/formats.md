@@ -30,7 +30,7 @@ Password-protected files decrypt with `WithPassword` / `-password`. OOXML packag
 | XLSX | Sheets, shared strings, number formats (date/percentage/currency), cell fonts and alignment, formulas and cached values, merged cells, hyperlinks, comments, independent table parts (`tableParts`), styles |
 | XLSB (BIFF12) | Sheets, shared strings, cached formula values, number formats, cell fonts, merged cells, hyperlinks, comments, and structured table parts |
 | PPTX | Slide order, group shapes (recursive transforms), text styles and bullet levels, tables, charts (data tables), SmartArt, images, speaker notes, hyperlinks |
-| DOC (97–2003) | Word binary format via CFB: paragraph/character styles (UPX/CHPX: bold, italic, hidden, deleted revisions skipped), tables and nested tables, headers/footers, footnotes/endnotes, lists, fields and hyperlinks, inline and floating images (with anchor bounding boxes) |
+| DOC (97–2003) | Word binary format via CFB: paragraph/character styles (UPX/CHPX: bold, italic, hidden, deleted revisions skipped), tables and nested tables, headers/footers, footnotes/endnotes, lists, fields and hyperlinks, inline and floating images (with anchor bounding boxes), tracked-change spans (author/date in the notes layer, deleted text recovered there) |
 | XLS (BIFF5/BIFF8) | Sheets, shared strings, cell number formats via the XLSX formatter, fonts/styles, merged cells, hyperlinks, comments, charts, images/text boxes/check boxes |
 | PPT (97–2003) | Slide order, text styles and list levels, placeholders, speaker notes, hyperlinks, tables, images, embedded charts (with preview image) |
 
