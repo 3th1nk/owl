@@ -237,11 +237,11 @@ func outlierMatches(sorted []interpret.Glyph, used []bool, b *glyphBlock, intra,
 
 // orderBlocks emits blocks in poppler reading order. Phases mirror
 // TextPage::coalesce's reading-order section: extended extents claim the
-// whitespace against vertically overlapping neighbors (updatePriMinMax); a
-// table-correspondence pass detects 2x2-aligned block groups (fblk2/3/4 with
-// six alignment checks) and stamps tableId, after which table members' extents
-// become the whole-table envelope and other blocks extend toward blocks that
-// start below them without crossing neighbors; a depth-first traversal
+// a table-correspondence pass detects 2x2-aligned block groups (fblk2/3/4
+// with six alignment checks) and stamps tableId, after which table members'
+// extents become the whole-table envelope and other blocks extend toward
+// blocks that start below them without crossing y-overlapping neighbors; a
+// depth-first traversal
 // (TextBlock::visitDepthFirst; topological sort per "High Performance Document
 // Layout Analysis", Breuel 2003) orders table mates by x/y adjacency and
 // everything else by rule 1 (same column band, j above i) or rule 2 (j
