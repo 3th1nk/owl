@@ -13,6 +13,15 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
+// Line grouping constants mirror poppler TextOutputDev.cc: baseline band and
+// gap/overlap stops are fractions of the SEED glyph's font size, not of a
+// page-wide median.
+const (
+	maxIntraLineDelta = 0.5  // max baseline distance within a line, x font size
+	minCharSpacing    = -0.5 // x overlap ending a line, x font size
+	textPoolStep      = 4    // baseline bucket granularity, pt (seed window)
+)
+
 // Line is one aggregated line of text facts.
 type Line struct {
 	Text                  string
@@ -35,22 +44,24 @@ type Line struct {
 	UntrustedChars int
 }
 
-// GroupLines groups character facts into lines: cluster by y center (tolerance
-// is half the median of all font sizes), sort within a line by x, insert a
-// space for gaps over 0.5x the font size. Coordinates stay in user space
-// (origin bottom-left); flipping is the projection layer's responsibility.
+// GroupLines groups character facts into lines following poppler
+// TextBlock::coalesce: a line seeds at the leftmost glyph whose baseline lies
+// within the 16pt pool window below the topmost occupied row (superscript
+// avoidance), then grows left-to-right taking the leftmost glyph whose
+// baseline stays within maxIntraLineDelta (0.5) x the seed font size; growth
+// stops at x overlap beyond minCharSpacing (-0.5) x the seed font size. The
+// overlap stop keeps overlapping text -- stacked map-legend rows, drawing
+// labels sharing a baseline -- in separate lines instead of collecting a whole
+// y band and x-interleaving its characters (the page-median band collection
+// this replaced fused them; measured on OmniParseBench census/odot
+// large-format pages). Word-gap splitting is left to buildLine's word
+// boundaries, which see the whole line. Finished lines sort by (y, x) like
+// poppler's block list, so growth order never shows through. Coordinates stay
+// in user space (origin bottom-left); flipping is the projection layer's
+// responsibility.
 func GroupLines(glyphs []interpret.Glyph, pageNum int, pageWidth, pageHeight float64) []Line {
 	if len(glyphs) == 0 {
 		return nil
-	}
-	sizes := make([]float64, len(glyphs))
-	for i, g := range glyphs {
-		sizes[i] = g.Size
-	}
-	sort.Float64s(sizes)
-	tolerance := sizes[len(sizes)/2] * 0.5
-	if tolerance <= 0 {
-		tolerance = 2
 	}
 
 	sorted := make([]interpret.Glyph, len(glyphs))
@@ -62,42 +73,128 @@ func GroupLines(glyphs []interpret.Glyph, pageNum int, pageWidth, pageHeight flo
 		return sorted[i].X < sorted[j].X
 	})
 
-	var lines []Line
-	var cur []interpret.Glyph
-	curY := math.NaN()
-	var prevGlyph *interpret.Glyph
+	used := make([]bool, len(sorted))
+	// glyphEnd mirrors poppler word ends: TextPage::addChar ends the word at a
+	// whitespace character, so a show's trailing-space advance does not reach
+	// the next show and must not count toward overlap/gap decisions.
+	glyphEnd := func(g *interpret.Glyph) float64 {
+		t := strings.TrimRight(g.Text, " \t\n\r\v\f")
+		n, nAll := len([]rune(t)), len([]rune(g.Text))
+		if g.X1 > 0 {
+			if n < nAll && nAll > 0 {
+				return g.X + (g.X1-g.X)*float64(n)/float64(nAll)
+			}
+			return g.X1
+		}
+		if n < nAll && nAll > 0 {
+			g2 := *g
+			g2.Text = t
+			return g.X + estimateWidth(g2)
+		}
+		return g.X + estimateWidth(*g)
+	}
 
-	flush := func() {
-		if len(cur) == 0 {
-			return
+	var lines []Line
+	for {
+		// Seed: the leftmost glyph whose baseline lies within a 4x4pt pool
+		// window below the topmost occupied row (poppler seeds at "the left-most
+		// word in the first four lines of the pool"; textPoolStep buckets are
+		// 4pt, so the window reaches superscript baselines but not the next text
+		// line).
+		top := -1
+		for i := range sorted {
+			if !used[i] {
+				top = i
+				break
+			}
+		}
+		if top == -1 {
+			break
+		}
+		seed := top
+		for i := top + 1; i < len(sorted); i++ {
+			if used[i] {
+				continue
+			}
+			if sorted[i].Y < sorted[top].Y-4*textPoolStep {
+				break // past the seed window (y-sorted descending)
+			}
+			if sorted[i].X < sorted[seed].X {
+				seed = i
+			}
+		}
+		used[seed] = true
+		seedG := sorted[seed]
+		sz := seedG.Size
+		if sz <= 0 {
+			sz = 2
+		}
+		band := maxIntraLineDelta * sz
+		overStop := minCharSpacing * sz
+
+		cur := []interpret.Glyph{seedG}
+		lastEnd := glyphEnd(&sorted[seed])
+		for {
+			best := -1
+			for i, g := range sorted {
+				if used[i] || math.Abs(g.Y-seedG.Y) > band {
+					continue
+				}
+				if best == -1 || g.X < sorted[best].X {
+					best = i
+				}
+			}
+			if best == -1 {
+				break
+			}
+			// Whitespace-only shows are word terminators, not line candidates
+			// (poppler TextPage::addChar ends the word at a space character and
+			// never stores it): absorb them at their position without overlap
+			// decisions and without extending the line's ink end.
+			if strings.TrimSpace(sorted[best].Text) == "" {
+				used[best] = true
+				cur = append(cur, sorted[best])
+				continue
+			}
+			// Overlap dedup before the overlap stop: fake-bold redraws overlap
+			// the previous glyph and must dedup, not split the line (identical
+			// characters at nearly identical positions -- fake-bold/shadow
+			// double-font glyph-by-glyph redraw drop the second one, matching
+			// poppler keepSecond semantics, dupMaxPriDelta 0.1 / dupMaxSecDelta
+			// 0.2 x font size; normal repeated characters e.g. LL have advance
+			// far above the threshold).
+			if prev := &cur[len(cur)-1]; sorted[best].Text == prev.Text &&
+				math.Abs(sorted[best].X-prev.X) < 0.1*sorted[best].Size &&
+				math.Abs(sorted[best].Y-prev.Y) < 0.2*sorted[best].Size {
+				used[best] = true
+				continue
+			}
+			if delta := sorted[best].X - lastEnd; delta < overStop {
+				// A candidate starting before the previous glyph's ink end is a
+				// second text run on the same baseline (overlapping drawing
+				// labels, stacked legend rows): the line ends here and the
+				// candidate seeds the next line (poppler minCharSpacing
+				// semantics; word-gap splitting is left to buildLine's word
+				// boundaries, which see the whole line).
+				break
+			}
+			used[best] = true
+			cur = append(cur, sorted[best])
+			lastEnd = glyphEnd(&sorted[best])
 		}
 		lines = append(lines, buildLine(cur, pageNum, pageWidth, pageHeight))
-		cur = cur[:0]
 	}
-	for _, g := range sorted {
-		if !math.IsNaN(curY) && math.Abs(g.Y-curY) > tolerance {
-			flush()
-			curY = math.NaN()
-			prevGlyph = nil
+	// Within a block, emit lines in reading order (top-down, then left-right) --
+	// poppler inserts each finished line into the block list at its cmpYX
+	// position, so growth order never shows through. The growth loop above can
+	// finish a lower row first (the leftmost glyph in the seed window may sit
+	// below the topmost row).
+	sort.SliceStable(lines, func(i, j int) bool {
+		if lines[i].Y != lines[j].Y {
+			return lines[i].Y > lines[j].Y
 		}
-		if math.IsNaN(curY) {
-			curY = g.Y
-		}
-		// Overlap dedup: identical characters at nearly identical positions
-		// (fake-bold/shadow double-font glyph-by-glyph redraw) drop the second
-		// one, matching poppler TextBlock::coalesce keepSecond semantics
-		// (dupMaxPriDelta 0.1 / dupMaxSecDelta 0.2 x font size). Normal repeated
-		// characters (e.g. LL) have advance far above the threshold and are
-		// unaffected.
-		if prevGlyph != nil && g.Text == prevGlyph.Text &&
-			math.Abs(g.X-prevGlyph.X) < 0.1*g.Size &&
-			math.Abs(g.Y-prevGlyph.Y) < 0.2*g.Size {
-			continue
-		}
-		cur = append(cur, g)
-		prevGlyph = &cur[len(cur)-1]
-	}
-	flush()
+		return lines[i].X0 < lines[j].X0
+	})
 	return lines
 }
 
