@@ -129,7 +129,7 @@ func TestChartSourceSelection(t *testing.T) {
 // chart sheet and chart data table population from source worksheet cells.
 func TestParseChartSheetSynthetic(t *testing.T) {
 	stream := buildChartTestWorkbook()
-	sheets, err := Parse(stream)
+	sheets, err := Parse(stream, "")
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}

@@ -300,7 +300,7 @@ func ExtractEmbeddedChartTable(stream []byte) (*ChartTable, bool) {
 // source-range data table of a visible chart sheet, and falls back to the full
 // non-empty range when there is a single non-empty visible worksheet.
 func extractExcelChartTable(stream []byte) (*ChartTable, bool) {
-	sheets, err := Parse(stream)
+	sheets, err := Parse(stream, "")
 	if err != nil {
 		return nil, false
 	}

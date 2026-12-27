@@ -2,6 +2,7 @@ package owl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -11,7 +12,7 @@ import (
 
 // parseXLS parses Excel 97-2003 binary workbooks: one sheet container per
 // worksheet plus table and embedded picture nodes.
-func parseXLS(ctx context.Context, doc *Document, data []byte, store ResourceStore) error {
+func parseXLS(ctx context.Context, doc *Document, data []byte, password string, store ResourceStore) error {
 	if err := ctxErr(ctx); err != nil {
 		return err
 	}
@@ -27,8 +28,11 @@ func parseXLS(ctx context.Context, doc *Document, data []byte, store ResourceSto
 			return fmt.Errorf("xls: %w", err)
 		}
 	}
-	sheets, err := xls.Parse(stream)
+	sheets, err := xls.Parse(stream, password)
 	if err != nil {
+		if errors.Is(err, xls.ErrPasswordRequired) {
+			return fmt.Errorf("%w: %v", ErrPasswordRequired, err)
+		}
 		return err
 	}
 	for _, sh := range sheets {

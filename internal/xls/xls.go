@@ -117,9 +117,21 @@ type sheetBuilder struct {
 }
 
 // Parse parses a Workbook stream (BIFF8 or BIFF5).
-func Parse(workbook []byte) ([]Sheet, error) {
+func Parse(workbook []byte, password string) ([]Sheet, error) {
 	if len(workbook) < 8 {
 		return nil, errors.New("xls: stream too short")
+	}
+	// Password-protected workbook: decrypt in place before walking records
+	// (the walk needs plain payloads; headers are plain either way).
+	if findFilePass(workbook) != nil {
+		if password == "" {
+			return nil, ErrPasswordRequired
+		}
+		plain, err := decryptWorkbook(workbook, password)
+		if err != nil {
+			return nil, err
+		}
+		workbook = plain
 	}
 	// Globals substream.
 	off := 0
@@ -161,7 +173,7 @@ func Parse(workbook []byte) ([]Sheet, error) {
 		}
 		switch typ {
 		case recFilePass:
-			return nil, errors.New("xls: encrypted workbooks not supported yet")
+			// Payload zeroed by the decryption above; nothing to extract.
 		case recCodePage:
 			if len(data) >= 2 {
 				if cp := int(binary.LittleEndian.Uint16(data)); cp > 0 {

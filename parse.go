@@ -96,7 +96,7 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	case FormatDOC:
 		err = parseDOC(ctx, doc, data, o.store)
 	case FormatXLS:
-		err = parseXLS(ctx, doc, data, o.store)
+		err = parseXLS(ctx, doc, data, o.password, o.store)
 	default:
 		// Recognized format with no backend yet: report separately from unknown formats.
 		if doc.Format != FormatUnknown {
