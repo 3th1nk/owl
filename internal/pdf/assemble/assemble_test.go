@@ -1,6 +1,10 @@
 package assemble
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/3th1nk/owl/internal/pdf/interpret"
+)
 
 func lineAt(y, size float64, pageH float64, text string, page int) Line {
 	return Line{Text: text, Y: y, Size: size, Page: page, PageWidth: 612, PageHeight: pageH, X0: 72, X1: 72 + float64(len(text))*size*0.5}
@@ -130,47 +134,6 @@ func TestBaseFontSizeMode(t *testing.T) {
 	}
 }
 
-func TestOrderColumns(t *testing.T) {
-	// Two columns: left x 100-250, right x 350-500, 3 lines each (interleaved y).
-	mk := func(x0, y float64, text string) Line {
-		return Line{Text: text, X0: x0, X1: x0 + 120, Y: y, Size: 12, Page: 1, PageWidth: 612, PageHeight: 792}
-	}
-	lines := []Line{
-		mk(100, 700, "left-a"),
-		mk(350, 690, "right-a"),
-		mk(100, 660, "left-b"),
-		mk(350, 650, "right-b"),
-		mk(100, 620, "left-c"),
-		mk(350, 610, "right-c"),
-	}
-	out := OrderColumns(lines, 612)
-	// After column reorder: left column's 3 lines first, right column's 3 lines after.
-	if len(out) != 6 {
-		t.Fatalf("line count = %d", len(out))
-	}
-	for i, want := range []string{"left-a", "left-b", "left-c", "right-a", "right-b", "right-c"} {
-		if out[i].Text != want {
-			t.Errorf("line %d = %q, want %q", i, out[i].Text, want)
-		}
-	}
-}
-
-func TestOrderColumnsSingleColumn(t *testing.T) {
-	// Single-column layout with no whitespace bands: returned unchanged (no reorder).
-	mk := func(x0, y float64, text string) Line {
-		return Line{Text: text, X0: x0, X1: x0 + 200, Y: y, Size: 12, Page: 1, PageWidth: 612, PageHeight: 792}
-	}
-	lines := []Line{
-		mk(72, 700, "full-width-a"),
-		mk(72, 660, "full-width-b"),
-		mk(72, 620, "full-width-c"),
-	}
-	out := OrderColumns(lines, 612)
-	if len(out) != 3 || out[0].Text != "full-width-a" {
-		t.Errorf("single-column layout should not be reordered")
-	}
-}
-
 func TestDisplayMathExcludedFromTitles(t *testing.T) {
 	pages := [][]Line{
 		{
@@ -209,20 +172,21 @@ func TestDisplayMathExcludedFromTitles(t *testing.T) {
 }
 
 func TestOrderColumnsFourColsAndNested(t *testing.T) {
-	// 4-column layout: page width 1000, column gaps >= 80 (8%), 3 lines per column (interleaved y).
-	mk := func(x0, x1, y float64, text string) Line {
-		return Line{Text: text, X0: x0, X1: x1, Y: y, Size: 10, Page: 1, PageWidth: 1000, PageHeight: 800}
+	// 4-column layout, glyph level: each column's lines must come out together
+	// (block growth keeps columns separate, traversal orders left to right).
+	mkGlyph := func(x, y float64, text string) interpret.Glyph {
+		return interpret.Glyph{Text: text, X: x, X1: x + float64(len(text))*10*0.5, Y: y, Size: 10}
 	}
-	var lines []Line
-	xs := [][2]float64{{20, 150}, {260, 390}, {500, 630}, {740, 870}}
+	var glyphs []interpret.Glyph
+	xs := []float64{20, 260, 500, 740}
 	names := []string{"c1", "c2", "c3", "c4"}
 	for r := 0; r < 3; r++ {
-		y := 700.0 - float64(r)*20
+		y := 700.0 - float64(r)*12
 		for ci, x := range xs {
-			lines = append(lines, mk(x[0], x[1], y, names[ci]+"-"+string(rune('a'+r))))
+			glyphs = append(glyphs, mkGlyph(x, y, names[ci]+"-"+string(rune('a'+r))))
 		}
 	}
-	out := OrderColumns(lines, 1000)
+	out := GroupLinesOrdered(glyphs, 1, 1000, 800)
 	want := []string{
 		"c1-a", "c1-b", "c1-c",
 		"c2-a", "c2-b", "c2-c",
@@ -234,7 +198,7 @@ func TestOrderColumnsFourColsAndNested(t *testing.T) {
 	}
 	for i, w := range want {
 		if out[i].Text != w {
-			t.Errorf("4-column reorder[%d] = %q, want %q", i, out[i].Text, w)
+			t.Errorf("4-column order[%d] = %q, want %q", i, out[i].Text, w)
 		}
 	}
 }

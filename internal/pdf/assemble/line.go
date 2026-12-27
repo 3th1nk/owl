@@ -74,54 +74,11 @@ func GroupLines(glyphs []interpret.Glyph, pageNum int, pageWidth, pageHeight flo
 	})
 
 	used := make([]bool, len(sorted))
-	// glyphEnd mirrors poppler word ends: TextPage::addChar ends the word at a
-	// whitespace character, so a show's trailing-space advance does not reach
-	// the next show and must not count toward overlap/gap decisions.
-	glyphEnd := func(g *interpret.Glyph) float64 {
-		t := strings.TrimRight(g.Text, " \t\n\r\v\f")
-		n, nAll := len([]rune(t)), len([]rune(g.Text))
-		if g.X1 > 0 {
-			if n < nAll && nAll > 0 {
-				return g.X + (g.X1-g.X)*float64(n)/float64(nAll)
-			}
-			return g.X1
-		}
-		if n < nAll && nAll > 0 {
-			g2 := *g
-			g2.Text = t
-			return g.X + estimateWidth(g2)
-		}
-		return g.X + estimateWidth(*g)
-	}
-
 	var lines []Line
 	for {
-		// Seed: the leftmost glyph whose baseline lies within a 4x4pt pool
-		// window below the topmost occupied row (poppler seeds at "the left-most
-		// word in the first four lines of the pool"; textPoolStep buckets are
-		// 4pt, so the window reaches superscript baselines but not the next text
-		// line).
-		top := -1
-		for i := range sorted {
-			if !used[i] {
-				top = i
-				break
-			}
-		}
-		if top == -1 {
+		seed := seedIndex(sorted, used)
+		if seed < 0 {
 			break
-		}
-		seed := top
-		for i := top + 1; i < len(sorted); i++ {
-			if used[i] {
-				continue
-			}
-			if sorted[i].Y < sorted[top].Y-4*textPoolStep {
-				break // past the seed window (y-sorted descending)
-			}
-			if sorted[i].X < sorted[seed].X {
-				seed = i
-			}
 		}
 		used[seed] = true
 		seedG := sorted[seed]
@@ -170,6 +127,15 @@ func GroupLines(glyphs []interpret.Glyph, pageNum int, pageWidth, pageHeight flo
 				continue
 			}
 			if delta := sorted[best].X - lastEnd; delta < overStop {
+				// Zero-advance shows overlapping the line backwards are
+				// combining marks and their kin -- word-attached, not separate
+				// runs (poppler TextPage::addChar merges them into the current
+				// word via addCombining): absorb them instead of splitting.
+				if glyphEnd(&sorted[best])-sorted[best].X < 0.01 {
+					used[best] = true
+					cur = append(cur, sorted[best])
+					continue
+				}
 				// A candidate starting before the previous glyph's ink end is a
 				// second text run on the same baseline (overlapping drawing
 				// labels, stacked legend rows): the line ends here and the
@@ -196,6 +162,60 @@ func GroupLines(glyphs []interpret.Glyph, pageNum int, pageWidth, pageHeight flo
 		return lines[i].X0 < lines[j].X0
 	})
 	return lines
+}
+
+// glyphEnd returns the x position where a character fact's ink ends. Poppler
+// ends words at whitespace characters (TextPage::addChar endWord), so a
+// show's trailing-space advance does not reach the next show and must not
+// count toward overlap decisions; shows without glyph advances fall back to a
+// per-character width estimate.
+func glyphEnd(g *interpret.Glyph) float64 {
+	t := strings.TrimRight(g.Text, " \t\n\r\v\f")
+	n, nAll := len([]rune(t)), len([]rune(g.Text))
+	if g.X1 > 0 {
+		if n < nAll && nAll > 0 {
+			return g.X + (g.X1-g.X)*float64(n)/float64(nAll)
+		}
+		return g.X1
+	}
+	if n < nAll && nAll > 0 {
+		g2 := *g
+		g2.Text = t
+		return g.X + estimateWidth(g2)
+	}
+	return g.X + estimateWidth(*g)
+}
+
+// seedIndex picks the next seed glyph for line or block growth: the leftmost
+// glyph whose baseline lies within a 4x4pt pool window below the topmost
+// occupied row (poppler seeds at "the left-most word in the first four lines
+// of the pool"; textPoolStep buckets are 4pt, so the window reaches
+// superscript baselines but not the next text line). Returns -1 when every
+// glyph is used.
+func seedIndex(sorted []interpret.Glyph, used []bool) int {
+	top := -1
+	for i := range sorted {
+		if !used[i] {
+			top = i
+			break
+		}
+	}
+	if top == -1 {
+		return -1
+	}
+	seed := top
+	for i := top + 1; i < len(sorted); i++ {
+		if used[i] {
+			continue
+		}
+		if sorted[i].Y < sorted[top].Y-4*textPoolStep {
+			break // past the seed window (y-sorted descending)
+		}
+		if sorted[i].X < sorted[seed].X {
+			seed = i
+		}
+	}
+	return seed
 }
 
 // buildLine constructs line facts from the character facts in one line.

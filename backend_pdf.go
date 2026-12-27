@@ -355,7 +355,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		}
 		// Routed pages reach here with nil glyph facts (OCR input secured);
 		// native assembly then no-ops exactly as it does for glyphless pages.
-		lines := assemble.OrderColumns(assemble.GroupLinesOrdered(glyphs, pageNums[pi], w, h), w)
+		lines := assemble.GroupLinesOrdered(glyphs, pageNums[pi], w, h)
 		// Selective OCR fallback (WithOCR injected): lines whose text-layer
 		// Unicode mapping is unreliable per decode-layer evidence are
 		// re-recognized from the rendered page, one crop per line; every gate
