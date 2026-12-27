@@ -105,6 +105,46 @@ func TestParseXLSXSheets(t *testing.T) {
 	}
 }
 
+func TestParseXLSXSparseCellCoordinates(t *testing.T) {
+	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+	doc := parseSourceBytes(t, "sparse.xlsx", zipEntries(t, map[string]string{
+		"_rels/.rels":                `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="` + ns + `/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+		"[Content_Types].xml":        `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"xl/workbook.xml":            `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="` + ns + `"><sheets><sheet name="Sparse" sheetId="1" r:id="rS1"/></sheets></workbook>`,
+		"xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="` + ns + `/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+		"xl/styles.xml":              `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs><xf numFmtId="0"/></cellXfs></styleSheet>`,
+		"xl/worksheets/sheet1.xml":   `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="2"><c r="B2" t="inlineStr"><is><t>second-column</t></is></c><c r="E2" t="inlineStr"><is><t>fifth-column</t></is></c></row><row r="5"><c r="D5" t="inlineStr"><is><t>fourth-column</t></is></c></row></sheetData></worksheet>`,
+	}))
+
+	var table *TableData
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable {
+			table = n.Table
+			return false
+		}
+		return true
+	})
+	if table == nil || len(table.Cells) != 2 || len(table.Cells[0]) < 2 || len(table.Cells[1]) < 1 {
+		t.Fatalf("table = %#v, want two sparse source rows", table)
+	}
+	want := []struct {
+		text   string
+		row    int
+		column int
+	}{
+		{text: "second-column", row: 2, column: 2},
+		{text: "fifth-column", row: 2, column: 5},
+		{text: "fourth-column", row: 5, column: 4},
+	}
+	got := []Cell{table.Cells[0][0], table.Cells[0][1], table.Cells[1][0]}
+	for i, expected := range want {
+		cell := got[i]
+		if cell.Text != expected.text || cell.Row != expected.row || cell.Column != expected.column {
+			t.Errorf("cell %d = %+v, want text %q at %d,%d", i, cell, expected.text, expected.row, expected.column)
+		}
+	}
+}
+
 func TestParseXLSXHyperlinkAndComments(t *testing.T) {
 	doc := parseSourceBytes(t, "sales.xlsx", buildTestXlsx(t))
 	// Hyperlink: B1's link (merge A2:C2 does not affect B1).

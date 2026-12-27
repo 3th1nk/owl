@@ -28,6 +28,7 @@ Password-protected files decrypt with `WithPassword` / `-password`. OOXML packag
 |---|---|
 | DOCX | Headings (style + outline level), numbering definitions and list items, accepted view of tracked changes, content controls (SDT), tables with `gridBefore`/`vMerge` and nested tables, images (inline/floating), footnotes/endnotes, comments, hyperlinks, OMML formulas converted to LaTeX, character styles (bold/italic/underline/strike/superscript/subscript) |
 | XLSX | Sheets, shared strings, number formats (date/percentage/currency), cell fonts and alignment, formulas and cached values, merged cells, hyperlinks, comments, independent table parts (`tableParts`), styles |
+| XLSB (BIFF12) | Sheets, shared strings, cached formula values, number formats, cell fonts, merged cells, hyperlinks, comments, and structured table parts |
 | PPTX | Slide order, group shapes (recursive transforms), text styles and bullet levels, tables, charts (data tables), SmartArt, images, speaker notes, hyperlinks |
 | DOC (97–2003) | Word binary format via CFB: paragraph/character styles (UPX/CHPX: bold, italic, hidden, deleted revisions skipped), tables and nested tables, headers/footers, footnotes/endnotes, lists, fields and hyperlinks, inline and floating images (with anchor bounding boxes) |
 | XLS (BIFF5/BIFF8) | Sheets, shared strings, cell number formats via the XLSX formatter, fonts/styles, merged cells, hyperlinks, comments, charts, images/text boxes/check boxes |
@@ -84,6 +85,7 @@ DOCX and PDF exports are read through `WithMediaSource` (default: from disk path
   OMML reader/writer; unsupported LaTeX constructs degrade to literal text during
   DOCX/HTML/EPUB export.
 - **Legacy Office.** Encrypted DOC/XLS/PPT files outside the schemes listed above (DOC fObfuscation XOR, Word 6/95, pre-CryptoAPI PPT encryption) return an error. OLE equations (MTEF/Equation 3.0) and PPT master-placeholder font inheritance are not implemented.
+- **XLSB.** Formula token text is not decoded and cached results are not recalculated.
 - **OFD.** Text is modeled at line level; vector-page rasterization and glyph-level
   rotated text positioning are out of scope for the input path.
 - **PDF rendering.** Color management is approximate: ICCBased spaces map to device
