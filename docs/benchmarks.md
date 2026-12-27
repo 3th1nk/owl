@@ -186,17 +186,7 @@ layer, and `-ocr` (embedded PP-OCRv6 small tier).
 | Configuration | text score |
 |---|---|
 | owl, text layer only | **30.9** |
-| owl, `-ocr` | **49.5** |
+| owl, `-ocr` | **54.1** |
 | pdftotext (reference, same scorer/dataset) | 36.2 |
 
-OCR rescues the image-bound suites where text-layer tools score near zero
-(docparsing_images 0.03 → 0.76, realdoc_pages 0.05 → 0.70, forms_filled
-0.03 → 0.68, books_bhl 0.07 → 0.69) and passes the digital-page suites where
-poppler's reading order loses (rotation_skew 0.74 vs 0.50, numbers_gov 0.85 vs
-0.73, multiling_finepdfs 0.53 vs 0.38). Remaining gaps against the text layer
-of poppler, each a measured target: `tables_derived` (owl `-ocr` 0.49 < bare
-0.70 < pdftotext 0.89 — OCR replacement hurts pages whose text layer already
-organizes tables), `tiny_plans` (0.28 vs bare 0.75 — tiny text degrades under
-page routing), `olmo_multi_column` (0.52 vs 0.69) and `large_format` (0.64 vs
-0.78). Fetch with `tools/fetch-omniparse-bench.sh`; grading needs the official
-scorer package and the dataset (see the script header).
+OCR rescues the image-bound suites where text-layer tools score near zero (docparsing_images 0.03 → 0.76, realdoc_pages 0.05 → 0.70, forms_filled 0.03 → 0.68, books_bhl 0.07 → 0.69) and passes the digital-page suites where poppler's reading order loses (rotation_skew 0.74 vs 0.50, numbers_gov 0.85 vs 0.73, multiling_finepdfs 0.53 vs 0.38). The published 49.5 `-ocr` number was depressed by a prediction-packaging bug in the 2026-12-25 run (1074 pages refetched after an hf-mirror quota failure had their outputs written under a second filename pattern; 460 pages packaged as empty); repackaging the same run lifts the arm to 54.1 with every other suite byte-identical. Remaining measured gaps of the native path against poppler: `tables_derived` (bare 0.70 < pdftotext 0.89 — PMC-style two-column pages whose column gutter (~11pt on A4) sits under the xy-cut gutter floor fuse left- and right-column lines sharing a baseline), `olmo_multi_column` (0.50 vs 0.69) and `large_format` (0.64 vs 0.78; the `-ocr` arm is byte-identical to bare there — page routing never fires on these text-layer pages). Fetch with `tools/fetch-omniparse-bench.sh`; grading needs the official scorer package and the dataset (see the script header).
