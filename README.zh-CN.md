@@ -118,6 +118,10 @@ if err != nil {
 // PNG/JPEG/WebP 编码由业务层用标准库或任意编码器完成。
 ```
 
+### 并发
+
+`Parse`、`RenderPage` 与各导出器是包级函数,没有共享可变状态:对不同文档的并发调用是安全的(有 `-race` 测试覆盖)。`*Document` 在 `Parse` 返回后只读——同一文档的并发导出已在 `-race` 下验证。OCR 引擎是唯一有状态的对象:用 `ocr.New` 构造一次、跨文档复用,必要时可从多个 goroutine 调用(默认 CPU 后端已验证;峰值内存随在途调用数增长,GPU 后端未做并发验证)。用完 `Close`。
+
 ### 导出为 DOCX、EPUB 或 PDF
 
 ```go

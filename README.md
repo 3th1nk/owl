@@ -129,6 +129,17 @@ if err != nil {
 // Encode to PNG/JPEG/WebP with the standard library or any encoder you prefer.
 ```
 
+### Concurrency
+
+`Parse`, `RenderPage` and the exporters are package-level functions with no
+shared mutable state: concurrent calls on independent documents are safe (and
+covered by `-race` tests). A `*Document` is read-only after `Parse` returns --
+concurrent exports of the same document are verified under `-race`. The OCR
+engine is the one stateful object: construct it once with `ocr.New`, share it
+across documents, and call it from multiple goroutines if needed (validated on
+the default CPU backend; peak memory grows with the number of in-flight calls,
+GPU backends are not validated for concurrent use). Close it when done.
+
 ### Export to DOCX, EPUB or PDF
 
 ```go

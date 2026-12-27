@@ -29,6 +29,14 @@ type Line struct {
 }
 
 // Engine is the PP-OCRv6 small three-model inference engine.
+//
+// Construct once and reuse across documents: model loading and per-shape
+// compilation are cached. Safe for concurrent Recognize/RecognizePage calls
+// (verified on the default "go" backend under -race with byte-identical
+// outputs; lazy loads and the shape caches are mutex-protected) -- peak
+// memory grows with the number of in-flight calls. GPU backends (mps/cuda)
+// are not validated for concurrent inference. Close is goroutine-safe and
+// idempotent.
 type Engine struct {
 	opts  Options
 	chars []string
