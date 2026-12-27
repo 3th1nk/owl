@@ -1,7 +1,6 @@
 package owl
 
 import (
-	"bytes"
 	"context"
 	"strconv"
 	"strings"
@@ -21,14 +20,7 @@ const maxSheetTextChars = 64 << 20 // 64M characters (~128MB UTF-16)
 // parseXLSX projects a workbook into IR: one container node per worksheet, with
 // a table node under it. Merged cells become top-left spans; the first row is
 // marked as header when all text.
-func parseXLSX(ctx context.Context, doc *Document, data []byte, password string) error {
-	if bytes.HasPrefix(data, []byte{0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1}) {
-		var err error
-		data, err = ooxml.DecryptOfficePackage(ctx, data, password)
-		if err != nil {
-			return err
-		}
-	}
+func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 	pkg, err := ooxml.Open(data, ooxml.DefaultLimits())
 	if err != nil {
 		return err
