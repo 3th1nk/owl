@@ -22,12 +22,7 @@ extracts, what is exported, and where the deliberate boundaries are.
 
 ### Office formats
 
-Password-protected OOXML files (a compound container wrapping an encrypted
-package, MS-OFFCRYPTO) decrypt with `WithPassword` / `-password`: agile
-encryption (Office 2010 and later, SHA-2/SHA-1 with AES-CBC) and ECMA-376
-standard encryption with the AES variants; the RC4 and extensible schemes and
-legacy DOC/XLS/PPT encryption return an error, as does a missing or wrong
-password (`ErrPasswordRequired`).
+Password-protected files decrypt with `WithPassword` / `-password`. OOXML packages wrapped in an encrypted compound container (MS-OFFCRYPTO) support agile encryption (Office 2010 and later, SHA-2/SHA-1 with AES-CBC) and ECMA-376 standard encryption with the AES variants; the RC4 and extensible schemes return an error. Legacy binary formats decrypt RC4 CryptoAPI streams in DOC and PPT and all XLS FilePass schemes (XOR obfuscation, RC4, RC4 CryptoAPI); DOC XOR obfuscation (fObfuscation) and Word 6/95 encryption return an error. A missing or wrong password fails with `ErrPasswordRequired` in every case.
 
 | Format | Extracted content |
 |---|---|
@@ -88,8 +83,7 @@ DOCX and PDF exports are read through `WithMediaSource` (default: from disk path
 - **Formulas.** Recognition and export support a common LaTeX subset aligned with the
   OMML reader/writer; unsupported LaTeX constructs degrade to literal text during
   DOCX/HTML/EPUB export.
-- **Legacy Office.** Encrypted DOC/XLS/PPT files return an error. OLE equations
-  (MTEF/Equation 3.0) and PPT master-placeholder font inheritance are not implemented.
+- **Legacy Office.** Encrypted DOC/XLS/PPT files outside the schemes listed above (DOC fObfuscation XOR, Word 6/95, pre-CryptoAPI PPT encryption) return an error. OLE equations (MTEF/Equation 3.0) and PPT master-placeholder font inheritance are not implemented.
 - **OFD.** Text is modeled at line level; vector-page rasterization and glyph-level
   rotated text positioning are out of scope for the input path.
 - **PDF rendering.** Color management is approximate: ICCBased spaces map to device
