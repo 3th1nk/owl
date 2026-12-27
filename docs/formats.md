@@ -22,6 +22,13 @@ extracts, what is exported, and where the deliberate boundaries are.
 
 ### Office formats
 
+Password-protected OOXML files (a compound container wrapping an encrypted
+package, MS-OFFCRYPTO) decrypt with `WithPassword` / `-password`: agile
+encryption (Office 2010 and later, SHA-2/SHA-1 with AES-CBC) and ECMA-376
+standard encryption with the AES variants; the RC4 and extensible schemes and
+legacy DOC/XLS/PPT encryption return an error, as does a missing or wrong
+password (`ErrPasswordRequired`).
+
 | Format | Extracted content |
 |---|---|
 | DOCX | Headings (style + outline level), numbering definitions and list items, accepted view of tracked changes, content controls (SDT), tables with `gridBefore`/`vMerge` and nested tables, images (inline/floating), footnotes/endnotes, comments, hyperlinks, OMML formulas converted to LaTeX, character styles (bold/italic/underline/strike/superscript/subscript) |

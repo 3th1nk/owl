@@ -154,7 +154,7 @@ owl -format docx -o book.docx document.epub
 | 输入 | 格式 |
 |---|---|
 | PDF | 数字版文本路径（加密 R2–R6、xref 修复、字体/CMap、Tagged 结构树、表格、多栏阅读序）；扫描页走 OCR |
-| Office（OOXML） | DOCX、XLSX、PPTX |
+| Office（OOXML） | DOCX、XLSX、PPTX；加密 OOXML 经 `-password` / `WithPassword` 解密 |
 | Office（旧版二进制） | DOC、XLS（BIFF5/BIFF8）、PPT |
 | OpenDocument | ODT、ODS、ODP |
 | 标记 / 文本 | HTML（Readability + DOM 兜底）、Markdown、TXT、CSV、TSV、RTF |

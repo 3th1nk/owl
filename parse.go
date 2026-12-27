@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/3th1nk/owl/internal/detect"
+	"github.com/3th1nk/owl/internal/ooxml/encrypt"
 )
 
 // parseOptions is the parse options alias shared by all backends (identical to options).
@@ -35,6 +36,20 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 
 	if err := ctxErr(ctx); err != nil {
 		return nil, err // canceled context: return immediately for all formats
+	}
+
+	// Password-protected OOXML: an encrypted compound container decrypts to a
+	// plain OOXML zip whose format (docx/xlsx/pptx/xlsb) is only known after
+	// decryption, so the format sniff below runs on the plaintext.
+	if detect.IsEncryptedOOXML(data) {
+		if o.password == "" {
+			return nil, ErrPasswordRequired
+		}
+		var clear []byte
+		if clear, err = encrypt.Decrypt(data, o.password); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrPasswordRequired, err)
+		}
+		data = clear
 	}
 
 	doc := &Document{Schema: SchemaVersion, Root: 0}

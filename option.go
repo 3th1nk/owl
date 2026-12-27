@@ -191,8 +191,10 @@ func WithMediaDir(root string) Option {
 	return func(o *options) { o.mediaDir = root }
 }
 
-// WithPassword sets the password for encrypted documents (pass an empty string
-// for empty-password documents to handle them automatically).
+// WithPassword sets the password for encrypted documents: PDF encryption and
+// password-protected OOXML (agile and ECMA-376 standard encryption; other
+// schemes fail). Pass an empty string for empty-password documents to handle
+// them automatically.
 func WithPassword(password string) Option {
 	return func(o *options) { o.password = password }
 }

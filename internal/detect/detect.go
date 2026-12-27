@@ -251,6 +251,17 @@ func sniffCFB(data []byte) Format {
 	return Unknown
 }
 
+// IsEncryptedOOXML reports whether a compound file binary carries the two
+// streams of a password-protected OOXML package (MS-OFFCRYPTO). The legacy
+// binary formats use other protection records and are not affected.
+func IsEncryptedOOXML(data []byte) bool {
+	if len(data) < 8 || !bytes.Equal(data[:8], []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")) {
+		return false
+	}
+	f, err := cfb.Open(data)
+	return err == nil && f.Has("EncryptionInfo") && f.Has("EncryptedPackage")
+}
+
 // looksLikeMIME recognizes MIME headers (MHTML and EML): MIME-Version or a
 // multipart Content-Type is a reliable signal; common mail headers conservatively
 // classify as EML.

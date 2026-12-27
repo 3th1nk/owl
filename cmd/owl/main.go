@@ -17,7 +17,7 @@ import (
 func main() {
 	format := flag.String("format", "text", "export format: text | md | html | epub | docx | pdf | content_list | json")
 	out := flag.String("o", "", "output file (default stdout)")
-	password := flag.String("password", "", "password for encrypted documents")
+	password := flag.String("password", "", "password for encrypted documents (PDF encryption, password-protected OOXML)")
 	rtlDst := flag.String("rtl-dst", "visual", "RTL ligature dst order: visual (reverse like poppler) | logical (emit spec logical order, fixes lam-alef reversal)")
 	useOCR := flag.Bool("ocr", false, "enable OCR for scanned pages (pages without a text layer; full-page images use raw pixels, mixed/multi-image pages are fully rasterized)")
 	renderDPI := flag.Int("render-dpi", 0, "rasterization DPI for scanned-page OCR (default 200; only applies to mixed/multi-image pages needing full-page rendering)")
