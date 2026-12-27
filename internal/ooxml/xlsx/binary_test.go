@@ -2,6 +2,7 @@ package xlsx
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"math"
 	"testing"
@@ -77,5 +78,75 @@ func TestBinarySparseLimit(t *testing.T) {
 	}
 	if budget != 0 || len(sh.Rows) != 2 || sh.Rows[1].Cells[1].Text != "true" {
 		t.Fatalf("bad projection: %+v", sh)
+	}
+}
+
+func TestBinaryTablePart(t *testing.T) {
+	wideString := func(s string) []byte {
+		out := little.AppendUint32(nil, uint32(len([]rune(s))))
+		for _, r := range s {
+			out = little.AppendUint16(out, uint16(r))
+		}
+		return out
+	}
+	record := func(out []byte, id int, body []byte) []byte {
+		out = binary.AppendUvarint(out, uint64(id))
+		out = binary.AppendUvarint(out, uint64(len(body)))
+		return append(out, body...)
+	}
+	begin := make([]byte, 0, 60)
+	for _, n := range []uint32{0, 3, 1, 2, 0, 7, 1, 1, 0} {
+		begin = little.AppendUint32(begin, n)
+	}
+	for range 6 {
+		begin = little.AppendUint32(begin, ^uint32(0))
+	}
+	begin = little.AppendUint32(begin, 0)
+	for _, s := range []string{"Orders", "Sales", "", "", "", ""} {
+		begin = append(begin, wideString(s)...)
+	}
+	table := record(nil, brtBeginList, begin)
+	table = record(table, brtBeginListCols, little.AppendUint32(nil, 2))
+	for i, name := range []string{"SKU", "Units"} {
+		col := make([]byte, 24)
+		little.PutUint32(col, uint32(i+1))
+		col = append(col, wideString(name)...)
+		col = append(col, wideString(name)...)
+		for range 4 {
+			col = append(col, wideString("")...)
+		}
+		table = record(table, brtBeginListCol, col)
+		table = record(table, brtEndListCol, nil)
+	}
+	table = record(table, brtEndListCols, nil)
+	table = record(table, brtEndList, nil)
+
+	sheet := record(nil, 0x81, nil)
+	sheet = record(sheet, brtListPart, wideString("rId1"))
+	sheet = record(sheet, 0x82, nil)
+	rels := `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.bin"/></Relationships>`
+	pkgData := buildXlsx(t, map[string]string{
+		"xl/worksheets/sheet1.bin":            string(sheet),
+		"xl/worksheets/_rels/sheet1.bin.rels": rels,
+		"xl/tables/table1.bin":                string(table),
+	})
+	pkg, err := ooxml.Open(pkgData, ooxml.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	remaining := BinaryCellLimit
+	sh, err := ReadBinarySheet(t.Context(), pkg, &SheetEntry{Name: "Sales", Path: "xl/worksheets/sheet1.bin"}, nil, nil, &remaining)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sh.Tables) != 1 {
+		t.Fatalf("got %d table parts, want 1", len(sh.Tables))
+	}
+	tablePart := sh.Tables[0]
+	if tablePart.Name != "Orders" || tablePart.DisplayName != "Sales" || tablePart.Ref != "B1:C4" || tablePart.HeaderRows != 1 || tablePart.TotalsRows != 1 {
+		t.Fatalf("table metadata = %+v", tablePart)
+	}
+	if len(tablePart.Columns) != 2 || tablePart.Columns[0] != "SKU" || tablePart.Columns[1] != "Units" {
+		t.Fatalf("table columns = %v", tablePart.Columns)
 	}
 }

@@ -135,10 +135,23 @@ func ReadBinarySheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, s
 	}
 	inData := false
 	links := make(map[binaryRange]string)
+	tableRels := make(map[string]struct{})
 	rels := p.RelsOf(entry.Path)
 	work := BinaryCellLimit
 	err := binaryPart(ctx, p, entry.Path, 0x81, 0x82, func(id int, b []byte) error {
 		switch id {
+		case brtListPart:
+			relID, _, err := wide(b)
+			if err != nil {
+				return err
+			}
+			if relID == "" {
+				return errors.New("empty table relationship")
+			}
+			if _, ok := tableRels[relID]; !ok && len(tableRels) >= 65536 {
+				return errors.New("too many table relationships")
+			}
+			tableRels[relID] = struct{}{}
 		case 0x91:
 			inData = true
 		case 0x92:
@@ -228,6 +241,16 @@ func ReadBinarySheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, s
 	})
 	if err != nil {
 		return nil, err
+	}
+	for _, rel := range rels {
+		if _, ok := tableRels[rel.ID]; !ok || rel.External || rel.Kind() != "table" {
+			continue
+		}
+		tp, err := readBinaryTablePart(ctx, p, rel.Target)
+		if err != nil {
+			return nil, err
+		}
+		sh.Tables = append(sh.Tables, *tp)
 	}
 	*remaining -= width * height
 	for len(sh.Rows) < height {

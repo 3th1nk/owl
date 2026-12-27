@@ -11,6 +11,16 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
+const (
+	brtBeginList     = 0x157
+	brtEndList       = 0x158
+	brtBeginListCols = 0x159
+	brtEndListCols   = 0x15a
+	brtBeginListCol  = 0x15b
+	brtEndListCol    = 0x15c
+	brtListPart      = 0x295
+)
+
 // BIFF12 (MS-XLSB): record types use at most two 7-bit groups, lengths
 // at most four. Never allocate based on a stream's declared item counts.
 func records(ctx context.Context, data []byte, first, last int, visit func(int, []byte) error) error {
