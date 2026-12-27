@@ -51,7 +51,9 @@ func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 		if doc.Format == FormatXLSB {
 			sh, err = xlsx.ReadBinarySheet(ctx, pkg, entry, shared, styles, &remaining)
 			if err != nil {
-				return err
+				// Same partial-workbook behavior as the XML reader: a single
+				// sheet failure skips the sheet.
+				continue
 			}
 		} else {
 			sh, err = xlsx.ReadSheet(pkg, entry, shared, styles)
@@ -212,10 +214,16 @@ func buildSheetTable(sh *xlsx.Sheet, styles *xlsx.Styles) *TableData {
 	styleCache := map[*xlsx.FontStyle]*Style{}
 
 	// Rows placed in record order, columns padded to the global max column count.
-	for _, row := range sh.Rows {
+	for j, row := range sh.Rows {
 		cells := make([]Cell, len(row.Cells))
 		for i, c := range row.Cells {
-			oc := Cell{Text: c.Text, Row: c.Row, Column: c.Col}
+			oc := Cell{Text: c.Text}
+			if c.Row != j+1 || c.Col != i+1 {
+				// The source position deviates from the dense-projection slot
+				// (sparse sheet, gaps): keep it explicit. Aligned cells leave
+				// the JSON unchanged.
+				oc.Row, oc.Column = c.Row, c.Col
+			}
 			if fs := styles.Font(c.Style); fs != nil {
 				st, ok := styleCache[fs]
 				if !ok {

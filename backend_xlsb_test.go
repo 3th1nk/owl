@@ -37,8 +37,8 @@ func TestParseXLSB(t *testing.T) {
 		if row[j].Text != want {
 			t.Errorf("column %d: %q, want %q", j, row[j].Text, want)
 		}
-		if row[j].Row != 2 || row[j].Column != j+1 {
-			t.Errorf("cell %d coordinates = %d,%d, want 2,%d", j, row[j].Row, row[j].Column, j+1)
+		if row[j].Row != 0 || row[j].Column != 0 {
+			t.Errorf("cell %d: aligned coordinates must stay implicit, got %d,%d", j, row[j].Row, row[j].Column)
 		}
 	}
 	if row[1].Value != "0.125" || len(row[0].Links) != 1 || row[0].Links[0] != "https://example.org/" {
@@ -47,10 +47,15 @@ func TestParseXLSB(t *testing.T) {
 	if table.Cells[2][0].Text != "" || table.Cells[3][0].ColSpan != 3 || table.Cells[3][3].Text != "-7" {
 		t.Error("sparse coordinates or merge lost")
 	}
-	if table.Cells[2][0].Row != 3 || table.Cells[2][0].Column != 1 ||
-		table.Cells[3][0].Row != 4 || table.Cells[3][0].Column != 1 ||
-		table.Cells[3][3].Row != 4 || table.Cells[3][3].Column != 4 {
-		t.Errorf("sparse/merged coordinates lost: row 3 col 1=%+v, row 4=%+v", table.Cells[2][0], table.Cells[3])
+	// The binary reader projects the source grid densely: every observed cell
+	// lands on its own slot, so no explicit coordinates are emitted anywhere
+	// (they only appear for sparse XML sheets whose rows collapse).
+	for _, cells := range table.Cells {
+		for _, c := range cells {
+			if c.Row != 0 || c.Column != 0 {
+				t.Errorf("unexpected explicit coordinates %d,%d for %q", c.Row, c.Column, c.Text)
+			}
+		}
 	}
 	out := Text(doc)
 	for _, want := range []string{"Mango 🥭", "Hola", "1.2345", "-55"} {
