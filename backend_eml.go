@@ -3,14 +3,19 @@ package owl
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"strings"
 )
 
 // parseEML parses EML (RFC 5322 mail) into IR: headers go into root node attrs
 // (eml.subject/from/to/cc/date/message-id), Subject produces a title node, and
 // the body prefers text/html (via the HTML backend), otherwise text/plain parts
-// are joined.
-func parseEML(ctx context.Context, doc *Document, data []byte) error {
+// are joined. Attachments (explicit attachment disposition and attached RFC822
+// messages) register in the media list and surface as notes-layer nodes
+// carrying the file name.
+func parseEML(ctx context.Context, doc *Document, data []byte, o parseOptions) error {
 	if err := ctxErr(ctx); err != nil {
 		return err
 	}
@@ -51,6 +56,41 @@ func parseEML(ctx context.Context, doc *Document, data []byte) error {
 			textParts = append(textParts, e)
 		}
 	})
+
+	var atts []*mimeEntity
+	collectEMLAttachments(ent, &atts)
+	for i, e := range atts {
+		name := e.Filename
+		if name == "" {
+			if e.MediaType == "message/rfc822" {
+				name = fmt.Sprintf("attached-%d.eml", i+1)
+			} else {
+				name = fmt.Sprintf("attachment-%d.bin", i+1)
+			}
+		}
+		m := Media{Name: name, MIMEType: e.MediaType}
+		// Attachment bytes are in hand regardless of a store: derive the
+		// metadata here (storeMedia only fills it when it writes).
+		if len(e.Body) > 0 {
+			sum := sha256.Sum256(e.Body)
+			m.SHA256 = hex.EncodeToString(sum[:])
+			m.Size = int64(len(e.Body))
+		}
+		ref := fmt.Sprintf("eml-attachment-%d/%s", i+1, emlRefName(name))
+		storeMedia(ctx, o.store, &m, ref, e.Body)
+		idx := len(doc.Media)
+		doc.Media = append(doc.Media, m)
+
+		id := doc.NewNode()
+		n := doc.Node(id)
+		n.Layer = LayerNotes
+		n.Type = LabelText
+		n.Text = name
+		n.Media = &MediaRef{Index: idx}
+		n.Attrs = Attrs{"eml.part": "attachment"}
+		doc.AddChild(doc.Root, id)
+	}
+
 	if len(htmlParts) > 0 {
 		if err := parseHTMLWith(ctx, doc, htmlParts[0].text(), doc.Root, false); err != nil {
 			return err
@@ -70,7 +110,35 @@ func parseEML(ctx context.Context, doc *Document, data []byte) error {
 			return err
 		}
 		setRootAttrIfAbsent(doc, "eml.mode", "text")
-		return nil
 	}
 	return nil
+}
+
+// collectEMLAttachments gathers entities carrying attachment payloads: parts
+// with an explicit attachment disposition and attached RFC822 messages (whose
+// decoded body is the attached email bytes). Nested messages are scanned too,
+// so attachments of an attached mail land in the same flat list.
+func collectEMLAttachments(e *mimeEntity, atts *[]*mimeEntity) {
+	if e.MediaType == "message/rfc822" {
+		*atts = append(*atts, e)
+	} else if e.Disposition == "attachment" {
+		*atts = append(*atts, e)
+		return
+	}
+	for _, c := range e.Parts {
+		collectEMLAttachments(c, atts)
+	}
+}
+
+// emlRefName sanitizes a file name into a nominal in-package media reference
+// segment (no store: the ref documents the origin; with a store the resource
+// name comes from the file name anyway).
+func emlRefName(name string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '/', '\\', ':':
+			return '_'
+		}
+		return r
+	}, name)
 }

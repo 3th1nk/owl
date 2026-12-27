@@ -42,7 +42,7 @@ Password-protected files decrypt with `WithPassword` / `-password`. OOXML packag
 | Markdown | CommonMark with GFM tables and strikethrough, headings, lists, code blocks, images, links |
 | RTF | Styles and headings, lists (including fallback numbering without `\listtext`), tables and nested tables, images (`\pict`: PNG/JPEG/EMF/WMF/BMP), fields and hyperlinks, document metadata, Office Math (`\mmath` → OMML → LaTeX), `\object` cached results |
 | MHTML | Multipart archive: `start` part selection, base URL/image resolution (`cid:`, Content-Location), delegated to the HTML backend |
-| EML | RFC 2047 header decoding, subject as title, HTML preferred with plain-text fallback |
+| EML | RFC 2047 header decoding, subject as title, HTML preferred with plain-text fallback; attachments (attachment disposition and attached RFC822 messages) register as media with notes-layer entries |
 | EPUB | Container/OPF manifest and spine order, hidden spine items skipped, navigation, images, footnotes/endnotes, SVG spine extraction |
 | ODF (ODT/ODS/ODP) | Headings, lists, tables with spans and merged cells, rich text/paragraph styles, images, footnotes, master-page headers/footers, hidden sheets/pages filtering, MathML formulas converted to LaTeX, annotations, chart data tables |
 | OFD | Text objects clustered into lines, image objects with resource resolution, vector line segments recovered into ruled tables, XYCut++ reading order |

@@ -84,7 +84,7 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	case FormatMHTML:
 		err = parseMHTML(ctx, doc, data, o)
 	case FormatEML:
-		err = parseEML(ctx, doc, data)
+		err = parseEML(ctx, doc, data, o)
 	case FormatEPUB:
 		err = parseEPUB(ctx, doc, data, o)
 	case FormatODT, FormatODS, FormatODP:

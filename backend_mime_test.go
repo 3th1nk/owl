@@ -2,6 +2,10 @@ package owl
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"os"
 	"strings"
 	"testing"
 )
@@ -220,5 +224,104 @@ func TestParseMHTMLRootBaseSrcset(t *testing.T) {
 	}
 	if doc.Media[1].Ref != "stored/real.png" || string(store.written["real.png"]) != "REAL" {
 		t.Errorf("srcset fallback image resolution mismatch: %+v %q", doc.Media[1], store.written["real.png"])
+	}
+}
+
+func TestEMLAttachments(t *testing.T) {
+	pdfBytes := []byte("%PDF-1.4 attachment payload 1234567890")
+	b64 := base64.StdEncoding.EncodeToString(pdfBytes)
+	data := "From: a@example.com\r\n" +
+		"Subject: Attachments\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/mixed; boundary=\"BOUND\"\r\n\r\n" +
+		"--BOUND\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nBody text here.\r\n" +
+		"--BOUND\r\nContent-Type: application/pdf; name=\"report.pdf\"\r\n" +
+		"Content-Disposition: attachment; filename=\"report.pdf\"\r\n" +
+		"Content-Transfer-Encoding: base64\r\n\r\n" + b64 + "\r\n" +
+		"--BOUND\r\nContent-Type: message/rfc822\r\n" +
+		"Content-Disposition: inline; filename=\"forwarded.eml\"\r\n\r\n" +
+		"Subject: Nested\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\ninner body\r\n" +
+		"--BOUND--\r\n"
+	doc := parseSource(t, "mail.eml", data)
+
+	// Two media entries: the PDF attachment and the attached message.
+	if len(doc.Media) != 2 {
+		t.Fatalf("Media count = %d, want 2 (%+v)", len(doc.Media), doc.Media)
+	}
+	m0, m1 := doc.Media[0], doc.Media[1]
+	if m0.Name != "report.pdf" || m0.MIMEType != "application/pdf" {
+		t.Errorf("media[0] = %+v", m0)
+	}
+	if m0.Size != int64(len(pdfBytes)) {
+		t.Errorf("media[0].Size = %d, want %d", m0.Size, len(pdfBytes))
+	}
+	if m1.Name != "forwarded.eml" || m1.MIMEType != "message/rfc822" {
+		t.Errorf("media[1] = %+v", m1)
+	}
+	sum := sha256.Sum256(pdfBytes)
+	if m0.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Errorf("media[0].SHA256 mismatch")
+	}
+
+	// Notes-layer attachment nodes carry the file name and the media ref.
+	var attNodes []*Node
+	Walk(doc, func(n *Node) bool {
+		if n.Attrs != nil && n.Attrs["eml.part"] == "attachment" {
+			attNodes = append(attNodes, n)
+		}
+		return true
+	})
+	if len(attNodes) != 2 {
+		t.Fatalf("attachment nodes = %d, want 2", len(attNodes))
+	}
+	if attNodes[0].Layer != LayerNotes || attNodes[0].Text != "report.pdf" || attNodes[0].Media == nil || attNodes[0].Media.Index != 0 {
+		t.Errorf("attachment node[0] = %+v media %+v", attNodes[0], attNodes[0].Media)
+	}
+	if attNodes[1].Media == nil || attNodes[1].Media.Index != 1 {
+		t.Errorf("attachment node[1] media %+v", attNodes[1].Media)
+	}
+
+	// Body text and attachment names both surface in the text projection.
+	txt := Text(doc)
+	if !strings.Contains(txt, "Body text here.") {
+		t.Errorf("missing body text")
+	}
+	if !strings.Contains(txt, "report.pdf") || !strings.Contains(txt, "forwarded.eml") {
+		t.Errorf("missing attachment names in text projection")
+	}
+
+	// The attached message's own body stays out of the outer body (it is
+	// attachment payload), matching the pre-existing body-selection contract:
+	// the outer body is the first text part.
+	if strings.HasPrefix(strings.TrimSpace(txt), "inner body") {
+		t.Errorf("attached message body leaked into the document body head")
+	}
+}
+
+func TestEMLAttachmentsMediaDir(t *testing.T) {
+	pdfBytes := []byte("%PDF-1.4 attachment payload 1234567890")
+	data := "From: a@example.com\r\n" +
+		"Subject: Attachments\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/mixed; boundary=\"BOUND\"\r\n\r\n" +
+		"--BOUND\r\nContent-Type: text/plain\r\n\r\nBody\r\n" +
+		"--BOUND\r\nContent-Type: application/pdf\r\n" +
+		"Content-Disposition: attachment; filename=\"report.pdf\"\r\n" +
+		"Content-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString(pdfBytes) + "\r\n" +
+		"--BOUND--\r\n"
+	dir := t.TempDir()
+	doc, err := Parse(t.Context(), NewSource("mail.eml", bytes.NewReader([]byte(data))), WithMediaDir(dir))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(doc.Media) != 1 || doc.Media[0].Ref == "" {
+		t.Fatalf("media = %+v", doc.Media)
+	}
+	written, err := os.ReadFile(doc.Media[0].Ref)
+	if err != nil {
+		t.Fatalf("read stored attachment %q: %v", doc.Media[0].Ref, err)
+	}
+	if !bytes.Equal(written, pdfBytes) {
+		t.Errorf("stored attachment bytes differ from the MIME payload")
 	}
 }

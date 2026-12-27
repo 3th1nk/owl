@@ -95,9 +95,10 @@ func parseMIMEEntity(hdr textproto.MIMEHeader, rawBody []byte, depth int) (*mime
 	cte := strings.ToLower(strings.TrimSpace(hdr.Get("Content-Transfer-Encoding")))
 	e.Body = decodeCTE(cte, rawBody)
 	if e.MediaType == "message/rfc822" {
+		// The decoded body is kept: an attached message is itself attachment
+		// media (its bytes are the attached .eml payload).
 		if child, err := parseMIME(e.Body); err == nil {
 			e.Parts = append(e.Parts, child)
-			e.Body = nil
 		}
 	}
 	return e, nil
