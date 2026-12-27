@@ -253,6 +253,9 @@ type renderer struct {
 	res       *resources
 	fontCache map[*syntax.Dict]*renderFont
 	sfntCache map[*syntax.Dict]*sfntFont
+	calCache  map[*syntax.Stream]*calSpace // ICCBased profile streams: nil value = fallback decision cached
+	droidSF   *sfntFont                    // renderer-local Droid fallback (x/image sfnt is not concurrency-safe)
+	goFontsLR map[goFontKey]*sfntFont      // renderer-local Go substitute fonts
 	depth     int
 	t3Glyph   int // Type3 glyph stream nesting depth (color operators ignored when >0)
 	active    map[*syntax.Stream]bool
@@ -346,6 +349,7 @@ func RenderPage(pdf *syntax.Document, pageDict *syntax.Dict, opts Options) (pg *
 		maxPixels: maxPixels,
 		fontCache: map[*syntax.Dict]*renderFont{},
 		sfntCache: map[*syntax.Dict]*sfntFont{},
+		calCache:  map[*syntax.Stream]*calSpace{},
 		active:    map[*syntax.Stream]bool{},
 		tm:        identity,
 		tlm:       identity,
@@ -530,6 +534,9 @@ func colorFromComponents(cs colorSpace, vals []float64) rgbColor {
 		}
 	case csRGB:
 		if len(vals) >= 3 {
+			if cs.cal != nil {
+				return cs.cal.rgbf(clamp01(vals[0]), clamp01(vals[1]), clamp01(vals[2]))
+			}
 			return rgbColor{uint8(clamp01(vals[0])*255 + 0.5), uint8(clamp01(vals[1])*255 + 0.5), uint8(clamp01(vals[2])*255 + 0.5)}
 		}
 	case csCMYK:
@@ -543,11 +550,17 @@ func colorFromComponents(cs colorSpace, vals []float64) rgbColor {
 		}
 	case csGray:
 		if len(vals) >= 1 {
+			if cs.cal != nil {
+				return cs.cal.grayf(clamp01(vals[0]))
+			}
 			g := uint8(clamp01(vals[0]) * 255)
 			return rgbColor{g, g, g}
 		}
 	case csLab:
 		if len(vals) >= 3 {
+			if cs.cal != nil {
+				return cs.cal.labToRGB(vals[0], vals[1], vals[2])
+			}
 			return labToRGB(vals[0], vals[1], vals[2])
 		}
 	}

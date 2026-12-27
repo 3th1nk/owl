@@ -4,8 +4,9 @@ package owl
 // internal/pdf/raster; object-layer types are not exposed). Rendered at
 // OCR-grade fidelity -- content stays complete and readable (text, graphics,
 // images, gradients, annotations; zero failures across pdf.js full-page corpus
-// renders), with approximate color management (ICCBased space mapped by
-// component count). Input is re-parsed independently of the Document returned
+// renders), with calibrated color management (CIE-based dictionaries and ICC
+// matrix/TRC profiles convert through Bradford-adapted sRGB; other ICC classes
+// map by component count). Input is re-parsed independently of the Document returned
 // by Parse (does not extend its memory lifetime). Rendering returns pixels only;
 // the encoding format (PNG/JPEG/WebP...) is chosen by the caller.
 

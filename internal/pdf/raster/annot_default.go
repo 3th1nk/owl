@@ -453,7 +453,7 @@ func (r *renderer) annotDrawText(ann *syntax.Dict, content, da string) {
 			}
 		}
 	}
-	rf := base14RenderFont(fontName)
+	rf := r.base14RenderFont(fontName)
 	if rf == nil {
 		return
 	}

@@ -37,6 +37,7 @@ type colorSpace struct {
 	palStep int         // Indexed bytes per palette entry
 	sub     *colorSpace // base color space of Pattern / alternate of Separation/DeviceN
 	tint    shadeFunc   // Separation/DeviceN tint transform (nil: gray fallback)
+	cal     *calSpace   // calibrated (CIE-based) or ICC matrix/TRC transform; nil: device semantics
 }
 
 // decodedImage is decoded image pixels (straight RGBA) or a stencil mask.
@@ -108,6 +109,14 @@ func (r *renderer) parseColorSpaceDepth(obj syntax.Object, depth int) colorSpace
 			if len(t) >= 2 {
 				if stm, ok := r.resolve(t[1]).(*syntax.Stream); ok {
 					n := int(intOf(r.resolve(stm.Dict.Get("N"))))
+					// Matrix/TRC profiles convert through the ICC transform;
+					// other classes keep the component-count fallback.
+					if cal, ok := r.calFromICC(stm, n); ok {
+						if n == 1 {
+							return colorSpace{kind: csGray, comps: 1, cal: cal}
+						}
+						return colorSpace{kind: csRGB, comps: 3, cal: cal}
+					}
 					switch n {
 					case 1:
 						return colorSpace{kind: csGray, comps: 1}
@@ -120,10 +129,31 @@ func (r *renderer) parseColorSpaceDepth(obj syntax.Object, depth int) colorSpace
 			}
 			return colorSpace{kind: csRGB, comps: 3}
 		case "CalGray", "G":
+			if len(t) >= 2 {
+				if d, ok := r.resolve(t[1]).(*syntax.Dict); ok {
+					if cal := r.calGrayFromDict(d); cal != nil {
+						return colorSpace{kind: csGray, comps: 1, cal: cal}
+					}
+				}
+			}
 			return colorSpace{kind: csGray, comps: 1}
 		case "CalRGB", "RGB":
+			if len(t) >= 2 {
+				if d, ok := r.resolve(t[1]).(*syntax.Dict); ok {
+					if cal := r.calRGBFromDict(d); cal != nil {
+						return colorSpace{kind: csRGB, comps: 3, cal: cal}
+					}
+				}
+			}
 			return colorSpace{kind: csRGB, comps: 3}
 		case "Lab":
+			if len(t) >= 2 {
+				if d, ok := r.resolve(t[1]).(*syntax.Dict); ok {
+					if cal := r.calLabFromDict(d); cal != nil {
+						return colorSpace{kind: csLab, comps: 3, cal: cal}
+					}
+				}
+			}
 			return colorSpace{kind: csLab, comps: 3}
 		case "Indexed", "I":
 			cs := colorSpace{kind: csIndexed, comps: 1}
@@ -132,6 +162,7 @@ func (r *renderer) parseColorSpaceDepth(obj syntax.Object, depth int) colorSpace
 			}
 			base := r.parseColorSpaceDepth(t[1], depth+1)
 			cs.base = base.kind
+			cs.cal = base.cal // palette entries are colors in the base space
 			cs.hival = int(intOf(r.resolve(t[2])))
 			if cs.hival < 0 || cs.hival > 255 {
 				cs.hival = 255
@@ -187,7 +218,7 @@ func (r *renderer) parseColorSpaceDepth(obj syntax.Object, depth int) colorSpace
 		case "Pattern":
 			if len(t) >= 2 {
 				base := r.parseColorSpaceDepth(t[1], depth+1)
-				return colorSpace{kind: csPattern, comps: base.comps, sub: &base}
+				return colorSpace{kind: csPattern, comps: base.comps, sub: &base, cal: base.cal}
 			}
 			return colorSpace{kind: csPattern, comps: 0}
 		case "DeviceGray", "DeviceRGB", "DeviceCMYK":
@@ -748,17 +779,60 @@ func decodeRawPixels(dict *syntax.Dict, resolve func(syntax.Object) syntax.Objec
 				}
 				switch cs.base {
 				case csGray:
-					g := cs.palette[off]
-					pix[o], pix[o+1], pix[o+2] = g, g, g
+					if cs.cal != nil {
+						c := cs.cal.gray8(cs.palette[off])
+						pix[o], pix[o+1], pix[o+2] = c.r, c.g, c.b
+					} else {
+						g := cs.palette[off]
+						pix[o], pix[o+1], pix[o+2] = g, g, g
+					}
 				case csCMYK:
 					c, m, yy, k := cs.palette[off], cs.palette[off+1], cs.palette[off+2], cs.palette[off+3]
 					pix[o], pix[o+1], pix[o+2] = cmykToRGB(c, m, yy, k)
+				case csLab:
+					c := labBaseToRGB(cs.cal, labBaseRange(cs.cal), cs.palette[off], cs.palette[off+1], cs.palette[off+2])
+					pix[o], pix[o+1], pix[o+2] = c.r, c.g, c.b
 				default:
-					pix[o], pix[o+1], pix[o+2] = cs.palette[off], cs.palette[off+1], cs.palette[off+2]
+					if cs.cal != nil {
+						c := cs.cal.rgb8(cs.palette[off], cs.palette[off+1], cs.palette[off+2])
+						pix[o], pix[o+1], pix[o+2] = c.r, c.g, c.b
+					} else {
+						pix[o], pix[o+1], pix[o+2] = cs.palette[off], cs.palette[off+1], cs.palette[off+2]
+					}
 				}
 			case csGray:
-				g := uint8(norm(samples[0], 0)*255 + 0.5)
-				pix[o], pix[o+1], pix[o+2] = g, g, g
+				if cs.cal != nil {
+					c := cs.cal.gray8(uint8(norm(samples[0], 0)*255 + 0.5))
+					pix[o], pix[o+1], pix[o+2] = c.r, c.g, c.b
+				} else {
+					g := uint8(norm(samples[0], 0)*255 + 0.5)
+					pix[o], pix[o+1], pix[o+2] = g, g, g
+				}
+			case csLab:
+				// Image samples map to natural units: L over [0,100] and a/b
+				// over /Range (the ISO 32000 Lab Decode defaults); an explicit
+				// /Decode array supplies its own range.
+				lDef := labBaseRange(cs.cal)
+				labNat := func(s uint32, c int) float64 {
+					dmin, dmax := lDef[2*c], lDef[2*c+1]
+					if len(decodeArr) >= 2*(c+1) {
+						dmin, dmax = decodeArr[2*c], decodeArr[2*c+1]
+					}
+					if dmax == dmin {
+						if s == 0 {
+							return dmin
+						}
+						return dmax
+					}
+					return dmin + float64(s)*(dmax-dmin)/maxSample
+				}
+				if cs.cal != nil {
+					c := cs.cal.labToRGB(labNat(samples[0], 0), labNat(samples[1], 1), labNat(samples[2], 2))
+					pix[o], pix[o+1], pix[o+2] = c.r, c.g, c.b
+				} else {
+					c := labToRGB(labNat(samples[0], 0), labNat(samples[1], 1), labNat(samples[2], 2))
+					pix[o], pix[o+1], pix[o+2] = c.r, c.g, c.b
+				}
 			case csCMYK:
 				c := uint8(norm(samples[0], 0)*255 + 0.5)
 				m := uint8(norm(samples[1], 1)*255 + 0.5)
@@ -766,9 +840,17 @@ func decodeRawPixels(dict *syntax.Dict, resolve func(syntax.Object) syntax.Objec
 				k := uint8(norm(samples[3], 3)*255 + 0.5)
 				pix[o], pix[o+1], pix[o+2] = cmykToRGB(c, m, yy, k)
 			default: // csRGB
-				pix[o] = uint8(norm(samples[0], 0)*255 + 0.5)
-				pix[o+1] = uint8(norm(samples[1], 1)*255 + 0.5)
-				pix[o+2] = uint8(norm(samples[2], 2)*255 + 0.5)
+				if cs.cal != nil {
+					c := cs.cal.rgb8(
+						uint8(norm(samples[0], 0)*255+0.5),
+						uint8(norm(samples[1], 1)*255+0.5),
+						uint8(norm(samples[2], 2)*255+0.5))
+					pix[o], pix[o+1], pix[o+2] = c.r, c.g, c.b
+				} else {
+					pix[o] = uint8(norm(samples[0], 0)*255 + 0.5)
+					pix[o+1] = uint8(norm(samples[1], 1)*255 + 0.5)
+					pix[o+2] = uint8(norm(samples[2], 2)*255 + 0.5)
+				}
 			}
 			pix[o+3] = 255
 		}
@@ -786,9 +868,18 @@ func csValsToRGB(cs colorSpace, vals []float64) rgbColor {
 	}
 	switch cs.kind {
 	case csGray:
+		if cs.cal != nil {
+			return cs.cal.gray8(uint8(clamp01(get(0))*255 + 0.5))
+		}
 		g := uint8(clamp01(get(0))*255 + 0.5)
 		return rgbColor{g, g, g}
 	case csRGB, csPattern:
+		if cs.cal != nil {
+			return cs.cal.rgb8(
+				uint8(clamp01(get(0))*255+0.5),
+				uint8(clamp01(get(1))*255+0.5),
+				uint8(clamp01(get(2))*255+0.5))
+		}
 		return rgbColor{
 			uint8(clamp01(get(0))*255 + 0.5),
 			uint8(clamp01(get(1))*255 + 0.5),
@@ -803,6 +894,9 @@ func csValsToRGB(cs colorSpace, vals []float64) rgbColor {
 		)
 		return rgbColor{rr, gg, bb}
 	case csLab:
+		if cs.cal != nil {
+			return cs.cal.labToRGB(get(0), get(1), get(2))
+		}
 		return labToRGB(get(0), get(1), get(2))
 	case csIndexed:
 		idx := int(get(0) + 0.5)
@@ -821,12 +915,24 @@ func csValsToRGB(cs colorSpace, vals []float64) rgbColor {
 		}
 		switch cs.base {
 		case csGray:
+			if cs.cal != nil {
+				return cs.cal.gray8(cs.palette[off])
+			}
 			g := cs.palette[off]
 			return rgbColor{g, g, g}
 		case csCMYK:
 			rr, gg, bb := cmykToRGB(cs.palette[off], cs.palette[off+1], cs.palette[off+2], cs.palette[off+3])
 			return rgbColor{rr, gg, bb}
+		case csLab:
+			// Palette bytes are 8-bit samples of the base Lab components
+			// (L over [0,100], a/b over /Range; pdf.js LabCS getRgbBuffer
+			// convention).
+			lDef := labBaseRange(cs.cal)
+			return labBaseToRGB(cs.cal, lDef, cs.palette[off], cs.palette[off+1], cs.palette[off+2])
 		default:
+			if cs.cal != nil {
+				return cs.cal.rgb8(cs.palette[off], cs.palette[off+1], cs.palette[off+2])
+			}
 			return rgbColor{cs.palette[off], cs.palette[off+1], cs.palette[off+2]}
 		}
 	}

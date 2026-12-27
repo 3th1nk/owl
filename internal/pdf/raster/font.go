@@ -401,14 +401,14 @@ func (r *renderer) buildSimple(rf *renderFont, fd *syntax.Dict, subtype string) 
 		r.warn("failed to parse embedded Type1")
 	}
 	// Non-embedded or unparseable: substitute a Go font
-	if sub := substituteFont(rf.name, subtype); sub != nil {
+	if sub := r.substituteFont(rf.name, subtype); sub != nil {
 		rf.subsIdx = sub
 		rf.subsMode = 1
 	} else if containsASCII(lowerASCII(rf.name), "symbol") || containsASCII(lowerASCII(rf.name), "dingbat") {
 		// Symbol/ZapfDingbats: Go fonts lack dingbat/math symbol glyphs, so use
 		// Droid (its dingbats block covers 174/192; bullets/checks/crosses/stars
 		// all hit).
-		if d := droidSFNT(); d != nil {
+		if d := r.droidFont(); d != nil {
 			rf.subsIdx = d
 			rf.subsMode = 1
 		}
@@ -491,7 +491,7 @@ func (r *renderer) buildType0(rf *renderFont, fd *syntax.Dict) {
 		ff := font.FromDict("Type0", rf.encName, nil, nil, cmapData, nil)
 		font.AttachPredef(ff, rf.encName, ordering)
 		rf.cidFont = ff
-		rf.cidSubs = droidSFNT()
+		rf.cidSubs = r.droidFont()
 	}
 	if desc == nil {
 		return
@@ -630,34 +630,35 @@ const (
 	gfMonoBoldItalic
 )
 
-var (
-	goFontOnce sync.Once
-	goFonts    map[goFontKey]*sfntFont
-)
-
-func goFont(k goFontKey) *sfntFont {
-	goFontOnce.Do(func() {
-		datas := map[goFontKey][]byte{
-			gfRegular:        goregular.TTF,
-			gfBold:           gobold.TTF,
-			gfItalic:         goitalic.TTF,
-			gfBoldItalic:     gobolditalic.TTF,
-			gfMono:           gomono.TTF,
-			gfMonoBold:       gomonobold.TTF,
-			gfMonoItalic:     gomonoitalic.TTF,
-			gfMonoBoldItalic: gomonobolditalic.TTF,
-		}
-		goFonts = map[goFontKey]*sfntFont{}
-		for k, d := range datas {
-			if sf, err := newSFNT(d); err == nil {
-				goFonts[k] = sf
-			}
-		}
-	})
-	return goFonts[k]
+// goFontsLR holds renderer-local instances of the embedded Go substitute
+// fonts. x/image sfnt.Font is stateful and not concurrency-safe, so instances
+// are built per renderer instead of shared (see droidFont).
+func (r *renderer) goFont(k goFontKey) *sfntFont {
+	if r.goFontsLR == nil {
+		r.goFontsLR = map[goFontKey]*sfntFont{}
+	}
+	if f, ok := r.goFontsLR[k]; ok {
+		return f
+	}
+	datas := map[goFontKey][]byte{
+		gfRegular:        goregular.TTF,
+		gfBold:           gobold.TTF,
+		gfItalic:         goitalic.TTF,
+		gfBoldItalic:     gobolditalic.TTF,
+		gfMono:           gomono.TTF,
+		gfMonoBold:       gomonobold.TTF,
+		gfMonoItalic:     gomonoitalic.TTF,
+		gfMonoBoldItalic: gomonobolditalic.TTF,
+	}
+	var f *sfntFont
+	if sf, err := newSFNT(datas[k]); err == nil {
+		f = sf
+	}
+	r.goFontsLR[k] = f
+	return f
 }
 
-func substituteFont(name, subtype string) *sfntFont {
+func (r *renderer) substituteFont(name, subtype string) *sfntFont {
 	lower := lowerASCII(name)
 	if containsASCII(lower, "symbol") || containsASCII(lower, "dingbat") {
 		return nil
@@ -689,12 +690,12 @@ func substituteFont(name, subtype string) *sfntFont {
 			k = gfRegular
 		}
 	}
-	return goFont(k)
+	return r.goFont(k)
 }
 
 // base14RenderFont builds a base14 font (WinAnsi + Go font fallback) for
 // annotations, FreeText default appearance, and other font-resource-less cases.
-func base14RenderFont(name string) *renderFont {
+func (r *renderer) base14RenderFont(name string) *renderFont {
 	rf := &renderFont{name: name, subtype: "Type1", codeBytes: 1, advScale: 0.001}
 	enc := "WinAnsiEncoding"
 	rf.widths = font.Base14Widths(name, enc, nil)
@@ -711,7 +712,7 @@ func base14RenderFont(name string) *renderFont {
 		}
 	}
 	rf.decodeRune = &table
-	if sub := substituteFont(name, "Type1"); sub != nil {
+	if sub := r.substituteFont(name, "Type1"); sub != nil {
 		rf.subsIdx = sub
 		rf.subsMode = 1
 	}

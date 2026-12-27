@@ -2,7 +2,6 @@ package raster
 
 import (
 	_ "embed"
-	"sync"
 )
 
 // droidSansFallback is the fallback glyph source for non-embedded fonts:
@@ -15,18 +14,15 @@ import (
 //go:embed data/DroidSansFallback.ttf
 var droidSansFallback []byte
 
-var (
-	droidOnce sync.Once
-	droidSF   *sfntFont
-)
-
-// droidSFNT returns the parsed embedded Droid Sans Fallback (lazy-loaded;
-// returns nil on parse failure, and callers treat it as no fallback glyphs).
-func droidSFNT() *sfntFont {
-	droidOnce.Do(func() {
-		if sf, err := newSFNT(droidSansFallback); err == nil {
-			droidSF = sf
-		}
-	})
-	return droidSF
+// droidFont returns the renderer-local Droid Sans Fallback instance. The
+// x/image sfnt.Font carries mutable state and is not safe for concurrent use,
+// so instances must not be shared across renderers: a package-level singleton
+// raced under concurrent rendering (garbled glyphs, spurious panics,
+// nondeterministic output). Lazy-loaded per renderer; nil on parse failure and
+// callers treat that as no fallback glyphs.
+func (r *renderer) droidFont() *sfntFont {
+	if r.droidSF == nil {
+		r.droidSF, _ = newSFNT(droidSansFallback)
+	}
+	return r.droidSF
 }

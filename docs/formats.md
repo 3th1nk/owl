@@ -88,8 +88,10 @@ DOCX and PDF exports are read through `WithMediaSource` (default: from disk path
 - **XLSB.** Formula token text is not decoded and cached results are not recalculated.
 - **OFD.** Text is modeled at line level; vector-page rasterization and glyph-level
   rotated text positioning are out of scope for the input path.
-- **PDF rendering.** Color management is approximate: ICCBased spaces map to device
-  spaces by component count; CMYK/RGB conversions use basic formulas. Multi-component
+- **PDF rendering.** Calibrated CIE-based spaces (CalGray/CalRGB/Lab) and ICCBased
+  matrix/TRC profiles convert through Bradford-adapted sRGB (verified against
+  poppler); ICC profiles outside the matrix/TRC subset (CMYK, LUT A2B) map by
+  component count, and DeviceCMYK conversion uses a basic formula. Multi-component
   JPX images without an alternate color space degrade to blank regions.
 - **PDF export does not reproduce original pagination** for documents without geometry;
   it produces clean reflow pages. CJK text requires a TrueType font path via
