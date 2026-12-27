@@ -625,6 +625,10 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			ai++
 		}
 	}
+	// Cross-page merging: paragraphs continuing onto the next page and tables
+	// continued across a break join into single nodes (conservative guards;
+	// runs before caption association so captions bind to merged tables).
+	mergeCrossPage(doc)
 	// Figure/table caption association: picture captions (when WithPDFMedia
 	// produced picture nodes) and table titles (always on; metadata only, body flow unchanged).
 	associateCaptions(doc)

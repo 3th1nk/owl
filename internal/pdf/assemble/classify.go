@@ -391,6 +391,11 @@ func isPageNumber(text string) bool {
 	return pageNumRe.MatchString(text) || pageWordRe.MatchString(text)
 }
 
+// MatchListItem reports whether text starts with a list marker (bullet or
+// numbering, the same rules the assembler uses); used by cross-page passes
+// that must recognize list continuations.
+func MatchListItem(text string) (string, bool) { return matchListItem(text) }
+
 // matchListItem matches a list marker at line start and returns the text
 // without the marker.
 func matchListItem(text string) (string, bool) {
