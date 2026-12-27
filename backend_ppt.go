@@ -2,6 +2,7 @@ package owl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -12,7 +13,7 @@ import (
 // parsePPT parses PowerPoint 97-2003 binary presentations: one slide container
 // per page; shape-level elements (table/text/picture) take priority, falling
 // back to the text atom path when there is no shape text.
-func parsePPT(ctx context.Context, doc *Document, data []byte, store ResourceStore) error {
+func parsePPT(ctx context.Context, doc *Document, data []byte, password string, store ResourceStore) error {
 	if err := ctxErr(ctx); err != nil {
 		return err
 	}
@@ -23,6 +24,17 @@ func parsePPT(ctx context.Context, doc *Document, data []byte, store ResourceSto
 	stream, err := f.Stream("PowerPoint Document")
 	if err != nil {
 		return fmt.Errorf("ppt: %w", err)
+	}
+	// Password-protected PowerPoint 97-2003: decrypt the PowerPoint Document
+	// and Current User streams before parsing (no-op for unencrypted files).
+	if user, err2 := f.Stream("Current User"); err2 == nil {
+		stream, user, err = ppt.DecryptStreams(stream, user, password)
+		if err != nil {
+			if errors.Is(err, ppt.ErrPasswordRequired) {
+				return fmt.Errorf("%w: %v", ErrPasswordRequired, err)
+			}
+			return err
+		}
 	}
 	pictures, _ := f.Stream("Pictures")
 	slides, err := ppt.Parse(stream, pictures)

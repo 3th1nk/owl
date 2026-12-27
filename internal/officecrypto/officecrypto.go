@@ -5,9 +5,12 @@
 package officecrypto
 
 import (
+	"bytes"
 	"crypto/md5"
 	"crypto/sha1"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"unicode/utf16"
 )
 
@@ -100,4 +103,116 @@ func le32(v int) []byte {
 	b := make([]byte, 4)
 	binary.LittleEndian.PutUint32(b, uint32(v))
 	return b
+}
+
+// CryptoAPIInfo carries the parsed RC4 CryptoAPI encryption info (MS-OFFCRYPTO
+// 2.3.4.x / 2.3.5): the shared layout of the XLS FilePass body, the DOC table
+// stream head and the PPT CryptSession10Container payload.
+type CryptoAPIInfo struct {
+	Salt                  []byte
+	KeySize               int
+	EncryptedVerifier     []byte
+	EncryptedVerifierHash []byte
+	// InfoEnd is the offset of the encrypted payload within the encryption
+	// info block (the version/header/verifier bytes end here).
+	InfoEnd int
+}
+
+// ParseCryptoAPIInfo parses an RC4 CryptoAPI encryption info block: version
+// (2..4, 2), flags, header size, header (AES or RC4 CryptoAPI) and verifier.
+// A zero header key size means the 40-bit default.
+func ParseCryptoAPIInfo(info []byte) (*CryptoAPIInfo, error) {
+	if len(info) < 8 {
+		return nil, errors.New("malformed encryption info")
+	}
+	vMajor := binary.LittleEndian.Uint16(info)
+	vMinor := binary.LittleEndian.Uint16(info[2:])
+	if vMajor < 2 || vMajor > 4 || vMinor != 2 {
+		return nil, fmt.Errorf("unsupported encryption scheme version %d.%d", vMajor, vMinor)
+	}
+	body := info[4:]
+	headerSize := int(binary.LittleEndian.Uint32(body[4:8]))
+	if headerSize < 32 || 8+headerSize > len(body) {
+		return nil, errors.New("malformed encryption header")
+	}
+	header := body[8 : 8+headerSize]
+	keySize := int(binary.LittleEndian.Uint32(header[16:20]))
+	if keySize == 0 {
+		keySize = 40
+	}
+	if keySize < 8 || keySize > 512 {
+		return nil, fmt.Errorf("unsupported rc4 cryptoapi key size %d", keySize)
+	}
+	ver := body[8+headerSize:]
+	if len(ver) < 60 {
+		return nil, errors.New("malformed encryption verifier")
+	}
+	// saltSize (4) + salt (16) + encrypted verifier (16) + hash size (4) + hash (20).
+	return &CryptoAPIInfo{
+		Salt:                  ver[4:20],
+		KeySize:               keySize,
+		EncryptedVerifier:     ver[20:36],
+		EncryptedVerifierHash: ver[40:60],
+		InfoEnd:               12 + headerSize + 60,
+	}, nil
+}
+
+// ParseRC4Info parses the legacy RC4 (version 1.1) encryption info block:
+// version (1, 1), salt, encrypted verifier and encrypted hash, 16 bytes each.
+func ParseRC4Info(info []byte) (*CryptoAPIInfo, error) {
+	if len(info) < 4+48 {
+		return nil, errors.New("malformed rc4 encryption info")
+	}
+	vMajor := binary.LittleEndian.Uint16(info)
+	vMinor := binary.LittleEndian.Uint16(info[2:])
+	if vMajor != 1 || vMinor != 1 {
+		return nil, fmt.Errorf("unsupported rc4 scheme version %d.%d", vMajor, vMinor)
+	}
+	return &CryptoAPIInfo{
+		Salt:                  info[4:20],
+		KeySize:               16,
+		EncryptedVerifier:     info[20:36],
+		EncryptedVerifierHash: info[36:52],
+		InfoEnd:               52,
+	}, nil
+}
+
+// VerifyRC4CryptoAPI checks the password against the RC4 CryptoAPI verifier.
+func VerifyRC4CryptoAPI(password string, info *CryptoAPIInfo) bool {
+	c := NewRC4(MakekeySHA1(password, info.Salt, info.KeySize, 0))
+	out := make([]byte, 36)
+	c.XORKeyStream(out, info.EncryptedVerifier)
+	c.XORKeyStream(out[16:], info.EncryptedVerifierHash)
+	sum := sha1.Sum(out[:16])
+	return bytes.Equal(sum[:], out[16:36])
+}
+
+// VerifyRC4 checks the password against the legacy RC4 verifier.
+func VerifyRC4(password string, info *CryptoAPIInfo) bool {
+	c := NewRC4(MakekeyMD5(password, info.Salt, 0))
+	out := make([]byte, 32)
+	c.XORKeyStream(out, info.EncryptedVerifier)
+	c.XORKeyStream(out[16:], info.EncryptedVerifierHash)
+	sum := md5.Sum(out[:16])
+	return bytes.Equal(sum[:], out[16:32])
+}
+
+// DecryptRC4Chunks decrypts buf in fixed-size chunks, re-keying per chunk
+// index starting at firstBlock (the legacy rekeying; the DOC/XLS streams use
+// 1024-byte chunks over the whole stream, PPT persist objects per-object
+// chunks keyed by the persist id).
+func DecryptRC4Chunks(buf []byte, password string, salt []byte, keySize, firstBlock, chunkSize int) {
+	for start, block := 0, firstBlock; start < len(buf); start, block = start+chunkSize, block+1 {
+		var key []byte
+		if keySize == 16 {
+			key = MakekeyMD5(password, salt, block)
+		} else {
+			key = MakekeySHA1(password, salt, keySize, block)
+		}
+		end := start + chunkSize
+		if end > len(buf) {
+			end = len(buf)
+		}
+		NewRC4(key).XORKeyStream(buf[start:end], buf[start:end])
+	}
 }

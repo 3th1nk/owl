@@ -5,9 +5,6 @@
 package xls
 
 import (
-	"bytes"
-	"crypto/md5"
-	"crypto/sha1"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -29,28 +26,23 @@ const (
 // workbook; the backend maps it to the public sentinel.
 var ErrPasswordRequired = errors.New("xls: password required or incorrect for encrypted workbook")
 
-var (
-	errFormat      = errors.New("malformed FilePass record")
-	errUnsupported = errors.New("unsupported legacy encryption scheme")
-)
+var errFormat = errors.New("malformed FilePass record")
+var errUnsupported = errors.New("unsupported legacy encryption scheme")
+
+// filePassInfo carries the parsed FilePass payload for one of the three
+// legacy schemes.
+type filePassInfo struct {
+	scheme       string // "xor", "rc4", "rc4_cryptoapi"
+	key          uint16 // XOR obfuscation key
+	verification uint16 // XOR verification bytes
+	api          *officecrypto.CryptoAPIInfo
+}
 
 // encSpan is one encrypted payload run: a record payload minus the plain
 // prefix (BoundSheet8 keeps its lbPlyPos field plain).
 type encSpan struct {
 	start, end int
-	plain      int // plain bytes between the record header and the run
-}
-
-// filePassInfo carries the parsed FilePass payload for one of the three
-// legacy schemes.
-type filePassInfo struct {
-	scheme          string // "xor", "rc4", "rc4_cryptoapi"
-	key             uint16 // XOR obfuscation key
-	verification    uint16 // XOR verification bytes
-	salt            []byte
-	keySize         int
-	encVerifier     []byte
-	encVerifierHash []byte
+	plain      int
 }
 
 // findFilePass walks the record headers (plain in encrypted files) and
@@ -85,50 +77,20 @@ func parseFilePass(payload []byte) (*filePassInfo, error) {
 		info.key = binary.LittleEndian.Uint16(payload[2:])
 		info.verification = binary.LittleEndian.Uint16(payload[4:])
 		return info, nil
-	case 1: // RC4 and RC4 CryptoAPI, by the embedded version pair.
-		if len(payload) < 6 {
-			return nil, errFormat
-		}
-		vMajor := binary.LittleEndian.Uint16(payload[2:])
-		vMinor := binary.LittleEndian.Uint16(payload[4:])
-		body := payload[6:]
-		switch {
-		case vMajor == 1 && vMinor == 1: // RC4: salt + verifier + hash, 16 bytes each.
-			if len(body) < 48 {
-				return nil, errFormat
+	case 1: // RC4 (v1.1) and RC4 CryptoAPI (v2-4, v2), by the version pair.
+		api, err := officecrypto.ParseCryptoAPIInfo(payload[2:])
+		if err != nil {
+			api2, err2 := officecrypto.ParseRC4Info(payload[2:])
+			if err2 != nil {
+				return nil, err
 			}
 			info.scheme = "rc4"
-			info.salt = body[0:16]
-			info.encVerifier = body[16:32]
-			info.encVerifierHash = body[32:48]
-			return info, nil
-		case vMajor >= 2 && vMajor <= 4 && vMinor == 2: // RC4 CryptoAPI.
-			if len(body) < 8 {
-				return nil, errFormat
-			}
-			headerSize := int(binary.LittleEndian.Uint32(body[4:8]))
-			if headerSize < 32 || 8+headerSize > len(body) {
-				return nil, errFormat
-			}
-			header := body[8 : 8+headerSize]
-			keySize := int(binary.LittleEndian.Uint32(header[16:20]))
-			if keySize == 0 {
-				keySize = 40
-			}
-			if keySize < 8 || keySize > 512 {
-				return nil, fmt.Errorf("%w: rc4 cryptoapi key size %d", errUnsupported, keySize)
-			}
-			ver := body[8+headerSize:]
-			if len(ver) < 60 {
-				return nil, errFormat
-			}
-			info.scheme = "rc4_cryptoapi"
-			info.salt = ver[4:20]
-			info.keySize = keySize
-			info.encVerifier = ver[20:36]
-			info.encVerifierHash = ver[40:60] // saltSize + salt + verifier, then a 4-byte hash size and the 20-byte hash
+			info.api = api2
 			return info, nil
 		}
+		info.scheme = "rc4_cryptoapi"
+		info.api = api
+		return info, nil
 	}
 	return nil, fmt.Errorf("%w: scheme version in FilePass", errUnsupported)
 }
@@ -139,19 +101,9 @@ func verifyPassword(info *filePassInfo, password string) bool {
 	case "xor":
 		return xorVerifyPassword(password, info.verification)
 	case "rc4":
-		c := officecrypto.NewRC4(officecrypto.MakekeyMD5(password, info.salt, 0))
-		out := make([]byte, 32)
-		c.XORKeyStream(out, info.encVerifier)
-		c.XORKeyStream(out[16:], info.encVerifierHash)
-		sum := md5.Sum(out[:16])
-		return bytes.Equal(sum[:], out[16:32])
+		return officecrypto.VerifyRC4(password, info.api)
 	case "rc4_cryptoapi":
-		c := officecrypto.NewRC4(officecrypto.MakekeySHA1(password, info.salt, info.keySize, 0))
-		out := make([]byte, 36)
-		c.XORKeyStream(out, info.encVerifier)
-		c.XORKeyStream(out[16:], info.encVerifierHash)
-		sum := sha1.Sum(out[:16])
-		return bytes.Equal(sum[:], out[16:36])
+		return officecrypto.VerifyRC4CryptoAPI(password, info.api)
 	}
 	return false
 }
@@ -231,9 +183,9 @@ func decryptWorkbook(workbook []byte, password string) ([]byte, error) {
 	}
 	switch info.scheme {
 	case "rc4":
-		decryptRC4Blocks(cipher, password, info.salt, 16)
+		officecrypto.DecryptRC4Chunks(cipher, password, info.api.Salt, 16, 0, 1024)
 	case "rc4_cryptoapi":
-		decryptRC4Blocks(cipher, password, info.salt, info.keySize)
+		officecrypto.DecryptRC4Chunks(cipher, password, info.api.Salt, info.api.KeySize, 0, 1024)
 	case "xor":
 		decryptXOR(cipher, spans, password)
 	}
@@ -252,25 +204,6 @@ func decryptWorkbook(workbook []byte, password string) ([]byte, error) {
 		}
 	}
 	return cipher, nil
-}
-
-// decryptRC4Blocks decrypts buf in 1024-byte blocks, re-keying per block
-// index (the legacy rekeying; the first block uses key 0). A key size of 16
-// selects the legacy RC4 (v1.1) MD5 key derivation.
-func decryptRC4Blocks(buf []byte, password string, salt []byte, keySize int) {
-	for start, block := 0, 0; start < len(buf); start, block = start+1024, block+1 {
-		var key []byte
-		if keySize == 16 {
-			key = officecrypto.MakekeyMD5(password, salt, block)
-		} else {
-			key = officecrypto.MakekeySHA1(password, salt, keySize, block)
-		}
-		end := start + 1024
-		if end > len(buf) {
-			end = len(buf)
-		}
-		officecrypto.NewRC4(key).XORKeyStream(buf[start:end], buf[start:end])
-	}
 }
 
 // decryptXOR decrypts the encrypted spans with the position-indexed

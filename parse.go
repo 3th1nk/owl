@@ -92,9 +92,9 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	case FormatOFD:
 		err = parseOFD(ctx, doc, data, o.store)
 	case FormatPPT:
-		err = parsePPT(ctx, doc, data, o.store)
+		err = parsePPT(ctx, doc, data, o.password, o.store)
 	case FormatDOC:
-		err = parseDOC(ctx, doc, data, o.store)
+		err = parseDOC(ctx, doc, data, o.password, o.store)
 	case FormatXLS:
 		err = parseXLS(ctx, doc, data, o.password, o.store)
 	default:

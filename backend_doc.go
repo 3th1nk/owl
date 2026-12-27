@@ -3,6 +3,7 @@ package owl
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 
 	"github.com/3th1nk/owl/internal/cfb"
@@ -13,7 +14,7 @@ import (
 // the piece table reconstructs the body, paragraphs project as text/heading/list/table
 // nodes, inline/floating images are decoded from the Data stream and projected as
 // picture nodes, headers/footers go to the furniture layer and footnotes to the notes layer.
-func parseDOC(ctx context.Context, doc *Document, data []byte, store ResourceStore) error {
+func parseDOC(ctx context.Context, doc *Document, data []byte, password string, store ResourceStore) error {
 	if err := ctxErr(ctx); err != nil {
 		return err
 	}
@@ -43,6 +44,9 @@ func parseDOC(ctx context.Context, doc *Document, data []byte, store ResourceSto
 			table = tb
 		} else if len(wd) >= 2 && binary.LittleEndian.Uint16(wd) == 0xA5DC {
 			// Word 6/95 has no table stream: the body lives directly at fcMin..fcMac in WordDocument.
+			if len(wd) >= 0x0C && binary.LittleEndian.Uint16(wd[0x0A:])&0x0100 != 0 {
+				return fmt.Errorf("%w: encrypted Word 6/95 documents are not supported", ErrPasswordRequired)
+			}
 			res, err = docbin.ParseSimple(wd)
 			if err != nil {
 				return err
@@ -54,6 +58,17 @@ func parseDOC(ctx context.Context, doc *Document, data []byte, store ResourceSto
 	}
 	if table != nil {
 		dataStream, _ := f.Stream("Data")
+		// Password-protected Word 97-2003: decrypt the WordDocument, table and
+		// Data streams before parsing (no-op for unencrypted documents).
+		if len(wd) >= 12 && binary.LittleEndian.Uint16(wd) == 0xA5EC && binary.LittleEndian.Uint16(wd[0x0A:])&0x0100 != 0 {
+			wd, table, dataStream, err = docbin.DecryptStreams(wd, table, dataStream, password)
+			if err != nil {
+				if errors.Is(err, docbin.ErrPasswordRequired) {
+					return fmt.Errorf("%w: %v", ErrPasswordRequired, err)
+				}
+				return err
+			}
+		}
 		res, err = docbin.Parse(wd, table, dataStream)
 		if err != nil {
 			return err
