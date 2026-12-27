@@ -103,9 +103,12 @@ func readBinaryTablePart(ctx context.Context, p *ooxml.Package, name string) (*T
 			if err != nil {
 				return err
 			}
+			// Header/totals row counts must be 0 or 1 (MS-XLSB BrtBeginList).
 			if little.Uint32(b[24:]) > 1 || little.Uint32(b[28:]) > 1 {
 				return errors.New("xlsb: invalid table row flags")
 			}
+			// Skip the four optional strings after the display name (comment,
+			// style, ...); none carry value semantics.
 			for range 4 {
 				_, rest, err = wide(rest)
 				if err != nil {

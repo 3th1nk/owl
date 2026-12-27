@@ -33,6 +33,9 @@ var binaryErrors = map[byte]string{0: "#NULL!", 7: "#DIV/0!", 15: "#VALUE!", 23:
 // Formula records start with the cached value. The following flags and
 // token stream are not an expression string; never execute workbook code.
 func binaryValue(c *Cell, id int, b []byte, shared []string, styles *Styles) error {
+	// Cell value records 1-11 carry a 4-byte style index before the value;
+	// 12-18 are the same records without it (id -= 11 maps them back), 0x3e
+	// is the inline-string variant. Unknown ids are skipped.
 	var num float64
 	switch id {
 	case 1:
@@ -125,6 +128,9 @@ func ReadBinarySheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, s
 	sh := &Sheet{Name: entry.Name}
 	row, col := -1, -1
 	height, width := 0, 0
+	// The dense grid is materialized per sheet, so a workbook-wide budget
+	// counts rectangles: height*width of every observed sheet must fit in
+	// what earlier sheets left of BinaryCellLimit.
 	reserve := func(r, c int) error {
 		height = max(height, r+1)
 		width = max(width, c+1)
@@ -252,6 +258,9 @@ func ReadBinarySheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, s
 		}
 		sh.Tables = append(sh.Tables, *tp)
 	}
+	// Fill gaps (unwritten rows/cells) so owl's positional table projection
+	// sees a full grid: Cell.Row/Column stay true to the source even when
+	// this collapses sparse sheets.
 	*remaining -= width * height
 	for len(sh.Rows) < height {
 		sh.Rows = append(sh.Rows, Row{Index: len(sh.Rows) + 1})

@@ -75,9 +75,12 @@ func binaryPart(ctx context.Context, p *ooxml.Package, name string, first, last 
 	return nil
 }
 
+// little aliases the binary package: BIFF12 stores every fixed-width field
+// little-endian.
 var little = binary.LittleEndian
 
-// wide reads XLWideString or XLNullableWideString, counting UTF-16 units.
+// wide reads XLWideString or XLNullableWideString (4-byte character count,
+// UTF-16LE text; 0xffffffff means null), counting UTF-16 units.
 func wide(b []byte) (string, []byte, error) {
 	if len(b) < 4 {
 		return "", nil, io.ErrUnexpectedEOF
@@ -101,7 +104,9 @@ func rich(b []byte) (string, error) {
 	if len(b) == 0 {
 		return "", io.ErrUnexpectedEOF
 	}
-	s, _, err := wide(b[1:]) // RichStr flags precede text; run formatting is not part of the value.
+	// RichStr: a flags byte precedes the text; the run formatting that may
+	// follow is not part of the cell value.
+	s, _, err := wide(b[1:])
 	return s, err
 }
 
@@ -167,6 +172,8 @@ func ReadBinary(ctx context.Context, p *ooxml.Package) (*Workbook, []string, *St
 		return nil, nil, nil, errors.New("xlsb: no worksheet relationships")
 	}
 	var shared []string
+	// Default part names cover writers that omit the workbook relationships
+	// for sharedStrings/styles (observed in the wild).
 	part := func(kind string) string {
 		if target, ok := p.ByKind(rels, kind); ok {
 			return target
