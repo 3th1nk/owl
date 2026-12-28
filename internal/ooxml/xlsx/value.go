@@ -16,12 +16,13 @@ import (
 // number format (see format.go); when formatting scaled or rounded the text
 // away from the original value, the raw number is kept in cell.Raw for lossless
 // access by callers.
-func resolveCellText(cell *Cell, v string, shared []string, styles *Styles) string {
+func resolveCellText(cell *Cell, v string, shared []SharedString, styles *Styles) string {
 	v = strings.TrimSpace(v)
 	switch cell.typed {
 	case "s": // sharedStrings index
 		if idx, err := strconv.Atoi(v); err == nil && idx >= 0 && idx < len(shared) {
-			return shared[idx]
+			cell.Runs = shared[idx].Runs
+			return shared[idx].Text
 		}
 		if v == "" {
 			return ""
@@ -179,6 +180,44 @@ func (s *Styles) Font(styleIdx int) *FontStyle {
 		return nil
 	}
 	return f
+}
+
+// FontByID returns the read-only font style for a font table index (rich-text
+// run fonts in XLSB); nil when the index is out of range.
+func (s *Styles) FontByID(id int) *FontStyle {
+	if s == nil || id < 0 || id >= len(s.fonts) {
+		return nil
+	}
+	return &s.fonts[id]
+}
+
+// Run is one rich-text formatting run of a cell string: Start is the zero-based
+// rune offset into the cell text where the run begins (it applies up to the
+// next run's start), Font the run's font (nil when the run carries no font
+// properties or the font index is out of range).
+type Run struct {
+	Start int
+	Font  *FontStyle
+}
+
+// utf16OffsetToRune converts a UTF-16 code unit offset into a rune offset in s
+// (offsets past the end clamp to the rune count).
+func utf16OffsetToRune(s string, ich int) int {
+	if ich <= 0 {
+		return 0
+	}
+	units, runes := 0, 0
+	for _, r := range s {
+		if units >= ich {
+			return runes
+		}
+		units++
+		if r > 0xFFFF {
+			units++
+		}
+		runes++
+	}
+	return runes
 }
 
 // Align returns the raw horizontal alignment of a cell style index (the

@@ -32,7 +32,7 @@ var binaryErrors = map[byte]string{0: "#NULL!", 7: "#DIV/0!", 15: "#VALUE!", 23:
 
 // Formula records start with the cached value. The following flags and
 // token stream are not an expression string; never execute workbook code.
-func binaryValue(c *Cell, id int, b []byte, shared []string, styles *Styles) error {
+func binaryValue(c *Cell, id int, b []byte, shared []SharedString, styles *Styles) error {
 	// Cell value records 1-11 carry a 4-byte style index before the value;
 	// 12-18 are the same records without it (id -= 11 maps them back), 0x3e
 	// is the inline-string variant. Unknown ids are skipped.
@@ -81,12 +81,14 @@ func binaryValue(c *Cell, id int, b []byte, shared []string, styles *Styles) err
 			return errors.New("invalid shared string index")
 		}
 		c.typed = "s"
-		c.Text = shared[i]
+		c.Text = shared[i].Text
+		c.Runs = shared[i].Runs
 		return nil
 	case 0x3e:
-		text, err := rich(b)
+		text, runs, err := rich(b)
 		c.typed = "inlineStr"
 		c.Text = text
+		c.Runs = resolveBiffRuns(text, runs, styles)
 		return err
 	default:
 		return errors.New("unknown cell type")
@@ -124,7 +126,7 @@ func address(row, col int) string {
 
 // ReadBinarySheet populates only observed rows and cells, then fills gaps
 // needed by Owl's positional table projection. Ignore stale BrtWsDim bounds.
-func ReadBinarySheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared []string, styles *Styles, remaining *int) (*Sheet, error) {
+func ReadBinarySheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared []SharedString, styles *Styles, remaining *int) (*Sheet, error) {
 	sh := &Sheet{Name: entry.Name}
 	row, col := -1, -1
 	height, width := 0, 0
@@ -305,7 +307,7 @@ func BinaryComments(ctx context.Context, p *ooxml.Package, name string) []Commen
 			}
 			ref = address(r.top, r.left)
 		case 0x27d:
-			text, err := rich(b)
+			text, _, err := rich(b)
 			if err != nil {
 				return err
 			}

@@ -25,6 +25,7 @@ type Cell struct {
 	Formula string // raw formula text; empty when absent
 
 	Hyperlink string // hyperlink URL (from /hyperlinks); empty when absent
+	Runs      []Run  // rich-text formatting runs (shared strings, inline rich strings); nil for plain text
 
 	// Do not embed strings.Builder in this struct: Cell is copied by value into
 	// the row slice, and a Builder must not be copied after first use -- its
@@ -64,7 +65,7 @@ type Row struct {
 
 // ReadSheet reads a worksheet: streams worksheet XML, keeping declared row and
 // cell indices.
-func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Styles) (*Sheet, error) {
+func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []SharedString, styles *Styles) (*Sheet, error) {
 	data, err := p.Part(entry.Path)
 	if err != nil {
 		return nil, fmt.Errorf("xlsx: %w", err)
@@ -74,6 +75,7 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 	var row Row
 	var cell Cell
 	var text strings.Builder       // text of the current v or is element
+	var rr richRuns                // formatting runs of the current is element
 	var formulaBuf strings.Builder // text of the current f element (see Cell note: must not be embedded)
 	depthV, depthF, depthIS := 0, 0, 0
 	cellCount := 0
@@ -142,6 +144,19 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 				depthF++
 			case "is":
 				depthIS++
+				rr.reset()
+			case "r":
+				if depthIS > 0 {
+					rr.startRun()
+				}
+			case "rPr":
+				if depthIS > 0 {
+					rr.startProps()
+				}
+			case "rFont", "sz", "b", "i":
+				if depthIS > 0 {
+					rr.prop(t.Name.Local, t)
+				}
 			case "mergeCell":
 				if ref := attrVal(t, "ref"); ref != "" {
 					sh.Merges = append(sh.Merges, ref)
@@ -158,6 +173,9 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 				formulaBuf.Write(t)
 			case depthV > 0 || depthIS > 0:
 				text.Write(t)
+				if depthIS > 0 {
+					rr.text(t)
+				}
 			}
 
 		case xml.EndElement:
@@ -183,6 +201,15 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []string, styles *Sty
 			case "is":
 				if depthIS > 0 {
 					depthIS--
+					cell.Runs = rr.runs
+				}
+			case "r":
+				if depthIS > 0 {
+					rr.endRun()
+				}
+			case "rPr":
+				if depthIS > 0 {
+					rr.endProps()
 				}
 			}
 		}

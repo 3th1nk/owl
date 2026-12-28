@@ -53,7 +53,7 @@ func testWorkbook(t *testing.T, workbookExtra string) (*ooxml.Package, *Workbook
 <sheet name="Notes" sheetId="2" r:id="rS2" state="hidden" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>
 </sheets></workbook>`,
 		"xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rS2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>`,
-		"xl/sharedStrings.xml":       `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>Product</t></si><si><r><t>Rich</t></r><r><t>Text</t></r><rPh t="pīn"/></si></sst>`,
+		"xl/sharedStrings.xml":       `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>Product</t></si><si><r><rPr><rFont val="Arial"/><sz val="12"/><b/></rPr><t>Rich</t></r><r><t>Text</t></r><rPh t="pīn"/></si></sst>`,
 		"xl/styles.xml":              `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/></numFmts><cellStyleXfs><xf numFmtId="0"/></cellStyleXfs><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="14"/></cellXfs></styleSheet>`,
 		"xl/worksheets/sheet1.xml":   mainSheetXML,
 		"xl/worksheets/sheet2.xml":   secondSheetXML,
@@ -91,11 +91,21 @@ func TestSharedStringsRichText(t *testing.T) {
 	if len(shared) != 2 {
 		t.Fatalf("sharedStrings entries = %d, want 2", len(shared))
 	}
-	if shared[0] != "Product" {
-		t.Errorf("plain entry = %q", shared[0])
+	if shared[0].Text != "Product" || shared[0].Runs != nil {
+		t.Errorf("plain entry = %+v", shared[0])
 	}
-	if shared[1] != "RichText" {
-		t.Errorf("rich text concatenation = %q, want \"RichText\" (phonetic run excluded)", shared[1])
+	if shared[1].Text != "RichText" {
+		t.Errorf("rich text concatenation = %q, want \"RichText\" (phonetic run excluded)", shared[1].Text)
+	}
+	runs := shared[1].Runs
+	if len(runs) != 2 {
+		t.Fatalf("rich runs = %+v, want 2", runs)
+	}
+	if runs[0].Start != 0 || runs[0].Font == nil || runs[0].Font.Name != "Arial" || runs[0].Font.Size != 12 || !runs[0].Font.Bold {
+		t.Errorf("run[0] = %+v", runs[0])
+	}
+	if runs[1].Start != 4 || runs[1].Font != nil {
+		t.Errorf("run[1] = %+v, want start 4 and no font", runs[1])
 	}
 }
 
@@ -246,4 +256,44 @@ func mustPartForTest(p *ooxml.Package, name string) []byte {
 		return nil
 	}
 	return data
+}
+
+// TestReadSheetInlineRichRuns verifies that an inline string (t="inlineStr")
+// carries its formatting runs with rune offsets into the cell text.
+func TestReadSheetInlineRichRuns(t *testing.T) {
+	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+	sheet := `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">` +
+		`<c r="A1" t="inlineStr"><is><r><rPr><i/><sz val="9"/></rPr><t>Inline</t></r><r><t> rich</t></r></is></c>` +
+		`</row></sheetData></worksheet>`
+	p, err := ooxml.Open(buildXlsx(t, map[string]string{
+		"_rels/.rels":                `<?xml version="1.0"?><Relationships xmlns="` + ns + `"><Relationship Id="r1" Type="` + ns + `/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+		"[Content_Types].xml":        `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"xl/workbook.xml":            `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="S" sheetId="1" r:id="rS1" xmlns:r="` + ns + `"/></sheets></workbook>`,
+		"xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships xmlns="` + ns + `"><Relationship Id="rS1" Type="` + ns + `/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+		"xl/worksheets/sheet1.xml":   sheet,
+	}), ooxml.DefaultLimits())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	wb, err := Read(p)
+	if err != nil {
+		t.Fatalf("Read workbook: %v", err)
+	}
+	sh, err := ReadSheet(p, wb.Sheets[0], nil, nil)
+	if err != nil {
+		t.Fatalf("ReadSheet: %v", err)
+	}
+	c := sh.Rows[0].Cells[0]
+	if c.Text != "Inline rich" {
+		t.Errorf("inline text = %q", c.Text)
+	}
+	if len(c.Runs) != 2 {
+		t.Fatalf("inline runs = %+v, want 2", c.Runs)
+	}
+	if c.Runs[0].Start != 0 || c.Runs[0].Font == nil || !c.Runs[0].Font.Italic || c.Runs[0].Font.Size != 9 {
+		t.Errorf("run[0] = %+v", c.Runs[0])
+	}
+	if c.Runs[1].Start != 6 || c.Runs[1].Font != nil {
+		t.Errorf("run[1] = %+v, want start 6 and no font", c.Runs[1])
+	}
 }

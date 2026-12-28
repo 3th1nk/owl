@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/3th1nk/owl/internal/ooxml"
 )
@@ -159,5 +160,54 @@ func TestXlsHorizAlign(t *testing.T) {
 		if got := xlsHorizAlign(v); got != want {
 			t.Errorf("xlsHorizAlign(%d) = %q, want %q", v, got, want)
 		}
+	}
+}
+
+// TestRichRuns verifies XLSB RichStr run parsing (flags bit 0 fRichStr,
+// dwSizeStrRun + StrRun entries), truncation tolerance and font resolution.
+func TestRichRuns(t *testing.T) {
+	wideBytes := func(s string) []byte {
+		u := utf16.Encode([]rune(s))
+		b := little.AppendUint32(nil, uint32(len(u)))
+		for _, c := range u {
+			b = little.AppendUint16(b, c)
+		}
+		return b
+	}
+	item := append([]byte{0x01}, wideBytes("a😀b")...)
+	item = little.AppendUint32(item, 2) // dwSizeStrRun
+	item = little.AppendUint16(item, 0) // ich
+	item = little.AppendUint16(item, 1) // ifnt
+	item = little.AppendUint16(item, 3) // ich: UTF-16 units a=0, 😀=1..2, b=3
+	item = little.AppendUint16(item, 9) // ifnt out of range
+	text, runs, err := rich(item)
+	if err != nil {
+		t.Fatalf("rich: %v", err)
+	}
+	if text != "a😀b" {
+		t.Errorf("text = %q", text)
+	}
+	if len(runs) != 2 || runs[0] != (biffRun{0, 1}) || runs[1] != (biffRun{3, 9}) {
+		t.Fatalf("runs = %+v", runs)
+	}
+	styles := &Styles{fonts: []FontStyle{{Name: "Arial"}, {Name: "Courier", Bold: true}}}
+	got := resolveBiffRuns(text, runs, styles)
+	if len(got) != 2 {
+		t.Fatalf("resolved runs = %+v", got)
+	}
+	if got[0].Start != 0 || got[0].Font == nil || got[0].Font.Name != "Courier" {
+		t.Errorf("run[0] = %+v", got[0])
+	}
+	if got[1].Start != 2 || got[1].Font != nil {
+		t.Errorf("run[1] = %+v, want rune offset 2 and nil font", got[1])
+	}
+	// A truncated run array is clamped rather than failing the record.
+	trunc := append([]byte{0x01}, wideBytes("ab")...)
+	trunc = little.AppendUint32(trunc, 5)
+	trunc = little.AppendUint16(trunc, 0)
+	trunc = little.AppendUint16(trunc, 1)
+	text, runs, err = rich(trunc)
+	if err != nil || text != "ab" || len(runs) != 1 {
+		t.Errorf("truncated runs: %q %+v (%v)", text, runs, err)
 	}
 }

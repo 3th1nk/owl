@@ -100,19 +100,54 @@ func wide(b []byte) (string, []byte, error) {
 	return string(utf16.Decode(u)), b[2*n:], nil
 }
 
-func rich(b []byte) (string, error) {
+// biffRun is one StrRun of an XLSB RichStr ([MS-XLSB] 2.5.140): ich is the
+// UTF-16 code unit offset of the run's first character, ifnt the font index.
+type biffRun struct{ ich, ifnt int }
+
+// rich reads an XLSB RichStr ([MS-XLSB] 2.5.121): a flags byte (bit 0 fRichStr,
+// bit 1 fExtStr) precedes the text; formatting runs (dwSizeStrRun + StrRun
+// entries) and phonetic data trail the string and are not part of the cell
+// value. A truncated run array is clamped rather than failing the record.
+func rich(b []byte) (string, []biffRun, error) {
 	if len(b) == 0 {
-		return "", io.ErrUnexpectedEOF
+		return "", nil, io.ErrUnexpectedEOF
 	}
-	// RichStr: a flags byte precedes the text; the run formatting that may
-	// follow is not part of the cell value.
-	s, _, err := wide(b[1:])
-	return s, err
+	flags := b[0]
+	s, rest, err := wide(b[1:])
+	if err != nil {
+		return "", nil, err
+	}
+	var runs []biffRun
+	if flags&0x01 != 0 && len(rest) >= 4 {
+		n := int(little.Uint32(rest))
+		rest = rest[4:]
+		if n < 0 || n > len(rest)/4 {
+			n = len(rest) / 4
+		}
+		runs = make([]biffRun, 0, n)
+		for i := 0; i < n; i++ {
+			runs = append(runs, biffRun{ich: int(little.Uint16(rest[i*4:])), ifnt: int(little.Uint16(rest[i*4+2:]))})
+		}
+	}
+	return s, runs, nil
+}
+
+// resolveBiffRuns converts StrRun entries into Runs against the cell text and
+// the style font table.
+func resolveBiffRuns(text string, runs []biffRun, styles *Styles) []Run {
+	if len(runs) == 0 {
+		return nil
+	}
+	out := make([]Run, 0, len(runs))
+	for _, r := range runs {
+		out = append(out, Run{Start: utf16OffsetToRune(text, r.ich), Font: styles.FontByID(r.ifnt)})
+	}
+	return out
 }
 
 // ReadBinary resolves the workbook through OPC, retaining sheet order and
 // using the same style and shared-string representation as the XML reader.
-func ReadBinary(ctx context.Context, p *ooxml.Package) (*Workbook, []string, *Styles, error) {
+func ReadBinary(ctx context.Context, p *ooxml.Package) (*Workbook, []SharedString, *Styles, error) {
 	main, ok := p.ByKind(p.RootRels(), "officeDocument")
 	if !ok {
 		main = "xl/workbook.bin"
@@ -171,7 +206,8 @@ func ReadBinary(ctx context.Context, p *ooxml.Package) (*Workbook, []string, *St
 	if len(wb.Sheets) == 0 {
 		return nil, nil, nil, errors.New("xlsb: no worksheet relationships")
 	}
-	var shared []string
+	var sharedTexts []string
+	var sharedRuns [][]biffRun
 	// Default part names cover writers that omit the workbook relationships
 	// for sharedStrings/styles (observed in the wild).
 	part := func(kind string) string {
@@ -185,12 +221,13 @@ func ReadBinary(ctx context.Context, p *ooxml.Package) (*Workbook, []string, *St
 			if id != 0x13 {
 				return nil
 			}
-			if len(shared) >= maxCells {
+			if len(sharedTexts) >= maxCells {
 				return errors.New("too many shared strings")
 			}
-			text, err := rich(b)
+			text, runs, err := rich(b)
 			if err == nil {
-				shared = append(shared, text)
+				sharedTexts = append(sharedTexts, text)
+				sharedRuns = append(sharedRuns, runs)
 			}
 			return err
 		})
@@ -259,5 +296,9 @@ func ReadBinary(ctx context.Context, p *ooxml.Package) (*Workbook, []string, *St
 		}
 	}
 	styles.indexFormats()
+	shared := make([]SharedString, len(sharedTexts))
+	for i, text := range sharedTexts {
+		shared[i] = SharedString{Text: text, Runs: resolveBiffRuns(text, sharedRuns[i], styles)}
+	}
 	return wb, shared, styles, nil
 }

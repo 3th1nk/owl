@@ -7,7 +7,9 @@ package xlsx
 import (
 	"encoding/xml"
 	"fmt"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/3th1nk/owl/internal/ooxml"
 )
@@ -73,16 +75,88 @@ func Read(p *ooxml.Package) (*Workbook, error) {
 	return wb, nil
 }
 
+// SharedString is one sharedStrings entry: the concatenated plain text and its
+// rich-text formatting runs (nil for a plain string).
+type SharedString struct {
+	Text string
+	Runs []Run
+}
+
+// richRuns tracks the <r>/<rPr> formatting runs of one string element (si or
+// is) while a tokenizer walks it; the caller feeds it element boundaries and
+// character data.
+type richRuns struct {
+	runes   int // rune count of the text seen so far
+	runs    []Run
+	inRun   bool
+	inRPr   bool
+	start   int
+	font    FontStyle
+	hasFont bool
+}
+
+func (rr *richRuns) reset() { *rr = richRuns{} }
+
+func (rr *richRuns) startRun() {
+	rr.inRun = true
+	rr.start = rr.runes
+	rr.font = FontStyle{}
+	rr.hasFont = false
+}
+
+func (rr *richRuns) startProps() { rr.inRPr = rr.inRun }
+
+func (rr *richRuns) endProps() { rr.inRPr = false }
+
+// prop records one rPr child (rFont/sz/b/i); other properties are ignored.
+func (rr *richRuns) prop(name string, t xml.StartElement) {
+	if !rr.inRPr {
+		return
+	}
+	switch name {
+	case "rFont":
+		rr.font.Name = attrVal(t, "val")
+		rr.hasFont = true
+	case "sz":
+		if v, err := strconv.ParseFloat(attrVal(t, "val"), 64); err == nil {
+			rr.font.Size = v
+			rr.hasFont = true
+		}
+	case "b":
+		rr.font.Bold = parseXMLBoolDefaultTrue(attrVal(t, "val"))
+		rr.hasFont = true
+	case "i":
+		rr.font.Italic = parseXMLBoolDefaultTrue(attrVal(t, "val"))
+		rr.hasFont = true
+	}
+}
+
+func (rr *richRuns) endRun() {
+	if !rr.inRun {
+		return
+	}
+	rr.inRun = false
+	r := Run{Start: rr.start}
+	if rr.hasFont {
+		f := rr.font
+		r.Font = &f
+	}
+	rr.runs = append(rr.runs, r)
+}
+
+func (rr *richRuns) text(t xml.CharData) { rr.runes += utf8.RuneCount(t) }
+
 // SharedStrings reads the sharedStrings part, concatenating each entry's plain
-// text. Rich-text run font styles are ignored; returns nil when the part is
-// missing.
-func SharedStrings(p *ooxml.Package) []string {
+// text (phonetic runs excluded) and keeping each rich-text run's start offset
+// and font (rPr rFont/sz/b/i); returns nil when the part is missing.
+func SharedStrings(p *ooxml.Package) []SharedString {
 	data, err := p.Part("xl/sharedStrings.xml")
 	if err != nil {
 		return nil
 	}
-	var out []string
+	var out []SharedString
 	var cur strings.Builder
+	var rr richRuns
 	inItem, inPhonetic := false, false
 	err = ooxml.DecodeXMLTokenize(data, func(_ *xml.Decoder, tok xml.Token) error {
 		switch t := tok.(type) {
@@ -91,22 +165,36 @@ func SharedStrings(p *ooxml.Package) []string {
 			case "si":
 				inItem = true
 				cur.Reset()
+				rr.reset()
 			case "rPh": // phonetic text excluded
 				inPhonetic = true
+			case "r":
+				if inItem && !inPhonetic {
+					rr.startRun()
+				}
+			case "rPr":
+				rr.startProps()
+			case "rFont", "sz", "b", "i":
+				rr.prop(t.Name.Local, t)
 			}
 		case xml.EndElement:
 			switch t.Name.Local {
 			case "si":
 				if inItem {
 					inItem = false
-					out = append(out, cur.String())
+					out = append(out, SharedString{Text: cur.String(), Runs: rr.runs})
 				}
 			case "rPh":
 				inPhonetic = false
+			case "rPr":
+				rr.endProps()
+			case "r":
+				rr.endRun()
 			}
 		case xml.CharData:
 			if inItem && !inPhonetic {
 				cur.Write(t)
+				rr.text(t)
 			}
 		}
 		return nil

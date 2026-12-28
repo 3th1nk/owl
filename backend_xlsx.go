@@ -26,7 +26,7 @@ func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 		return err
 	}
 	var wb *xlsx.Workbook
-	var shared []string
+	var shared []xlsx.SharedString
 	var styles *xlsx.Styles
 	remaining := xlsx.BinaryCellLimit
 	if doc.Format == FormatXLSB {
@@ -250,6 +250,17 @@ func buildSheetTable(sh *xlsx.Sheet, styles *xlsx.Styles) *TableData {
 			oc.Value = c.Raw // display text is scaled/rounded by number format; keep raw value for record
 			if c.Hyperlink != "" {
 				oc.Links = []string{c.Hyperlink}
+			}
+			if len(c.Runs) > 0 {
+				runs := make([]map[string]any, 0, len(c.Runs))
+				for _, r := range c.Runs {
+					if f := r.Font; f != nil {
+						runs = append(runs, richRunEntry(r.Start, f.Name, f.Size, f.Bold, f.Italic))
+					} else {
+						runs = append(runs, richRunEntry(r.Start, "", 0, false, false))
+					}
+				}
+				oc.Attrs = Attrs{"xlsx.rich_runs": runs}
 			}
 			cells[i] = oc
 		}

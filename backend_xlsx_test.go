@@ -383,3 +383,103 @@ func TestSampleXLSAlign(t *testing.T) {
 		}
 	}
 }
+
+// TestSampleXLSRichText: a LibreOffice-written XLS whose A1 holds rich text
+// ("Bold" bold, " plain " regular, "Italic" italic) projects the formatting
+// runs into the cell attr xls.rich_runs (SST FormatRun entries; BIFF8 font
+// indices skip index 4, so run fonts resolve one record earlier).
+func TestSampleXLSRichText(t *testing.T) {
+	raw, err := os.ReadFile("testdata/xls/sample-xls-richtext.xls")
+	if err != nil {
+		t.Skipf("sample unavailable: %v", err)
+	}
+	doc, err := Parse(t.Context(), NewSource("sample-xls-richtext.xls", bytes.NewReader(raw)))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	var tbl *Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable && tbl == nil {
+			tbl = n
+		}
+		return true
+	})
+	if tbl == nil || tbl.Table == nil || len(tbl.Table.Cells) == 0 || len(tbl.Table.Cells[0]) < 2 {
+		t.Fatalf("sheet table not projected")
+	}
+	rich, plain := tbl.Table.Cells[0][0], tbl.Table.Cells[0][1]
+	if rich.Text != "Bold plain Italic" {
+		t.Errorf("cell A1 text = %q", rich.Text)
+	}
+	runs, _ := rich.Attrs["xls.rich_runs"].([]map[string]any)
+	if len(runs) != 3 {
+		t.Fatalf("rich runs = %+v (attrs %+v)", runs, rich.Attrs)
+	}
+	want := []struct {
+		start  int
+		bold   bool
+		italic bool
+	}{{0, true, false}, {4, false, false}, {11, false, true}}
+	for i, w := range want {
+		r := runs[i]
+		bold, _ := r["bold"].(bool)
+		italic, _ := r["italic"].(bool)
+		if r["start"] != w.start || bold != w.bold || italic != w.italic || r["font_name"] != "Arial" || r["font_size"] != float64(10) {
+			t.Errorf("run %d = %+v, want start %d bold %v italic %v Arial 10", i, r, w.start, w.bold, w.italic)
+		}
+	}
+	if plain.Text != "Plain cell" || plain.Attrs != nil {
+		t.Errorf("cell B1 = %+v", plain)
+	}
+	if plain.Style == nil || plain.Style.Bold || plain.Style.Italic || plain.Style.FontName != "Arial" {
+		t.Errorf("cell B1 style = %+v, want regular Arial", plain.Style)
+	}
+}
+
+// TestSampleXLSXRichText: the same rich-text workbook as TestSampleXLSRichText
+// in XLSX form projects the sharedStrings formatting runs into the cell attr
+// xlsx.rich_runs (rPr rFont/sz/b/i), matching the XLS projection.
+func TestSampleXLSXRichText(t *testing.T) {
+	raw, err := os.ReadFile("testdata/xlsx/sample-xlsx-richtext.xlsx")
+	if err != nil {
+		t.Skipf("sample unavailable: %v", err)
+	}
+	doc, err := Parse(t.Context(), NewSource("sample-xlsx-richtext.xlsx", bytes.NewReader(raw)))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	var tbl *Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable && tbl == nil {
+			tbl = n
+		}
+		return true
+	})
+	if tbl == nil || tbl.Table == nil || len(tbl.Table.Cells) == 0 || len(tbl.Table.Cells[0]) < 2 {
+		t.Fatalf("sheet table not projected")
+	}
+	rich, plain := tbl.Table.Cells[0][0], tbl.Table.Cells[0][1]
+	if rich.Text != "Bold plain Italic" {
+		t.Errorf("cell A1 text = %q", rich.Text)
+	}
+	runs, _ := rich.Attrs["xlsx.rich_runs"].([]map[string]any)
+	if len(runs) != 3 {
+		t.Fatalf("rich runs = %+v (attrs %+v)", runs, rich.Attrs)
+	}
+	want := []struct {
+		start  int
+		bold   bool
+		italic bool
+	}{{0, true, false}, {4, false, false}, {11, false, true}}
+	for i, w := range want {
+		r := runs[i]
+		bold, _ := r["bold"].(bool)
+		italic, _ := r["italic"].(bool)
+		if r["start"] != w.start || bold != w.bold || italic != w.italic || r["font_name"] != "Arial" || r["font_size"] != float64(10) {
+			t.Errorf("run %d = %+v, want start %d bold %v italic %v Arial 10", i, r, w.start, w.bold, w.italic)
+		}
+	}
+	if plain.Text != "Plain cell" || plain.Attrs != nil {
+		t.Errorf("cell B1 = %+v", plain)
+	}
+}
