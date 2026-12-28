@@ -375,7 +375,7 @@ func owlTextProj(doc *owl.Document, noNotes bool) string {
 				b.WriteString(n.Text + "\n\n")
 			}
 		case owl.LabelTable:
-			b.WriteString(tableLines(n.Table) + "\n\n")
+			b.WriteString(tableLinesDeep(n.Table) + "\n\n")
 		case owl.LabelPicture:
 			if n.Media != nil && n.Media.Desc != "" {
 				b.WriteString(n.Media.Desc + "\n\n")
@@ -386,8 +386,10 @@ func owlTextProj(doc *owl.Document, noNotes bool) string {
 	return strings.TrimRight(b.String(), "\n") + "\n"
 }
 
-// tableLines joins table rows with tabs (same shape as owl.Text table projection).
-func tableLines(td *owl.TableData) string {
+// tableLines joins table rows with tabs (same shape as owl.Text table
+// projection), recursing into nested tables appended after the owning cell's
+// row text (owl.Text flattens nested tables per cell as extra lines).
+func tableLinesDeep(td *owl.TableData) string {
 	if td == nil {
 		return ""
 	}
@@ -398,6 +400,13 @@ func tableLines(td *owl.TableData) string {
 			cells[j] = strings.ReplaceAll(c.Text, "\n", " ")
 		}
 		rows = append(rows, strings.Join(cells, "\t"))
+		for j := range row {
+			for _, nt := range row[j].NestedTables {
+				if deep := tableLinesDeep(nt); deep != "" {
+					rows = append(rows, deep)
+				}
+			}
+		}
 	}
 	return strings.TrimRight(strings.Join(rows, "\n"), "\n")
 }
