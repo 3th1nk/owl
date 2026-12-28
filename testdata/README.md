@@ -393,3 +393,20 @@ backend_odf_test.go.
 159841d755cab6bb3a44b2cc2d1f5d8f0dd34a8a359b63395008415fdfd1d899  odt/sample-odt-pagelayout.odt
 707103d7f0ddb367c614ab95dbd9b80634e88c760be5d4ec487b3e422bbc9d65  odt/sample-odt-lo-pagelayout.odt
 ```
+
+### XLS/XLSX rich-text samples (2026-12-28)
+
+Source: `xls/sample-xls-richtext.xls` and `xlsx/sample-xlsx-richtext.xlsx` are
+the same flat ODS handwritten by this project (A1 holds rich text "Bold plain
+Italic" as bold / regular / italic spans, B1 a plain cell) converted via
+LibreOffice 26.8.3, covering BIFF8 SST rich strings with FormatRun entries and
+the font index gap (index 4 does not exist) plus OOXML sharedStrings `<r><rPr>`
+runs. Assertions: TestSampleXLSRichText / TestSampleXLSXRichText in
+backend_xlsx_test.go, the synthetic TestParseSSTRichRuns / TestRStringRuns /
+TestResolveRuns / TestFontAt in internal/xls, and TestSharedStringsRichText /
+TestReadSheetInlineRichRuns / TestRichRuns in internal/ooxml/xlsx.
+
+```
+499ef9387da0e761eb3d00c316d8fae732b216378efb4554096edbd68ac10b48  xls/sample-xls-richtext.xls
+8739e694cb73808724c697a115ad1795d1b545e51c61ea7a31a6e14d7f650322  xlsx/sample-xlsx-richtext.xlsx
+```

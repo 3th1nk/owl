@@ -56,6 +56,12 @@ Robustness on Apache POI `test-data` (582 files): **545/582 = 93.6%** parsed
 successfully (all 37 failures are corrupt ZIP archives). Readability title accuracy:
 **115/124 = 92.7%**.
 
+DOCX was re-measured on 2026-12-28 with the current HEAD (113 files in common,
+75 with text on both sides): 98.8% / 97.9% / 95.5% (trigram / reverse coverage /
+similarity). That run also fixed an `owlcmp` projection gap — nested tables were
+not recursed — which had been under-reporting agreement on nested-table-heavy
+files.
+
 ## OmniDocBench v1.6 (end-to-end OCR pipeline)
 
 Corpus: OmniDocBench v1.6, 1651 pages (image-only scanned pages). Evaluated with the
@@ -182,8 +188,9 @@ deliberate difference: `partial_ratio` uses a Levenshtein free-start DP
 categories (KaTeX rendering) are not implemented; the score averages the five
 implemented categories (baseline 0.421 as of 2026-12-15, **0.454** as of
 2026-12-24, re-measured with a cleared extraction cache after an earlier
-same-day 0.440 was found to reuse stale cache entries; CI regression gate
-0.40).
+same-day 0.440 was found to reuse stale cache entries, **0.465** as of
+2026-12-27 after the block-growth batch; not re-measured since, so it predates
+the 2026-12-28 cross-page merge; CI regression gate 0.40).
 
 ## OmniParseBench v1.1 (text family)
 

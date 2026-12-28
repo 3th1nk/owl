@@ -151,11 +151,11 @@ be preserved by consumers (forward compatibility).
 | `html.mode` / `mhtml.mode` | string | body selection: `html` or `text` (root) |
 | `html.part` | string | HTML notes-layer part (e.g. `comment`) |
 | `html.code_class` | string | language class of a code block |
-| `html.ordered` / `odf.ordered` / `rtf.ordered` / `doc.ordered` / `md.ordered` / `ppt.ordered` | bool | list container ordering (per backend) |
+| `html.ordered` / `odf.ordered` / `rtf.ordered` / `doc.ordered` / `md.ordered` / `ppt.ordered` / `pptx.ordered` | bool | list container ordering (per backend) |
 | `image.part` | string | `ocr` on image-backend OCR text nodes |
 | `layout.class` | string | optional layout-model class routed to the node |
 | `md.lang` | string | fenced-code language (Markdown info string) |
-| `md.ordered` | bool | Markdown list container ordering |
+| `md.ordered` | bool | canonical list ordering flag the exporters read; set by the Markdown, DOCX, DOC, PPT, PPTX (a:buAutoNum), HTML, ODF and RTF backends |
 | `odf.part` | string | ODF notes-layer part (e.g. `chart`) |
 | `pdf.caption` | string | image caption association |
 | `pdf.table_caption` | string | table caption association |
@@ -167,9 +167,11 @@ be preserved by consumers (forward compatibility).
 | `rtf.marker` | string | RTF list marker |
 | `xls.row` / `xls.col` | int | XLS chart anchor cell |
 | `xls.part` | string | XLS notes-layer part (e.g. `chart`) |
+| `xls.rich_runs` | []map | cell attr: rich-text formatting runs; each entry carries `start` (int, rune offset into `Cell.Text`, applying up to the next run's start) plus the run font as `font_name` / `font_size` / `bold` / `italic` when set |
 | `xls.state` | string | `hidden` worksheet container |
 | `xlsx.hasLinks` | bool | worksheet contains hyperlinks |
 | `xlsx.part` | string | XLSX notes-layer part (e.g. `comment`) |
+| `xlsx.rich_runs` | []map | cell attr: rich-text formatting runs (shared strings and inline strings); same entry shape as `xls.rich_runs` |
 | `xlsx.ref` | string | comment anchor cell reference |
 | `xlsx.state` | string | `hidden` worksheet container |
 | `xlsx.tables` | any | per-sheet table metadata payload |
@@ -179,11 +181,50 @@ be preserved by consumers (forward compatibility).
 - **IR JSON** — `MarshalJSON` emits the structs above verbatim (lossless,
   deterministic; node order is pool order). `UnmarshalJSON` validates
   `schema`.
-- **Content list** — MinerU-compatible JSON array of blocks (`text`,
-  `text_level`, `type`, `table_body`, ...). It is a lossy reading-order
-  projection, not the IR.
+- **Content list** — MinerU-compatible JSON array of blocks in the flat MinerU
+  2.x shape (`type` plus per-type fields, not the span-based `content.*` shape
+  of newer MinerU renderers). It is a lossy reading-order projection, not the
+  IR; the field-by-field semantics are in
+  [Content list fields](#content-list-fields).
 
 Both are locked by golden fixtures under `testdata/golden/`
 (`TestIRGoldenJSON` / `TestContentListGolden`); any output change fails the
 test, and intentional changes regenerate the goldens with `UPDATE_GOLDEN=1`
 together with a schema-version review.
+
+### Content list fields
+
+`ContentList` emits one object per block in reading order. Every block carries
+`type`; `bbox` and `page_idx` are added from the node's provenance when
+available.
+
+| Key | Type | Applies to | Semantics |
+|---|---|---|---|
+| `type` | string | all | `text`, `list`, `table`, `image`, `code` or `equation` |
+| `bbox` | [4]float | all | `[x0, y0, x1, y1]` in pt, absolute page coordinates, from the first provenance entry carrying a bounding box; omitted when the node has none |
+| `page_idx` | int | all | 0-based page number from the first provenance entry carrying a page; omitted when absent |
+| `text` | string | `text`, `equation` | node text; for `equation` it is the raw LaTeX source |
+| `text_level` | int | `text` (titles only) | 1-based heading level of title / section-header nodes; body text carries no level |
+| `text_format` | string | `equation` | always `latex` |
+| `list_items` | []string | `list` | item texts of the list container in document order |
+| `sub_type` | string | `list`, `code` | `decimal` for ordered list containers; always `code` for code blocks |
+| `table_body` | string | `table` | semantic HTML: `thead`/`th` for header rows, `rowspan`/`colspan` at the owning cell, nested tables inline, `style="text-align: …"` for aligned cells |
+| `table_caption` / `image_caption` | []string | `table`, `image` | caption text from `pdf.table_caption` / `pdf.caption`; empty list when absent |
+| `table_footnote` / `image_footnote` / `code_caption` / `code_footnote` | []string | `table`, `image`, `code` | always an empty list (owl extracts no table/image footnotes or code captions) |
+| `img_path` | string | `image` | `Document.Media[ref.Index].Ref` (the ResourceStore reference or external URL); empty string when the node has no media |
+| `code_body` | string | `code` | code text |
+
+Projection rules:
+
+- Furniture, background, invisible and notes layers are omitted.
+- A list container becomes one `list` block and is not descended into; list
+  items outside a container fall back to `text` blocks.
+- Text nodes without text are skipped; pictures and tables are always emitted.
+- HTML-sensitive characters are emitted verbatim (`table_body` tags are not
+  escaped).
+
+Compared with MinerU's flat content list, owl does not emit `anchor`, the
+`img_path` of tables and equations (owl produces no table or equation
+screenshots), the optional `content` and `sub_type` of image blocks, or the
+`chart` and `index` block types. `bbox` and `page_idx` are conditional in owl;
+MinerU always writes `page_idx`.

@@ -27,11 +27,11 @@ Password-protected files decrypt with `WithPassword` / `-password`. OOXML packag
 | Format | Extracted content |
 |---|---|
 | DOCX | Headings (style + outline level), numbering definitions and list items, accepted view of tracked changes, content controls (SDT), tables with `gridBefore`/`vMerge` and nested tables, images (inline/floating), footnotes/endnotes, comments, hyperlinks, OMML formulas converted to LaTeX, character styles (bold/italic/underline/strike/superscript/subscript) |
-| XLSX | Sheets, shared strings, number formats (date/percentage/currency), cell fonts and alignment, formulas and cached values, merged cells, hyperlinks, comments, independent table parts (`tableParts`), styles |
-| XLSB (BIFF12) | Sheets, shared strings, cached formula values, number formats, cell fonts, merged cells, hyperlinks, comments, and structured table parts |
+| XLSX | Sheets, shared strings, number formats (date/percentage/currency), cell fonts and alignment, rich-text formatting runs (`xlsx.rich_runs`), formulas and cached values, merged cells, hyperlinks, comments, independent table parts (`tableParts`), styles |
+| XLSB (BIFF12) | Sheets, shared strings, cached formula values, number formats, cell fonts, rich-text formatting runs (`xlsx.rich_runs`), merged cells, hyperlinks, comments, and structured table parts |
 | PPTX | Slide order, group shapes (recursive transforms), text styles and bullet levels, tables, charts (data tables), SmartArt, images, speaker notes, hyperlinks |
 | DOC (97–2003) | Word binary format via CFB: paragraph/character styles (UPX/CHPX: bold, italic, hidden, deleted revisions skipped), tables and nested tables, headers/footers, footnotes/endnotes, lists, fields and hyperlinks, inline and floating images (with anchor bounding boxes), tracked-change spans (author/date in the notes layer, deleted text recovered there) |
-| XLS (BIFF5/BIFF8) | Sheets, shared strings, cell number formats via the XLSX formatter, fonts/styles, merged cells, hyperlinks, comments, charts, images/text boxes/check boxes |
+| XLS (BIFF5/BIFF8) | Sheets, shared strings, cell number formats via the XLSX formatter, fonts/styles, rich-text formatting runs (`xls.rich_runs`), merged cells, hyperlinks, comments, charts, images/text boxes/check boxes |
 | PPT (97–2003) | Slide order, text styles and list levels, placeholders, speaker notes, hyperlinks, tables, images, embedded charts (with preview image) |
 
 ### Markup and e-book formats
@@ -42,10 +42,10 @@ Password-protected files decrypt with `WithPassword` / `-password`. OOXML packag
 | Markdown | CommonMark with GFM tables and strikethrough, headings, lists, code blocks, images, links |
 | RTF | Styles and headings, lists (including fallback numbering without `\listtext`), tables and nested tables, images (`\pict`: PNG/JPEG/EMF/WMF/BMP), fields and hyperlinks, document metadata, Office Math (`\mmath` → OMML → LaTeX), `\object` cached results |
 | MHTML | Multipart archive: `start` part selection, base URL/image resolution (`cid:`, Content-Location), delegated to the HTML backend |
-| EML | RFC 2047 header decoding, subject as title, HTML preferred with plain-text fallback; attachments (attachment disposition and attached RFC822 messages) register as media with notes-layer entries |
+| EML | RFC 2047 header decoding, subject as title, HTML preferred with plain-text fallback, inline images referenced by `cid:` resolved from their MIME part; attachments (attachment disposition and attached RFC822 messages) register as media with notes-layer entries |
 | EPUB | Container/OPF manifest and spine order, hidden spine items skipped, navigation, images, footnotes/endnotes, SVG spine extraction |
 | ODF (ODT/ODS/ODP) | Headings, lists, tables with spans and merged cells, rich text/paragraph styles, images, footnotes, master-page headers/footers, hidden sheets/pages filtering, MathML formulas converted to LaTeX, annotations, chart data tables, master-page print geometry as page facts (ODP: per slide; ODT: explicit `odf.page_break` breaks) |
-| OFD | TextCode-level text placement (glyph-origin boxes, DeltaX widths, font name and size as node style), multi-line TextObjects split per TextCode, image objects with resource resolution, vector line segments recovered into ruled tables, XYCut++ reading order |
+| OFD | TextCode-level text placement (glyph-origin boxes, DeltaX widths, font name, size and bold/italic flags as node style), multi-line TextObjects split per TextCode, image objects with resource resolution, vector line segments recovered into ruled tables, XYCut++ reading order |
 | TXT / CSV / TSV | Plain text and delimited tables |
 
 ### Images
