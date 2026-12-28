@@ -161,3 +161,25 @@ func TestContentListExport(t *testing.T) {
 		}
 	}
 }
+
+// TestContentListItemNestedBlocks: blocks nested inside list items (tables,
+// images) are emitted after the list block instead of being dropped with it.
+func TestContentListItemNestedBlocks(t *testing.T) {
+	src := `<html><body><ol><li>Item with a table<table><tr><td>Cell A</td><td>Cell B</td></tr></table></li><li>Plain item</li></ol></body></html>`
+	doc := parseSource(t, "nested_li.html", src)
+	data, err := ContentList(doc)
+	if err != nil {
+		t.Fatalf("ContentList: %v", err)
+	}
+	out := string(data)
+	if !strings.Contains(out, `"list_items"`) || !strings.Contains(out, "Item with a table") || !strings.Contains(out, "Plain item") {
+		t.Errorf("list items missing.\nfull output:\n%s", out)
+	}
+	if !strings.Contains(out, `"type": "table"`) || !strings.Contains(out, "Cell A") {
+		t.Errorf("nested table block missing.\nfull output:\n%s", out)
+	}
+	// Reading order: the list block comes before the nested table block.
+	if strings.Index(out, `"type": "list"`) > strings.Index(out, `"type": "table"`) {
+		t.Errorf("nested table should follow the list block.\nfull output:\n%s", out)
+	}
+}

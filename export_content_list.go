@@ -55,7 +55,17 @@ func contentListWalk(doc *Document, id NodeID, out *[]map[string]any) {
 				}
 				*out = append(*out, provBlock(n, b))
 			}
-			return // list items already consumed
+			// Nested blocks inside items (tables, images, sub-lists) are not
+			// part of list_items; emit them in document order after the list
+			// block instead of dropping them.
+			for _, c := range n.Children {
+				if cn := doc.Node(c); cn != nil {
+					for _, gc := range cn.Children {
+						contentListWalk(doc, gc, out)
+					}
+				}
+			}
+			return // item texts already consumed
 		}
 	case LabelTitle, LabelSectionHeader:
 		if n.Text != "" {
