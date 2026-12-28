@@ -133,6 +133,38 @@ func TestParseHTMLLinksAndImages(t *testing.T) {
 	}
 }
 
+// TestParseHTMLBareBlockImage: an img that is a direct child of a block
+// container (no surrounding text block) is content in its own right and must
+// not be dropped.
+func TestParseHTMLBareBlockImage(t *testing.T) {
+	src := `<html><body><p>Before</p><img src="/img/bare.png" alt="bare"><p>After</p></body></html>`
+	doc := parseSource(t, "bare.html", src)
+
+	var pics []*Node
+	var texts []string
+	Walk(doc, func(n *Node) bool {
+		switch n.Type {
+		case LabelPicture:
+			pics = append(pics, n)
+		case LabelText:
+			texts = append(texts, n.Text)
+		}
+		return true
+	})
+	if len(pics) != 1 {
+		t.Fatalf("picture nodes = %d, want 1", len(pics))
+	}
+	if len(doc.Media) != 1 || doc.Media[0].Ref != "/img/bare.png" {
+		t.Errorf("media registration mismatch: %+v", doc.Media)
+	}
+	if pics[0].Media == nil || pics[0].Media.Index != 0 || pics[0].Media.Desc != "bare" {
+		t.Errorf("picture ref mismatch: %+v", pics[0].Media)
+	}
+	if len(texts) != 2 || texts[0] != "Before" || texts[1] != "After" {
+		t.Errorf("text nodes = %q", texts)
+	}
+}
+
 func TestParseHTMLReadabilityArticlePage(t *testing.T) {
 	// Typical article page: Readability extraction takes effect; nav and comments stay out of the body.
 	var body strings.Builder

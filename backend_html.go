@@ -533,6 +533,11 @@ func (h *htmlParser) blockNode(n *xhtml.Node, parent NodeID) {
 	case "hr":
 		// Horizontal rules carry no content semantics.
 
+	case "img":
+		// A bare img between block elements has no text block to attach to; it
+		// is content in its own right.
+		h.addPicture(n, parent)
+
 	default:
 		// Container or unrecognized element: recurse if it has block children; otherwise treat as a text block.
 		if hasHTMLBlockChild(n) {
