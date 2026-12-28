@@ -297,3 +297,27 @@ func TestReadSheetInlineRichRuns(t *testing.T) {
 		t.Errorf("run[1] = %+v, want start 6 and no font", c.Runs[1])
 	}
 }
+
+// TestReadCommentsAuthor: the comment author attribute lands in Comment.Author.
+func TestReadCommentsAuthor(t *testing.T) {
+	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+	p, err := ooxml.Open(buildXlsx(t, map[string]string{
+		"_rels/.rels":         `<?xml version="1.0"?><Relationships xmlns="` + ns + `"><Relationship Id="r1" Type="` + ns + `/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+		"[Content_Types].xml": `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"xl/workbook.xml":     `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`,
+		"xl/comments1.xml":    `<?xml version="1.0"?><comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><commentList><comment ref="B2" author="Alice"><r><t>Note text</t></r></comment><comment ref="C3"><r><t>No author</t></r></comment></commentList></comments>`,
+	}), ooxml.DefaultLimits())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	comments := ReadComments(p, "xl/comments1.xml")
+	if len(comments) != 2 {
+		t.Fatalf("comments = %+v, want 2", comments)
+	}
+	if comments[0].Ref != "B2" || comments[0].Text != "Note text" || comments[0].Author != "Alice" {
+		t.Errorf("comment[0] = %+v", comments[0])
+	}
+	if comments[1].Author != "" {
+		t.Errorf("comment[1] author = %q, want empty", comments[1].Author)
+	}
+}

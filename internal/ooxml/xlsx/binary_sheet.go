@@ -288,25 +288,38 @@ func ReadBinarySheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, s
 	return sh, nil
 }
 
-// BinaryComments reads legacy notes, ignoring author and formatting runs.
+// BinaryComments reads the binary comments part: the author table
+// (BrtCommentAuthor, wide strings) precedes the comments; each comment is
+// BrtBeginComment (author index u32 + cell range), BrtCommentText (RichStr)
+// and BrtEndComment, the layout POI's XSSFBCommentsTable follows. Formatting
+// runs in comment text are not part of the value.
 func BinaryComments(ctx context.Context, p *ooxml.Package, name string) []Comment {
 	if name == "" {
 		return nil
 	}
 	var out []Comment
+	var authors []string
 	ref := ""
+	authorIdx := -1
 	err := binaryPart(ctx, p, name, 0x274, 0x275, func(id int, b []byte) error {
 		switch id {
-		case 0x27b:
+		case 0x278: // BrtCommentAuthor
+			a, _, err := wide(b)
+			if err != nil {
+				return err
+			}
+			authors = append(authors, a)
+		case 0x27b: // BrtBeginComment: author index + cell range
 			if len(b) < 4 {
 				return io.ErrUnexpectedEOF
 			}
+			authorIdx = int(little.Uint32(b))
 			r, err := readRange(b[4:])
 			if err != nil {
 				return err
 			}
 			ref = address(r.top, r.left)
-		case 0x27d:
+		case 0x27d: // BrtCommentText
 			text, _, err := rich(b)
 			if err != nil {
 				return err
@@ -315,10 +328,15 @@ func BinaryComments(ctx context.Context, p *ooxml.Package, name string) []Commen
 				if len(out) >= 65536 {
 					return errors.New("too many comments")
 				}
-				out = append(out, Comment{Ref: ref, Text: text})
+				c := Comment{Ref: ref, Text: text}
+				if authorIdx >= 0 && authorIdx < len(authors) {
+					c.Author = authors[authorIdx]
+				}
+				out = append(out, c)
 			}
-		case 0x27c:
+		case 0x27c: // BrtEndComment
 			ref = ""
+			authorIdx = -1
 		}
 		return nil
 	})

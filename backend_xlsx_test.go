@@ -172,6 +172,18 @@ func TestParseXLSXHyperlinkAndComments(t *testing.T) {
 	if notes != 1 {
 		t.Errorf("comment count = %d, want 1", notes)
 	}
+	// The comment author (authorId 0 -> "Tester") lands on the note node.
+	var author any
+	Walk(doc, func(n *Node) bool {
+		if n.Layer == LayerNotes && n.Attrs["xlsx.part"] == "comment" {
+			author = n.Attrs["xlsx.author"]
+			return false
+		}
+		return true
+	})
+	if author != "Tester" {
+		t.Errorf("comment author attr = %v, want Tester", author)
+	}
 }
 
 func TestParseXLSXTextExport(t *testing.T) {

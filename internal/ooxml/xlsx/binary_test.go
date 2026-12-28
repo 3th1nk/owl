@@ -211,3 +211,55 @@ func TestRichRuns(t *testing.T) {
 		t.Errorf("truncated runs: %q %+v (%v)", text, runs, err)
 	}
 }
+
+// TestBinaryCommentsAuthor verifies the XLSB comment records: the author table
+// (BrtCommentAuthor) precedes the comments, BrtBeginComment carries the author
+// index before the cell range, and BrtEndComment closes one comment.
+func TestBinaryCommentsAuthor(t *testing.T) {
+	wideString := func(s string) []byte {
+		u := utf16.Encode([]rune(s))
+		b := little.AppendUint32(nil, uint32(len(u)))
+		for _, c := range u {
+			b = little.AppendUint16(b, c)
+		}
+		return b
+	}
+	record := func(out []byte, id int, body []byte) []byte {
+		out = binary.AppendUvarint(out, uint64(id))
+		out = binary.AppendUvarint(out, uint64(len(body)))
+		return append(out, body...)
+	}
+	rangeBytes := func(top, bottom, left, right uint32) []byte {
+		b := little.AppendUint32(nil, top)
+		b = little.AppendUint32(b, bottom)
+		b = little.AppendUint32(b, left)
+		return little.AppendUint32(b, right)
+	}
+	var bin []byte
+	bin = record(bin, 0x274, nil)                                                            // BrtBeginComments
+	bin = record(bin, 0x278, wideString("Alice"))                                            // BrtCommentAuthor
+	bin = record(bin, 0x278, wideString("Bob"))                                              // BrtCommentAuthor
+	bin = record(bin, 0x27b, append(little.AppendUint32(nil, 1), rangeBytes(0, 0, 1, 1)...)) // Bob, B1
+	bin = record(bin, 0x27d, append([]byte{0x00}, wideString("Hello")...))                   // BrtCommentText
+	bin = record(bin, 0x27c, nil)                                                            // BrtEndComment
+	bin = record(bin, 0x275, nil)                                                            // BrtEndComments
+
+	entries := map[string]string{
+		"_rels/.rels":         `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+		"[Content_Types].xml": `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"xl/workbook.xml":     `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`,
+		"xl/comments.bin":     string(bin),
+	}
+	pkg, err := ooxml.Open(buildXlsx(t, entries), ooxml.DefaultLimits())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	comments := BinaryComments(t.Context(), pkg, "xl/comments.bin")
+	if len(comments) != 1 {
+		t.Fatalf("comments = %+v, want 1", comments)
+	}
+	c := comments[0]
+	if c.Ref != "B1" || c.Text != "Hello" || c.Author != "Bob" {
+		t.Errorf("comment = %+v, want B1/Hello/Bob", c)
+	}
+}

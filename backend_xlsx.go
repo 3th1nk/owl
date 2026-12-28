@@ -145,6 +145,9 @@ func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 				n.Type = LabelText
 				n.Text = c.Text
 				n.Attrs = Attrs{"xlsx.part": "comment", "xlsx.ref": c.Ref}
+				if c.Author != "" {
+					n.Attrs["xlsx.author"] = c.Author
+				}
 				n.Prov = []Provenance{{Locators: []Locator{
 					{Kind: LocatorSheet, Value: entry.Name},
 					{Kind: LocatorRange, Value: c.Ref},
