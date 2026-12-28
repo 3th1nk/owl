@@ -29,11 +29,12 @@ var pdfHeadingSizes = [...]float64{20, 17, 15, 13, 12, 11}
 
 // pdfReflow is the flowing layout engine: holds the page list and current
 // page cursor (top is distance from page top in pt), and collects heading
-// bookmarks and single-target URI link annotations while laying out.
+// bookmarks, single-target URI link annotations, and the tagged-PDF structure
+// tree while laying out.
 type pdfReflow struct {
 	doc      *Document
 	rc       *pdfRunCtx
-	pages    []pdfPage
+	pages    []*pdfPage
 	idx      int
 	pageW    float64
 	pageH    float64
@@ -44,22 +45,23 @@ type pdfReflow struct {
 	imgSize  map[int][2]int
 	outlines []pdfOutline
 	annots   []pdfAnnot
+	tb       *taggedBuilder
 }
 
-func newPDFReflow(doc *Document, rc *pdfRunCtx, pageW, pageH float64, imgName map[int]string, imgSize map[int][2]int) *pdfReflow {
-	f := &pdfReflow{doc: doc, rc: rc, pageW: pageW, pageH: pageH, margin: pdfFlowMargin, imgName: imgName, imgSize: imgSize}
+func newPDFReflow(doc *Document, rc *pdfRunCtx, pageW, pageH float64, imgName map[int]string, imgSize map[int][2]int, tb *taggedBuilder) *pdfReflow {
+	f := &pdfReflow{doc: doc, rc: rc, pageW: pageW, pageH: pageH, margin: pdfFlowMargin, imgName: imgName, imgSize: imgSize, tb: tb}
 	f.width = pageW - 2*pdfFlowMargin
 	if f.width < 72 {
 		f.width = 72
 	}
-	f.pages = []pdfPage{{w: pageW, h: pageH}}
+	f.pages = []*pdfPage{{w: pageW, h: pageH}}
 	f.top = pdfFlowMargin
 	return f
 }
 
 // newPage appends a page and moves the cursor back to the top margin.
 func (f *pdfReflow) newPage() {
-	f.pages = append(f.pages, pdfPage{w: f.pageW, h: f.pageH})
+	f.pages = append(f.pages, &pdfPage{w: f.pageW, h: f.pageH})
 	f.idx = len(f.pages) - 1
 	f.top = f.margin
 }
@@ -142,13 +144,26 @@ func (f *pdfReflow) heading(n *Node) {
 		f.top += size * 0.5
 	}
 	topStart := f.top
+	role := pdfStructRole(n)
+	el := f.tb.push(role)
 	var outlined bool
+	var mcPage, mcid int
+	mcOpen := false
 	for _, line := range lines {
 		f.ensure(lead)
 		if line != "" {
 			if !outlined {
 				outlined = true
 				f.outlines = append(f.outlines, pdfOutline{level: lvl, title: pdfOutlineTitle(text), page: f.idx, y: f.pageH - f.top})
+			}
+			if !mcOpen || mcPage != f.idx {
+				if mcOpen {
+					bdcClose(&f.pages[mcPage].content)
+				}
+				mcid = f.tb.mark(el, f.idx)
+				mcPage = f.idx
+				bdcOpen(&f.pages[mcPage].content, role, mcid)
+				mcOpen = true
 			}
 			x := f.margin
 			if align == AlignCenter || align == AlignRight {
@@ -162,6 +177,10 @@ func (f *pdfReflow) heading(n *Node) {
 		}
 		f.top += lead
 	}
+	if mcOpen {
+		bdcClose(&f.pages[mcPage].content)
+	}
+	f.tb.pop()
 	f.top += size * 0.3
 	if len(n.Links) == 1 {
 		f.annots = append(f.annots, pdfAnnot{page: f.idx, rect: [4]float64{f.margin, f.pageH - f.top, f.margin + f.width, f.pageH - topStart}, uri: n.Links[0]})
@@ -184,12 +203,24 @@ func (f *pdfReflow) paragraph(n *Node) {
 	lead := pdfBodySize * pdfBodyLead
 	lines := pdfWrapLines(f.rc, text, f.rc.latin, pdfBodySize, f.width)
 	last := len(lines) - 1
+	el := f.tb.push("P")
+	var mcPage, mcid int
+	mcOpen := false
 	for i, line := range lines {
 		f.ensure(lead)
 		if firstPage < 0 {
 			firstPage = f.idx
 		}
 		if line != "" {
+			if !mcOpen || mcPage != f.idx {
+				if mcOpen {
+					bdcClose(&f.pages[mcPage].content)
+				}
+				mcid = f.tb.mark(el, f.idx)
+				mcPage = f.idx
+				bdcOpen(&f.pages[mcPage].content, "P", mcid)
+				mcOpen = true
+			}
 			switch {
 			case align == AlignCenter || align == AlignRight:
 				w := f.rc.runWidth([]rune(line), f.rc.latin, pdfBodySize)
@@ -207,6 +238,10 @@ func (f *pdfReflow) paragraph(n *Node) {
 		}
 		f.top += lead
 	}
+	if mcOpen {
+		bdcClose(&f.pages[mcPage].content)
+	}
+	f.tb.pop()
 	f.top += 4
 	if len(n.Links) == 1 && firstPage >= 0 {
 		f.annots = append(f.annots, pdfAnnot{page: firstPage, rect: [4]float64{f.margin, f.pageH - f.top, f.margin + f.width, f.pageH - startTop}, uri: n.Links[0]})
@@ -236,6 +271,8 @@ func cellAlign(c *Cell) string {
 func (f *pdfReflow) list(g *Node, level int) {
 	ordered, _ := g.Attrs["md.ordered"].(bool)
 	counter := 0
+	f.tb.push("L")
+	defer f.tb.pop()
 	for _, ch := range g.Children {
 		cn := f.doc.Node(ch)
 		if cn == nil {
@@ -295,12 +332,32 @@ func (f *pdfReflow) listItem(marker, text string, links []string, align string, 
 		lines = pdfWrapLines(f.rc, text, f.rc.latin, size, avail)
 	}
 	startTop := f.top
+	f.tb.push("LI")
+	bodyEl := -1
+	bodyOpen, bodyPage, bodyMc := false, 0, 0
 	for i, line := range lines {
 		f.ensure(lead)
-		if i == 0 {
+		if i == 0 && marker != "" {
+			lblEl := f.tb.push("Lbl")
+			lblMc := f.tb.mark(lblEl, f.idx)
+			bdcOpen(&f.pages[f.idx].content, "Lbl", lblMc)
 			f.drawLine(marker, f.rc.latin, "/F1", size, x, false)
+			bdcClose(&f.pages[f.idx].content)
+			f.tb.pop()
 		}
 		if line != "" {
+			if bodyEl < 0 {
+				bodyEl = f.tb.push("LBody")
+			}
+			if !bodyOpen || bodyPage != f.idx {
+				if bodyOpen {
+					bdcClose(&f.pages[bodyPage].content)
+				}
+				bodyMc = f.tb.mark(bodyEl, f.idx)
+				bodyPage = f.idx
+				bdcOpen(&f.pages[bodyPage].content, "LBody", bodyMc)
+				bodyOpen = true
+			}
 			tx := textX
 			if align == AlignCenter || align == AlignRight {
 				w := f.rc.runWidth([]rune(line), f.rc.latin, size)
@@ -313,6 +370,13 @@ func (f *pdfReflow) listItem(marker, text string, links []string, align string, 
 		}
 		f.top += lead
 	}
+	if bodyOpen {
+		bdcClose(&f.pages[bodyPage].content)
+	}
+	if bodyEl >= 0 {
+		f.tb.pop()
+	}
+	f.tb.pop()
 	f.top += 2
 	if len(links) == 1 && text != "" {
 		f.annots = append(f.annots, pdfAnnot{page: f.idx, rect: [4]float64{f.margin, f.pageH - f.top, f.margin + f.width, f.pageH - startTop}, uri: links[0]})
@@ -329,16 +393,31 @@ func (f *pdfReflow) code(text string) {
 	size := 9.0
 	lead := size * 1.35
 	f.top += 2
+	el := f.tb.push("Code")
+	mcOpen, mcPage, mcid := false, 0, 0
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.ReplaceAll(line, "\t", "    ")
 		for _, seg := range pdfWrapHard(f.rc, line, f.rc.mono, size, f.width) {
 			f.ensure(lead)
 			if seg != "" {
+				if !mcOpen || mcPage != f.idx {
+					if mcOpen {
+						bdcClose(&f.pages[mcPage].content)
+					}
+					mcid = f.tb.mark(el, f.idx)
+					mcPage = f.idx
+					bdcOpen(&f.pages[mcPage].content, "Code", mcid)
+					mcOpen = true
+				}
 				f.drawLine(seg, f.rc.mono, "/F4", size, f.margin, false)
 			}
 			f.top += lead
 		}
 	}
+	if mcOpen {
+		bdcClose(&f.pages[mcPage].content)
+	}
+	f.tb.pop()
 	f.top += 5
 }
 
@@ -355,9 +434,20 @@ func (f *pdfReflow) formula(text string) {
 	}
 	lines := pdfWrapLines(f.rc, text, f.rc.latin, pdfBodySize, avail)
 	f.top += 3
+	el := f.tb.push("P")
+	mcOpen, mcPage, mcid := false, 0, 0
 	for _, line := range lines {
 		f.ensure(lead)
 		if line != "" {
+			if !mcOpen || mcPage != f.idx {
+				if mcOpen {
+					bdcClose(&f.pages[mcPage].content)
+				}
+				mcid = f.tb.mark(el, f.idx)
+				mcPage = f.idx
+				bdcOpen(&f.pages[mcPage].content, "P", mcid)
+				mcOpen = true
+			}
 			w := f.rc.runWidth([]rune(line), f.rc.latin, pdfBodySize)
 			x := f.margin + (f.width-w)/2
 			if x < f.margin {
@@ -367,6 +457,10 @@ func (f *pdfReflow) formula(text string) {
 		}
 		f.top += lead
 	}
+	if mcOpen {
+		bdcClose(&f.pages[mcPage].content)
+	}
+	f.tb.pop()
 	f.top += 5
 }
 
@@ -391,8 +485,19 @@ func (f *pdfReflow) picture(n *Node) {
 				f.ensure(h + 8)
 				x := f.margin + (f.width-w)/2
 				y := f.pageH - (f.top + h)
+				el := f.tb.push("Figure")
+				bbox := [4]float64{x, y, x + w, y + h}
+				alt := ""
+				if n.Media != nil {
+					alt = n.Media.Desc
+				}
+				f.tb.setFigure(el, alt, &bbox)
+				mcid := f.tb.mark(el, f.idx)
+				bdcOpen(&f.pages[f.idx].content, "Figure", mcid)
 				fmt.Fprintf(&f.pages[f.idx].content, "q %s 0 0 %s %s %s cm %s Do Q\n",
 					num2s(w), num2s(h), num2s(x), num2s(y), name)
+				bdcClose(&f.pages[f.idx].content)
+				f.tb.pop()
 				f.top += h + 8
 				return
 			}
@@ -411,6 +516,7 @@ func (f *pdfReflow) table(td *TableData) {
 		return
 	}
 	f.top += 2
+	tableEl := f.tb.push("Table")
 	for r := 0; r < tl.rows; r++ {
 		need := tl.rowH[r]
 		for _, hi := range tl.holdByRow[r] {
@@ -419,9 +525,10 @@ func (f *pdfReflow) table(td *TableData) {
 			}
 		}
 		f.ensure(need)
-		drawPDFTableRow(&f.pages[f.idx].content, f.pageH, f.margin, f.top, tl, r, f.rc)
+		drawPDFTableRow(&f.pages[f.idx].content, f.pageH, f.margin, f.top, tl, r, f.rc, f.tb, tableEl, f.idx)
 		f.top += tl.rowH[r]
 	}
+	f.tb.pop()
 	f.top += 8
 }
 
@@ -664,8 +771,13 @@ func pdfLayoutTable(rc *pdfRunCtx, td *TableData, width, size float64) *pdfTable
 
 // drawPDFTableRow draws all owning cells starting at row (borders, header
 // shading, and text, including row/column spans). top is the row top's
-// distance from page top.
-func drawPDFTableRow(b *strings.Builder, pageH, x, top float64, tl *pdfTableLayout, row int, rc *pdfRunCtx) {
+// distance from page top. Decorative ruling stays outside the structure
+// marks; each cell's text is one TH/TD content item.
+func drawPDFTableRow(b *strings.Builder, pageH, x, top float64, tl *pdfTableLayout, row int, rc *pdfRunCtx, tb *taggedBuilder, tableEl, page int) {
+	rowEl := tb.push("TR")
+	_ = rowEl
+	_ = tableEl
+	defer tb.pop()
 	for _, hi := range tl.holdByRow[row] {
 		h := &tl.hold[hi]
 		cx := x
@@ -683,6 +795,13 @@ func drawPDFTableRow(b *strings.Builder, pageH, x, top float64, tl *pdfTableLayo
 		if h.bold {
 			lat, res = rc.bold, "/F2"
 		}
+		role := "TD"
+		if h.bold {
+			role = "TH"
+		}
+		cellEl := tb.push(role)
+		mcid := tb.mark(cellEl, page)
+		bdcOpen(b, role, mcid)
 		for i, line := range h.lines {
 			if line == "" {
 				continue
@@ -702,6 +821,8 @@ func drawPDFTableRow(b *strings.Builder, pageH, x, top float64, tl *pdfTableLayo
 			}
 			rc.placeText(b, line, res, lat, tl.size, tx, baseline, h.bold)
 		}
+		bdcClose(b)
+		tb.pop()
 	}
 }
 

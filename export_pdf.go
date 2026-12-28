@@ -353,22 +353,23 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 		return fmt.Errorf("pdf: document contains non-Latin text; provide a CJK font via WithPDFFont")
 	}
 
-	// Navigation collected on both layout paths: heading bookmarks and
-	// single-target URI link annotations.
+	// Navigation collected on both layout paths: heading bookmarks,
+	// single-target URI link annotations, and the tagged-PDF structure tree.
 	var outlines []pdfOutline
 	var annots []pdfAnnot
+	tb := newTaggedBuilder()
 
 	// Pages.
 	pages := doc.Pages
 	if len(pages) == 0 {
 		pages = []Page{{Width: 595, Height: 842}}
 	}
-	var pp []pdfPage
+	var pp []*pdfPage
 	if pdfHasGeometry(doc) {
 		// Line-box layout fidelity.
-		pp = make([]pdfPage, len(pages))
+		pp = make([]*pdfPage, len(pages))
 		for i, p := range pages {
-			pp[i].w, pp[i].h = p.Width, p.Height
+			pp[i] = &pdfPage{w: p.Width, h: p.Height}
 		}
 		// Assign nodes to pages (preserving reading order; non-paginated documents put everything on the first page).
 		paginated := len(doc.Pages) > 0
@@ -403,8 +404,19 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 					mi := picMediaIdx(n)
 					if name, ok := imgName[mi]; ok && len(n.Prov) > 0 && n.Prov[0].BBox != nil {
 						bb := n.Prov[0].BBox
+						el := tb.push("Figure")
+						bbox := [4]float64{bb.X0, pageH - bb.Y1, bb.X1, pageH - bb.Y0}
+						alt := ""
+						if n.Media != nil {
+							alt = n.Media.Desc
+						}
+						tb.setFigure(el, alt, &bbox)
+						mcid := tb.mark(el, pi)
+						bdcOpen(&pp[pi].content, "Figure", mcid)
 						fmt.Fprintf(&pp[pi].content, "q %s 0 0 %s %s %s cm %s Do Q\n",
 							num2s(bb.X1-bb.X0), num2s(bb.Y1-bb.Y0), num2s(bb.X0), num2s(pageH-bb.Y1), name)
+						bdcClose(&pp[pi].content)
+						tb.pop()
 						continue
 					}
 					alt := ""
@@ -412,7 +424,12 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 						alt = n.Media.Desc
 					}
 					if alt != "" {
+						el := tb.push("P")
+						mcid := tb.mark(el, pi)
+						bdcOpen(&pp[pi].content, "P", mcid)
 						rc.placeLine(&pp[pi].content, alt, false, 10, 40, pageH-fallbackY)
+						bdcClose(&pp[pi].content)
+						tb.pop()
 						fallbackY += 14
 					}
 					continue
@@ -421,11 +438,13 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 					bb := n.Prov[0].BBox
 					if bw := bb.X1 - bb.X0; bw > 10 {
 						if tl := pdfFitTable(rc, n.Table, bw, bb.Y1-bb.Y0); tl != nil {
+							tableEl := tb.push("Table")
 							top := bb.Y0
 							for r := 0; r < tl.rows; r++ {
-								drawPDFTableRow(&pp[pi].content, pageH, bb.X0, top, tl, r, rc)
+								drawPDFTableRow(&pp[pi].content, pageH, bb.X0, top, tl, r, rc, tb, tableEl, pi)
 								top += tl.rowH[r]
 							}
+							tb.pop()
 							continue
 						}
 					}
@@ -466,18 +485,24 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 				if bold {
 					outlines = append(outlines, pdfOutline{level: n.Level, title: pdfOutlineTitle(text), page: pi, y: y + 0.8*size})
 				}
+				role := pdfStructRole(n)
+				el := tb.push(role)
+				mcid := tb.mark(el, pi)
+				bdcOpen(&pp[pi].content, role, mcid)
 				rc.placeLine(&pp[pi].content, text, bold, size, x, y)
+				bdcClose(&pp[pi].content)
+				tb.pop()
 			}
 		}
 	} else {
-		rf := newPDFReflow(doc, rc, pages[0].Width, pages[0].Height, imgName, imgSize)
+		rf := newPDFReflow(doc, rc, pages[0].Width, pages[0].Height, imgName, imgSize, tb)
 		rf.layout()
 		pp = rf.pages
 		outlines = append(outlines, rf.outlines...)
 		annots = append(annots, rf.annots...)
 	}
 
-	return pdfWrite(w, doc, pp, rc, imgs, outlines, annots)
+	return pdfWrite(w, doc, pp, rc, imgs, outlines, annots, tb)
 }
 
 // pdfHasGeometry reports whether the document has usable page geometry
@@ -763,7 +788,7 @@ func writeCJKFontGroup(p *pdfWriter, base string, glyphs []pdfGlyph, fontData []
 // (Type0/Descendant/FontDescriptor/FontFile2/ToUnicode/CIDToGIDMap, regular
 // and optional bold), images (plus an SMask object per transparent image),
 // link annotations, the outlines tree, Info.
-func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, rc *pdfRunCtx, imgs []pdfImage, outlines []pdfOutline, annots []pdfAnnot) error {
+func pdfWrite(w io.Writer, doc *Document, pp []*pdfPage, rc *pdfRunCtx, imgs []pdfImage, outlines []pdfOutline, annots []pdfAnnot, tb *taggedBuilder) error {
 	p := &pdfWriter{}
 	p.out.WriteString("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
 
@@ -828,6 +853,21 @@ func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, rc *pdfRunCtx, imgs []pd
 		outlineRoot = nextObj + len(outlines)
 		nextObj += 1 + len(outlines)
 	}
+	structRoot := 0
+	var structElems []int
+	structParentsObj := 0
+	if n := len(tb.elems); n > 0 {
+		// Elements first, root and ParentTree last -- matching the physical
+		// write order of writeStructTree.
+		structElems = make([]int, n)
+		for i := range structElems {
+			structElems[i] = nextObj
+			nextObj++
+		}
+		structRoot = nextObj
+		structParentsObj = nextObj + 1
+		nextObj += 2
+	}
 	infoObj := nextObj
 	nextObj++
 
@@ -836,6 +876,9 @@ func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, rc *pdfRunCtx, imgs []pd
 	catalog := "<< /Type /Catalog /Pages 2 0 R"
 	if outlineRoot != 0 {
 		catalog += fmt.Sprintf(" /Outlines %d 0 R", outlineRoot)
+	}
+	if structRoot != 0 {
+		catalog += fmt.Sprintf(" /StructTreeRoot %d 0 R /MarkInfo << /Marked true >>", structRoot)
 	}
 	p.out.WriteString(catalog + " >>\n")
 	p.end()
@@ -891,8 +934,12 @@ func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, rc *pdfRunCtx, imgs []pd
 			}
 			annotsEntry = " /Annots [" + strings.Join(parts, " ") + "]"
 		}
-		fmt.Fprintf(&p.out, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %s %s] /Resources %s%s /Contents %d 0 R >>\n",
-			num2s(pp[pi].w), num2s(pp[pi].h), res, annotsEntry, contentObjs[pi])
+		structParents := ""
+		if sp, ok := tb.pageSP[pi]; ok {
+			structParents = fmt.Sprintf(" /StructParents %d", sp)
+		}
+		fmt.Fprintf(&p.out, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %s %s] /Resources %s%s%s /Contents %d 0 R >>\n",
+			num2s(pp[pi].w), num2s(pp[pi].h), res, annotsEntry, structParents, contentObjs[pi])
 		p.end()
 	}
 
@@ -963,6 +1010,11 @@ func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, rc *pdfRunCtx, imgs []pd
 	// Outlines tree (bookmark entries then root, at pre-allocated numbers).
 	if len(outlines) > 0 {
 		writeOutlineTree(p, outlineRoot, outlineFirst, outlines, pageObjs)
+	}
+
+	// Structure tree (elements, root, ParentTree at pre-allocated numbers).
+	if structRoot != 0 {
+		writeStructTree(p, structTreeObjs{root: structRoot, elems: structElems, parents: structParentsObj}, tb, pageObjs, func(pg int) int { return tb.pageSP[pg] })
 	}
 
 	// Info.
