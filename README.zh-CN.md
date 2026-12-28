@@ -147,11 +147,20 @@ go install github.com/3th1nk/owl/cmd/owl@latest
 owl -format md report.pdf > report.md
 owl -format content_list -ocr -layout-model-dir ./layout scan.pdf > blocks.json
 owl -format docx -o book.docx document.epub
+
+owl models ls                                # 列出可用模型档位
+owl models download layout-v4 rec-korean     # 下载并做 SHA-256 校验，落入 ~/.owl/models/
+owl models use layout-v4                     # 在 ~/.owl/config.json 中登记为默认
 ```
 
 常用 flag：`-format text|md|html|epub|docx|pdf|content_list|json`、`-ocr`、
 `-layout-model-dir`、`-formula-model-dir`、`-ocr-rec-model-dir`、`-render-dpi`、
 `-pages`、`-password`、`-media-dir`、`-pdf-font`、`-deskew`。
+
+模型目录与推理后端可在 `$OWL_HOME/config.json`（默认 `~/.owl/config.json`，Windows 为
+`%USERPROFILE%\.owl\config.json`）中持久配置；显式 flag 始终优先于配置文件，配置生效的
+每个值都会在 stderr 上提示。`owl models`（下载、登记、列出、移除档位）是唯一会写这个
+文件的命令。
 
 ## 支持格式
 
@@ -193,7 +202,8 @@ owl -format docx -o book.docx document.epub
 
 默认 OCR/表格模型内嵌在二进制中，零配置可用。版面检测（扫描页推荐 PP-DocLayoutV4，V2/V3
 经清单同样支持）、公式识别（PP-FormulaNet_plus-M）与多语言 PP-OCRv5 识别模型需另行下载，
-清单记录了 SHA-256 校验值。来源、约定文件名与加载选项见 [docs/models.md](docs/models.md)。
+清单记录了 SHA-256 校验值。用 CLI 的 `owl models download <profile>` 可校验下载到
+`~/.owl/models/`。来源、约定文件名与加载选项见 [docs/models.md](docs/models.md)。
 
 ## 基准
 

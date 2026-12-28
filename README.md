@@ -165,11 +165,22 @@ go install github.com/3th1nk/owl/cmd/owl@latest
 owl -format md report.pdf > report.md
 owl -format content_list -ocr -layout-model-dir ./layout scan.pdf > blocks.json
 owl -format docx -o book.docx document.epub
+
+owl models ls                       # available model profiles
+owl models download layout-v4 rec-korean   # fetch + SHA-256 verify into ~/.owl/models/
+owl models use layout-v4            # register as the default in ~/.owl/config.json
 ```
 
 Useful flags: `-format text|md|html|epub|docx|pdf|content_list|json`, `-ocr`,
 `-layout-model-dir`, `-formula-model-dir`, `-ocr-rec-model-dir`, `-render-dpi`,
 `-pages`, `-password`, `-media-dir`, `-pdf-font`, `-deskew`.
+
+Model directories and the OCR backend can be set persistently in
+`$OWL_HOME/config.json` (default `~/.owl/config.json`, Windows
+`%USERPROFILE%\.owl\config.json`); an explicit flag always wins over the config,
+and every value taken from the config is reported on stderr. `owl models`
+(downloading, registering, listing, removing profiles) is the only command that
+writes this file.
 
 ## Supported formats
 
@@ -215,7 +226,8 @@ The default OCR/table models are embedded in the binary and need no setup. Layou
 detection (PP-DocLayoutV4 recommended for scanned pages; V2/V3 also supported via
 manifests), formula recognition (PP-FormulaNet_plus-M) and multilingual
 PP-OCRv5 recognition models are downloaded separately with recorded SHA-256 checksums.
-See [docs/models.md](docs/models.md) for sources, expected file names and loading
+`owl models download <profile>` fetches them into `~/.owl/models/` with checksum
+verification. See [docs/models.md](docs/models.md) for sources, expected file names and loading
 options.
 
 ## Benchmarks

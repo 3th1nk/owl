@@ -30,7 +30,7 @@ known boundaries and evaluation methodology live in
 
 - Cross-page table and paragraph merging across page boundaries (newer upstream layout models expose page geometry and reading order that make this tractable).
 - Adaptive pagination for long images and very tall pages, splitting tall tables at row boundaries before OCR.
-- Agent-facing CLI integration surfaces (machine-readable output modes; an MCP server as a possible later step).
+- Agent-facing CLI integration surfaces. (Machine-readable output modes — `json`/`content_list`, documented exit codes — and the `owl models` profile management with persistent `~/.owl` config and flag > config precedence shipped 2026-12-28; an MCP server remains a possible later step.)
 - Optional GPU backend validation on supported hardware.
 - Deeper benchmark coverage across model tiers, languages and document classes.
 - Additional export polish where it improves content fidelity.

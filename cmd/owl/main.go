@@ -1,5 +1,7 @@
 // owl command line tool: parses documents and exports text, Markdown, HTML, EPUB, DOCX, PDF, content_list or IR JSON.
 // Usage: owl [-format text|md|html|epub|docx|pdf|content_list|json] [-password pwd] [-o out] <input>
+//
+//	owl models download|use|ls|rm ...  manage optional model profiles ("owl models -h")
 package main
 
 import (
@@ -15,33 +17,58 @@ import (
 )
 
 func main() {
-	format := flag.String("format", "text", "export format: text | md | html | epub | docx | pdf | content_list | json")
-	out := flag.String("o", "", "output file (default stdout)")
-	password := flag.String("password", "", "password for encrypted documents (PDF, OOXML and legacy Office encryption)")
-	rtlDst := flag.String("rtl-dst", "visual", "RTL ligature dst order: visual (reverse like poppler) | logical (emit spec logical order, fixes lam-alef reversal)")
-	useOCR := flag.Bool("ocr", false, "enable OCR for scanned pages (pages without a text layer; full-page images use raw pixels, mixed/multi-image pages are fully rasterized)")
-	renderDPI := flag.Int("render-dpi", 0, "rasterization DPI for scanned-page OCR (default 200; only applies to mixed/multi-image pages needing full-page rendering)")
-	ocrModelDir := flag.String("ocr-model-dir", "", "OCR model directory (det.onnx/rec.onnx/cls.onnx/dict.txt; default uses embedded small weights)")
-	ocrRecModelDir := flag.String("ocr-rec-model-dir", "", "recognition model directory (rec.onnx; for multilingual recognition, takes precedence over the rec.onnx in -ocr-model-dir; the model carries its own character table so no dict.txt is needed; det/cls keep embedded weights)")
-	ocrBackend := flag.String("ocr-backend", "", "OCR inference backend (compute registered name, e.g. mps, cuda; default go=gobackend CPU)")
-	layoutModelDir := flag.String("layout-model-dir", "", "layout model directory (layout.onnx, official PP-DocLayoutV2 ONNX; when set, scanned pages/images are assembled by layout region: region routing, heading promotion, reading order)")
-	formulaModelDir := flag.String("formula-model-dir", "", "formula model directory (formula.onnx + tokenizer.json, PP-FormulaNet_plus-M; requires -layout-model-dir; display_formula regions emit LaTeX blocks, inline_formula regions are written back into the line text)")
-	altText := flag.Bool("alt", true, "emit Tagged PDF /Alt alternative text (readable descriptions of images/formulas) as body content")
-	mediaDir := flag.String("media-dir", "", "media root directory (enables PDF image extraction; the library hosts <root>/<doc name>-<8-char digest>/ subdirectories to isolate documents)")
-	deskew := flag.Bool("deskew", false, "deskew small-angle scanned pages (projection method, detects within ±5°, rotates only above 0.3°)")
-	pages := flag.String("pages", "", "PDF page selection (e.g. 1,3-5, 1-based original page numbers; only selected pages are parsed, IR page numbers are not reordered)")
-	pdfFont := flag.String("pdf-font", "", "CJK font for PDF export (TrueType path; required when the document contains non-Latin text; embedded as a glyph subset on export)")
-	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n")
-		flag.PrintDefaults()
+	if len(os.Args) >= 2 && os.Args[1] == "models" {
+		runModels(os.Args[2:])
+		return
 	}
-	flag.Parse()
+	runParse(os.Args[1:])
+}
 
-	if flag.NArg() != 1 {
-		flag.Usage()
+func runParse(args []string) {
+	fs := flag.NewFlagSet("owl", flag.ExitOnError)
+	format := fs.String("format", "text", "export format: text | md | html | epub | docx | pdf | content_list | json")
+	out := fs.String("o", "", "output file (default stdout)")
+	password := fs.String("password", "", "password for encrypted documents (PDF, OOXML and legacy Office encryption)")
+	rtlDst := fs.String("rtl-dst", "visual", "RTL ligature dst order: visual (reverse like poppler) | logical (emit spec logical order, fixes lam-alef reversal)")
+	useOCR := fs.Bool("ocr", false, "enable OCR for scanned pages (pages without a text layer; full-page images use raw pixels, mixed/multi-image pages are fully rasterized)")
+	renderDPI := fs.Int("render-dpi", 0, "rasterization DPI for scanned-page OCR (default 200; only applies to mixed/multi-image pages needing full-page rendering)")
+	ocrModelDir := fs.String("ocr-model-dir", "", "OCR model directory (det.onnx/rec.onnx/cls.onnx/dict.txt; default uses embedded small weights)")
+	ocrRecModelDir := fs.String("ocr-rec-model-dir", "", "recognition model directory (rec.onnx; for multilingual recognition, takes precedence over the rec.onnx in -ocr-model-dir; the model carries its own character table so no dict.txt is needed; det/cls keep embedded weights)")
+	ocrBackend := fs.String("ocr-backend", "", "OCR inference backend (compute registered name, e.g. mps, cuda; default go=gobackend CPU)")
+	layoutModelDir := fs.String("layout-model-dir", "", "layout model directory (layout.onnx, official PP-DocLayoutV2 ONNX; when set, scanned pages/images are assembled by layout region: region routing, heading promotion, reading order)")
+	formulaModelDir := fs.String("formula-model-dir", "", "formula model directory (formula.onnx + tokenizer.json, PP-FormulaNet_plus-M; requires -layout-model-dir; display_formula regions emit LaTeX blocks, inline_formula regions are written back into the line text)")
+	altText := fs.Bool("alt", true, "emit Tagged PDF /Alt alternative text (readable descriptions of images/formulas) as body content")
+	mediaDir := fs.String("media-dir", "", "media root directory (enables PDF image extraction; the library hosts <root>/<doc name>-<8-char digest>/ subdirectories to isolate documents)")
+	deskew := fs.Bool("deskew", false, "deskew small-angle scanned pages (projection method, detects within ±5°, rotates only above 0.3°)")
+	pages := fs.String("pages", "", "PDF page selection (e.g. 1,3-5, 1-based original page numbers; only selected pages are parsed, IR page numbers are not reordered)")
+	pdfFont := fs.String("pdf-font", "", "CJK font for PDF export (TrueType path; required when the document contains non-Latin text; embedded as a glyph subset on export)")
+	fs.Usage = func() {
+		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nModel management:\n  owl models download|use|ls|rm    optional OCR/layout/formula model profiles (see 'owl models -h' and docs/models.md)\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n")
+		fs.PrintDefaults()
+	}
+	fs.Parse(args)
+
+	if fs.NArg() != 1 {
+		fs.Usage()
 		os.Exit(2)
 	}
-	input := flag.Arg(0)
+	input := fs.Arg(0)
+
+	// Precedence: flag > config > built-in default. A config value is only
+	// taken where the flag was not given, and every value taken from the
+	// config is reported on stderr.
+	cfg, cfgPath, err := loadConfig()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	applyModelConfig(cfg, cfgPath, map[string]*string{
+		"ocr-model-dir":     ocrModelDir,
+		"ocr-rec-model-dir": ocrRecModelDir,
+		"ocr-backend":       ocrBackend,
+		"layout-model-dir":  layoutModelDir,
+		"formula-model-dir": formulaModelDir,
+	})
 
 	f, err := os.Open(input)
 	if err != nil {

@@ -1,0 +1,221 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "name": "ocr-tiny",
+      "capability": "ocr",
+      "description": "PP-OCRv6 tiny tier: detection + recognition + text-line orientation classifier + recognition dictionary",
+      "source": "ModelScope RapidAI/RapidOCR v3.10.0 (onnx/PP-OCRv6, PP-OCRv5 cls; SHA-256 from its default_models.yaml); dictionary from paddle/PP-OCRv6/rec/PP-OCRv6_rec_tiny",
+      "license": "Apache-2.0",
+      "note": "the tiny tier has its own reduced dictionary (ppocrv6_tiny_dict.txt); the text-line classifier is the server model shared with the measured tier protocol",
+      "files": [
+        {"name": "det.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/det/PP-OCRv6_det_tiny.onnx", "sha256": "f42c0fbd294d95eac1a550e131b277dac97462c8025fa4b6c3cec1b7894bd3d5", "size": 1829618},
+        {"name": "rec.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/rec/PP-OCRv6_rec_tiny.onnx", "sha256": "e16e242de5937ad92609223f19bc2aff3727ee40b095f996907c24749bad251b", "size": 4489813},
+        {"name": "cls.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/cls/ch_PP-LCNet_x1_0_textline_ori_cls_server.onnx", "sha256": "7d3c02ef6c7da8ae08b4347cc7695b2081aae68c325d64375724ecf39c99e743", "size": 0},
+        {"name": "dict.txt", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/paddle/PP-OCRv6/rec/PP-OCRv6_rec_tiny/ppocrv6_tiny_dict.txt", "sha256": "c5cbe34ef40c29c4df07ed012bf96569cb69a2d2a01a07027e9f13cb832bd9cd", "size": 27156}
+      ]
+    },
+    {
+      "name": "ocr-medium",
+      "capability": "ocr",
+      "description": "PP-OCRv6 medium tier: detection + recognition + text-line orientation classifier + recognition dictionary",
+      "source": "ModelScope RapidAI/RapidOCR v3.10.0 (onnx/PP-OCRv6, PP-OCRv5 cls; SHA-256 from its default_models.yaml); dictionary bytes identical to the small tier's ppocrv6_dict.txt",
+      "license": "Apache-2.0",
+      "note": "measured on OmniDocBench v1.6 the medium tier is dominated by the embedded small tier (lower quality at ~6x latency); kept for completeness",
+      "files": [
+        {"name": "det.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/det/PP-OCRv6_det_medium.onnx", "sha256": "92078b7355007ccfffcd4c8cd441a3afd4538904d06881b29a155e1e679907c2", "size": 62119454},
+        {"name": "rec.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/rec/PP-OCRv6_rec_medium.onnx", "sha256": "eef444829dbbe18d7fea59a3f6eb75647518d2b3a9568d27c92e42940204894b", "size": 76629984},
+        {"name": "cls.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/cls/ch_PP-LCNet_x1_0_textline_ori_cls_server.onnx", "sha256": "7d3c02ef6c7da8ae08b4347cc7695b2081aae68c325d64375724ecf39c99e743", "size": 0},
+        {"name": "dict.txt", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/paddle/PP-OCRv6/rec/PP-OCRv6_rec_small/ppocrv6_dict.txt", "sha256": "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d", "size": 74947}
+      ]
+    },
+    {
+      "name": "rec-ch",
+      "capability": "rec",
+      "description": "PP-OCRv5 Chinese recognition (mobile)",
+      "source": "ModelScope RapidAI/RapidOCR v3.10.0 (onnx/PP-OCRv5/rec); SHA-256 from its default_models.yaml",
+      "license": "Apache-2.0",
+      "files": [
+        {"name": "rec.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/ch_PP-OCRv5_rec_mobile.onnx", "sha256": "5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5", "size": 16631306}
+      ]
+    },
+    {
+      "name": "rec-ch-server",
+      "capability": "rec",
+      "description": "PP-OCRv5 Chinese recognition (server)",
+      "source": "ModelScope RapidAI/RapidOCR v3.10.0 (onnx/PP-OCRv5/rec); SHA-256 from its default_models.yaml",
+      "license": "Apache-2.0",
+      "files": [
+        {"name": "rec.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/ch_PP-OCRv5_rec_server.onnx", "sha256": "e09385400eaaaef34ceff54aeb7c4f0f1fe014c27fa8b9905d4709b65746562a", "size": 84577022}
+      ]
+    },
+    {
+      "name": "rec-en",
+      "capability": "rec",
+      "description": "PP-OCRv5 English recognition (mobile)",
+      "source": "ModelScope RapidAI/RapidOCR v3.10.0 (onnx/PP-OCRv5/rec); SHA-256 from its default_models.yaml",
+      "license": "Apache-2.0",
+      "files": [
+        {"name": "rec.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/en_PP-OCRv5_rec_mobile.onnx", "sha256": "c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8", "size": 7872351}
+      ]
+    },
+    {
+      "name": "rec-latin",
+      "capability": "rec",
+      "description": "PP-OCRv5 Latin-script recognition (mobile)",
+      "source": "ModelScope RapidAI/RapidOCR v3.10.0 (onnx/PP-OCRv5/rec); SHA-256 from its default_models.yaml",
+      "license": "Apache-2.0",
+      "files": [
+        {"name": "rec.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/latin_PP-OCRv5_rec_mobile.onnx", "sha256": "b20bd37c168a570f583afbc8cd7925603890efbcdc000a59e22c269d160b5f5a", "size": 7904513}
+      ]
+    },
+    {
+      "name": "rec-cyrillic",
+      "capability": "rec",
+      "description": "PP-OCRv5 Cyrillic recognition (mobile)",
+      "source": "ModelScope RapidAI/RapidOCR v3.10.0 (onnx/PP-OCRv5/rec); SHA-256 from its default_models.yaml",
+      "license": "Apache-2.0",
+      "files": [
+        {"name": "rec.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/cyrillic_PP-OCRv5_rec_mobile.onnx", "sha256": "90f761b4bfcce0c8c561c0cb5c887b0971d3ec01c32164bdf7374a35b0982711", "size": 8074092}
+      ]
+    },
+    {
+      "name": "rec-arabic",
+      "capability": "rec",
+      "description": "PP-OCRv5 Arabic recognition (mobile)",
+      "source": "ModelScope RapidAI/RapidOCR v3.10.0 (onnx/PP-OCRv5/rec); SHA-256 from its default_models.yaml",
+      "license": "Apache-2.0",
+      "files": [
+        {"name": "rec.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/arabic_PP-OCRv5_rec_mobile.onnx", "sha256": "c1192e632d0baa9146ae5b756a0e635e3dc63c1733737ebfd1629e87144e9295", "size": 8023828}
+      ]
+    },
+    {
+      "name": "rec-thai",
+      "capability": "rec",
+      "description": "PP-OCRv5 Thai recognition (mobile)",
+      "source": "ModelScope RapidAI/RapidOCR v3.10.0 (onnx/PP-OCRv5/rec); SHA-256 from its default_models.yaml",
+      "license": "Apache-2.0",
+      "files": [
+        {"name": "rec.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/th_PP-OCRv5_rec_mobile.onnx", "sha256": "de541dd83161c241ff426f7ecfd602a0ba77d686cf3ab9a6c255ea82fd08006e", "size": 7915294}
+      ]
+    },
+    {
+      "name": "rec-korean",
+      "capability": "rec",
+      "description": "PP-OCRv5 Korean recognition (mobile)",
+      "source": "ModelScope RapidAI/RapidOCR v3.10.0 (onnx/PP-OCRv5/rec); SHA-256 from its default_models.yaml",
+      "license": "Apache-2.0",
+      "files": [
+        {"name": "rec.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/korean_PP-OCRv5_rec_mobile.onnx", "sha256": "cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b", "size": 13488748}
+      ]
+    },
+    {
+      "name": "rec-greek",
+      "capability": "rec",
+      "description": "PP-OCRv5 Greek recognition (mobile)",
+      "source": "ModelScope RapidAI/RapidOCR v3.10.0 (onnx/PP-OCRv5/rec); SHA-256 from its default_models.yaml",
+      "license": "Apache-2.0",
+      "files": [
+        {"name": "rec.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/el_PP-OCRv5_rec_mobile.onnx", "sha256": "b4368bccd557123c702b7549fee6cd1e94b581337d1c9b65310f109131542b7f", "size": 7832350}
+      ]
+    },
+    {
+      "name": "rec-eslav",
+      "capability": "rec",
+      "description": "PP-OCRv5 East Slavic recognition (mobile)",
+      "source": "ModelScope RapidAI/RapidOCR v3.10.0 (onnx/PP-OCRv5/rec); SHA-256 from its default_models.yaml",
+      "license": "Apache-2.0",
+      "files": [
+        {"name": "rec.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/eslav_PP-OCRv5_rec_mobile.onnx", "sha256": "08705d6721849b1347d26187f15a5e362c431963a2a62bfff4feac578c489aab", "size": 7911802}
+      ]
+    },
+    {
+      "name": "rec-devanagari",
+      "capability": "rec",
+      "description": "PP-OCRv5 Devanagari recognition (mobile)",
+      "source": "ModelScope RapidAI/RapidOCR v3.10.0 (onnx/PP-OCRv5/rec); SHA-256 from its default_models.yaml",
+      "license": "Apache-2.0",
+      "files": [
+        {"name": "rec.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/devanagari_PP-OCRv5_rec_mobile.onnx", "sha256": "d6f0a906580e3fa6b324a318718f1f31f268b6ea8ef985f91c2012a37f52c91e", "size": 7940361}
+      ]
+    },
+    {
+      "name": "rec-tamil",
+      "capability": "rec",
+      "description": "PP-OCRv5 Tamil recognition (mobile)",
+      "source": "ModelScope RapidAI/RapidOCR v3.10.0 (onnx/PP-OCRv5/rec); SHA-256 from its default_models.yaml",
+      "license": "Apache-2.0",
+      "files": [
+        {"name": "rec.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/ta_PP-OCRv5_rec_mobile.onnx", "sha256": "a42448808b7dea87597336f12438935f40353f1949e8360acd9e06b4da21bfe1", "size": 7909926}
+      ]
+    },
+    {
+      "name": "rec-telugu",
+      "capability": "rec",
+      "description": "PP-OCRv5 Telugu recognition (mobile)",
+      "source": "ModelScope RapidAI/RapidOCR v3.10.0 (onnx/PP-OCRv5/rec); SHA-256 from its default_models.yaml",
+      "license": "Apache-2.0",
+      "files": [
+        {"name": "rec.onnx", "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/te_PP-OCRv5_rec_mobile.onnx", "sha256": "a3690451b50028a09a3316a1274f7c05728151ea3f8fd392696397a7fefcbd92", "size": 7923102}
+      ]
+    },
+    {
+      "name": "layout-v2",
+      "capability": "layout",
+      "description": "PP-DocLayoutV2 layout detection (recommended: PP-DocLayoutV4)",
+      "source": "Hugging Face PaddlePaddle/PP-DocLayoutV2_onnx @ 7d44592493df02e28110d99de8ca4b1fbc7309bd (inference.onnx); commit-pinned URL",
+      "license": "Apache-2.0",
+      "files": [
+        {"name": "layout.onnx", "url": "https://huggingface.co/PaddlePaddle/PP-DocLayoutV2_onnx/resolve/7d44592493df02e28110d99de8ca4b1fbc7309bd/inference.onnx", "sha256": "cd540dc296ff3115fe78efa65b68501e6a8dc74b198acc9834a725ffaa095aac", "size": 213963712}
+      ]
+    },
+    {
+      "name": "layout-v3",
+      "capability": "layout",
+      "description": "PP-DocLayoutV3 layout detection (recommended: PP-DocLayoutV4)",
+      "source": "Hugging Face PaddlePaddle/PP-DocLayoutV3_onnx (inference.onnx, schema pinned 2026-12-24)",
+      "license": "Apache-2.0",
+      "note": "single-variable eval showed a text/reading-order regression against V2 with reused V2 thresholds; see docs/models.md section 1b",
+      "layout_manifest": {
+        "input_side": 800,
+        "labels": ["abstract", "algorithm", "aside_text", "chart", "content", "display_formula", "doc_title", "figure_title", "footer", "footer_image", "footnote", "formula_number", "header", "header_image", "image", "inline_formula", "number", "paragraph_title", "reference", "reference_content", "seal", "table", "text", "vertical_text", "vision_footnote"],
+        "default_threshold": 0.45,
+        "per_class_threshold": {"abstract": 0.5, "display_formula": 0.4, "doc_title": 0.4, "paragraph_title": 0.4, "text": 0.4, "vertical_text": 0.4},
+        "box_format": "aabb",
+        "order_columns": 1
+      },
+      "files": [
+        {"name": "layout.onnx", "url": "https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_onnx/resolve/main/inference.onnx", "sha256": "45bf71750b00739a41fc209f132eb104a4d6b5bb29483c9078164d8b87cf28ba", "size": 130502049}
+      ]
+    },
+    {
+      "name": "layout-v4",
+      "capability": "layout",
+      "description": "PP-DocLayoutV4 layout detection (recommended for the scanned-page pipeline)",
+      "source": "Hugging Face PaddlePaddle/PP-DocLayoutV4_onnx (inference.onnx, opset 17)",
+      "license": "Apache-2.0",
+      "note": "raw DETR query outputs decoded host-side; owl-verified to match onnxruntime and the upstream post-processing pipeline",
+      "layout_manifest": {
+        "input_side": 800,
+        "labels": ["abstract", "algorithm", "aside_text", "chart", "content", "display_formula", "doc_title", "figure_title", "footer", "footer_image", "footnote", "formula_number", "header", "header_image", "image", "inline_formula", "number", "paragraph_title", "reference", "reference_content", "seal", "table", "text", "vertical_text", "vision_footnote"],
+        "default_threshold": 0.3,
+        "box_format": "detr",
+        "order_columns": 0
+      },
+      "files": [
+        {"name": "layout.onnx", "url": "https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx/resolve/main/inference.onnx", "sha256": "47e158c877ba082674a00463e01a52aa84917f3ba5a2c77731688c85eb4b6e75", "size": 136832715}
+      ]
+    },
+    {
+      "name": "formula",
+      "capability": "formula",
+      "description": "PP-FormulaNet_plus-M formula recognition",
+      "source": "Hugging Face opendatalab/MinerU-4_models_onnx (MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.onnx)",
+      "license": "Apache-2.0 (PaddleOCR weights); verify the upstream terms of the MinerU ONNX conversion before commercial use",
+      "note": "tokenizer.json is a derived artifact and not downloadable: generate it with 'python3 -I tools/gen-formula-tokenizer.py <inference.yml> <dir>' per docs/models.md section 2; requires -layout-model-dir at parse time",
+      "files": [
+        {"name": "formula.onnx", "url": "https://huggingface.co/opendatalab/MinerU-4_models_onnx/resolve/main/MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.onnx", "sha256": "20a32595c2b30282dcd069e6295e9fad96115697beb66acb9b681b814006d193", "size": 591263297}
+      ]
+    }
+  ]
+}

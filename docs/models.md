@@ -16,6 +16,29 @@ resources (source, version, SHA-256, expected file name, how to load them).
   recognition (`ocr/weights/table.onnx`). See [ATTRIBUTION.md](../ATTRIBUTION.md) for
   checksums. Loaded automatically by `ocr.New()`.
 
+## Downloading profiles with the owl CLI
+
+The `owl` CLI ships a machine-readable copy of this page (`cmd/owl/models.json`)
+and manages the optional models as named profiles:
+
+- `owl models download <profile>...` fetches the profile's files into
+  `<root>/<profile>/` and verifies every file against the manifest SHA-256
+  (atomic temp-file rename; already-verified files are skipped); layout
+  profiles with a contract get their `layout.json` written alongside.
+- `owl models use <profile>...` registers installed profiles as defaults in the
+  persistent configuration, `owl models use --unset <capability>...` reverts to
+  the embedded defaults; this is the only command that writes the config.
+- `owl models ls` shows what is available, installed (hash-verified) and
+  effective; `owl models rm <profile>` removes a profile directory and cleans
+  any config key pointing into it.
+
+The root is `$OWL_HOME` (default `~/.owl`, resolved the same way on Linux,
+macOS and Windows; models live under `$OWL_HOME/models`); the persistent config
+is `$OWL_HOME/config.json` with strict decoding, and precedence is
+flag > config > built-in default — every value taken from the config is
+reported on stderr. The `formula` profile's `tokenizer.json` is a derived
+artifact and must be generated (see section 2).
+
 ## External models (not embedded, opt-in)
 
 All external models are loaded from a local directory using the **expected file names**
@@ -128,8 +151,8 @@ no separate `dict.txt` is needed.
 
 | Field | Value |
 |---|---|
-| Source | ModelScope `RapidAI/RapidOCR`, directory `onnx/PP-OCRv5/rec/` (master, fetched 2026-12-17; LatestCommitter ShortId `7d078161`) |
-| URL template | `https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/master/onnx/PP-OCRv5/rec/<filename>` |
+| Source | ModelScope `RapidAI/RapidOCR`, directory `onnx/PP-OCRv5/rec/` (tag `v3.10.0`; the same files as master @ `7d078161` fetched 2026-12-17 — every SHA-256 below matches its `default_models.yaml`) |
+| URL template | `https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/<filename>` |
 | Expected layout | one directory per language, model renamed to `rec.onnx` |
 | Loading | `ocr.WithRecModelDir(dir)` / CLI `-ocr-rec-model-dir` (takes precedence over the rec model in `-ocr-model-dir`) |
 | License | Apache-2.0 (PaddleOCR / RapidOCR) |
@@ -161,7 +184,15 @@ Upstream is ModelScope `RapidAI/RapidOCR`; the benchmark scripts pin
 - `PP-OCRv6/det/`: tiny / small / medium
 - `PP-OCRv6/rec/`: tiny / small / medium
 - `PP-OCRv5/cls/`: `ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx` / `ch_PP-LCNet_x1_0_textline_ori_cls_server.onnx`
-- Dictionary: `paddle/PP-OCRv6/rec/PP-OCRv6_rec_small/ppocrv6_dict.txt`
+- Dictionary: the small and medium tiers share byte-identical
+  `paddle/PP-OCRv6/rec/PP-OCRv6_rec_small/ppocrv6_dict.txt` (74,947 B, SHA-256
+  `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d`, verified
+  2026-12-28); the tiny tier ships its own reduced dictionary
+  `paddle/PP-OCRv6/rec/PP-OCRv6_rec_tiny/ppocrv6_tiny_dict.txt` (27,156 B,
+  SHA-256 `c5cbe34ef40c29c4df07ed012bf96569cb69a2d2a01a07027e9f13cb832bd9cd`,
+  verified 2026-12-28). A recognition model whose metadata carries a
+  `character` table ignores `dict.txt` at load time, but a same-tier dictionary
+  keeps the directory self-contained.
 
 `tools/ocr-bench/fetch_models.sh` downloads the small and medium det/rec models plus cls
 and the dictionary. Checksums are verified against RapidOCR's `default_models.yaml`; see
@@ -215,6 +246,8 @@ Evaluator: `omnidocbench-eval` 1.6.0 (Python package).
 - **File names**: external models must be renamed to the expected names
   (`layout.onnx`, `formula.onnx` + `tokenizer.json`, `rec.onnx`); options accept
   directories only.
+- **CLI manifest**: `cmd/owl/models.json` mirrors this page as the data behind
+  `owl models download|use|ls|rm`; keep the two in sync when a model changes.
 - **SHA-256 is authoritative**: upstream repositories can change; verify the checksum
   before deployment.
 - **Licenses**: external model licenses belong to their upstream projects; bundled
