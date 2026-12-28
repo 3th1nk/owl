@@ -799,6 +799,8 @@ type ofdTextLine struct {
 	order    int
 	fontName string
 	fontPt   float64
+	bold     bool
+	italic   bool
 }
 
 type ofdTable struct {
@@ -980,7 +982,7 @@ func ofdBuildRawLines(items []ofdTextItem) []ofdTextLine {
 		if text == "" {
 			continue
 		}
-		line := ofdTextLine{text: text, order: len(out), fontName: it.fontName, fontPt: it.fontPt}
+		line := ofdTextLine{text: text, order: len(out), fontName: it.fontName, fontPt: it.fontPt, bold: it.bold, italic: it.italic}
 		if it.w > 0 && it.h > 0 {
 			line.box = ofdBox{x0: it.x, y0: it.y, x1: it.x + it.w, y1: it.y + it.h}
 			line.hasBox = true
@@ -1079,6 +1081,12 @@ func ofdMergeVisualLines(lines []ofdTextLine) []ofdTextLine {
 				}
 				if assembled.fontPt == 0 {
 					assembled.fontPt = cur.fontPt
+				}
+				if !assembled.bold {
+					assembled.bold = cur.bold
+				}
+				if !assembled.italic {
+					assembled.italic = cur.italic
 				}
 			} else {
 				out = append(out, *assembled)

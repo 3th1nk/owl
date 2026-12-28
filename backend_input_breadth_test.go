@@ -331,6 +331,90 @@ func TestOFDMultiTextCode(t *testing.T) {
 	}
 }
 
+// TestOFDFontFamilyFallback: a Font element without the required FontName
+// falls back to its optional FamilyName (OFD 11.1), so the text style keeps a
+// font name (handwritten fixture).
+func TestOFDFontFamilyFallback(t *testing.T) {
+	files := map[string]string{
+		"OFD.xml":                        `<?xml version="1.0" encoding="UTF-8"?><ofd:OFD xmlns:ofd="http://www.ofdspec.org/2016" DocType="OFD"><ofd:DocBody><ofd:DocInfo><ofd:DocID>44fd7b52</ofd:DocID></ofd:DocInfo><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>`,
+		"Doc_0/Document.xml":             `<?xml version="1.0" encoding="UTF-8"?><ofd:Document xmlns:ofd="http://www.ofdspec.org/2016"><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>0 0 210 297</ofd:PhysicalBox></ofd:PageArea><ofd:PublicRes>PublicRes.xml</ofd:PublicRes></ofd:CommonData><ofd:Pages><ofd:Page ID="1" BaseLoc="Pages/Page_0/Content.xml"/></ofd:Pages></ofd:Document>`,
+		"Doc_0/PublicRes.xml":            `<?xml version="1.0" encoding="UTF-8"?><ofd:Res xmlns:ofd="http://www.ofdspec.org/2016" BaseLoc="Res"><ofd:Fonts><ofd:Font FontName="SimSun" ID="1"/><ofd:Font FamilyName="KaiTi" ID="2"/></ofd:Fonts></ofd:Res>`,
+		"Doc_0/Pages/Page_0/Content.xml": `<?xml version="1.0" encoding="UTF-8"?><ofd:Page xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Content><ofd:Layer><ofd:TextObject ID="1" Boundary="20 20 80 20" Font="1" Size="4"><ofd:TextCode X="0" Y="4">named font</ofd:TextCode></ofd:TextObject><ofd:TextObject ID="2" Boundary="20 50 80 20" Font="2" Size="4"><ofd:TextCode X="0" Y="4">family only</ofd:TextCode></ofd:TextObject></ofd:Layer></ofd:Content></ofd:Page>`,
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, data := range files {
+		fw, _ := zw.Create(name)
+		fw.Write([]byte(data))
+	}
+	zw.Close()
+	doc := parseSourceBytes(t, "fontfamily.ofd", buf.Bytes())
+
+	got := map[string]string{}
+	Walk(doc, func(n *Node) bool {
+		if n.Layer == LayerBody && n.Type == LabelText && n.Text != "" {
+			name := ""
+			if n.Style != nil {
+				name = n.Style.FontName
+			}
+			got[n.Text] = name
+		}
+		return true
+	})
+	if got["named font"] != "SimSun" {
+		t.Errorf("FontName font = %q, want SimSun", got["named font"])
+	}
+	if got["family only"] != "KaiTi" {
+		t.Errorf("FamilyName fallback = %q, want KaiTi", got["family only"])
+	}
+}
+
+// TestOFDFontStyleFlags: the optional Bold/Italic font attributes (OFD 11.1)
+// land in Style.Bold/Style.Italic; explicit false values set nothing
+// (handwritten fixture).
+func TestOFDFontStyleFlags(t *testing.T) {
+	files := map[string]string{
+		"OFD.xml":            `<?xml version="1.0" encoding="UTF-8"?><ofd:OFD xmlns:ofd="http://www.ofdspec.org/2016" DocType="OFD"><ofd:DocBody><ofd:DocInfo><ofd:DocID>44fd7b52</ofd:DocID></ofd:DocInfo><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>`,
+		"Doc_0/Document.xml": `<?xml version="1.0" encoding="UTF-8"?><ofd:Document xmlns:ofd="http://www.ofdspec.org/2016"><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>0 0 210 297</ofd:PhysicalBox></ofd:PageArea><ofd:PublicRes>PublicRes.xml</ofd:PublicRes></ofd:CommonData><ofd:Pages><ofd:Page ID="1" BaseLoc="Pages/Page_0/Content.xml"/></ofd:Pages></ofd:Document>`,
+		"Doc_0/PublicRes.xml": `<?xml version="1.0" encoding="UTF-8"?><ofd:Res xmlns:ofd="http://www.ofdspec.org/2016" BaseLoc="Res"><ofd:Fonts>` +
+			`<ofd:Font FontName="SimSun" ID="1"/><ofd:Font FontName="HeiTi" Bold="true" ID="2"/>` +
+			`<ofd:Font FontName="KaiTi" Italic="true" ID="3"/><ofd:Font FontName="FangSong" Bold="false" Italic="0" ID="4"/>` +
+			`</ofd:Fonts></ofd:Res>`,
+		"Doc_0/Pages/Page_0/Content.xml": `<?xml version="1.0" encoding="UTF-8"?><ofd:Page xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Content><ofd:Layer>` +
+			`<ofd:TextObject ID="1" Boundary="20 20 80 10" Font="1" Size="4"><ofd:TextCode X="0" Y="4">plain</ofd:TextCode></ofd:TextObject>` +
+			`<ofd:TextObject ID="2" Boundary="20 40 80 10" Font="2" Size="4"><ofd:TextCode X="0" Y="4">bold</ofd:TextCode></ofd:TextObject>` +
+			`<ofd:TextObject ID="3" Boundary="20 60 80 10" Font="3" Size="4"><ofd:TextCode X="0" Y="4">italic</ofd:TextCode></ofd:TextObject>` +
+			`<ofd:TextObject ID="4" Boundary="20 80 80 10" Font="4" Size="4"><ofd:TextCode X="0" Y="4">explicit false</ofd:TextCode></ofd:TextObject>` +
+			`</ofd:Layer></ofd:Content></ofd:Page>`,
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, data := range files {
+		fw, _ := zw.Create(name)
+		fw.Write([]byte(data))
+	}
+	zw.Close()
+	doc := parseSourceBytes(t, "fontflags.ofd", buf.Bytes())
+
+	got := map[string]*Style{}
+	Walk(doc, func(n *Node) bool {
+		if n.Layer == LayerBody && n.Type == LabelText && n.Text != "" {
+			got[n.Text] = n.Style
+		}
+		return true
+	})
+	check := func(text, wantFont string, wantBold, wantItalic bool) {
+		st := got[text]
+		if st == nil || st.FontName != wantFont || st.Bold != wantBold || st.Italic != wantItalic {
+			t.Errorf("%q style = %+v, want %s bold=%v italic=%v", text, st, wantFont, wantBold, wantItalic)
+		}
+	}
+	check("plain", "SimSun", false, false)
+	check("bold", "HeiTi", true, false)
+	check("italic", "KaiTi", false, true)
+	check("explicit false", "FangSong", false, false)
+}
+
 // TestSampleDOCRich verifies the rich DOC sample: headings, tables
 // (header/column-span/row-span grid placeholders), header/footer (furniture
 // layer), footnotes (notes layer), and unordered lists.

@@ -17,6 +17,8 @@ type ofdTextItem struct {
 	text       string
 	fontName   string
 	fontPt     float64
+	bold       bool
+	italic     bool
 }
 
 // ofdImageItem is the layout and resource ID of one ImageObject on a page.
@@ -158,16 +160,16 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 					fontMM = v // millimetres, same unit as the boundary
 				}
 				fontPt := fontMM * mmToPt
-				fontName := ""
+				var font ofdFont
 				if id, err := strconv.Atoi(strings.TrimSpace(obj.Attr("Font"))); err == nil {
-					fontName = fonts[id]
+					font = fonts[id]
 				}
 				for _, tc := range obj.Descendants("TextCode") {
 					text := strings.TrimSpace(tc.DeepText())
 					if text == "" {
 						continue
 					}
-					it := ofdTextItem{text: text, fontName: fontName, fontPt: fontPt}
+					it := ofdTextItem{text: text, fontName: font.name, fontPt: fontPt, bold: font.bold, italic: font.italic}
 					x, y := 0.0, 0.0
 					if v, ok := parseOFDFFloat1(tc.Attr("X")); ok {
 						x = v
@@ -317,8 +319,8 @@ func ofdProjectPage(doc *Document, ctx context.Context, store ResourceStore, z *
 			n.Layer = LayerBody
 			n.Type = LabelText
 			n.Text = line.text
-			if line.fontPt > 0 || line.fontName != "" {
-				n.Style = &Style{FontName: line.fontName, FontSize: line.fontPt}
+			if line.fontPt > 0 || line.fontName != "" || line.bold || line.italic {
+				n.Style = &Style{FontName: line.fontName, FontSize: line.fontPt, Bold: line.bold, Italic: line.italic}
 			}
 			prov := Provenance{Page: pageNo}
 			if line.hasBox {
@@ -399,10 +401,18 @@ func ofdLoadResources(z *zipPackage, docTree *ooxml.TreeNode, baseDir string) ma
 // ofdEmitPicture emits a page picture node: media is deduplicated by package
 // path, bytes are written to ResourceStore, and the node carries the page number
 // and Boundary bounding box (mm -> pt).
+// ofdFont is a font table entry: the font name (FontName, falling back to the
+// optional FamilyName) and the optional Bold/Italic flags (OFD 11.1).
+type ofdFont struct {
+	name   string
+	bold   bool
+	italic bool
+}
+
 // ofdLoadFonts parses the PublicRes/DocumentRes font tables (same layout as
-// the multimedia resources) and returns Font ID -> FontName.
-func ofdLoadFonts(z *zipPackage, docTree *ooxml.TreeNode, baseDir string) map[int]string {
-	out := map[int]string{}
+// the multimedia resources) and returns Font ID -> font entry.
+func ofdLoadFonts(z *zipPackage, docTree *ooxml.TreeNode, baseDir string) map[int]ofdFont {
+	out := map[int]ofdFont{}
 	common := findODFChild(docTree, "CommonData")
 	if common == nil {
 		return out
@@ -430,8 +440,15 @@ func ofdLoadFonts(z *zipPackage, docTree *ooxml.TreeNode, baseDir string) map[in
 			if err != nil {
 				continue
 			}
-			if name := strings.TrimSpace(f.Attr("FontName")); name != "" && out[id] == "" {
-				out[id] = name
+			name := strings.TrimSpace(f.Attr("FontName"))
+			if name == "" {
+				name = strings.TrimSpace(f.Attr("FamilyName"))
+			}
+			if name == "" {
+				continue
+			}
+			if _, dup := out[id]; !dup {
+				out[id] = ofdFont{name: name, bold: ofdBoolAttr(f, "Bold", "false"), italic: ofdBoolAttr(f, "Italic", "false")}
 			}
 		}
 	}
