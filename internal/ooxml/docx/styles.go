@@ -12,10 +12,13 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// Styles holds heading detection and style numbering info from styles.xml.
+// Styles holds heading detection, style numbering info, and table style
+// alignment from styles.xml.
 type Styles struct {
-	outline map[string]int
-	defs    map[string]styleDef
+	outline    map[string]int
+	defs       map[string]styleDef
+	tableAlign map[string]string // table style id -> raw w:jc ("" when undeclared)
+	tableBase  map[string]string // table style id -> basedOn id
 }
 
 // styleDef is a paragraph style's numbering reference and inheritance chain.
@@ -31,7 +34,7 @@ type styleDef struct {
 // the main part's styles relationship. Returns an empty table (no heading or
 // numbering detection) when missing or corrupt.
 func ReadStyles(p *ooxml.Package, mainPart string) *Styles {
-	s := &Styles{outline: map[string]int{}, defs: map[string]styleDef{}}
+	s := &Styles{outline: map[string]int{}, defs: map[string]styleDef{}, tableAlign: map[string]string{}, tableBase: map[string]string{}}
 	data, err := p.Part("word/styles.xml")
 	if err == nil {
 		s.parse(data)
@@ -57,6 +60,24 @@ func ReadStyles(p *ooxml.Package, mainPart string) *Styles {
 func (s *Styles) parse(data []byte) {
 	root, _ := ooxml.ParseTree(data) // truncated partial tree is still usable
 	for _, st := range root.ChildrenOf("style") {
+		if st.Attr("type") == "table" {
+			// Table styles carry paragraph properties (w:pPr) that cascade into
+			// their cells; only the unconditional w:jc is tracked (conditional
+			// w:tblStylePr variants such as firstRow are not).
+			id := st.Attr("styleId")
+			if id == "" {
+				continue
+			}
+			if b := st.Child("basedOn"); b != nil {
+				s.tableBase[id] = b.Attr("val")
+			}
+			if ppr := st.Child("pPr"); ppr != nil {
+				if jc := ppr.Child("jc"); jc != nil {
+					s.tableAlign[id] = jc.Attr("val")
+				}
+			}
+			continue
+		}
 		if st.Attr("type") != "paragraph" {
 			continue
 		}
@@ -165,6 +186,21 @@ func (s *Styles) StyleAlign(styleID string) string {
 			return def.align
 		}
 		id = def.basedOn
+	}
+	return ""
+}
+
+// TableAlign resolves a table style's paragraph alignment: walks the basedOn
+// chain taking the nearest w:jc declaration; empty when undeclared. Stops on
+// cycles or more than 16 levels.
+func (s *Styles) TableAlign(styleID string) string {
+	seen := map[string]bool{}
+	for id, depth := styleID, 0; id != "" && !seen[id] && depth < 16; depth++ {
+		seen[id] = true
+		if a, ok := s.tableAlign[id]; ok && a != "" {
+			return a
+		}
+		id = s.tableBase[id]
 	}
 	return ""
 }

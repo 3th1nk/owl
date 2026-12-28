@@ -43,7 +43,8 @@ type TRow struct {
 
 // Table is a table block.
 type Table struct {
-	Rows []TRow
+	Rows     []TRow
+	TblStyle string // w:tblStyle id referenced by tblPr (table style; its paragraph properties cascade into cells)
 }
 
 // Block is a body block: paragraph or table.
@@ -358,10 +359,31 @@ func readPPr(ppr *ooxml.TreeNode, para *Para) {
 // readTable parses a table: rows, cells and merge flags. When depth exceeds the limit it degrades to text.
 func readTable(n *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docReader) *Table {
 	t := &Table{}
+	// w:tblPr/w:tblStyle: the referenced table style's paragraph properties
+	// cascade into cells as the alignment fallback (see Styles.TableAlign).
+	if tblPr := n.Child("tblPr"); tblPr != nil {
+		if st := tblPr.Child("tblStyle"); st != nil {
+			t.TblStyle = st.Attr("val")
+		}
+	}
 	// sdt may wrap rows or cells at any level inside tbl (POI Bug66263
 	// "SDT row test" and Bug54771: tbl-, tr- and tc-level wrapping forms);
 	// collect them uniformly by recursive descent.
 	collectRows(t, n, rels, depth, r)
+	// Table style alignment cascades into cells whose paragraphs declared no
+	// alignment of their own (direct or via the paragraph style chain).
+	if t.TblStyle != "" && r != nil && r.styles != nil {
+		if a := r.styles.TableAlign(t.TblStyle); a != "" {
+			for ri := range t.Rows {
+				for ci := range t.Rows[ri].Cells {
+					c := &t.Rows[ri].Cells[ci]
+					if c.Align == "" && !c.alignMixed {
+						c.Align = a
+					}
+				}
+			}
+		}
+	}
 	if len(t.Rows) == 0 {
 		return nil
 	}

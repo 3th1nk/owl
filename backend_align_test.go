@@ -492,3 +492,45 @@ func TestPDFExportTableCellAlign(t *testing.T) {
 		t.Errorf("right cell text at x=%v, want near its column's right edge (center cell x=%v)", xr, xc)
 	}
 }
+
+// TestDOCXTableStyleAlign: a table style's w:jc cascades into cells whose
+// paragraphs declare no alignment; explicit paragraph alignment wins.
+func TestDOCXTableStyleAlign(t *testing.T) {
+	entries := map[string]string{
+		"_rels/.rels":         `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
+		"[Content_Types].xml": `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"word/document.xml": `<?xml version="1.0"?><w:document xmlns:w="urn:test"><w:body>
+<w:tbl><w:tblPr><w:tblStyle w:val="TblCenter"/></w:tblPr><w:tr>
+<w:tc><w:p><w:r><w:t>Inherited cell</w:t></w:r></w:p></w:tc>
+<w:tc><w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:t>Explicit cell</w:t></w:r></w:p></w:tc>
+</w:tr></w:tbl>
+<w:tbl><w:tr>
+<w:tc><w:p><w:r><w:t>No style cell</w:t></w:r></w:p></w:tc>
+</w:tr></w:tbl>
+</w:body></w:document>`,
+		"word/styles.xml": `<?xml version="1.0"?><w:styles xmlns:w="urn:test"><w:style w:type="table" w:styleId="TblCenter"><w:name w:val="Center Table"/><w:pPr><w:jc w:val="center"/></w:pPr></w:style></w:styles>`,
+	}
+	doc := parseSourceBytes(t, "tblstyle.docx", buildZipGeneric(t, entries))
+	var tables []*Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable {
+			tables = append(tables, n)
+		}
+		return true
+	})
+	if len(tables) != 2 {
+		t.Fatalf("tables = %d, want 2", len(tables))
+	}
+	c := tables[0].Table.Cells[0][0]
+	if c.Style == nil || c.Style.Align != AlignCenter {
+		t.Errorf("inherited cell align = %+v, want center (from table style)", c.Style)
+	}
+	c = tables[0].Table.Cells[0][1]
+	if c.Style == nil || c.Style.Align != AlignRight {
+		t.Errorf("explicit cell align = %+v, want right (paragraph wins)", c.Style)
+	}
+	c = tables[1].Table.Cells[0][0]
+	if c.Style != nil && c.Style.Align != "" {
+		t.Errorf("cell without table style must not inherit, got %q", c.Style.Align)
+	}
+}

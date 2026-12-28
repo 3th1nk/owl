@@ -242,15 +242,16 @@ func Parse(workbook []byte, password string) ([]Sheet, error) {
 		case recFont:
 			fonts = append(fonts, parseFont(data, biff8, codepage))
 		case recXF:
-			// XF layout ([MS-XLS] 2.5.19, BIFF8): ifnt(2) ifmt(2), then
-			// attribute bytes; byte 7's low 3 bits hold alc (horizontal
-			// alignment). BIFF5 XFs are shorter and are not parsed here.
+			// XF alignment: BIFF8 field_4 (bytes 6-7) low 3 bits hold alc --
+			// verified against LibreOffice-written cells (center/right/justify
+			// land on data[6]). BIFF5 XFs are shorter (alc at byte 7 low 3
+			// bits per the BIFF5 field layout) and are not parsed here.
 			if len(data) >= 4 {
 				xfFonts = append(xfFonts, int(binary.LittleEndian.Uint16(data)))
 				xfFmts = append(xfFmts, int(binary.LittleEndian.Uint16(data[2:])))
 				alc := ""
-				if biff8 && len(data) >= 8 {
-					alc = xlsHorizAlign(int(data[7] & 0x07))
+				if biff8 && len(data) >= 7 {
+					alc = xlsHorizAlign(int(data[6] & 0x07))
 				}
 				xfAligns = append(xfAligns, alc)
 			}

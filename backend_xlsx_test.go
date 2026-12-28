@@ -3,6 +3,7 @@ package owl
 import (
 	"archive/zip"
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 )
@@ -350,4 +351,35 @@ func zipEntries(t *testing.T, entries map[string]string) []byte {
 		t.Fatalf("zip.Close: %v", err)
 	}
 	return buf.Bytes()
+}
+
+// TestSampleXLSAlign: a LibreOffice-written XLS with centered/right/justified
+// cells projects the horizontal alignment into Cell.Style.Align (the XF
+// alignment field sits in byte 6 of the BIFF8 XF record).
+func TestSampleXLSAlign(t *testing.T) {
+	raw, err := os.ReadFile("testdata/xls/sample-xls-align.xls")
+	if err != nil {
+		t.Skipf("sample unavailable: %v", err)
+	}
+	doc, err := Parse(t.Context(), NewSource("sample-xls-align.xls", bytes.NewReader(raw)))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	var tbl *Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable && tbl == nil {
+			tbl = n
+		}
+		return true
+	})
+	if tbl == nil || tbl.Table == nil || len(tbl.Table.Cells) == 0 || len(tbl.Table.Cells[0]) < 3 {
+		t.Fatalf("sheet table not projected")
+	}
+	want := []string{AlignCenter, AlignRight, AlignJustify}
+	for i, w := range want {
+		c := tbl.Table.Cells[0][i]
+		if c.Style == nil || c.Style.Align != w {
+			t.Errorf("cell %d align = %+v, want %s", i, c.Style, w)
+		}
+	}
 }
