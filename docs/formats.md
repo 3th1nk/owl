@@ -65,7 +65,7 @@ the layout model; tables and formulas are recognized when their options are conf
 | `MarshalJSON(doc)` / `UnmarshalJSON` | Full IR JSON, round-trippable |
 | `DOCX(doc, w)` | Content-faithful DOCX: styles, numbering, tables (spans/header rows/nested), inline images, formulas as native OMML, page breaks |
 | `EPUB(doc, w)` | Valid EPUB 3 container: navigation from top-level headings, CSS, embedded media, deterministic output |
-| `PDF(doc, w)` | Layout-preserving placement when the document has page geometry, otherwise automatic reflow pagination; real ruled tables, images (JPEG passthrough with native color space, PNG with alpha via SMask), embedded CJK subset font (`WithPDFFont`, optional bold variant `WithPDFFontBold`), hierarchical bookmarks from heading levels, URI link annotations, paragraph alignment rendering (center/right/justify) in reflow, compressed content streams |
+| `PDF(doc, w)` | Layout-preserving placement when the document has page geometry, otherwise automatic reflow pagination; real ruled tables, images (JPEG passthrough with native color space, PNG with alpha via SMask), embedded CJK subset font (`WithPDFFont`, optional bold variant `WithPDFFontBold`), hierarchical bookmarks from heading levels, URI link annotations, paragraph and table-cell alignment rendering in reflow, compressed content streams |
 | `RenderPage(ctx, data, page)` | PDF page to `*image.RGBA` plus page width/height in pt and rotation |
 
 All writers are deterministic for identical input and options. Media bytes in EPUB,

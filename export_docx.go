@@ -295,11 +295,55 @@ func docxRun(b *strings.Builder, text string) {
 	b.WriteString(`<w:r><w:t xml:space="preserve">` + escapeHTML(text) + `</w:t></w:r>`)
 }
 
+// docxAlignVal maps an IR Align constant back to the OOXML w:jc val ("" when
+// unset; left is the default and needs no declaration).
+func docxAlignVal(align string) string {
+	switch align {
+	case AlignCenter:
+		return "center"
+	case AlignRight:
+		return "right"
+	case AlignJustify:
+		return "both"
+	}
+	return ""
+}
+
+// docxAlignPPr returns the w:jc pPr fragment for a node's alignment (empty for
+// default alignment).
+func docxAlignPPr(n *Node) string {
+	if n == nil || n.Style == nil {
+		return ""
+	}
+	if v := docxAlignVal(n.Style.Align); v != "" {
+		return `<w:jc w:val="` + v + `"/>`
+	}
+	return ""
+}
+
 // docxParagraph emits a normal paragraph (optional style and font).
 func docxParagraph(b *strings.Builder, style, font, text string) {
 	ppr := ""
 	if style != "" {
 		ppr = `<w:pPr><w:pStyle w:val="` + style + `"/></w:pPr>`
+	}
+	rpr := ""
+	if font != "" {
+		rpr = `<w:rPr><w:rFonts w:ascii="` + font + `" w:hAnsi="` + font + `"/></w:rPr>`
+	}
+	b.WriteString("<w:p>" + ppr + "<w:r>" + rpr + `<w:t xml:space="preserve">` + escapeHTML(text) + `</w:t></w:r></w:p>` + "\n")
+}
+
+// docxParagraphAlign emits a normal paragraph with a raw pPr fragment
+// (alignment); used by the alignment projection.
+func docxParagraphAlign(b *strings.Builder, style, font, text, alignPPr string) {
+	ppr := ""
+	if style != "" || alignPPr != "" {
+		ppr = "<w:pPr>"
+		if style != "" {
+			ppr += `<w:pStyle w:val="` + style + `"/>`
+		}
+		ppr += alignPPr + "</w:pPr>"
 	}
 	rpr := ""
 	if font != "" {
@@ -340,17 +384,17 @@ func (c *docxCtx) body(n *Node, b *strings.Builder) {
 		if lvl > 6 {
 			lvl = 6
 		}
-		fmt.Fprintf(b, `<w:p><w:pPr><w:pStyle w:val="Heading%d"/><w:outlineLvl w:val="%d"/></w:pPr>`, lvl, lvl-1)
+		fmt.Fprintf(b, `<w:p><w:pPr><w:pStyle w:val="Heading%d"/><w:outlineLvl w:val="%d"/>%s</w:pPr>`, lvl, lvl-1, docxAlignPPr(n))
 		docxRun(b, n.Text)
 		b.WriteString("</w:p>\n")
 	case LabelText, LabelUnknown:
 		if n.Text != "" {
-			docxParagraph(b, "", "", n.Text)
+			docxParagraphAlign(b, "", "", n.Text, docxAlignPPr(n))
 		}
 	case LabelListItem:
 		if parent := c.doc.Node(n.Parent); parent == nil || parent.Group == nil || parent.Group.Kind != GroupList {
 			if n.Text != "" {
-				docxParagraph(b, "", "", n.Text)
+				docxParagraphAlign(b, "", "", n.Text, docxAlignPPr(n))
 			}
 		}
 	case LabelCode:
@@ -513,7 +557,14 @@ func (c *docxCtx) table(n *Node, b *strings.Builder) {
 				if tcPr != "" {
 					tcPr = `<w:tcPr>` + tcPr + `</w:tcPr>`
 				}
+				cellAlign := ""
+				if cell.Style != nil {
+					cellAlign = docxAlignVal(cell.Style.Align)
+				}
 				b.WriteString("<w:tc>" + tcPr + "<w:p>")
+				if cellAlign != "" {
+					b.WriteString(`<w:pPr><w:jc w:val="` + cellAlign + `"/></w:pPr>`)
+				}
 				if cell.Text != "" {
 					lines := strings.Split(cell.Text, "\n")
 					for i, line := range lines {
@@ -588,6 +639,11 @@ func docxNestedTableXML(td *TableData) string {
 				tcPr = "<w:tcPr>" + tcPr + "</w:tcPr>"
 			}
 			b.WriteString("<w:tc>" + tcPr + "<w:p>")
+			if cell.Style != nil {
+				if a := docxAlignVal(cell.Style.Align); a != "" {
+					b.WriteString(`<w:pPr><w:jc w:val="` + a + `"/></w:pPr>`)
+				}
+			}
 			if cell.Text != "" {
 				for i, line := range strings.Split(cell.Text, "\n") {
 					if i > 0 {

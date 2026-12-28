@@ -6,8 +6,10 @@ package owl
 // legacy align attribute, and PDF reflow alignment rendering.
 
 import (
+	"archive/zip"
 	"bytes"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -273,4 +275,220 @@ func winAnsiHexForTest(t *testing.T, s string) string {
 		b.WriteByte(hex[r&0xF])
 	}
 	return b.String()
+}
+
+// TestDOCXCellAlign: a table cell keeps its paragraph alignment only when all
+// host paragraphs agree (direct w:jc or style chain).
+func TestDOCXCellAlign(t *testing.T) {
+	entries := map[string]string{
+		"_rels/.rels":         `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
+		"[Content_Types].xml": `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"word/document.xml": `<?xml version="1.0"?><w:document xmlns:w="urn:test"><w:body>
+<w:tbl><w:tr>
+<w:tc><w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:t>Right cell</w:t></w:r></w:p></w:tc>
+<w:tc><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>Mixed</w:t></w:r></w:p><w:p><w:r><w:t>unmarked</w:t></w:r></w:p></w:tc>
+<w:tc><w:p><w:r><w:t>Plain cell</w:t></w:r></w:p></w:tc>
+</w:tr></w:tbl>
+</w:body></w:document>`,
+	}
+	doc := parseSourceBytes(t, "cellalign.docx", buildZipGeneric(t, entries))
+	var tbl *Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable && tbl == nil {
+			tbl = n
+		}
+		return true
+	})
+	if tbl == nil || tbl.Table == nil || len(tbl.Table.Cells) == 0 {
+		t.Fatalf("table not projected")
+	}
+	row := tbl.Table.Cells[0]
+	if row[0].Style == nil || row[0].Style.Align != AlignRight {
+		t.Errorf("right cell align = %+v, want right", row[0].Style)
+	}
+	if row[1].Style != nil && row[1].Style.Align != "" {
+		t.Errorf("mixed cell must not carry Align, got %q", row[1].Style.Align)
+	}
+	if row[2].Style != nil && row[2].Style.Align != "" {
+		t.Errorf("plain cell must not carry Align, got %q", row[2].Style.Align)
+	}
+}
+
+// TestXLSXCellAlign: cellXfs alignment/horizontal maps to the cell style.
+func TestXLSXCellAlign(t *testing.T) {
+	entries := map[string]string{
+		"_rels/.rels":         `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+		"[Content_Types].xml": `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"xl/workbook.xml": `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets>
+<sheet name="S1" sheetId="1" r:id="rS1" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>
+</sheets></workbook>`,
+		"xl/sharedStrings.xml": `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>Alpha</t></si><si><t>Beta</t></si></sst>`,
+		"xl/styles.xml":        `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellStyleXfs><xf numFmtId="0"/></cellStyleXfs><cellXfs><xf numFmtId="0"/><xf numFmtId="0"><alignment horizontal="center"/></xf><xf numFmtId="0"><alignment horizontal="justify"/></xf></cellXfs></styleSheet>`,
+		"xl/worksheets/sheet1.xml": `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="urn:r"><sheetData>
+<row r="1"><c r="A1" s="1" t="s"><v>0</v></c><c r="B1" s="2" t="s"><v>1</v></c><c r="C1" t="s"><v>0</v></c></row>
+</sheetData></worksheet>`,
+		"xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+	}
+	doc := parseSourceBytes(t, "cellalign.xlsx", buildZipGeneric(t, entries))
+	var tbl *Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable && tbl == nil {
+			tbl = n
+		}
+		return true
+	})
+	if tbl == nil || tbl.Table == nil || len(tbl.Table.Cells) == 0 {
+		t.Fatalf("sheet table not projected")
+	}
+	row := tbl.Table.Cells[0]
+	if row[0].Style == nil || row[0].Style.Align != AlignCenter {
+		t.Errorf("centered cell align = %+v, want center", row[0].Style)
+	}
+	if row[1].Style == nil || row[1].Style.Align != AlignJustify {
+		t.Errorf("justified cell align = %+v, want justify", row[1].Style)
+	}
+	if row[2].Style != nil && row[2].Style.Align != "" {
+		t.Errorf("default cell must not carry Align, got %q", row[2].Style.Align)
+	}
+}
+
+// TestODFCellAlign: a table-cell paragraph's fo:text-align (automatic style)
+// reaches the cell style.
+func TestODFCellAlign(t *testing.T) {
+	content := `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+ xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+ xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0">
+<office:automatic-styles>
+ <style:style style:name="Pc" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/></style:style>
+</office:automatic-styles>
+<office:body><office:text>
+ <table:table><table:table-column/><table:table-row>
+  <table:table-cell office:value-type="string"><text:p text:style-name="Pc">Centered cell</text:p></table:table-cell>
+ </table:table-row></table:table>
+</office:text></office:body></office:document-content>`
+	doc := parseSourceBytes(t, "cellalign.odt", buildODFZip(t, "application/vnd.oasis.opendocument.text", content))
+	var tbl *Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable && tbl == nil {
+			tbl = n
+		}
+		return true
+	})
+	if tbl == nil || tbl.Table == nil || len(tbl.Table.Cells) == 0 || len(tbl.Table.Cells[0]) == 0 {
+		t.Fatalf("ODF table not projected")
+	}
+	c := tbl.Table.Cells[0][0]
+	if c.Style == nil || c.Style.Align != AlignCenter {
+		t.Errorf("ODF cell align = %+v, want center", c.Style)
+	}
+}
+
+// TestHTMLCellAlign: td/th alignment attributes reach the cell style, and all
+// three table-consuming exporters project it (HTML td style, DOCX w:jc,
+// shared tableHTML used by Markdown).
+func TestHTMLCellAlign(t *testing.T) {
+	html := `<html><body><table>
+<tr><th align="center">H</th><th>Plain</th></tr>
+<tr><td style="text-align:right">Right cell</td><td>Plain cell</td></tr>
+</table></body></html>`
+	doc := parseSourceBytes(t, "cellalign.html", []byte(html))
+	var tbl *Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable && tbl == nil {
+			tbl = n
+		}
+		return true
+	})
+	if tbl == nil || tbl.Table == nil || len(tbl.Table.Cells) < 2 {
+		t.Fatalf("HTML table not projected")
+	}
+	if c := tbl.Table.Cells[0][0]; c.Style == nil || c.Style.Align != AlignCenter {
+		t.Errorf("th align = %+v, want center", c.Style)
+	}
+	if c := tbl.Table.Cells[1][0]; c.Style == nil || c.Style.Align != AlignRight {
+		t.Errorf("td align = %+v, want right", c.Style)
+	}
+	if c := tbl.Table.Cells[1][1]; c.Style != nil && c.Style.Align != "" {
+		t.Errorf("plain td must not carry Align, got %q", c.Style.Align)
+	}
+
+	// HTML export: td carries the text-align style.
+	if hs := HTML(doc); !strings.Contains(hs, `<td style="text-align: right">Right cell</td>`) {
+		t.Errorf("HTML export missing cell alignment:\n%s", hs)
+	}
+	// DOCX export: the cell paragraph carries w:jc (document.xml inside the package).
+	var db bytes.Buffer
+	if err := DOCX(doc, &db); err != nil {
+		t.Fatalf("DOCX: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(db.Bytes()), int64(db.Len()))
+	if err != nil {
+		t.Fatalf("DOCX zip: %v", err)
+	}
+	document := string(mustZipFile(zr, "word/document.xml"))
+	if !strings.Contains(document, `<w:jc w:val="right"/>`) {
+		t.Errorf("DOCX export missing cell w:jc:\n%s", document)
+	}
+	// Markdown (HTML-in-md via tableHTML): same attribute as HTML export.
+	md := Markdown(doc)
+	if !strings.Contains(md, `<td style="text-align: right">`) {
+		t.Errorf("Markdown export missing cell alignment")
+	}
+}
+
+// TestPDFExportTableCellAlign: reflow tables place center/right cell text off
+// the left padding edge.
+func TestPDFExportTableCellAlign(t *testing.T) {
+	doc := &Document{Schema: SchemaVersion, Root: 0, Nodes: []*Node{{ID: 0, Type: LabelGroup, Group: &Group{Kind: GroupRoot}}}}
+	doc.Pages = []Page{{Width: 400, Height: 300}}
+	id := doc.NewNode()
+	n := doc.Node(id)
+	n.Layer, n.Type = LayerBody, LabelTable
+	n.Table = &TableData{Rows: 2, Cols: 2, Cells: [][]Cell{
+		{{Text: "CenteredValueThatIsLongEnoughToWidenTheColumnSomewhat"}, {Text: "RightValueAlsoLongEnoughToKeepItsColumnWide"}},
+		{{Text: "CVal", Style: &Style{Align: AlignCenter}}, {Text: "RVal", Style: &Style{Align: AlignRight}}},
+	}}
+	doc.AddChild(doc.Root, id)
+
+	var buf bytes.Buffer
+	if err := PDF(doc, &buf); err != nil {
+		t.Fatalf("PDF: %v", err)
+	}
+	streams := pdfTestStreams(t, buf.Bytes())
+	re := regexp.MustCompile(`Tf ([0-9.]+) ([0-9.]+) Td <([0-9A-F]+)>`)
+	hexFor := func(s string) string {
+		var b strings.Builder
+		for _, r := range s {
+			const hexdigits = "0123456789ABCDEF"
+			b.WriteByte(hexdigits[r>>4])
+			b.WriteByte(hexdigits[r&0xF])
+		}
+		return b.String()
+	}
+	xFor := func(s string) float64 {
+		hex := hexFor(s)
+		for _, m := range re.FindAllStringSubmatch(streams, -1) {
+			if m[3] == hex {
+				v, _ := strconv.ParseFloat(m[1], 64)
+				return v
+			}
+		}
+		return -1
+	}
+	// The centered cell sits clearly right of the cell padding (~60) within
+	// its column; the right-aligned cell hugs its column's right edge, so its
+	// x is past the first column's span.
+	if x := xFor("CVal"); x < 100 {
+		t.Errorf("centered cell text at x=%v, want centered in its column", x)
+	}
+	xr := xFor("RVal")
+	if xr < 0 {
+		t.Fatalf("right-aligned cell text not placed")
+	}
+	if xc := xFor("CVal"); xr <= xc+60 {
+		t.Errorf("right cell text at x=%v, want near its column's right edge (center cell x=%v)", xr, xc)
+	}
 }

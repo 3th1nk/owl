@@ -160,6 +160,7 @@ type Styles struct {
 	fonts     []FontStyle
 	xfFmtIDs  []uint64                // numFmtId of each cellXfs xf
 	xfFontIDs []int                   // fontId of each cellXfs xf (-1 when no matching font)
+	xfAligns  []string                // raw alignment/horizontal of each cellXfs xf ("" when undeclared)
 	formats   map[uint64]*excelFormat // numFmtId -> parse result; nil for General/text/unsupported (raw number output)
 }
 
@@ -180,6 +181,15 @@ func (s *Styles) Font(styleIdx int) *FontStyle {
 	return f
 }
 
+// Align returns the raw horizontal alignment of a cell style index (the
+// cellXfs xf's alignment/horizontal; "" when undeclared or out of range).
+func (s *Styles) Align(styleIdx int) string {
+	if s == nil || styleIdx < 0 || styleIdx >= len(s.xfAligns) {
+		return ""
+	}
+	return s.xfAligns[styleIdx]
+}
+
 // ParseStyles parses styles.xml; returns an empty table when the part is
 // missing or malformed (numbers get no format rendering). Only xf entries in
 // cellXfs map to cell style indices; cellStyleXfs is ignored.
@@ -190,9 +200,11 @@ func ParseStyles(data []byte, date1904 bool) *Styles {
 	}
 	inFonts, inFont := false, false
 	inCellXfs := false
+	inXf := false
 	var curFont FontStyle
 	var curFmtID uint64
 	curFontID := -1
+	curAlign := ""
 	_ = ooxml.DecodeXMLTokenize(data, func(_ *xml.Decoder, tok xml.Token) error {
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -233,11 +245,17 @@ func ParseStyles(data []byte, date1904 bool) *Styles {
 			case "xf":
 				curFmtID = 0
 				curFontID = -1
+				curAlign = ""
+				inXf = true
 				if id, err := strconv.ParseUint(attrVal(t, "numFmtId"), 10, 64); err == nil {
 					curFmtID = id
 				}
 				if fid, err := strconv.Atoi(attrVal(t, "fontId")); err == nil && fid >= 0 {
 					curFontID = fid
+				}
+			case "alignment":
+				if inXf {
+					curAlign = attrVal(t, "horizontal")
 				}
 			}
 		case xml.EndElement:
@@ -255,7 +273,9 @@ func ParseStyles(data []byte, date1904 bool) *Styles {
 				if inCellXfs {
 					s.xfFmtIDs = append(s.xfFmtIDs, curFmtID)
 					s.xfFontIDs = append(s.xfFontIDs, curFontID)
+					s.xfAligns = append(s.xfAligns, curAlign)
 				}
+				inXf = false
 			}
 		}
 		return nil

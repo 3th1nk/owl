@@ -25,12 +25,14 @@ func (p *Para) IsListItem() bool { return p.NumID >= 0 }
 
 // TCell is a table cell. VMerge is "" (none), "restart", or "continue".
 type TCell struct {
-	Text   string
-	Span   int // gridSpan, default 1
-	VMerge string
-	Images []string
-	Links  []string
-	Nested []*Table // nested tables (w:tbl inside the cell, true nesting semantics; flattened text was removed)
+	Text       string
+	Span       int // gridSpan, default 1
+	VMerge     string
+	Align      string // raw w:jc value when every host paragraph declares the same one ("" when none or mixed)
+	alignMixed bool   // internal: paragraphs declared conflicting alignments
+	Images     []string
+	Links      []string
+	Nested     []*Table // nested tables (w:tbl inside the cell, true nesting semantics; flattened text was removed)
 }
 
 // TRow is a table row.
@@ -467,6 +469,25 @@ func collectCellContent(tc *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docRe
 						text.WriteString("$" + blk.Para.Text + "$")
 					} else {
 						text.WriteString(blk.Para.Text)
+					}
+					// Cell alignment: keep the common raw w:jc when all host
+					// paragraphs agree (direct value or style chain); a mix of
+					// declared and undeclared values also clears it.
+					a := blk.Para.Align
+					if a == "" && blk.Para.StyleID != "" && r != nil && r.styles != nil {
+						a = r.styles.StyleAlign(blk.Para.StyleID)
+					}
+					switch {
+					case a == "":
+						if cell.Align != "" {
+							cell.Align, cell.alignMixed = "", true
+						}
+					case cell.alignMixed:
+						// stay cleared
+					case cell.Align == "" || cell.Align == a:
+						cell.Align = a
+					default:
+						cell.Align, cell.alignMixed = "", true
 					}
 					cell.Images = append(cell.Images, blk.Para.Images...)
 					cell.Links = append(cell.Links, blk.Para.Links...)

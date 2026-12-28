@@ -64,16 +64,16 @@ func htmlNode(doc *Document, id NodeID, b *strings.Builder) {
 			lvl = 6
 		}
 		t := fmt.Sprint(lvl)
-		b.WriteString("<h" + t + ">" + escapeHTML(n.Text) + "</h" + t + ">\n")
+		b.WriteString("<h" + t + nodeAlignAttr(n) + ">" + escapeHTML(n.Text) + "</h" + t + ">\n")
 	case LabelText, LabelUnknown:
 		if n.Text != "" {
-			b.WriteString("<p>" + escapeHTML(n.Text) + "</p>\n")
+			b.WriteString("<p" + nodeAlignAttr(n) + ">" + escapeHTML(n.Text) + "</p>\n")
 		}
 	case LabelListItem:
 		// Items inside a list container are emitted by the container; stray items fall back to paragraphs.
 		if parent := doc.Node(n.Parent); parent == nil || parent.Group == nil || parent.Group.Kind != GroupList {
 			if n.Text != "" {
-				b.WriteString("<p>" + escapeHTML(n.Text) + "</p>\n")
+				b.WriteString("<p" + nodeAlignAttr(n) + ">" + escapeHTML(n.Text) + "</p>\n")
 			}
 		}
 	case LabelCode:
@@ -132,6 +132,32 @@ func htmlNode(doc *Document, id NodeID, b *strings.Builder) {
 	}
 }
 
+// cssAlignVal maps an IR Align constant to a CSS text-align value ("" when
+// unset; left is the default and needs no declaration).
+func cssAlignVal(align string) string {
+	switch align {
+	case AlignCenter:
+		return "center"
+	case AlignRight:
+		return "right"
+	case AlignJustify:
+		return "justify"
+	}
+	return ""
+}
+
+// nodeAlignAttr returns a style attribute fragment carrying the node's
+// alignment (empty for default alignment).
+func nodeAlignAttr(n *Node) string {
+	if n == nil || n.Style == nil {
+		return ""
+	}
+	if v := cssAlignVal(n.Style.Align); v != "" {
+		return ` style="text-align: ` + v + `"`
+	}
+	return ""
+}
+
 // tableHTML renders table data as semantic HTML: rows marked Header become
 // thead/th, others tbody/td; span attributes expand at the owning cell
 // (zero-value cells covered by spans in the grid are skipped, consistent
@@ -180,6 +206,11 @@ func tableHTML(td *TableData) string {
 				}
 				if cs > 1 {
 					attrs += fmt.Sprintf(` colspan="%d"`, cs)
+				}
+				if cell.Style != nil {
+					if v := cssAlignVal(cell.Style.Align); v != "" {
+						attrs += ` style="text-align: ` + v + `"`
+					}
 				}
 				b.WriteString("<" + tag + attrs + ">" + cellHTMLText(cell.Text))
 				for _, nt := range cell.NestedTables { // true nesting: child table inside a cell (same shape as docling)

@@ -257,6 +257,9 @@ func projectNested(t *docx.Table) *TableData {
 			if c.Span > 1 {
 				oc.ColSpan = c.Span
 			}
+			if a := alignStyle(c.Align); a != "" {
+				oc.Style = &Style{Align: a}
+			}
 			for _, nt := range c.Nested {
 				nc := projectNested(nt)
 				applyVMerges(nc, nt)

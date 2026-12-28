@@ -222,6 +222,15 @@ func nodeAlign(n *Node) string {
 	return ""
 }
 
+// cellAlign returns a table cell's horizontal alignment ("" = left/default;
+// justify is not meaningful in a narrow cell and falls back to left).
+func cellAlign(c *Cell) string {
+	if c != nil && c.Style != nil && c.Style.Align != AlignJustify {
+		return c.Style.Align
+	}
+	return ""
+}
+
 // list lays out a list container: each item has a marker and hanging indent,
 // nested lists use level+1.
 func (f *pdfReflow) list(g *Node, level int) {
@@ -423,6 +432,7 @@ type pdfTableCell struct {
 	text     string
 	lines    []string
 	bold     bool
+	align    string // cell text alignment ("" = left; justify falls back to left)
 }
 
 // pdfTableLayout is the table layout result (column widths, row heights,
@@ -562,8 +572,9 @@ func pdfLayoutTable(rc *pdfRunCtx, td *TableData, width, size float64) *pdfTable
 			}
 			tl.hold = append(tl.hold, pdfTableCell{
 				row: r, col: c, rs: rs, cs: cs,
-				text: pdfCellText(&cell),
-				bold: cell.Header || r < head,
+				text:  pdfCellText(&cell),
+				bold:  cell.Header || r < head,
+				align: cellAlign(&cell),
 			})
 		}
 	}
@@ -677,7 +688,19 @@ func drawPDFTableRow(b *strings.Builder, pageH, x, top float64, tl *pdfTableLayo
 				continue
 			}
 			baseline := pageH - (top + tl.pad + float64(i)*tl.lead + tl.size*0.8)
-			rc.placeText(b, line, res, lat, tl.size, cx+tl.pad, baseline, h.bold)
+			tx := cx + tl.pad
+			if h.align == AlignCenter || h.align == AlignRight {
+				w := rc.runWidth([]rune(line), lat, tl.size)
+				avail := cw - 2*tl.pad
+				if avail < 8 {
+					avail = 8
+				}
+				tx = cx + tl.pad + (avail-w)/2
+				if h.align == AlignRight {
+					tx = cx + tl.pad + avail - w
+				}
+			}
+			rc.placeText(b, line, res, lat, tl.size, tx, baseline, h.bold)
 		}
 	}
 }

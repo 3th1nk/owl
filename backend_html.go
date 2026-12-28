@@ -578,14 +578,14 @@ func htmlTextAlign(n *xhtml.Node) string {
 }
 
 // collectHTMLAligns records block elements' resolved alignment by DOM path
-// from the pristine tree (headings, paragraphs, containers, and list items;
-// table cells are not projected as styled nodes).
+// from the pristine tree (headings, paragraphs, containers, list items, and
+// table cells).
 func collectHTMLAligns(root *xhtml.Node) map[string]string {
 	m := map[string]string{}
 	var walk func(*xhtml.Node)
 	walk = func(n *xhtml.Node) {
 		if n.Type == xhtml.ElementNode &&
-			(blockTags[n.Data] || n.Data == "li" || htmlHeadingLevel(n.Data) > 0) {
+			(blockTags[n.Data] || n.Data == "li" || n.Data == "td" || n.Data == "th" || htmlHeadingLevel(n.Data) > 0) {
 			if a := htmlTextAlign(n); a != "" {
 				m[htmlextract.DOMPath(n)] = a
 			}
@@ -646,6 +646,9 @@ func (h *htmlParser) table(n *xhtml.Node, parent NodeID) {
 			c := Cell{Text: strings.TrimSpace(htmlextract.TextContent(cell))}
 			if cell.Data == "th" {
 				c.Header = true
+			}
+			if a := h.nodeAlign(cell); a != "" {
+				c.Style = &Style{Align: a}
 			}
 			if v := htmlextract.Attr(cell, "rowspan"); v != "" {
 				if r, err := strconv.Atoi(v); err == nil && r > 1 {

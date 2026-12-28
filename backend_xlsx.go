@@ -237,6 +237,15 @@ func buildSheetTable(sh *xlsx.Sheet, styles *xlsx.Styles) *TableData {
 				}
 				oc.Style = st
 			}
+			if a := alignStyle(styles.Align(c.Style)); a != "" {
+				if oc.Style != nil {
+					cp := *oc.Style // the cached style pointer is shared; per-cell alignment needs its own copy
+					cp.Align = a
+					oc.Style = &cp
+				} else {
+					oc.Style = &Style{Align: a}
+				}
+			}
 			oc.Formula = c.Formula
 			oc.Value = c.Raw // display text is scaled/rounded by number format; keep raw value for record
 			if c.Hyperlink != "" {
