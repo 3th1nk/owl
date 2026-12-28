@@ -151,11 +151,11 @@ be preserved by consumers (forward compatibility).
 | `html.mode` / `mhtml.mode` | string | body selection: `html` or `text` (root) |
 | `html.part` | string | HTML notes-layer part (e.g. `comment`) |
 | `html.code_class` | string | language class of a code block |
-| `html.ordered` / `odf.ordered` / `rtf.ordered` / `doc.ordered` / `md.ordered` / `ppt.ordered` / `pptx.ordered` | bool | list container ordering (per backend) |
+| `html.ordered` / `odf.ordered` / `rtf.ordered` / `doc.ordered` / `md.ordered` / `ppt.ordered` / `pptx.ordered` / `pdf.ordered` | bool | list container ordering (per backend) |
 | `image.part` | string | `ocr` on image-backend OCR text nodes |
 | `layout.class` | string | optional layout-model class routed to the node |
 | `md.lang` | string | fenced-code language (Markdown info string) |
-| `md.ordered` | bool | canonical list ordering flag the exporters read; set by the Markdown, DOCX, DOC, PPT, PPTX (a:buAutoNum), HTML, ODF and RTF backends |
+| `md.ordered` | bool | canonical list ordering flag the exporters read; set by the Markdown, DOCX, DOC, PPT, PPTX (a:buAutoNum), PDF (marker form), HTML, ODF and RTF backends |
 | `odf.part` | string | ODF notes-layer part (e.g. `chart`) |
 | `pdf.caption` | string | image caption association |
 | `pdf.table_caption` | string | table caption association |
@@ -174,6 +174,7 @@ be preserved by consumers (forward compatibility).
 | `xlsx.rich_runs` | []map | cell attr: rich-text formatting runs (shared strings and inline strings); same entry shape as `xls.rich_runs` |
 | `xlsx.ref` | string | comment anchor cell reference |
 | `xlsx.state` | string | `hidden` worksheet container |
+| `xlsx.author` | string | notes-layer comment author (`author` attribute or the legacy `authorId` into the authors list; XLSB: BrtCommentAuthor table) |
 | `xlsx.tables` | any | per-sheet table metadata payload |
 
 ## Wire projections
@@ -217,8 +218,10 @@ available.
 Projection rules:
 
 - Furniture, background, invisible and notes layers are omitted.
-- A list container becomes one `list` block and is not descended into; list
-  items outside a container fall back to `text` blocks.
+- A list container becomes one `list` block (item texts in `list_items`);
+  blocks nested inside items (tables, images, sub-lists) are emitted in
+  document order after the list block. List items outside a container fall
+  back to `text` blocks.
 - Text nodes without text are skipped; pictures and tables are always emitted.
 - HTML-sensitive characters are emitted verbatim (`table_body` tags are not
   escaped).
