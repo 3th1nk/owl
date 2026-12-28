@@ -325,3 +325,65 @@ func TestEMLAttachmentsMediaDir(t *testing.T) {
 		t.Errorf("stored attachment bytes differ from the MIME payload")
 	}
 }
+
+// TestEMLInlineCIDImages verifies that inline images referenced from the HTML
+// body by cid: URL resolve to their MIME part and register through the HTML
+// media path, while a part carrying an attachment disposition stays on the
+// attachment path (its payload is not registered twice).
+func TestEMLInlineCIDImages(t *testing.T) {
+	png := []byte("\x89PNG\r\n\x1a\ninline payload")
+	att := []byte("attachment payload")
+	data := "From: a@example.com\r\n" +
+		"Subject: Inline\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/related; boundary=\"REL\"; type=\"text/html\"\r\n\r\n" +
+		"--REL\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" +
+		"<html><body><p>Body <img src=\"cid:logo@example.com\" alt=\"Logo\"/><img src=\"cid:doc@example.com\"/></p></body></html>\r\n" +
+		"--REL\r\nContent-Type: image/png\r\nContent-ID: <logo@example.com>\r\n" +
+		"Content-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString(png) + "\r\n" +
+		"--REL\r\nContent-Type: image/png\r\nContent-ID: <doc@example.com>\r\n" +
+		"Content-Disposition: attachment; filename=\"doc.png\"\r\n" +
+		"Content-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString(att) + "\r\n" +
+		"--REL--\r\n"
+	store := newMemStore()
+	doc, err := Parse(t.Context(), NewSource("mail.eml", bytes.NewReader([]byte(data))), WithResourceStore(store))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	// The attachment is registered before the body, then the two body images in
+	// document order: the inline one resolved, the attachment-disposition one
+	// left as an unresolved reference.
+	if len(doc.Media) != 3 {
+		t.Fatalf("Media count = %d, want 3: %+v", len(doc.Media), doc.Media)
+	}
+	if m := doc.Media[0]; m.Name != "doc.png" || m.Size != int64(len(att)) {
+		t.Errorf("attachment media = %+v", m)
+	}
+	sum := sha256.Sum256(png)
+	inline := doc.Media[1]
+	if inline.MIMEType != "image/png" || inline.Size != int64(len(png)) || inline.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Errorf("inline media = %+v", inline)
+	}
+	if !bytes.Equal(store.written["logo@example.com"], png) {
+		t.Errorf("stored inline bytes = %q", store.written["logo@example.com"])
+	}
+	if m := doc.Media[2]; m.Ref != "cid:doc@example.com" || m.Size != 0 {
+		t.Errorf("unresolved media = %+v", m)
+	}
+	var pics []*Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelPicture {
+			pics = append(pics, n)
+		}
+		return true
+	})
+	if len(pics) != 2 {
+		t.Fatalf("picture nodes = %d, want 2", len(pics))
+	}
+	if pics[0].Media == nil || pics[0].Media.Index != 1 || pics[0].Media.Desc != "Logo" {
+		t.Errorf("picture[0] media = %+v", pics[0].Media)
+	}
+	if pics[1].Media == nil || pics[1].Media.Index != 2 {
+		t.Errorf("picture[1] media = %+v", pics[1].Media)
+	}
+}

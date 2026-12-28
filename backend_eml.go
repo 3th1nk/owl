@@ -14,7 +14,8 @@ import (
 // the body prefers text/html (via the HTML backend), otherwise text/plain parts
 // are joined. Attachments (explicit attachment disposition and attached RFC822
 // messages) register in the media list and surface as notes-layer nodes
-// carrying the file name.
+// carrying the file name. Inline images the HTML body references by cid: URL
+// resolve to their MIME part and register through the HTML media path.
 func parseEML(ctx context.Context, doc *Document, data []byte, o parseOptions) error {
 	if err := ctxErr(ctx); err != nil {
 		return err
@@ -92,7 +93,7 @@ func parseEML(ctx context.Context, doc *Document, data []byte, o parseOptions) e
 	}
 
 	if len(htmlParts) > 0 {
-		if err := parseHTMLWith(ctx, doc, htmlParts[0].text(), doc.Root, false); err != nil {
+		if err := parseHTMLWith(ctx, doc, htmlParts[0].text(), doc.Root, false, emlMedia(ctx, o.store, ent)); err != nil {
 			return err
 		}
 		setRootAttrIfAbsent(doc, "eml.mode", "html")
@@ -112,6 +113,59 @@ func parseEML(ctx context.Context, doc *Document, data []byte, o parseOptions) e
 		setRootAttrIfAbsent(doc, "eml.mode", "text")
 	}
 	return nil
+}
+
+// emlMedia builds the resolution context for inline images the HTML body
+// references by cid: URL (RFC 2392): parts are located by Content-ID. Parts
+// carrying an attachment disposition, and everything inside an attached RFC822
+// message, are left to the attachment path so one payload is not registered
+// twice. Returns nil when the message has no Content-ID parts.
+func emlMedia(ctx context.Context, store ResourceStore, ent *mimeEntity) *htmlMedia {
+	byCID := map[string]*mimeEntity{}
+	var walk func(e *mimeEntity)
+	walk = func(e *mimeEntity) {
+		if e.MediaType == "message/rfc822" {
+			return
+		}
+		if len(e.Parts) > 0 {
+			for _, c := range e.Parts {
+				walk(c)
+			}
+			return
+		}
+		if e.Disposition == "attachment" {
+			return
+		}
+		if id := strings.Trim(strings.TrimSpace(e.Header.Get("Content-Id")), "<>"); id != "" {
+			if _, dup := byCID[id]; !dup {
+				byCID[id] = e
+			}
+			byCID[strings.ToLower(id)] = e
+		}
+	}
+	walk(ent)
+	if len(byCID) == 0 {
+		return nil
+	}
+	return &htmlMedia{ctx: ctx, store: store, resolve: func(src string) (string, []byte, string, bool) {
+		raw := strings.TrimSpace(src)
+		if len(raw) < 4 || !strings.EqualFold(raw[:4], "cid:") {
+			return "", nil, "", false
+		}
+		cid := strings.Trim(strings.TrimSpace(raw[4:]), "<>")
+		part := byCID[cid]
+		if part == nil {
+			part = byCID[strings.ToLower(cid)]
+		}
+		if part == nil {
+			return "", nil, "", false
+		}
+		ref := strings.TrimSpace(part.Header.Get("Content-Location"))
+		if ref == "" {
+			ref = cid // Content-ID as the reference name: unique per part, no colons
+		}
+		return ref, part.Body, part.MediaType, true
+	}}
 }
 
 // collectEMLAttachments gathers entities carrying attachment payloads: parts
