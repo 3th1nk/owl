@@ -45,6 +45,14 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format, st
 			_ = err
 		}
 	}
+	pageLayouts := map[string]Page{}
+	collectODFPageLayouts(stylesTree, pageLayouts)
+	collectODFPageLayouts(contentTree, pageLayouts)
+	var masters []odfMasterPage
+	if stylesTree != nil {
+		collectODFMasterPages(stylesTree, pageLayouts, &masters)
+	}
+
 	op := &odfParse{
 		ctx:         ctx,
 		doc:         doc,
@@ -54,6 +62,7 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format, st
 		listStyles:  listStyles,
 		styleLevels: resolveODFStyleLevels(styleParents),
 		media:       map[string]int{},
+		masters:     masters,
 	}
 	body := findODFElement(contentTree, "body")
 	if body == nil {
@@ -84,6 +93,11 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format, st
 		}
 	default:
 		return fmt.Errorf("odf: unknown format %s", format)
+	}
+	// Master-page geometry: flow formats expose the print page size as a
+	// single entry; ODP appends one entry per slide in odpSlides.
+	if format != FormatODP && len(masters) > 0 && masters[0].page.Width > 0 {
+		doc.Pages = append(doc.Pages, masters[0].page)
 	}
 	if format == FormatODT {
 		collectODFMasterAux(doc, stylesTree)
@@ -270,6 +284,7 @@ func (op *odfParse) odtBlocks(n *ooxml.TreeNode, parent NodeID) {
 			}
 			level := odfStyleLevel(c.Attr("style-name"), op.styleLevels)
 			id := op.odtAddTextNode(parent, text, level, op.styles.paraStyle(c))
+			op.markPageBreak(id, c)
 			addODFLinks(op.doc, id, odfLinks(c))
 			for _, href := range imgs {
 				op.addPicture(id, href)
@@ -291,6 +306,7 @@ func (op *odfParse) odtBlocks(n *ooxml.TreeNode, parent NodeID) {
 				level = l
 			}
 			id := op.odtAddTextNode(parent, text, level, op.styles.paraStyle(c))
+			op.markPageBreak(id, c)
 			addODFLinks(op.doc, id, odfLinks(c))
 			for _, href := range imgs {
 				op.addPicture(id, href)
@@ -355,6 +371,32 @@ func (op *odfParse) odtAddTextNode(parent NodeID, text string, level int, style 
 	n.Style = style
 	op.doc.AddChild(parent, id)
 	return id
+}
+
+// markPageBreak flags a paragraph that starts a new page: either its automatic
+// paragraph style declares fo:break-before="page", or it names a master page
+// explicitly.
+func (op *odfParse) markPageBreak(id NodeID, c *ooxml.TreeNode) {
+	if !op.pageBreakBefore(c) {
+		return
+	}
+	n := op.doc.Node(id)
+	if n.Attrs == nil {
+		n.Attrs = Attrs{}
+	}
+	n.Attrs["odf.page_break"] = true
+}
+
+func (op *odfParse) pageBreakBefore(c *ooxml.TreeNode) bool {
+	if c.Attr("master-page-name") != "" {
+		return true
+	}
+	if sn := c.Attr("style-name"); sn != "" {
+		if d := op.styles.defs[[2]string{"paragraph", sn}]; d != nil && d.breakBefore {
+			return true
+		}
+	}
+	return false
 }
 
 // odtList projects an ODF list: list container + list items (nested sublists allowed).
@@ -672,6 +714,21 @@ func (op *odfParse) odpSlides(pres *ooxml.TreeNode) error {
 		g.Group = &Group{Kind: GroupSlide, Label: label}
 		g.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: "slide:" + strconv.Itoa(idx)}}}}
 		op.doc.AddChild(op.doc.Root, groupID)
+		// Page geometry: the slide's own svg width/height, else its master
+		// page's page layout.
+		pw, okW := odfLenToPt(page.Attr("width"))
+		ph, okH := odfLenToPt(page.Attr("height"))
+		if !okW || !okH {
+			for _, m := range op.masters {
+				if m.name == page.Attr("master-page-name") {
+					pw, ph = m.page.Width, m.page.Height
+					break
+				}
+			}
+		}
+		if okW && okH || pw > 0 && ph > 0 {
+			op.doc.Pages = append(op.doc.Pages, Page{Width: pw, Height: ph})
+		}
 		for _, child := range page.Children {
 			op.odpNode(child, groupID, "")
 		}

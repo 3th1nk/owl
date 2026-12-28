@@ -379,3 +379,17 @@ cc4ffb6ca088c13493b8e5d3c0180bc83acc51255de1e11d57f7c3d9f855a1ba  golden/ir-eml-
 9270de32592db1026feaf1af2e2ef0c576156006b4a9b79c8810181accd64c34  golden/content-list-poi-table.json
 3c00dc7f4917a43c6475f9eae4603224b9ed2f08355ac2c6dcdd3233ebff3e70  eml/sample-attachments.eml
 ```
+
+### ODT master-page pagination samples (2026-12-28)
+
+Source: `odt/sample-odt-pagelayout.odt` is a handwritten ODT with a master
+page layout (21.001cm x 29.7cm) and an explicit fo:break-before="page"
+paragraph; `odt/sample-odt-lo-pagelayout.odt` is a LibreOffice 26.8.3
+DOCX-to-ODT conversion (Letter geometry 21.59cm x 27.94cm from the DOC import).
+Assertions: TestSampleODTPageLayout / TestSampleODPPages in
+backend_odf_test.go.
+
+```
+159841d755cab6bb3a44b2cc2d1f5d8f0dd34a8a359b63395008415fdfd1d899  odt/sample-odt-pagelayout.odt
+707103d7f0ddb367c614ab95dbd9b80634e88c760be5d4ec487b3e422bbc9d65  odt/sample-odt-lo-pagelayout.odt
+```

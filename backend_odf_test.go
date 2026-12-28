@@ -591,3 +591,58 @@ func TestParseODTMathAnnotation(t *testing.T) {
 		t.Errorf("image inside table not preserved: %+v", doc.Media)
 	}
 }
+
+func TestSampleODTPageLayout(t *testing.T) {
+	// Handwritten ODT with a master page layout (21.001cm x 29.7cm) and an
+	// explicit fo:break-before="page" paragraph: the geometry surfaces as
+	// doc.Pages[0] and the break paragraph carries odf.page_break.
+	doc := parseFile(t, "testdata/odt/sample-odt-pagelayout.odt")
+	if doc.Format != FormatODT {
+		t.Fatalf("Format = %q", doc.Format)
+	}
+	if len(doc.Pages) != 1 {
+		t.Fatalf("Pages = %d, want 1", len(doc.Pages))
+	}
+	if abs := doc.Pages[0].Width - 595.3039; abs > 0.01 {
+		t.Errorf("page width = %.4f, want ~595.3039", doc.Pages[0].Width)
+	}
+	if abs := doc.Pages[0].Height - 841.8898; abs > 0.01 {
+		t.Errorf("page height = %.4f, want ~841.8898", doc.Pages[0].Height)
+	}
+	var breakNode *Node
+	Walk(doc, func(n *Node) bool {
+		if n.Attrs != nil && n.Attrs["odf.page_break"] == true {
+			breakNode = n
+		}
+		return true
+	})
+	if breakNode == nil || !strings.Contains(breakNode.Text, "after an explicit page break") {
+		t.Errorf("page-break node missing or wrong: %+v", breakNode)
+	}
+
+	// LibreOffice-converted ODT (Letter geometry from the DOC import): the
+	// page layout resolves without a handwritten styles.xml fixture.
+	doc2 := parseFile(t, "testdata/odt/sample-odt-lo-pagelayout.odt")
+	if len(doc2.Pages) != 1 {
+		t.Fatalf("LO ODT Pages = %d, want 1", len(doc2.Pages))
+	}
+	if abs := doc2.Pages[0].Width - 611.98; abs > 0.05 {
+		t.Errorf("LO page width = %.4f, want ~611.98 (21.59cm)", doc2.Pages[0].Width)
+	}
+}
+
+func TestSampleODPPages(t *testing.T) {
+	// ODP slides resolve their master page geometry per slide.
+	doc := parseFile(t, "testdata/odp/sample-odp.odp")
+	if len(doc.Pages) != 1 {
+		t.Fatalf("Pages = %d, want 1 (one visible slide)", len(doc.Pages))
+	}
+	// The fixture declares a widescreen svg:width on the draw:page; that value
+	// is authoritative over the master page layout.
+	if abs := doc.Pages[0].Width - 1023.9874; abs > 0.05 {
+		t.Errorf("slide width = %.4f, want ~1023.99 (declared svg:width)", doc.Pages[0].Width)
+	}
+	if doc.Pages[0].Height <= 0 {
+		t.Errorf("slide height = %.4f", doc.Pages[0].Height)
+	}
+}
