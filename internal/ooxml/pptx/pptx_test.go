@@ -291,3 +291,55 @@ func TestSlideSize(t *testing.T) {
 		t.Errorf("4:3 size = %v %v %v, want 720 540 true", w, h, ok)
 	}
 }
+
+// TestShapeGeometry verifies a:xfrm parsing (EMU -> pt) for text shapes,
+// pictures and tables, the nil fallback for shapes without geometry, and the
+// group child-space mapping (chOff/chExt scaling).
+func TestShapeGeometry(t *testing.T) {
+	const slide = `<?xml version="1.0"?><p:sld xmlns:p="urn:p" xmlns:a="urn:a"><p:cSld><p:spTree>
+<p:sp><p:nvSpPr><p:cNvPr name="Box"/><p:nvPr/></p:nvSpPr>
+<p:spPr><a:xfrm><a:off x="381000" y="254000"/><a:ext cx="4572000" cy="2286000"/></a:xfrm></p:spPr>
+<p:txBody><a:p><a:r><a:t>positioned</a:t></a:r></a:p></p:txBody></p:sp>
+<p:sp><p:nvSpPr><p:cNvPr name="NoGeom"/><p:nvPr/></p:nvSpPr><p:txBody><a:p><a:r><a:t>plain</a:t></a:r></a:p></p:txBody></p:sp>
+<p:pic><p:nvPicPr><p:cNvPr name="Img"/></p:nvPicPr>
+<p:spPr><a:xfrm><a:off x="7620000" y="254000"/><a:ext cx="2286000" cy="2286000"/></a:xfrm></p:spPr>
+<p:blipFill><a:blip r:embed="rI"/></p:blipFill></p:pic>
+<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr name="H"/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="5080000"/><a:ext cx="4572000" cy="1524000"/></p:xfrm>
+<a:graphic><a:graphicData><tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>H</a:t></a:r></a:p></a:tc></a:tr></tbl></a:graphicData></a:graphic></p:graphicFrame>
+<p:grpSp><p:nvGrpSpPr><p:cNvPr name="G"/></p:nvGrpSpPr>
+<p:grpSpPr><a:xfrm><a:off x="1270000" y="254000"/><a:ext cx="4572000" cy="2286000"/><a:chOff x="0" y="0"/><a:chExt cx="9144000" cy="4572000"/></a:xfrm></p:grpSpPr>
+<p:sp><p:nvSpPr><p:cNvPr name="Child"/><p:nvPr/></p:nvSpPr>
+<p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="1828800" cy="914400"/></a:xfrm></p:spPr>
+<p:txBody><a:p><a:r><a:t>child</a:t></a:r></a:p></p:txBody></p:sp>
+</p:grpSp>
+</p:spTree></p:cSld></p:sld>`
+	e := map[string]string{
+		"_rels/.rels":                      testEntries,
+		"[Content_Types].xml":              `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"ppt/presentation.xml":             `<?xml version="1.0"?><presentation xmlns="p" xmlns:r="r"><sldIdLst/></presentation>`,
+		"ppt/slides/slide1.xml":            slide,
+		"ppt/slides/_rels/slide1.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rI" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/i.png"/></Relationships>`,
+		"ppt/media/i.png":                  "PNG",
+	}
+	s := ReadSlide(buildPptx(t, e), "ppt/slides/slide1.xml")
+	if len(s.Shapes) != 5 {
+		t.Fatalf("shapes = %d, want 5", len(s.Shapes))
+	}
+	cases := []struct {
+		name string
+		box  *Geom
+	}{{"Box", &Geom{30, 20, 360, 180}}, {"NoGeom", nil}, {"Img", &Geom{600, 20, 180, 180}}, {"H", &Geom{0, 400, 360, 120}}, {"Child", &Geom{136, 56, 72, 36}}}
+	for i, w := range cases {
+		sh := s.Shapes[i]
+		if sh.Name != w.name {
+			t.Errorf("shape %d name = %q, want %q", i, sh.Name, w.name)
+		}
+		if (sh.Box == nil) != (w.box == nil) {
+			t.Errorf("shape %q box = %+v, want %+v", w.name, sh.Box, w.box)
+			continue
+		}
+		if w.box != nil && (*sh.Box != *w.box) {
+			t.Errorf("shape %q box = %+v, want %+v", w.name, *sh.Box, *w.box)
+		}
+	}
+}

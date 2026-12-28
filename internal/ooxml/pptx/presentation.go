@@ -28,6 +28,18 @@ type Shape struct {
 	Image  string // image part path inside the package; empty if not an image
 	Table  *Table // table; nil if not a table
 	Chart  *Chart // chart; nil if not a chart
+
+	// Box is the shape's axis-aligned bounding box on the slide in pt (a:xfrm
+	// off/ext mapped through enclosing group child-space transforms); nil when
+	// the shape carries no xfrm (placeholder geometry inherited from the
+	// layout/master is not resolved). Rotation is not applied: the unrotated
+	// frame is recorded.
+	Box *Geom
+}
+
+// Geom is a rectangle in pt: position of the top-left corner and extent.
+type Geom struct {
+	X, Y, W, H float64
 }
 
 // Chart is the title and data table of an embedded chart (DrawingML Chart).

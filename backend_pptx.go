@@ -43,9 +43,10 @@ func parsePPTX(ctx context.Context, doc *Document, data []byte, opts parseOption
 		doc.AddChild(doc.Root, groupID)
 
 		slide := pptx.ReadSlide(pkg, path)
-		proj := pptxProjector{doc: doc, parent: groupID, ctx: ctx, store: opts.store, pkg: pkg, media: map[string]int{}}
+		proj := pptxProjector{doc: doc, parent: groupID, ctx: ctx, store: opts.store, pkg: pkg, media: map[string]int{}, slide: i + 1}
 		titleDone := false
 		for _, sh := range slide.Shapes {
+			proj.box = sh.Box
 			switch {
 			case sh.Image != "":
 				proj.picture(sh.Image)
@@ -91,6 +92,20 @@ type pptxProjector struct {
 	store  ResourceStore
 	pkg    *ooxml.Package
 	media  map[string]int // package path -> Media index (same image referenced multiple times shares one entry)
+	slide  int            // 1-based slide number for shape provenance
+	box    *pptx.Geom     // bounding box of the shape being projected (nil when absent)
+}
+
+// shapeProv builds the provenance of a node created for the shape being
+// projected: the slide page plus the shape's bounding box (nil when the shape
+// carries no geometry).
+func (pj *pptxProjector) shapeProv() []Provenance {
+	if pj.box == nil {
+		return nil
+	}
+	return []Provenance{{Page: pj.slide, BBox: &Rect{
+		X0: pj.box.X, Y0: pj.box.Y, X1: pj.box.X + pj.box.W, Y1: pj.box.Y + pj.box.H,
+	}}}
 }
 
 // textShape projects a text box: title placeholder or regular body, including bullet paragraphs.
@@ -115,6 +130,7 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 		n.Type = LabelTitle
 		n.Level = 1
 		n.Text = text
+		n.Prov = pj.shapeProv()
 		if a := uniformAlign(sh.Paras); a != "" {
 			n.Style = &Style{Align: a}
 		}
@@ -150,6 +166,7 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 		n.Layer = LayerBody
 		n.Type = LabelText
 		n.Text = strings.Join(plain, "\n")
+		n.Prov = pj.shapeProv()
 		if a := uniformAlign(plainParas); a != "" {
 			n.Style = &Style{Align: a}
 		}
@@ -189,6 +206,7 @@ func (pj *pptxProjector) newList(ordered bool) NodeID {
 	g.Type = LabelGroup
 	g.Group = &Group{Kind: GroupList}
 	g.Attrs = Attrs{"pptx.ordered": ordered, "md.ordered": ordered}
+	g.Prov = pj.shapeProv()
 	pj.doc.AddChild(pj.parent, id)
 	return id
 }
@@ -255,6 +273,7 @@ func (pj *pptxProjector) table(t *pptx.Table) NodeID {
 	n.Layer = LayerBody
 	n.Type = LabelTable
 	n.Table = td
+	n.Prov = pj.shapeProv()
 	pj.doc.AddChild(pj.parent, id)
 	return id
 }
@@ -270,6 +289,7 @@ func (pj *pptxProjector) chart(ch *pptx.Chart) {
 		n.Type = LabelText
 		n.Text = ch.Title
 		n.Attrs = Attrs{"pptx.part": "chart.title"}
+		n.Prov = pj.shapeProv()
 		pj.doc.AddChild(pj.parent, id)
 	}
 	if ch.Table != nil {
@@ -288,6 +308,7 @@ func (pj *pptxProjector) picture(ref string) {
 		n.Layer = LayerBody
 		n.Type = LabelPicture
 		n.Media = &MediaRef{Index: idx}
+		n.Prov = pj.shapeProv()
 		pj.doc.AddChild(pj.parent, id)
 		return
 	}
@@ -304,5 +325,6 @@ func (pj *pptxProjector) picture(ref string) {
 	n.Layer = LayerBody
 	n.Type = LabelPicture
 	n.Media = &MediaRef{Index: idx}
+	n.Prov = pj.shapeProv()
 	pj.doc.AddChild(pj.parent, id)
 }

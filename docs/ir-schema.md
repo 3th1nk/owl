@@ -123,7 +123,10 @@ the metadata is still derived from the payload where the backend holds it.
 
 `Prov` records where content came from: `page` (1-based), `bbox` (page-local
 rectangle in pt, origin top-left), text-stream `offset`/`length`, and open
-`locators`. Which fields are filled depends on the backend capability.
+`locators`. Which fields are filled depends on the backend capability. PPTX
+shapes carry `page` + `bbox` from their `a:xfrm` (mapped through enclosing
+group child-space transforms; placeholder geometry inherited from the
+layout/master is not resolved, and rotation is not applied).
 
 ## Attrs key space
 

@@ -3,6 +3,7 @@ package owl
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
@@ -370,5 +371,67 @@ func TestPPTXSlideGeometryPages(t *testing.T) {
 		if v != w {
 			t.Errorf("MediaBox[%d] = %v, want %v", i, v, w)
 		}
+	}
+}
+
+// TestPPTXShapeProvBoxes: shape a:xfrm geometry lands in node Prov (page +
+// bounding box) and reaches the content_list bbox projection.
+func TestPPTXShapeProvBoxes(t *testing.T) {
+	entries := map[string]string{
+		"_rels/.rels":                     `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rP" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
+		"[Content_Types].xml":             `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"ppt/presentation.xml":            `<?xml version="1.0"?><p:presentation xmlns:p="urn:p" xmlns:r="urn:r"><p:sldIdLst><p:sldId id="256" r:id="rS1"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`,
+		"ppt/_rels/presentation.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`,
+		"ppt/slides/slide1.xml": `<?xml version="1.0"?><p:sld xmlns:p="urn:p" xmlns:a="urn:a"><p:cSld><p:spTree>
+<p:sp><p:nvSpPr><p:cNvPr name="Title"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+<p:spPr><a:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="6096000" cy="3048000"/></a:xfrm></p:spPr>
+<p:txBody><a:p><a:r><a:t>Deck Title</a:t></a:r></a:p></p:txBody></p:sp>
+<p:sp><p:nvSpPr><p:cNvPr name="Body"/><p:nvPr/></p:nvSpPr>
+<p:spPr><a:xfrm><a:off x="1270000" y="4826000"/><a:ext cx="6096000" cy="1524000"/></a:xfrm></p:spPr>
+<p:txBody><a:p><a:pPr><a:buAutoNum type="arabicPeriod"/></a:pPr><a:r><a:t>point one</a:t></a:r></a:p></p:txBody></p:sp>
+</p:spTree></p:cSld></p:sld>`,
+	}
+	doc, err := Parse(context.Background(), NewSource("boxes.pptx", bytes.NewReader(buildZipGeneric(t, entries))))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	var title, list *Node
+	Walk(doc, func(n *Node) bool {
+		switch {
+		case n.Type == LabelTitle && n.Text == "Deck Title":
+			title = n
+		case n.Type == LabelGroup && n.Group != nil && n.Group.Kind == GroupList:
+			list = n
+		}
+		return true
+	})
+	if title == nil || list == nil {
+		t.Fatalf("title or list node missing (title=%v list=%v)", title, list)
+	}
+	// 1270000 EMU = 100 pt; 6096000 = 480; 3048000 = 240; 1524000 = 120.
+	if len(title.Prov) != 1 || title.Prov[0].Page != 1 || title.Prov[0].BBox == nil ||
+		*title.Prov[0].BBox != (Rect{X0: 100, Y0: 100, X1: 580, Y1: 340}) {
+		t.Errorf("title prov = %+v, want page 1 bbox 100,100..580,340", title.Prov)
+	}
+	if len(list.Prov) != 1 || list.Prov[0].BBox == nil ||
+		*list.Prov[0].BBox != (Rect{X0: 100, Y0: 380, X1: 580, Y1: 500}) {
+		t.Errorf("list prov = %+v, want bbox 100,380..580,500", list.Prov)
+	}
+	cl, err := ContentList(doc)
+	if err != nil {
+		t.Fatalf("ContentList: %v", err)
+	}
+	var blocks []map[string]any
+	if err := json.Unmarshal(cl, &blocks); err != nil {
+		t.Fatalf("content_list json: %v", err)
+	}
+	var titleBBox []any
+	for _, b := range blocks {
+		if b["text"] == "Deck Title" {
+			titleBBox, _ = b["bbox"].([]any)
+		}
+	}
+	if len(titleBBox) != 4 || titleBBox[0] != float64(100) || titleBBox[1] != float64(100) || titleBBox[2] != float64(580) || titleBBox[3] != float64(340) {
+		t.Errorf("content_list title bbox = %v, want [100 100 580 340]", titleBBox)
 	}
 }
