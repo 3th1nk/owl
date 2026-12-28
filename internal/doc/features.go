@@ -118,6 +118,16 @@ func applyPapxSprms(grpprl []byte, run *papxRun) {
 					run.outline = -1
 				}
 			}
+		case 0x8409: // sprmPJc (justification; low 3 bits, 0-3 = left/center/right/both)
+			if len(operand) > 0 {
+				run.jcSet = true
+				jc := int(operand[0]) & 0x07
+				if jc <= 3 {
+					run.jc = jc
+				} else {
+					run.jc = -1
+				}
+			}
 		case 0x260A: // sprmPIlvl
 			if len(operand) > 0 {
 				run.ilvlSet = true
@@ -182,6 +192,22 @@ func fibPair(wordDoc []byte, idx int) (int, int) {
 	return int(binary.LittleEndian.Uint32(wordDoc[off:])), int(binary.LittleEndian.Uint32(wordDoc[off+4:]))
 }
 
+// docJCToken maps a sprmPJc justification value to its OOXML w:jc token
+// ("" when undeclared; values 4+ without an IR equivalent are dropped).
+func docJCToken(jc int) string {
+	switch jc {
+	case 0:
+		return "left"
+	case 1:
+		return "center"
+	case 2:
+		return "right"
+	case 3:
+		return "both"
+	}
+	return ""
+}
+
 // para is a scanned paragraph and its paragraph properties.
 type para struct {
 	text       string
@@ -189,6 +215,7 @@ type para struct {
 	level      int
 	bold       bool
 	italic     bool
+	jc         int // PAPX sprmPJc justification: -1 undeclared, 0-3 left/center/right/both
 	list       *ListInfo
 	links      []string
 	images     []Image
@@ -420,6 +447,9 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 				merged.ilfo = base.ilfo
 				merged.ilvl = base.ilvl
 				merged.tableDepth = base.tableDepth
+				if base.jcSet {
+					merged.jc, merged.jcSet = base.jc, true
+				}
 			}
 			if hasProp {
 				if prop.outlineSet {
@@ -430,6 +460,9 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 				}
 				if prop.ilvlSet {
 					merged.ilvl = prop.ilvl
+				}
+				if prop.jcSet {
+					merged.jc, merged.jcSet = prop.jc, true
 				}
 				merged.inTable = prop.inTable
 				merged.rowMark = prop.rowMark
@@ -447,6 +480,7 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 			p.rowMark = merged.rowMark || merged.innerRow
 			p.tfmt = merged.tfmt
 			p.tableDepth = merged.tableDepth
+			p.jc = merged.jc
 		}
 		// Top-level cells end with 0x07; cell paragraphs of nested tables (inner
 		// cell) are marked by sprmPFInnerTableCell, and the paragraph text itself
@@ -718,6 +752,7 @@ func buildMainBlocks(paras []para, floating []positionedImage) []Block {
 		blocks = append(blocks, Block{
 			Text: p.text, Level: p.level, Bold: p.bold, Italic: p.italic,
 			List: p.list, Links: p.links, Images: append([]Image(nil), p.images...),
+			Align: docJCToken(p.jc),
 		})
 		parasCP = append(parasCP, p.cpStart)
 		i++

@@ -41,6 +41,7 @@ type Block struct {
 	Depth     int // list indent level (0-based)
 	List      bool
 	Ordered   bool
+	Align     string // raw a:pPr algn token from StyleTextPropAtom ("" when undeclared)
 	Links     []string
 }
 

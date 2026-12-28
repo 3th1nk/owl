@@ -190,6 +190,23 @@ func (s *Styles) Align(styleIdx int) string {
 	return s.xfAligns[styleIdx]
 }
 
+// xlsHorizAlign maps the 3-bit horizontal alignment of a BIFF8 XF / MS-XLSB
+// XF alignment byte to its OOXML-style token ("" for general and values
+// without an IR equivalent: fill, center-across-selection, distributed).
+func xlsHorizAlign(v int) string {
+	switch v {
+	case 1:
+		return "left"
+	case 2:
+		return "center"
+	case 3:
+		return "right"
+	case 5:
+		return "justify"
+	}
+	return ""
+}
+
 // ParseStyles parses styles.xml; returns an empty table when the part is
 // missing or malformed (numbers get no format rendering). Only xf entries in
 // cellXfs map to cell style indices; cellStyleXfs is ignored.

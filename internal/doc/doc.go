@@ -25,6 +25,7 @@ type Block struct {
 	Level  int
 	Bold   bool
 	Italic bool
+	Align  string // raw w:jc token from PAPX sprmPJc ("" when undeclared)
 	List   *ListInfo
 	Links  []string
 	Images []Image
@@ -445,6 +446,8 @@ type papxRun struct {
 	ilfoSet        bool
 	ilvl           int // sprmPIlvl: list level (0-based)
 	ilvlSet        bool
+	jc             int // sprmPJc: -1 undeclared, 0-3 left/center/right/both
+	jcSet          bool
 	inTable        bool
 	rowMark        bool // fTtp (row-end mark paragraph)
 	innerCell      bool

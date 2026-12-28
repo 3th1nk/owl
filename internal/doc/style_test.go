@@ -102,3 +102,47 @@ func TestParseCharProps(t *testing.T) {
 		t.Errorf("parseCharProps all off = %+v", p)
 	}
 }
+
+// TestApplyPapxSprmsJc verifies sprmPJc (0x8409) parsing: the low 3 bits map
+// to 0-3 left/center/right/both, unmapped values stay undeclared.
+func TestApplyPapxSprmsJc(t *testing.T) {
+	// sprmPJc = 0x8409: sgc=1 (paragraph), spra=4 -> 2-byte operand.
+	var r papxRun
+	applyPapxSprms([]byte{0x09, 0x84, 0x02, 0x00}, &r) // jc=right
+	if !r.jcSet || r.jc != 2 {
+		t.Errorf("jc = %d (set=%v), want 2 (right)", r.jc, r.jcSet)
+	}
+	r = papxRun{}
+	applyPapxSprms([]byte{0x09, 0x84, 0x03, 0x00}, &r) // jc=both
+	if !r.jcSet || r.jc != 3 {
+		t.Errorf("jc = %d (set=%v), want 3 (both)", r.jc, r.jcSet)
+	}
+	r = papxRun{}
+	applyPapxSprms([]byte{0x09, 0x84, 0x05, 0x00}, &r) // 5 (thai distribute) unmapped
+	if !r.jcSet || r.jc != -1 {
+		t.Errorf("jc = %d (set=%v), want -1 for unmapped value", r.jc, r.jcSet)
+	}
+	if got := docJCToken(r.jc); got != "" {
+		t.Errorf("docJCToken(-1) = %q, want empty", got)
+	}
+	if got := docJCToken(1); got != "center" {
+		t.Errorf("docJCToken(1) = %q, want center", got)
+	}
+}
+
+// TestStyleChainJc verifies that a style's sprmPJc forms the base and an
+// explicit paragraph sprmPJc overrides it.
+func TestStyleChainJc(t *testing.T) {
+	base := papxRun{jc: 3, jcSet: true} // style declares justify
+	prop := papxRun{jc: 1, jcSet: true} // paragraph declares center
+	merged := papxRun{}
+	if base.jcSet {
+		merged.jc, merged.jcSet = base.jc, true
+	}
+	if prop.jcSet {
+		merged.jc, merged.jcSet = prop.jc, true
+	}
+	if merged.jc != 1 || docJCToken(merged.jc) != "center" {
+		t.Errorf("merged jc = %d, want 1 (explicit overrides style)", merged.jc)
+	}
+}

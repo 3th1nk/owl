@@ -261,3 +261,49 @@ func TestSlideElementsPlaceholderTitle(t *testing.T) {
 		t.Errorf("textType=0 not marked as title: %+v", elems3)
 	}
 }
+
+// TestParseStyleTextAlign verifies alignment (mask 0x0800) parsing in its
+// slot after bullet.color and before linespacing.
+func TestParseStyleTextAlign(t *testing.T) {
+	// One paragraph run: count=5, depth=0, no bullet flag; paraMask carries
+	// only the alignment bit with value center(1).
+	body := catBytes(
+		u32Bytes(5), u16Bytes(0),
+		u32Bytes(0x0800), u16Bytes(1),
+	)
+	runs := parseStyleText(body, 4)
+	if len(runs.paragraphs) != 1 {
+		t.Fatalf("paragraph runs = %d, want 1: %+v", len(runs.paragraphs), runs.paragraphs)
+	}
+	if runs.paragraphs[0].align != 1 {
+		t.Errorf("align = %d, want 1 (center)", runs.paragraphs[0].align)
+	}
+
+	// Alignment in a full run: bullet flag + bullet.char + alignment +
+	// linespacing must each be read at their own offsets (mask 0x0001|0x0080|0x0800|0x1000).
+	body = catBytes(
+		u32Bytes(5), u16Bytes(0),
+		u32Bytes(0x0001|0x0080|0x0800|0x1000),
+		u16Bytes(0x0001), // paragraph flags: bullet
+		u16Bytes(65),     // bullet.char 'A'
+		u16Bytes(2),      // alignment: right
+		u16Bytes(1000),   // linespacing
+	)
+	runs = parseStyleText(body, 4)
+	if len(runs.paragraphs) != 1 {
+		t.Fatalf("full-run paragraph runs = %d, want 1", len(runs.paragraphs))
+	}
+	if runs.paragraphs[0].align != 2 {
+		t.Errorf("align = %d, want 2 (right)", runs.paragraphs[0].align)
+	}
+
+	// Unmapped values (4+ distributed/thai) parse but stay unmapped.
+	body = catBytes(
+		u32Bytes(5), u16Bytes(0),
+		u32Bytes(0x0800), u16Bytes(4),
+	)
+	runs = parseStyleText(body, 4)
+	if len(runs.paragraphs) != 1 || runs.paragraphs[0].align != -1 {
+		t.Errorf("distributed align should map to -1: %+v", runs.paragraphs)
+	}
+}

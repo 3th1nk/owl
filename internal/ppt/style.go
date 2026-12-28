@@ -34,6 +34,7 @@ type paragraphRun struct {
 	depth   int
 	bullet  *bool
 	ordered *bool
+	align   int // -1 undeclared; 0 left, 1 center, 2 right, 3 justify
 	start   int
 }
 
@@ -55,6 +56,7 @@ type masterLevel struct {
 	italic    *bool
 	underline *bool
 	baseline  *int
+	align     int // -1 undeclared; 0 left, 1 center, 2 right, 3 justify
 }
 
 // styleRuns holds paragraph and character property sequences for one text shape.
@@ -85,33 +87,67 @@ func getU32At(b []byte, pos int) (uint32, bool) {
 func boolPtr(v bool) *bool { return &v }
 func intPtr(v int) *int    { return &v }
 
-// parseParagraphException parses TextPFException, returning the explicit bullet state and next offset.
-func parseParagraphException(body []byte, pos int) (*bool, int, bool) {
+// pptAlignToken maps a TextPFException alignment value to its OOXML a:pPr
+// token ("" when undeclared; distributed/thai/kashida are unmapped).
+func pptAlignToken(v int) string {
+	switch v {
+	case 0:
+		return "l"
+	case 1:
+		return "ctr"
+	case 2:
+		return "r"
+	case 3:
+		return "just"
+	}
+	return ""
+}
+
+// parseParagraphException parses TextPFException, returning the explicit
+// bullet state, the alignment value (0 left / 1 center / 2 right / 3 justify;
+// -1 undeclared or unmapped) and the next offset.
+func parseParagraphException(body []byte, pos int) (*bool, int, int, bool) {
 	mask, ok := getU32At(body, pos)
 	if !ok {
-		return nil, pos, false
+		return nil, -1, pos, false
 	}
 	pos += 4
 	var bullet *bool
+	align := -1
 	if mask&0x000F != 0 {
 		flags, ok := getU16At(body, pos)
 		if !ok {
-			return nil, pos, false
+			return nil, -1, pos, false
 		}
 		if mask&0x0001 != 0 {
 			bullet = boolPtr(flags&0x0001 != 0)
 		}
 		pos += 2
 	}
-	fixed := []struct {
+	// bullet.char(2) bullet.font(2) bullet.size(2) bullet.color(4) -- order per
+	// [MS-PPT] 2.9.20 TextPFException (POI TextPropCollection).
+	for _, f := range []struct {
 		mask uint32
 		size int
-	}{
-		{0x0080, 2}, {0x0010, 2}, {0x0040, 2}, {0x0020, 4},
-		{0x0800, 2}, {0x1000, 2}, {0x2000, 2}, {0x4000, 2},
-		{0x0100, 2}, {0x0400, 2}, {0x8000, 2},
+	}{{0x0080, 2}, {0x0010, 2}, {0x0040, 2}, {0x0020, 4}} {
+		if mask&f.mask != 0 {
+			pos += f.size
+		}
 	}
-	for _, f := range fixed {
+	if mask&0x0800 != 0 {
+		v, ok := getU16At(body, pos)
+		if !ok {
+			return nil, -1, pos, false
+		}
+		if v <= 3 {
+			align = int(v) // 0 left, 1 center, 2 right, 3 justify; 4+ unmapped
+		}
+		pos += 2
+	}
+	for _, f := range []struct {
+		mask uint32
+		size int
+	}{{0x1000, 2}, {0x2000, 2}, {0x4000, 2}, {0x0100, 2}, {0x0400, 2}, {0x8000, 2}} {
 		if mask&f.mask != 0 {
 			pos += f.size
 		}
@@ -119,7 +155,7 @@ func parseParagraphException(body []byte, pos int) (*bool, int, bool) {
 	if mask&0x00100000 != 0 {
 		tabCount, ok := getU16At(body, pos)
 		if !ok {
-			return nil, pos, false
+			return nil, -1, pos, false
 		}
 		pos += 2 + int(tabCount)*4
 	}
@@ -133,9 +169,9 @@ func parseParagraphException(body []byte, pos int) (*bool, int, bool) {
 		pos += 2
 	}
 	if pos > len(body) {
-		return nil, pos, false
+		return nil, -1, pos, false
 	}
-	return bullet, pos, true
+	return bullet, align, pos, true
 }
 
 // parseCharacterException parses TextCFException, preserving the tri-state value of each inheritable property.
@@ -203,7 +239,7 @@ func parseStyleText(body []byte, textUTF16Len int) styleRuns {
 			break
 		}
 		pos += 6
-		bullet, np, ok := parseParagraphException(body, pos)
+		bullet, align, np, ok := parseParagraphException(body, pos)
 		if !ok {
 			return runs
 		}
@@ -212,7 +248,7 @@ func parseStyleText(body []byte, textUTF16Len int) styleRuns {
 		if d > 8 {
 			d = 8
 		}
-		runs.paragraphs = append(runs.paragraphs, paragraphRun{count: int(count), depth: d, bullet: bullet})
+		runs.paragraphs = append(runs.paragraphs, paragraphRun{count: int(count), depth: d, bullet: bullet, align: align})
 		covered += int(count)
 		if count == 0 {
 			break
@@ -256,7 +292,7 @@ func parseMasterStyle(body []byte, instance int) []masterLevel {
 		if instance >= 5 {
 			pos += 2
 		}
-		bullet, np, ok := parseParagraphException(body, pos)
+		bullet, align, np, ok := parseParagraphException(body, pos)
 		if !ok {
 			break
 		}
@@ -268,7 +304,7 @@ func parseMasterStyle(body []byte, instance int) []masterLevel {
 		pos = np2
 		out = append(out, masterLevel{
 			bullet: bullet, bold: cr.bold, italic: cr.italic,
-			underline: cr.underline, baseline: cr.baseline,
+			underline: cr.underline, baseline: cr.baseline, align: align,
 		})
 	}
 	return out
@@ -492,6 +528,10 @@ func buildParagraphBlocks(text string, styles styleRuns, masters []masterLevel, 
 		if depth < 0 {
 			depth = 0
 		}
+		align := ps.align
+		if align < 0 && master.align >= 0 {
+			align = master.align
+		}
 		visible := false
 		var style runStyle
 		styleSet := false
@@ -530,6 +570,7 @@ func buildParagraphBlocks(text string, styles styleRuns, masters []masterLevel, 
 				Depth:     depth,
 				List:      bullet,
 				Ordered:   ordered,
+				Align:     pptAlignToken(align),
 				Links:     links,
 			})
 		}

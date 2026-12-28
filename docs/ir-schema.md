@@ -88,12 +88,17 @@ DOCX (`w:jc`, direct or through the basedOn style chain), PPTX (`a:pPr/@algn`,
 only when joined paragraphs agree), ODF (`fo:text-align` through the parent
 style chain) and HTML (inline `text-align` or the legacy `align` attribute)
 producers; `start`/`end` map to left/right (LTR default) and distributed
-alignment is dropped. Table cells carry alignment in `Cell.Style.Align`,
-populated by DOCX (common `w:jc` of the cell's host paragraphs, direct or
-through the style chain; mixed values are dropped), XLSX (`alignment/
-horizontal` of the cellXfs xf), ODF (the cell paragraphs' style chain) and
-HTML (`text-align`/`align` on `td`/`th`). Alignment declared on a DOCX table
-style (`tblStyle` paragraph properties) is not yet inherited into cells.
+alignment is dropped. The binary formats fill it as well: DOC (PAPX
+`sprmPJc` 0x8409, direct or through the style chain), PPT
+(`StyleTextPropAtom` paragraph alignment, master defaults included),
+XLS (BIFF8 XF alignment byte) and XLSB (`BrtXF` alignment byte). Table
+cells carry alignment in `Cell.Style.Align`, populated by DOCX (common
+`w:jc` of the cell's host paragraphs, direct or through the style
+chain; mixed values are dropped), XLSX (`alignment/horizontal` of the
+cellXfs xf), XLS/XLSB (the XF alignment byte), ODF (the cell
+paragraphs' style chain) and HTML (`text-align`/`align` on `td`/`th`).
+Alignment declared on a DOCX table style (`tblStyle` paragraph
+properties) is not yet inherited into cells.
 
 ## Tables
 

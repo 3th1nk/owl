@@ -147,6 +147,13 @@ func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result, st
 			if b.Bold || b.Italic {
 				n.Style = &Style{Bold: b.Bold, Italic: b.Italic}
 			}
+			if a := alignStyle(b.Align); a != "" {
+				if n.Style != nil {
+					n.Style.Align = a
+				} else {
+					n.Style = &Style{Align: a}
+				}
+			}
 			doc.AddChild(curList, id)
 			if err := docProjectImages(ctx, doc, store, id, b.Images); err != nil {
 				return err
@@ -173,6 +180,13 @@ func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result, st
 		}
 		if b.Bold || b.Italic {
 			n.Style = &Style{Bold: b.Bold, Italic: b.Italic}
+		}
+		if a := alignStyle(b.Align); a != "" {
+			if n.Style != nil {
+				n.Style.Align = a
+			} else {
+				n.Style = &Style{Align: a}
+			}
 		}
 		doc.AddChild(doc.Root, id)
 		if err := docProjectImages(ctx, doc, store, id, b.Images); err != nil {

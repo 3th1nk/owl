@@ -150,3 +150,14 @@ func TestBinaryTablePart(t *testing.T) {
 		t.Fatalf("table columns = %v", tablePart.Columns)
 	}
 }
+
+// TestXlsHorizAlign verifies the shared 3-bit alc mapping (used by both the
+// BIFF8 XF and the MS-XLSB XF alignment byte).
+func TestXlsHorizAlign(t *testing.T) {
+	cases := map[int]string{0: "", 1: "left", 2: "center", 3: "right", 4: "", 5: "justify", 6: "", 7: ""}
+	for v, want := range cases {
+		if got := xlsHorizAlign(v); got != want {
+			t.Errorf("xlsHorizAlign(%d) = %q, want %q", v, got, want)
+		}
+	}
+}

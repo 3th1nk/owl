@@ -44,3 +44,13 @@ func TestReadHyperlinkTarget(t *testing.T) {
 		t.Errorf("readHyperlinkTarget = %q, want %q", got, url)
 	}
 }
+
+// TestXlsHorizAlign verifies the 3-bit alc mapping for BIFF8 XF bytes.
+func TestXlsHorizAlign(t *testing.T) {
+	cases := map[int]string{0: "", 1: "left", 2: "center", 3: "right", 4: "", 5: "justify", 6: "", 7: ""}
+	for v, want := range cases {
+		if got := xlsHorizAlign(v); got != want {
+			t.Errorf("xlsHorizAlign(%d) = %q, want %q", v, got, want)
+		}
+	}
+}

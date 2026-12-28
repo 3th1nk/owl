@@ -55,6 +55,13 @@ func parseXLS(ctx context.Context, doc *Document, data []byte, password string, 
 			if c.Style != nil {
 				oc.Style = &Style{FontName: c.Style.Name, FontSize: c.Style.Size, Bold: c.Style.Bold, Italic: c.Style.Italic}
 			}
+			if a := alignStyle(c.Align); a != "" {
+				if oc.Style != nil {
+					oc.Style.Align = a
+				} else {
+					oc.Style = &Style{Align: a}
+				}
+			}
 			if c.Link != "" {
 				oc.Links = []string{c.Link}
 			}

@@ -211,6 +211,9 @@ func ReadBinary(ctx context.Context, p *ooxml.Package) (*Workbook, []string, *St
 				if !inCells {
 					return nil
 				}
+				// XF layout ([MS-XLSB] 2.5.74): ixfeParent(2) iFmt(2) iFont(2)
+				// iFill(2) ixBorder(2) trot(1) indent(1), then the alignment
+				// byte whose low 3 bits hold alc (horizontal alignment).
 				if len(b) < 6 {
 					return io.ErrUnexpectedEOF
 				}
@@ -219,6 +222,11 @@ func ReadBinary(ctx context.Context, p *ooxml.Package) (*Workbook, []string, *St
 				}
 				styles.xfFmtIDs = append(styles.xfFmtIDs, uint64(little.Uint16(b[2:])))
 				styles.xfFontIDs = append(styles.xfFontIDs, int(little.Uint16(b[4:])))
+				alc := ""
+				if len(b) >= 13 {
+					alc = xlsHorizAlign(int(b[12] & 0x07))
+				}
+				styles.xfAligns = append(styles.xfAligns, alc)
 			case 0x2c: // BrtFmt
 				if len(b) < 2 {
 					return io.ErrUnexpectedEOF

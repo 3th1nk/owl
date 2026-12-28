@@ -35,6 +35,7 @@ type Cell struct {
 	ColSpan       int
 	Header        bool
 	Style         *Font
+	Align         string // horizontal alignment from the XF's alc field ("" when general)
 	Link          string // hyperlink URL (HLINK record)
 	Comment       string // cell comment (NOTE + OBJ/TXO)
 	CommentAuthor string
@@ -75,6 +76,23 @@ const (
 	recFilePass    = 0x002F
 	recCodePage    = 0x0042
 )
+
+// xlsHorizAlign maps the 3-bit horizontal alignment of a BIFF8 XF alignment
+// byte to its OOXML-style token ("" for general and values without an IR
+// equivalent: fill, center-across-selection, distributed).
+func xlsHorizAlign(v int) string {
+	switch v {
+	case 1:
+		return "left"
+	case 2:
+		return "center"
+	case 3:
+		return "right"
+	case 5:
+		return "justify"
+	}
+	return ""
+}
 
 type boundSheet struct {
 	name      string
@@ -144,6 +162,7 @@ func Parse(workbook []byte, password string) ([]Sheet, error) {
 		formats         = map[int]string{}
 		xfFmts          []int
 		xfFonts         []int
+		xfAligns        []string
 		fonts           []Font
 		date1904        bool
 		reachedEOF      bool
@@ -223,9 +242,17 @@ func Parse(workbook []byte, password string) ([]Sheet, error) {
 		case recFont:
 			fonts = append(fonts, parseFont(data, biff8, codepage))
 		case recXF:
+			// XF layout ([MS-XLS] 2.5.19, BIFF8): ifnt(2) ifmt(2), then
+			// attribute bytes; byte 7's low 3 bits hold alc (horizontal
+			// alignment). BIFF5 XFs are shorter and are not parsed here.
 			if len(data) >= 4 {
 				xfFonts = append(xfFonts, int(binary.LittleEndian.Uint16(data)))
 				xfFmts = append(xfFmts, int(binary.LittleEndian.Uint16(data[2:])))
+				alc := ""
+				if biff8 && len(data) >= 8 {
+					alc = xlsHorizAlign(int(data[7] & 0x07))
+				}
+				xfAligns = append(xfAligns, alc)
 			}
 		case recDateMode:
 			if len(data) >= 2 {
@@ -278,7 +305,7 @@ func Parse(workbook []byte, password string) ([]Sheet, error) {
 		if err := parseSheet(workbook, bs.offset, sb, sst, xfFmts, formats, date1904, biff8, codepage, bstore, idx, externSheets); err != nil {
 			continue // one failed sheet must not fail the whole workbook
 		}
-		sh := sb.build(bs.name, bs.hidden, xfFonts, fonts)
+		sh := sb.build(bs.name, bs.hidden, xfFonts, xfAligns, fonts)
 		outIdx := len(out)
 		sheetOutByIndex[idx] = outIdx
 		out = append(out, sh)
@@ -623,8 +650,8 @@ func (sb *sheetBuilder) set(row, col int, c rawCell) {
 
 // build produces a Sheet equivalent to a logical grid TableData: pads empty
 // rows/columns, applies merged spans (covered cells hold zero values), XF font
-// styles, hyperlinks and the header heuristic.
-func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, fonts []Font) Sheet {
+// styles and horizontal alignment, hyperlinks and the header heuristic.
+func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, xfAligns []string, fonts []Font) Sheet {
 	maxRow, maxCol := -1, -1
 	for r, m := range sb.cells {
 		if r > maxRow {
@@ -689,13 +716,19 @@ func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, fonts []F
 		}
 		return &f
 	}
+	alignFor := func(xf int) string {
+		if xf < 0 || xf >= len(xfAligns) {
+			return ""
+		}
+		return xfAligns[xf]
+	}
 	rows := make([][]Cell, maxRow+1)
 	for r := range rows {
 		row := make([]Cell, maxCol+1)
 		if m := sb.cells[r]; m != nil {
 			for c, raw := range m {
 				if c <= maxCol {
-					row[c] = Cell{Text: raw.text, Style: fontFor(raw.xf)}
+					row[c] = Cell{Text: raw.text, Style: fontFor(raw.xf), Align: alignFor(raw.xf)}
 				}
 			}
 		}
