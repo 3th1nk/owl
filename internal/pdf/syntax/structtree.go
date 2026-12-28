@@ -24,7 +24,10 @@ import "strings"
 // Attributes (/A) are read per 14.8: dispatch by /O owner (Table -> RowSpan/ColSpan,
 // List -> ListNumbering); when /A is an array it may mix revision numbers
 // (integers), which are skipped; bare keys without an owner are tolerated
-// (unambiguous meaning). ClassMap is not expanded (absent from the corpus).
+// (unambiguous meaning). Class attributes (/C through the root /ClassMap,
+// 14.7.3) are expanded before the element's own /A; class values that are
+// structure types carry no attributes and are ignored, as in pdf.js and
+// Poppler.
 // List ordering follows ListNumbering (14.8.5): Decimal/Roman/alpha count as
 // ordered; Disc/Circle/Square/None and absent count as unordered; a nested /L
 // inherits the outer value when the attribute is missing (a sloppy form where
@@ -115,12 +118,13 @@ func (d *Document) StructTree() *StructTreeData {
 			}
 		}
 	}
+	classMap, _ := d.Resolve(str.Get("ClassMap")).(*Dict)
 	out := &StructTreeData{
 		Headings:    map[int64]int{},
 		Lists:       map[int64]ListMark{},
 		ActualTexts: map[int64]string{},
 	}
-	st := &structWalk{d: d, out: out, roleMap: roleMap, seen: map[*Dict]bool{}, altMarkBaseline: map[int]int{}, altObj: map[int]Ref{}}
+	st := &structWalk{d: d, out: out, roleMap: roleMap, classMap: classMap, seen: map[*Dict]bool{}, altMarkBaseline: map[int]int{}, altObj: map[int]Ref{}}
 	for _, kid := range st.kids(str.Get("K")) {
 		if el, ok := d.Resolve(kid).(*Dict); ok {
 			st.walk(el, structCtx{}, 0)
@@ -231,8 +235,10 @@ type structWalk struct {
 	d       *Document
 	out     *StructTreeData
 	roleMap map[string]string
-	seen    map[*Dict]bool
-	liSeq   int // /LI allocation counter
+	// classMap is the root /ClassMap (class name -> attribute objects); nil when absent.
+	classMap *Dict
+	seen     map[*Dict]bool
+	liSeq    int // /LI allocation counter
 	// altObj[i] = OBJR target reference of /Alt candidate i (image XObject), for geometry association.
 	altObj map[int]Ref
 	// altMarkBaseline[i] = text semantics count recorded when /Alt candidate i
@@ -548,12 +554,37 @@ func (st *structWalk) role(el *Dict) string {
 	return role
 }
 
-// attrDicts reads an element's /A attribute set: a single dict value; an
-// array may mix revision numbers (integers, 14.8: attribute arrays can
-// interleave attribute objects and revision numbers) and only dicts are kept.
-// No ClassMap expansion.
+// attrDicts reads an element's attribute sets: the class attribute objects
+// referenced by /C through the root /ClassMap (14.7.3) come first, then the
+// element's own /A, so explicit attributes override class ones (pdf.js collects
+// in the same order). Each value is a single dict, or an array that may mix
+// revision numbers (integers, 14.8: attribute arrays can interleave attribute
+// objects and revision numbers) and only dicts are kept. ClassMap values that
+// are structure types (names) carry no attributes and are ignored, as in
+// pdf.js and Poppler.
 func (st *structWalk) attrDicts(el *Dict) []*Dict {
-	v := st.d.Resolve(el.Get("A"))
+	var out []*Dict
+	if st.classMap != nil {
+		var classes []string
+		switch c := st.d.Resolve(el.Get("C")).(type) {
+		case Name:
+			classes = []string{string(c)}
+		case Array:
+			for _, item := range c {
+				if n, ok := st.d.Resolve(item).(Name); ok {
+					classes = append(classes, string(n))
+				}
+			}
+		}
+		for _, name := range classes {
+			out = append(out, st.collectAttrDicts(st.d.Resolve(st.classMap.Get(name)))...)
+		}
+	}
+	return append(out, st.collectAttrDicts(st.d.Resolve(el.Get("A")))...)
+}
+
+// collectAttrDicts keeps the attribute objects of one attribute value.
+func (st *structWalk) collectAttrDicts(v Object) []*Dict {
 	switch t := v.(type) {
 	case *Dict:
 		return []*Dict{t}
@@ -600,24 +631,27 @@ func tableSpans(attrs []*Dict) (rowSpan, colSpan int) {
 	return rowSpan, colSpan
 }
 
-// listNumbering gets ListNumbering from attribute sets (/O owner=List first,
-// bare keys tolerated); the second return value reports whether the attribute exists.
+// listNumbering gets ListNumbering from attribute sets (/O owner=List wins over
+// bare keys); within each group the last entry wins, so an explicit /A
+// overrides a class attribute (attrDicts orders class attributes first). The
+// second return value reports whether the attribute exists.
 func listNumbering(attrs []*Dict) (string, bool) {
+	owned, bare := "", ""
 	for _, a := range attrs {
+		n := nameOf(a.Get("ListNumbering"))
+		if n == "" {
+			continue
+		}
 		if nameOf(a.Get("O")) == "List" {
-			if n := nameOf(a.Get("ListNumbering")); n != "" {
-				return n, true
-			}
+			owned = n
+		} else {
+			bare = n
 		}
 	}
-	for _, a := range attrs {
-		if nameOf(a.Get("O")) != "List" {
-			if n := nameOf(a.Get("ListNumbering")); n != "" {
-				return n, true
-			}
-		}
+	if owned != "" {
+		return owned, true
 	}
-	return "", false
+	return bare, bare != ""
 }
 
 // headingRoleLevel returns the level of a standard heading role: H1-H6 use the
