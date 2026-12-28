@@ -96,7 +96,7 @@ func parseRTF(ctx context.Context, doc *Document, data []byte, store ResourceSto
 					g.Layer = LayerBody
 					g.Type = LabelGroup
 					g.Group = &Group{Kind: GroupList}
-					g.Attrs = Attrs{"rtf.ordered": ordered}
+					g.Attrs = Attrs{"rtf.ordered": ordered, "md.ordered": ordered}
 					doc.AddChild(doc.Root, id)
 					list = id
 				}

@@ -267,3 +267,41 @@ func TestParseHTMLDomPathProvenance(t *testing.T) {
 		t.Error("sibling paragraphs should have distinct DOM paths")
 	}
 }
+
+// TestParseHTMLOrderedList: an <ol> container carries both the HTML-specific
+// and the canonical ordered flag, so the exporters keep the ordering (HTML
+// export <ol>, content_list sub_type).
+func TestParseHTMLOrderedList(t *testing.T) {
+	src := `<html><body><ol><li>first</li><li>second</li></ol><ul><li>bullet</li></ul></body></html>`
+	doc := parseSource(t, "lists.html", src)
+
+	var lists []*Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelGroup && n.Group != nil && n.Group.Kind == GroupList {
+			lists = append(lists, n)
+		}
+		return true
+	})
+	if len(lists) != 2 {
+		t.Fatalf("list containers = %d, want 2", len(lists))
+	}
+	if v, _ := lists[0].Attrs["html.ordered"].(bool); !v {
+		t.Errorf("ol html.ordered = %v", lists[0].Attrs["html.ordered"])
+	}
+	if v, _ := lists[0].Attrs["md.ordered"].(bool); !v {
+		t.Errorf("ol md.ordered = %v", lists[0].Attrs["md.ordered"])
+	}
+	if v, _ := lists[1].Attrs["md.ordered"].(bool); v {
+		t.Errorf("ul md.ordered = %v, want false", lists[1].Attrs["md.ordered"])
+	}
+	if out := HTML(doc); !strings.Contains(out, "<ol>") || strings.Count(out, "<ul>") != 1 {
+		t.Errorf("HTML export lost list ordering: %s", out)
+	}
+	cl, err := ContentList(doc)
+	if err != nil {
+		t.Fatalf("ContentList: %v", err)
+	}
+	if !strings.Contains(string(cl), `"sub_type": "decimal"`) {
+		t.Errorf("content_list missing ordered sub_type: %s", cl)
+	}
+}

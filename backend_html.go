@@ -489,7 +489,7 @@ func (h *htmlParser) blockNode(n *xhtml.Node, parent NodeID) {
 		node := h.newBlockNode(parent, n)
 		node.Type = LabelGroup
 		node.Group = &Group{Kind: GroupList}
-		node.Attrs = Attrs{"html.ordered": name == "ol"}
+		node.Attrs = Attrs{"html.ordered": name == "ol", "md.ordered": name == "ol"}
 		h.block(n, node.ID)
 
 	case "li":

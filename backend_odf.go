@@ -414,7 +414,7 @@ func (op *odfParse) odtList(n *ooxml.TreeNode, parent NodeID) {
 	g.Layer = LayerBody
 	g.Type = LabelGroup
 	g.Group = &Group{Kind: GroupList}
-	g.Attrs = Attrs{"odf.ordered": ordered}
+	g.Attrs = Attrs{"odf.ordered": ordered, "md.ordered": ordered}
 	op.doc.AddChild(parent, id)
 
 	for _, item := range n.Children {
@@ -981,7 +981,7 @@ func (op *odfParse) odpOutline(n *ooxml.TreeNode, parent NodeID) {
 	g.Layer = LayerBody
 	g.Type = LabelGroup
 	g.Group = &Group{Kind: GroupList}
-	g.Attrs = Attrs{"odf.ordered": false}
+	g.Attrs = Attrs{"odf.ordered": false, "md.ordered": false}
 	op.doc.AddChild(parent, id)
 	for _, t := range items {
 		itemID := op.doc.NewNode()
