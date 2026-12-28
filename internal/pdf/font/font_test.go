@@ -259,16 +259,18 @@ func TestCFFFallbacks(t *testing.T) {
 	if got := cffBuiltinEncoding(buildCFF(nil, nil, 1, nil)); got != nil {
 		t.Errorf("Encoding offset 0 should fall back to nil")
 	}
-	// Expert Encoding and predefined Expert charsets are unimplemented; give up.
+	// Expert Encoding and predefined Expert/ExpertSubset charsets resolve
+	// through the standard string table (Adobe Technical Note #5176).
 	data := buildCFF([]byte{0, 1, 0, 34}, []byte{0, 1, 0x41}, 1, nil)
-	if composeCFFEncoding(data, 1, []int{0, 34}, nil) != nil {
-		t.Errorf("Expert Encoding should return nil")
+	sids, ok := parseCFFCharset(data, 1, 4)
+	if !ok || len(sids) != 4 || sids[1] != 1 /* space */ {
+		t.Errorf("predefined Expert charset = %v (ok=%v), want sids[1]=1", sids, ok)
 	}
-	if _, ok := parseCFFCharset(data, 1, 4); ok {
-		t.Errorf("predefined Expert charset should fail")
+	if sids2, ok := parseCFFCharset(data, 2, 4); !ok || sids2[1] != 1 {
+		t.Errorf("predefined ExpertSubset charset = %v (ok=%v), want sids[1]=1", sids2, ok)
 	}
-	if _, ok := parseCFFCharset(data, 2, 4); ok {
-		t.Errorf("predefined ExpertSubset charset should fail")
+	if enc := composeCFFEncoding(data, 1, nil, nil); enc == nil || enc[32] != ' ' {
+		t.Errorf("Expert Encoding code 32 (space) unresolved: %v", enc)
 	}
 	// Bad data tolerance: non-CFF and truncated input.
 	if got := cffBuiltinEncoding([]byte("not a cff at all")); got != nil {

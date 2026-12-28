@@ -12,8 +12,9 @@ package font
 
 // cffBuiltinEncoding parses the built-in encoding from CFF font data and
 // returns code -> Rune (unmapped codes are 0). Returns nil when the encoding
-// is predefined Standard (offset 0, consistent with the built-in table) or
-// Expert (offset 1), or on parse failure.
+// is predefined Standard (offset 0, consistent with the built-in table) or on
+// parse failure; predefined Expert (offset 1) resolves through the Expert
+// name table.
 func cffBuiltinEncoding(data []byte) *[256]rune {
 	if len(data) < 6 || data[0] != 1 {
 		return nil
@@ -186,8 +187,8 @@ func readCFFIndex(data []byte, pos int) ([][]byte, int, bool) {
 }
 
 // parseCFFCharset reads a charset (GID -> SID). Predefined 0 = ISOAdobe
-// identity mapping; 1/2 = Expert/ExpertSubset are unimplemented and return
-// false. nGlyphs comes from the CharStrings entry count (a charset carries no
+// identity mapping, 1/2 = Expert/ExpertSubset via the standard string table.
+// nGlyphs comes from the CharStrings entry count (a charset carries no
 // length of its own and needs it to bound format 0 reads).
 func parseCFFCharset(data []byte, off, nGlyphs int) ([]int, bool) {
 	if off < 0 {
@@ -200,7 +201,27 @@ func parseCFFCharset(data []byte, off, nGlyphs int) ([]int, bool) {
 		}
 		return sids, true
 	}
-	if off == 1 || off == 2 || off >= len(data) {
+	if off == 1 || off == 2 {
+		// Predefined Expert/ExpertSubset charsets: GID -> glyph name -> SID
+		// (the tables include GID 0's .notdef; truncated to nGlyphs by the caller).
+		names := cffExpertCharsetNames[:]
+		if off == 2 {
+			names = cffExpertSubsetCharsetNames[:]
+		}
+		all := cffExpertCharsetSIDs(names)
+		if all == nil {
+			return nil, false
+		}
+		for i := range sids {
+			if i < len(all) {
+				sids[i] = all[i]
+			} else {
+				sids[i] = 0
+			}
+		}
+		return sids, true
+	}
+	if off >= len(data) {
 		return nil, false
 	}
 	format := int(data[off])
@@ -251,8 +272,20 @@ func parseCFFCharset(data []byte, off, nGlyphs int) ([]int, bool) {
 // charset to obtain glyph names; supplemental entries give SIDs directly.
 // Predefined encodings (offset 0/1) return nil.
 func composeCFFEncoding(data []byte, off int, charset []int, strs [][]byte) *[256]rune {
-	if off <= 0 || off == 1 || off >= len(data) {
+	if off <= 0 || off >= len(data) {
 		return nil
+	}
+	if off == 1 {
+		// Expert Encoding: builtin code -> glyph name -> SID -> rune.
+		out := &[256]rune{}
+		for code := range out {
+			if sid, ok := cffExpertEncodingSID(code); ok {
+				if r := cffSIDRune(sid, strs); r > 0 {
+					out[code] = r
+				}
+			}
+		}
+		return out
 	}
 	format := int(data[off])
 	pos := off + 1
