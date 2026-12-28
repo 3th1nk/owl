@@ -474,6 +474,16 @@ func newEncryptionAES256(encrypt *Dict, password string, revision int) (*encrypt
 		// if it passes, decrypt OE with O's Key Salt to recover the file key.
 		ownerHash := hashAES256(revision, []byte(password), f.ownerVS, f.uValue[:48])
 		if !bytes.Equal(ownerHash, f.oValue[:32]) {
+			// Tolerant fallback (aligned with poppler): when both password checks
+			// fail but both default crypt filters are Identity, streams and strings
+			// are stored plaintext -- the encryption dictionary is decorative and
+			// the document remains readable. The nil key keeps decryptBytes on the
+			// Identity pass-through path. Seen in hand-built corpus fixtures
+			// (encrypted-attachment: broken U hash + Identity defaults).
+			if identityDefaults(encrypt) {
+				e.fileKey = nil
+				return e, nil
+			}
 			return nil, ErrWrongPassword
 		}
 		key := deriveR6FileKey(password, f.ownerKS, f.oeValue, f.uValue[:48], revision)
@@ -492,6 +502,20 @@ func newEncryptionAES256(encrypt *Dict, password string, revision int) (*encrypt
 	// Perms check failure is tolerated (same as above).
 	e.fileKey = key
 	return e, nil
+}
+
+// identityDefaults reports whether both default crypt filters are Identity
+// (streams and strings stored plaintext; empty StmF/StrF means Identity).
+func identityDefaults(encrypt *Dict) bool {
+	stm := nameOf(encrypt.Get("StmF"))
+	str := nameOf(encrypt.Get("StrF"))
+	if stm == "" {
+		stm = "Identity"
+	}
+	if str == "" {
+		str = "Identity"
+	}
+	return stm == "Identity" && str == "Identity"
 }
 
 // prepareR6 extracts the R6 fields from the encryption dictionary (U/O/OE/UE/Perms and salts).
