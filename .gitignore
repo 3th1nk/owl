@@ -33,3 +33,4 @@ cmd/owl/owl
 __pycache__/
 *.pyc
 AGENTS.local.md
+result/
