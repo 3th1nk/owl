@@ -57,6 +57,10 @@ func parseEML(ctx context.Context, doc *Document, data []byte, o parseOptions) e
 			textParts = append(textParts, e)
 		}
 	})
+	body := selectEMLHTML(ent)
+	if body == nil && len(htmlParts) > 0 {
+		body = htmlParts[0]
+	}
 
 	var atts []*mimeEntity
 	collectEMLAttachments(ent, &atts)
@@ -93,7 +97,7 @@ func parseEML(ctx context.Context, doc *Document, data []byte, o parseOptions) e
 	}
 
 	if len(htmlParts) > 0 {
-		if err := parseHTMLWith(ctx, doc, htmlParts[0].text(), doc.Root, false, emlMedia(ctx, o.store, ent)); err != nil {
+		if err := parseHTMLWith(ctx, doc, body.text(), doc.Root, false, emlMedia(ctx, o.store, ent)); err != nil {
 			return err
 		}
 		setRootAttrIfAbsent(doc, "eml.mode", "html")
@@ -111,6 +115,47 @@ func parseEML(ctx context.Context, doc *Document, data []byte, o parseOptions) e
 			return err
 		}
 		setRootAttrIfAbsent(doc, "eml.mode", "text")
+	}
+	return nil
+}
+
+// selectEMLHTML picks the HTML body part with the MHTML multipart/alternative
+// rule: the last usable HTML within the first multipart/alternative encountered
+// (mail clients render the richest alternative), else nil -- the caller falls
+// back to the first HTML part for messages without an alternative container.
+func selectEMLHTML(e *mimeEntity) *mimeEntity {
+	if e == nil {
+		return nil
+	}
+	if e.Disposition != "attachment" {
+		switch e.MediaType {
+		case "text/html", "application/xhtml+xml":
+			return e
+		case "multipart/alternative":
+			for i := len(e.Parts) - 1; i >= 0; i-- {
+				if r := selectEMLHTML(e.Parts[i]); r != nil {
+					return r
+				}
+			}
+			return nil
+		}
+	}
+	if len(e.Parts) > 0 {
+		// Prefer an alternative subtree, then any nested multipart in order.
+		for _, c := range e.Parts {
+			if c.MediaType == "multipart/alternative" {
+				if r := selectEMLHTML(c); r != nil {
+					return r
+				}
+			}
+		}
+		for _, c := range e.Parts {
+			if strings.HasPrefix(c.MediaType, "multipart/") {
+				if r := selectEMLHTML(c); r != nil {
+					return r
+				}
+			}
+		}
 	}
 	return nil
 }

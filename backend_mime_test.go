@@ -387,3 +387,35 @@ func TestEMLInlineCIDImages(t *testing.T) {
 		t.Errorf("picture[1] media = %+v", pics[1].Media)
 	}
 }
+
+// TestEMLHTMLAlternativeSelection: within the first multipart/alternative the
+// last usable HTML wins (mail clients render the richest alternative), even
+// when another HTML part appears earlier in document order.
+func TestEMLHTMLAlternativeSelection(t *testing.T) {
+	data := "From: a@example.com\r\n" +
+		"Subject: Alt\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/mixed; boundary=\"MIX\"\r\n\r\n" +
+		"--MIX\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" +
+		"<html><body><p>Stray html (forwarded)</p></body></html>\r\n" +
+		"--MIX\r\nContent-Type: multipart/alternative; boundary=\"ALT\"\r\n\r\n" +
+		"--ALT\r\nContent-Type: text/plain\r\n\r\nPlain body\r\n" +
+		"--ALT\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" +
+		"<html><body><p>Alternative body</p></body></html>\r\n" +
+		"--ALT--\r\n" +
+		"--MIX--\r\n"
+	doc := parseSource(t, "alt.eml", data)
+	if doc.Node(doc.Root).Attrs["eml.mode"] != "html" {
+		t.Fatalf("eml.mode = %v", doc.Node(doc.Root).Attrs["eml.mode"])
+	}
+	txt := Text(doc)
+	if !strings.Contains(txt, "Alternative body") {
+		t.Errorf("alternative HTML not selected: %q", txt)
+	}
+	if strings.Contains(txt, "Stray html") {
+		t.Errorf("stray earlier HTML part won: %q", txt)
+	}
+	if strings.Contains(txt, "Plain body") {
+		t.Errorf("plain part leaked into html mode: %q", txt)
+	}
+}
