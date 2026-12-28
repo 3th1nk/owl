@@ -242,6 +242,7 @@ PDF export/rendering approximations.
 ## Documentation
 
 - [Architecture](docs/architecture.md)
+- [IR schema reference](docs/ir-schema.md)
 - [Roadmap](ROADMAP.md)
 - [Supported formats and boundaries](docs/formats.md)
 - [External models and resources](docs/models.md)

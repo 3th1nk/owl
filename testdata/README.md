@@ -362,3 +362,20 @@ root attributes and notes-layer projection.
 ```
 4aa82e73321f7c1c99655b24cad542dfb19cb4c0a1b7bf78bf60fbbe877c1052  doc/sample-doc-revisions.doc
 ```
+
+### IR wire-contract goldens (2026-12-28)
+
+`golden/ir-doc-revisions.json`, `golden/ir-eml-attachments.json` and
+`golden/content-list-poi-table.json` are byte-locked wire projections (IR JSON
+and MinerU-style content list) compared by `TestGoldenWire` in the root
+package; regenerate with `UPDATE_GOLDEN=1` together with a schema-version
+review. Source fixtures: `doc/sample-doc-revisions.doc`,
+`eml/sample-attachments.eml` (handwritten EML with a base64 PDF attachment and
+an attached RFC822 message), `docx/poi-table.docx`.
+
+```
+3d33981ef48e2caa8efd0e1560adc4efce9265f65f8a34f9b1f12d90095c0bfe  golden/ir-doc-revisions.json
+cc4ffb6ca088c13493b8e5d3c0180bc83acc51255de1e11d57f7c3d9f855a1ba  golden/ir-eml-attachments.json
+9270de32592db1026feaf1af2e2ef0c576156006b4a9b79c8810181accd64c34  golden/content-list-poi-table.json
+3c00dc7f4917a43c6475f9eae4603224b9ed2f08355ac2c6dcdd3233ebff3e70  eml/sample-attachments.eml
+```

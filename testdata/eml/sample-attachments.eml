@@ -1,0 +1,27 @@
+From: Alice <alice@example.com>
+To: bob@example.com
+Subject: Quarterly attachments
+Date: Wed, 17 Dec 2025 10:00:00 +0800
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="BOUND"
+
+--BOUND
+Content-Type: text/plain; charset=utf-8
+
+Please review the quarterly report.
+--BOUND
+Content-Type: application/pdf; name="quarterly.pdf"
+Content-Disposition: attachment; filename="quarterly.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQgcXVhcnRlcmx5IHJlcG9ydCBhdHRhY2htZW50
+--BOUND
+Content-Type: message/rfc822
+Content-Disposition: inline; filename="forwarded.eml"
+
+Subject: Forwarded note
+MIME-Version: 1.0
+Content-Type: text/plain
+
+inner text
+--BOUND--

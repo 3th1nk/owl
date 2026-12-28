@@ -216,6 +216,7 @@ owl 目前**处于开发中、尚未发布**。IR 带版本号（`SchemaVersion`
 ## 文档
 
 - [架构](docs/architecture.md)
+- [IR 模式参考](docs/ir-schema.md)
 - [路线图](ROADMAP.md)
 - [支持格式与边界](docs/formats.md)
 - [外部模型与资源](docs/models.md)

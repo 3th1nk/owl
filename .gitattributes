@@ -1,0 +1,2 @@
+testdata/eml/*.eml -text
+testdata/**/*.eml -text

@@ -71,7 +71,6 @@ func dttmString(v uint32) string {
 	year := 1900 + int(v>>20)&0x7F
 	if month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || year < 1900 || year > 2127 {
 		return ""
-		return ""
 	}
 	return fmt.Sprintf("%04d-%02d-%02d %02d:%02d", year, month, day, hour, minute)
 }
