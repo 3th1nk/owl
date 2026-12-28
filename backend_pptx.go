@@ -21,6 +21,13 @@ func parsePPTX(ctx context.Context, doc *Document, data []byte, opts parseOption
 	if err != nil {
 		return err
 	}
+	// Slide canvas geometry (p:sldSz): one page fact per slide, so PDF export
+	// reflows onto the slide size (16:9 decks stop becoming A4 documents).
+	if w, h, ok := pptx.SlideSize(pkg); ok {
+		for range paths {
+			doc.Pages = append(doc.Pages, Page{Width: w, Height: h})
+		}
+	}
 
 	seenNotes := map[string]bool{} // shared notesSlide attaches only to the first page seen
 	for i, path := range paths {

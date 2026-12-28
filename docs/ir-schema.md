@@ -46,7 +46,7 @@ type Document struct {
   virtual root container, `Nodes` holds every node, `Node.Children` indexes
   children. Traversal is normally done with `Walk(doc, fn)`, which visits
   every node depth-first; removing a node never recycles its index.
-- `Pages`: page facts (width/height in pt, rotation). Paginated formats carry one entry per page; flow formats (ODT/ODS) expose the master-page print geometry as a single entry, and ODP carries one entry per slide.
+- `Pages`: page facts (width/height in pt, rotation). Paginated formats carry one entry per page; flow formats (ODT/ODS) expose the master-page print geometry as a single entry, and ODP/PPTX carry one entry per slide (PPTX from `p:sldSz`, e.g. 960x540 pt for 16:9).
 - `Media`: media metadata (see [Media](#media-and-mediaref)); binary data
   never enters the IR.
 - `Ext`: per-format extension slots (currently empty placeholder types for

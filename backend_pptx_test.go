@@ -6,6 +6,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
 // buildTestPptx builds a PPTX byte stream for end-to-end tests.
@@ -14,7 +16,7 @@ func buildTestPptx(t *testing.T) []byte {
 	entries := map[string]string{
 		"_rels/.rels":                     `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rP" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
 		"[Content_Types].xml":             `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
-		"ppt/presentation.xml":            `<?xml version="1.0"?><p:presentation xmlns:p="urn:p" xmlns:r="urn:r"><p:sldIdLst><p:sldId id="256" r:id="rS1"/><p:sldId id="257" r:id="rS2"/></p:sldIdLst></p:presentation>`,
+		"ppt/presentation.xml":            `<?xml version="1.0"?><p:presentation xmlns:p="urn:p" xmlns:r="urn:r"><p:sldIdLst><p:sldId id="256" r:id="rS1"/><p:sldId id="257" r:id="rS2"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`,
 		"ppt/_rels/presentation.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="rS2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/></Relationships>`,
 		"ppt/slides/slide1.xml": `<?xml version="1.0"?><p:sld xmlns:p="urn:p" xmlns:a="urn:a" xmlns:r="urn:r"><p:cSld><p:spTree>
 <p:sp><p:nvSpPr><p:cNvPr name="Title"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Project Review</a:t></a:r></a:p></p:txBody></p:sp>
@@ -320,5 +322,53 @@ func TestPPTXOrderedList(t *testing.T) {
 	}
 	if !strings.Contains(string(cl), `"sub_type": "decimal"`) {
 		t.Errorf("content_list missing ordered sub_type: %s", cl)
+	}
+}
+
+// TestPPTXSlideGeometryPages: p:sldSz carries the slide canvas into doc.Pages
+// (one entry per slide), and the exported PDF reflows onto the 16:9 page size
+// instead of A4.
+func TestPPTXSlideGeometryPages(t *testing.T) {
+	doc := parseSourceBytes(t, "deck.pptx", buildTestPptx(t))
+	if len(doc.Pages) != 2 || doc.Pages[0].Width != 960 || doc.Pages[0].Height != 540 {
+		t.Fatalf("Pages = %+v, want two 960x540 entries", doc.Pages)
+	}
+	var buf bytes.Buffer
+	if err := PDF(doc, &buf); err != nil {
+		t.Fatalf("PDF: %v", err)
+	}
+	sd, err := syntax.Open(buf.Bytes(), syntax.DefaultLimits())
+	if err != nil {
+		t.Fatalf("syntax open: %v", err)
+	}
+	pagesDict, ok := sd.Resolve(sd.Root().Get("Pages")).(*syntax.Dict)
+	if !ok {
+		t.Fatalf("missing page tree")
+	}
+	// MediaBox is written per page; take the first page's.
+	kids, _ := sd.Resolve(pagesDict.Get("Kids")).(syntax.Array)
+	if len(kids) == 0 {
+		t.Fatalf("empty page tree")
+	}
+	pageDict, ok := sd.Resolve(kids[0]).(*syntax.Dict)
+	if !ok {
+		t.Fatalf("first page is not a dict")
+	}
+	mb, ok := sd.Resolve(pageDict.Get("MediaBox")).(syntax.Array)
+	if !ok || len(mb) != 4 {
+		t.Fatalf("MediaBox = %v", mb)
+	}
+	want := []float64{0, 0, 960, 540}
+	for i, w := range want {
+		v := 0.0
+		switch n := sd.Resolve(mb[i]).(type) {
+		case syntax.Int:
+			v = float64(n)
+		case syntax.Real:
+			v = float64(n)
+		}
+		if v != w {
+			t.Errorf("MediaBox[%d] = %v, want %v", i, v, w)
+		}
 	}
 }

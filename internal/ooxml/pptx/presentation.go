@@ -6,6 +6,8 @@ package pptx
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/3th1nk/owl/internal/ooxml"
 )
@@ -70,24 +72,37 @@ type Table struct {
 // resolution); paths are deduplicated by normalized form, preserving first
 // occurrence order.
 func Read(p *ooxml.Package) ([]string, error) {
+	paths, _, _, _, err := readPresentation(p)
+	return paths, err
+}
+
+// SlideSize returns the slide canvas size in pt from p:sldSz (EMU / 12700);
+// ok is false when the element is missing or implausible.
+func SlideSize(p *ooxml.Package) (w, h float64, ok bool) {
+	_, w, h, ok, _ = readPresentation(p)
+	return w, h, ok
+}
+
+// readPresentation parses presentation.xml once: the slide order and the slide
+// size (sizeOk reports a plausible p:sldSz).
+func readPresentation(p *ooxml.Package) (slidePaths []string, w, h float64, sizeOk bool, err error) {
 	main := "ppt/presentation.xml"
-	if target, ok := p.ByKind(p.RootRels(), "officeDocument"); ok {
+	if target, found := p.ByKind(p.RootRels(), "officeDocument"); found {
 		main = target
 	}
 	data, err := p.Part(main)
 	if err != nil {
-		return nil, fmt.Errorf("pptx: %w", err)
+		return nil, 0, 0, false, fmt.Errorf("pptx: %w", err)
 	}
 	root, _ := ooxml.ParseTree(data)
 	rels := p.RelsOf(main)
 
-	var paths []string
 	seen := map[string]bool{}
 	for _, lst := range root.ChildrenOf("sldIdLst") {
 		for _, id := range lst.ChildrenOf("sldId") {
 			rid := id.Attr("id")
-			rel, ok := rels.ByID(rid)
-			if !ok || rel.External {
+			rel, found := rels.ByID(rid)
+			if !found || rel.External {
 				continue
 			}
 			key := ooxml.NormalizeName(rel.Target)
@@ -95,8 +110,18 @@ func Read(p *ooxml.Package) ([]string, error) {
 				continue
 			}
 			seen[key] = true
-			paths = append(paths, rel.Target)
+			slidePaths = append(slidePaths, rel.Target)
 		}
 	}
-	return paths, nil
+	for _, sz := range root.ChildrenOf("sldSz") {
+		cx, errC := strconv.ParseFloat(strings.TrimSpace(sz.Attr("cx")), 64)
+		cy, errH := strconv.ParseFloat(strings.TrimSpace(sz.Attr("cy")), 64)
+		// Implausible sizes (negative, zero, over 100in) are treated as absent;
+		// PowerPoint's own maximum slide size is 56in (914400 EMU per inch).
+		if errC != nil || errH != nil || cx <= 0 || cy <= 0 || cx > 91440000 || cy > 91440000 {
+			continue
+		}
+		w, h, sizeOk = cx/12700, cy/12700, true
+	}
+	return slidePaths, w, h, sizeOk, nil
 }

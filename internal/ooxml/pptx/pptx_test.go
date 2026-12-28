@@ -244,3 +244,50 @@ func TestReadChartAndSmartArt(t *testing.T) {
 		}
 	}
 }
+
+// TestSlideSize verifies p:sldSz parsing (EMU -> pt) and the implausible /
+// absent fallbacks.
+func TestSlideSize(t *testing.T) {
+	base := map[string]string{
+		"_rels/.rels":         testEntries,
+		"[Content_Types].xml": `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+	}
+	mk := func(t *testing.T, sldSz string) *ooxml.Package {
+		t.Helper()
+		pres := `<?xml version="1.0"?><presentation xmlns="p" xmlns:r="r"><sldIdLst/></presentation>`
+		if sldSz != "" {
+			pres = `<?xml version="1.0"?><presentation xmlns="p" xmlns:r="r"><sldIdLst/>` + sldSz + `</presentation>`
+		}
+		e := map[string]string{}
+		for k, v := range base {
+			e[k] = v
+		}
+		e["ppt/presentation.xml"] = pres
+		return buildPptx(t, e)
+	}
+	// Standard 16:9: 12192000x6858000 EMU = 960x540 pt.
+	w, h, ok := SlideSize(mk(t, `<sldSz cx="12192000" cy="6858000"/>`))
+	if !ok || w != 960 || h != 540 {
+		t.Errorf("16:9 size = %v %v %v, want 960 540 true", w, h, ok)
+	}
+	// Missing element.
+	if _, _, ok := SlideSize(mk(t, "")); ok {
+		t.Error("missing sldSz should not report ok")
+	}
+	// Garbage and implausible values.
+	for _, bad := range []string{
+		`<sldSz cx="abc" cy="6858000"/>`,
+		`<sldSz cx="0" cy="0"/>`,
+		`<sldSz cx="-1" cy="6858000"/>`,
+		`<sldSz cx="99999999" cy="6858000"/>`,
+	} {
+		if _, _, ok := SlideSize(mk(t, bad)); ok {
+			t.Errorf("implausible %s should not report ok", bad)
+		}
+	}
+	// 4:3: 9144000x6858000 EMU = 720x540 pt.
+	w, h, ok = SlideSize(mk(t, `<sldSz cx="9144000" cy="6858000"/>`))
+	if !ok || w != 720 || h != 540 {
+		t.Errorf("4:3 size = %v %v %v, want 720 540 true", w, h, ok)
+	}
+}
