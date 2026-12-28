@@ -685,6 +685,8 @@ type pdfProjector struct {
 	curPage Page // current page size (for Y flips in prov/table; decoupled from sizes index under page selection)
 	lineNum int
 	list    NodeID // current contiguous list container, 0 means none
+	// listOrdered mirrors the container's ordered flag for the run-split rule.
+	listOrdered bool
 }
 
 // prov builds line provenance: page number, flipped line rect, and line number.
@@ -731,7 +733,7 @@ func (p *pdfProjector) annotation(text string, pageNum int) {
 
 // heading projects a heading (the first top-tier one is the document title).
 func (p *pdfProjector) heading(cl assemble.ClassifiedLine) {
-	p.list = 0
+	p.list, p.listOrdered = 0, false
 	id := p.doc.NewNode()
 	n := p.doc.Node(id)
 	n.Layer = LayerBody
@@ -745,16 +747,20 @@ func (p *pdfProjector) heading(cl assemble.ClassifiedLine) {
 	p.doc.AddChild(p.doc.Root, id)
 }
 
-// listItem projects a list item: consecutive items share one container, broken at page boundaries.
+// listItem projects a list item: consecutive items share one container, broken
+// at page boundaries and when the ordered flag changes (a numbered run and a
+// bullet run are distinct lists).
 func (p *pdfProjector) listItem(cl assemble.ClassifiedLine) {
-	if p.list == 0 {
+	if p.list == 0 || p.listOrdered != cl.ListOrdered {
 		id := p.doc.NewNode()
 		g := p.doc.Node(id)
 		g.Layer = LayerBody
 		g.Type = LabelGroup
 		g.Group = &Group{Kind: GroupList}
+		g.Attrs = Attrs{"pdf.ordered": cl.ListOrdered, "md.ordered": cl.ListOrdered}
 		p.doc.AddChild(p.doc.Root, id)
 		p.list = id
+		p.listOrdered = cl.ListOrdered
 	}
 	id := p.doc.NewNode()
 	n := p.doc.Node(id)
@@ -1129,7 +1135,7 @@ func (p *pdfProjector) dataTable(td *TableData, bbox Rect) {
 
 // body projects a body line.
 func (p *pdfProjector) body(text string, ln assemble.Line) {
-	p.list = 0
+	p.list, p.listOrdered = 0, false
 	if strings.TrimSpace(text) == "" {
 		return
 	}

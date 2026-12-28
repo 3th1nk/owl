@@ -122,6 +122,12 @@ func TestListDetection(t *testing.T) {
 	if out[0][2].ListText != "中文序号项目" {
 		t.Errorf("Chinese number prefix stripped = %q", out[0][2].ListText)
 	}
+	orderedWants := []bool{false, true, true}
+	for i, w := range orderedWants {
+		if out[0][i].ListOrdered != w {
+			t.Errorf("line %d ListOrdered = %v, want %v", i, out[0][i].ListOrdered, w)
+		}
+	}
 }
 
 func TestBaseFontSizeMode(t *testing.T) {

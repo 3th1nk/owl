@@ -745,3 +745,76 @@ func TestParsePDFBase14SymbolDingbats(t *testing.T) {
 		t.Errorf("ZapfDingbats symbol decoding failed:\n%s", out)
 	}
 }
+
+// TestPDFOrderedListContainers: numbered runs and bullet runs project into
+// distinct list containers carrying pdf.ordered + canonical md.ordered, and
+// the ordered flag reaches the content_list sub_type.
+func TestPDFOrderedListContainers(t *testing.T) {
+	content := "BT /F1 10 Tf 72 700 Td (1. First numbered item) Tj ET\n" +
+		"BT /F1 10 Tf 72 680 Td (2. Second numbered item) Tj ET\n" +
+		"BT /F1 10 Tf 72 660 Td (- Dash bullet item) Tj ET\n" +
+		"BT /F1 10 Tf 72 640 Td (3. Third numbered item) Tj ET\n"
+	var buf bytes.Buffer
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
+	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>`)
+	writeObj(4, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding /BaseFont /Helvetica >>`)
+	offsets[5] = buf.Len()
+	fmt.Fprintf(&buf, "5 0 obj\n<< /Length %d >>\nstream\n%sendstream\nendobj\n", len(content), content)
+	xref := buf.Len()
+	buf.WriteString("xref\n0 6\n0000000000 65535 f\r\n")
+	for n := 1; n <= 5; n++ {
+		fmt.Fprintf(&buf, "%010d 00000 n\r\n", offsets[n])
+	}
+	buf.WriteString("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
+
+	doc := parseSourceBytes(t, "ordered.pdf", buf.Bytes())
+	var lists []*Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelGroup && n.Group != nil && n.Group.Kind == GroupList {
+			lists = append(lists, n)
+		}
+		return true
+	})
+	if len(lists) != 3 {
+		t.Fatalf("list containers = %d, want 3 (numbered, bullet, numbered)", len(lists))
+	}
+	wantOrdered := []bool{true, false, true}
+	wantItems := [][]string{{"First numbered item", "Second numbered item"}, {"Dash bullet item"}, {"Third numbered item"}}
+	for i, g := range lists {
+		if v, _ := g.Attrs["md.ordered"].(bool); v != wantOrdered[i] {
+			t.Errorf("container %d md.ordered = %v, want %v (attrs %v)", i, v, wantOrdered[i], g.Attrs)
+		}
+		if v, _ := g.Attrs["pdf.ordered"].(bool); v != wantOrdered[i] {
+			t.Errorf("container %d pdf.ordered = %v, want %v", i, v, wantOrdered[i])
+		}
+		var texts []string
+		for _, c := range g.Children {
+			if cn := doc.Node(c); cn != nil && cn.Text != "" {
+				texts = append(texts, cn.Text)
+			}
+		}
+		if len(texts) != len(wantItems[i]) {
+			t.Errorf("container %d items = %q, want %q", i, texts, wantItems[i])
+			continue
+		}
+		for j, w := range wantItems[i] {
+			if texts[j] != w {
+				t.Errorf("container %d item %d = %q, want %q", i, j, texts[j], w)
+			}
+		}
+	}
+	cl, err := ContentList(doc)
+	if err != nil {
+		t.Fatalf("ContentList: %v", err)
+	}
+	if !strings.Contains(string(cl), `"sub_type": "decimal"`) {
+		t.Errorf("content_list missing ordered sub_type: %s", cl)
+	}
+}

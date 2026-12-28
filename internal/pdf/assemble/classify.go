@@ -21,12 +21,13 @@ const (
 // ClassifiedLine is a classified line.
 type ClassifiedLine struct {
 	Line
-	Kind      Kind
-	Level     int    // title level (1..maxLevels); 0 for non-titles
-	DocTitle  bool   // first top-level title in the document (document title)
-	List      bool   // list item
-	ListText  string // text with the list marker stripped
-	ListLevel int    // list indent level, 0-based
+	Kind        Kind
+	Level       int    // title level (1..maxLevels); 0 for non-titles
+	DocTitle    bool   // first top-level title in the document (document title)
+	List        bool   // list item
+	ListText    string // text with the list marker stripped
+	ListLevel   int    // list indent level, 0-based
+	ListOrdered bool   // the list marker is a numbering form, not a bullet
 }
 
 // Position zones and repetition parameters (conservative values; see the
@@ -261,6 +262,7 @@ func Classify(pages [][]Line) [][]ClassifiedLine {
 				cl.Kind = KindBody
 				cl.List = true
 				cl.ListText = item
+				cl.ListOrdered = listMarkerOrdered(ln.Text)
 				switch {
 				case !prevList:
 					firstListX, cl.ListLevel = ln.X0, 0
@@ -409,6 +411,19 @@ func matchListItem(text string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// listMarkerOrdered reports whether the list marker at the start of text is a
+// numbering form (number/letter/CJK ordinal) rather than a bullet -- the same
+// rules matchListItem dispatches on.
+func listMarkerOrdered(text string) bool {
+	text = strings.TrimLeft(text, " \t")
+	for _, re := range []*regexp.Regexp{numItemRe, alphaItemRe, alphaDotRe, cjkItemRe} {
+		if loc := re.FindStringIndex(text); loc != nil && loc[0] == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // headingNumberLevel extracts the explicit heading-number depth:

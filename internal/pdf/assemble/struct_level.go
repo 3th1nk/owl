@@ -119,12 +119,14 @@ func ApplyStructLists(classified [][]ClassifiedLine, lists map[int64]syntax.List
 				continue
 			}
 			itemChars := map[int]int{}
+			itemOrdered := map[int]bool{}
 			total, listChars := 0, 0
 			for key, n := range cl.Marks {
 				total += n
 				if lm, ok := lists[key]; ok {
 					listChars += n
 					itemChars[lm.Item] += n
+					itemOrdered[lm.Item] = lm.Ordered
 				}
 			}
 			// Classify only with a majority of marked characters: a few list
@@ -161,6 +163,7 @@ func ApplyStructLists(classified [][]ClassifiedLine, lists map[int64]syntax.List
 			}
 			cl.List = true
 			cl.ListLevel = bestLevel
+			cl.ListOrdered = itemOrdered[bestItem]
 			if item, ok := matchListItem(cl.Text); ok {
 				cl.ListText = item
 			} else {
