@@ -81,7 +81,8 @@ with 98 per-page timeouts -- medium is dominated; small stays the default.
 Refreshed 2026-12-28 on the same Linux machine with the current code HEAD (alignment
 projection batches, Tagged PDF export, encryption tolerance, and the 2026-12-27 block-growth
 table-row merging included; PP-DocLayoutV2 layout model, small OCR tier, content_list output,
-4 workers, 3h11m): text **0.0773** / reading order **0.1909** / TEDS **0.7546** / structure
+4 workers, 3h11m; all 1651 pages evaluated, one page re-run after a concurrency-induced
+watchdog timeout): text **0.0772** / reading order **0.1906** / TEDS **0.7546** / structure
 **0.8440** / formula 0.7923. Against the 2026-12-26 V2 control under the same protocol
 (0.0768 / 0.1904 / 0.7341 / 0.8282) the table scores improve by +2.05 / +1.58 (the block-growth
 row merging batch landing on the full corpus), with text and reading order unchanged within
