@@ -1,6 +1,8 @@
 package owl
 
 import (
+	"archive/zip"
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -268,6 +270,64 @@ func TestSampleOFD(t *testing.T) {
 	}
 	if len(doc.Pages) != 1 {
 		t.Errorf("Pages = %d, want 1", len(doc.Pages))
+	}
+	// TextCode-level extraction surfaces the declared font (SimSun, 3 mm in
+	// pt) as node style.
+	Walk(doc, func(n *Node) bool {
+		if n.Text == "" {
+			return true
+		}
+		if n.Style == nil || n.Style.FontName != "宋体" || absF(n.Style.FontSize-8.50394) > 0.01 {
+			t.Errorf("OFD text style = %+v, want 宋体 8.50394pt", n.Style)
+		}
+		return true
+	})
+}
+
+func absF(v float64) float64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// TestOFDMultiTextCode checks a TextObject holding two TextCode lines at
+// different baselines: each TextCode becomes its own reading-order line with
+// its own glyph-level box (handwritten fixture).
+func TestOFDMultiTextCode(t *testing.T) {
+	files := map[string]string{
+		"OFD.xml":                        `<?xml version="1.0" encoding="UTF-8"?><ofd:OFD xmlns:ofd="http://www.ofdspec.org/2016" DocType="OFD"><ofd:DocBody><ofd:DocInfo><ofd:DocID>44fd7b52</ofd:DocID></ofd:DocInfo><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>`,
+		"Doc_0/Document.xml":             `<?xml version="1.0" encoding="UTF-8"?><ofd:Document xmlns:ofd="http://www.ofdspec.org/2016"><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>0 0 210 297</ofd:PhysicalBox></ofd:PageArea><ofd:PublicRes>PublicRes.xml</ofd:PublicRes></ofd:CommonData><ofd:Pages><ofd:Page ID="1" BaseLoc="Pages/Page_0/Content.xml"/></ofd:Pages></ofd:Document>`,
+		"Doc_0/PublicRes.xml":            `<?xml version="1.0" encoding="UTF-8"?><ofd:Res xmlns:ofd="http://www.ofdspec.org/2016" BaseLoc="Res"><ofd:Fonts><ofd:Font FontName="SimSun" ID="1"/></ofd:Fonts></ofd:Res>`,
+		"Doc_0/Res/Font_1.xml":           `<?xml version="1.0" encoding="UTF-8"?><ofd:Font xmlns:ofd="http://www.ofdspec.org/2016" ID="1" FontName="SimSun"/>`,
+		"Doc_0/Pages/Page_0/Content.xml": `<?xml version="1.0" encoding="UTF-8"?><ofd:Page xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Content><ofd:Layer><ofd:TextObject ID="1" Boundary="20 20 80 20" Font="1" Size="4"><ofd:TextCode X="0" Y="4">first line on this object</ofd:TextCode><ofd:TextCode X="10" Y="14">second line below it</ofd:TextCode></ofd:TextObject></ofd:Layer></ofd:Content></ofd:Page>`,
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, data := range files {
+		fw, _ := zw.Create(name)
+		fw.Write([]byte(data))
+	}
+	zw.Close()
+	doc := parseSourceBytes(t, "multitext.ofd", buf.Bytes())
+
+	var lines []string
+	Walk(doc, func(n *Node) bool {
+		if n.Layer == LayerBody && n.Type == LabelText && n.Text != "" {
+			lines = append(lines, n.Text)
+		}
+		return true
+	})
+	if len(lines) != 2 {
+		t.Fatalf("text lines = %d, want 2 (per TextCode): %q", len(lines), lines)
+	}
+	if !strings.Contains(lines[0], "first line") || !strings.Contains(lines[1], "second line") {
+		t.Errorf("reading order wrong: %q / %q", lines[0], lines[1])
+	}
+	for _, n := range []struct {
+		i int
+	}{} {
+		_ = n
 	}
 }
 

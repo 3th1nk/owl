@@ -45,7 +45,7 @@ Password-protected files decrypt with `WithPassword` / `-password`. OOXML packag
 | EML | RFC 2047 header decoding, subject as title, HTML preferred with plain-text fallback; attachments (attachment disposition and attached RFC822 messages) register as media with notes-layer entries |
 | EPUB | Container/OPF manifest and spine order, hidden spine items skipped, navigation, images, footnotes/endnotes, SVG spine extraction |
 | ODF (ODT/ODS/ODP) | Headings, lists, tables with spans and merged cells, rich text/paragraph styles, images, footnotes, master-page headers/footers, hidden sheets/pages filtering, MathML formulas converted to LaTeX, annotations, chart data tables, master-page print geometry as page facts (ODP: per slide; ODT: explicit `odf.page_break` breaks) |
-| OFD | Text objects clustered into lines, image objects with resource resolution, vector line segments recovered into ruled tables, XYCut++ reading order |
+| OFD | TextCode-level text placement (glyph-origin boxes, DeltaX widths, font name and size as node style), multi-line TextObjects split per TextCode, image objects with resource resolution, vector line segments recovered into ruled tables, XYCut++ reading order |
 | TXT / CSV / TSV | Plain text and delimited tables |
 
 ### Images

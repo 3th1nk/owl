@@ -793,10 +793,12 @@ func ofdLogicalCells(xs, ys []float64, lines []ofdAxisLine) ([]ofdTableCell, boo
 }
 
 type ofdTextLine struct {
-	box    ofdBox
-	hasBox bool
-	text   string
-	order  int
+	box      ofdBox
+	hasBox   bool
+	text     string
+	order    int
+	fontName string
+	fontPt   float64
 }
 
 type ofdTable struct {
@@ -978,7 +980,7 @@ func ofdBuildRawLines(items []ofdTextItem) []ofdTextLine {
 		if text == "" {
 			continue
 		}
-		line := ofdTextLine{text: text, order: len(out)}
+		line := ofdTextLine{text: text, order: len(out), fontName: it.fontName, fontPt: it.fontPt}
 		if it.w > 0 && it.h > 0 {
 			line.box = ofdBox{x0: it.x, y0: it.y, x1: it.x + it.w, y1: it.y + it.h}
 			line.hasBox = true
@@ -1071,6 +1073,12 @@ func ofdMergeVisualLines(lines []ofdTextLine) []ofdTextLine {
 				assembled.box = ofdBoxUnion(assembled.box, cur.box)
 				if cur.order < assembled.order {
 					assembled.order = cur.order
+				}
+				if assembled.fontName == "" {
+					assembled.fontName = cur.fontName
+				}
+				if assembled.fontPt == 0 {
+					assembled.fontPt = cur.fontPt
 				}
 			} else {
 				out = append(out, *assembled)

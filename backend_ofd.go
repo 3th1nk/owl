@@ -15,6 +15,8 @@ import (
 type ofdTextItem struct {
 	x, y, w, h float64
 	text       string
+	fontName   string
+	fontPt     float64
 }
 
 // ofdImageItem is the layout and resource ID of one ImageObject on a page.
@@ -69,6 +71,7 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 			baseDir = ""
 		}
 		resources := ofdLoadResources(z, docTree, baseDir)
+		fonts := ofdLoadFonts(z, docTree, baseDir)
 		templates := map[string]string{}
 		var pageW, pageH float64
 		if common := findODFChild(docTree, "CommonData"); common != nil {
@@ -146,15 +149,55 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 			_ = err
 			var items []ofdTextItem
 			for _, obj := range tree.Descendants("TextObject") {
-				text := ofdObjectText(obj)
-				if text == "" {
-					continue
-				}
-				it := ofdTextItem{text: text}
+				bx, by, bw, bh := 0.0, 0.0, 0.0, 0.0
 				if nums := parseOFDFloats(obj.Attr("Boundary")); len(nums) >= 4 {
-					it.x, it.y, it.w, it.h = nums[0], nums[1], nums[2], nums[3]
+					bx, by, bw, bh = nums[0], nums[1], nums[2], nums[3]
 				}
-				items = append(items, it)
+				fontMM := 0.0
+				if v, ok := parseOFDFFloat1(obj.Attr("Size")); ok && v > 0 {
+					fontMM = v // millimetres, same unit as the boundary
+				}
+				fontPt := fontMM * mmToPt
+				fontName := ""
+				if id, err := strconv.Atoi(strings.TrimSpace(obj.Attr("Font"))); err == nil {
+					fontName = fonts[id]
+				}
+				for _, tc := range obj.Descendants("TextCode") {
+					text := strings.TrimSpace(tc.DeepText())
+					if text == "" {
+						continue
+					}
+					it := ofdTextItem{text: text, fontName: fontName, fontPt: fontPt}
+					x, y := 0.0, 0.0
+					if v, ok := parseOFDFFloat1(tc.Attr("X")); ok {
+						x = v
+					}
+					if v, ok := parseOFDFFloat1(tc.Attr("Y")); ok {
+						y = v
+					}
+					// Glyph-level placement: the TextCode origin is relative to
+					// the object boundary and its Y is the baseline, so the
+					// line box spans one font height above the baseline. Width
+					// comes from the DeltaX run when declared, else the rest of
+					// the boundary.
+					x0 := math.Max(bx, math.Min(bx+x, bx+bw))
+					if fontMM > 0 && by+y-fontMM >= by {
+						it.y, it.h = by+y-fontMM, fontMM
+					} else {
+						it.y, it.h = by, bh
+					}
+					it.x, it.w = x0, math.Max(bx+bw-x0, 0.1)
+					if deltas := parseOFDFloats(tc.Attr("DeltaX")); len(deltas) > 0 {
+						sum := 0.0
+						for _, d := range deltas {
+							sum += math.Abs(d)
+						}
+						if sum > 0 {
+							it.w = math.Min(sum, math.Max(bx+bw-x0, sum))
+						}
+					}
+					items = append(items, it)
+				}
 			}
 			contentCache[p] = items
 			return items
@@ -232,17 +275,6 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 	return nil
 }
 
-// ofdObjectText extracts the text of all TextCode elements in a TextObject (multiple lines joined with newline).
-func ofdObjectText(obj *ooxml.TreeNode) string {
-	var parts []string
-	for _, tc := range obj.Descendants("TextCode") {
-		if t := strings.TrimSpace(tc.DeepText()); t != "" {
-			parts = append(parts, t)
-		}
-	}
-	return strings.Join(parts, "\n")
-}
-
 // ofdProjectPage projects a page's text lines, border tables and images to IR
 // nodes in XYCut reading order: tables consume text lines inside their bounding
 // boxes; remaining lines/images/tables are sorted together.
@@ -285,6 +317,9 @@ func ofdProjectPage(doc *Document, ctx context.Context, store ResourceStore, z *
 			n.Layer = LayerBody
 			n.Type = LabelText
 			n.Text = line.text
+			if line.fontPt > 0 || line.fontName != "" {
+				n.Style = &Style{FontName: line.fontName, FontSize: line.fontPt}
+			}
 			prov := Provenance{Page: pageNo}
 			if line.hasBox {
 				prov.BBox = ofdProvBox(line.box)
@@ -364,6 +399,45 @@ func ofdLoadResources(z *zipPackage, docTree *ooxml.TreeNode, baseDir string) ma
 // ofdEmitPicture emits a page picture node: media is deduplicated by package
 // path, bytes are written to ResourceStore, and the node carries the page number
 // and Boundary bounding box (mm -> pt).
+// ofdLoadFonts parses the PublicRes/DocumentRes font tables (same layout as
+// the multimedia resources) and returns Font ID -> FontName.
+func ofdLoadFonts(z *zipPackage, docTree *ooxml.TreeNode, baseDir string) map[int]string {
+	out := map[int]string{}
+	common := findODFChild(docTree, "CommonData")
+	if common == nil {
+		return out
+	}
+	for _, tag := range []string{"PublicRes", "DocumentRes"} {
+		el := findODFChild(common, tag)
+		if el == nil {
+			continue
+		}
+		loc := strings.TrimSpace(el.DeepText())
+		if loc == "" {
+			continue
+		}
+		resPath := normalizeZipName(path.Join(baseDir, strings.TrimPrefix(loc, "/")))
+		raw, err := z.Read(resPath)
+		if err != nil {
+			continue
+		}
+		tree, _ := ooxml.ParseTree(decodeXMLCharset(raw))
+		if tree == nil {
+			continue
+		}
+		for _, f := range tree.Descendants("Font") {
+			id, err := strconv.Atoi(strings.TrimSpace(f.Attr("ID")))
+			if err != nil {
+				continue
+			}
+			if name := strings.TrimSpace(f.Attr("FontName")); name != "" && out[id] == "" {
+				out[id] = name
+			}
+		}
+	}
+	return out
+}
+
 func ofdEmitPicture(doc *Document, ctx context.Context, store ResourceStore, z *zipPackage, mediaIdx map[string]int, it ofdImageItem, resources map[int]string, pageNo int) {
 	part, ok := resources[it.resID]
 	if !ok || part == "" {
@@ -398,6 +472,14 @@ func ofdEmitPicture(doc *Document, ctx context.Context, store ResourceStore, z *
 }
 
 // parseOFDFloats parses a space-separated float list from an OFD attribute.
+// parseOFDFFloat1 parses a single float attribute value.
+func parseOFDFFloat1(s string) (float64, bool) {
+	if nums := parseOFDFloats(s); len(nums) >= 1 {
+		return nums[0], true
+	}
+	return 0, false
+}
+
 func parseOFDFloats(s string) []float64 {
 	fields := strings.Fields(s)
 	out := make([]float64, 0, len(fields))
