@@ -11,10 +11,15 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime/debug"
 
 	"github.com/3th1nk/owl"
 	"github.com/3th1nk/owl/ocr"
 )
+
+// version is stamped at release builds via -ldflags -X; "devel" means a
+// source build, where the toolchain-recorded VCS revision is reported instead.
+var version = "devel"
 
 func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "models" {
@@ -42,11 +47,17 @@ func runParse(args []string) {
 	deskew := fs.Bool("deskew", false, "deskew small-angle scanned pages (projection method, detects within ±5°, rotates only above 0.3°)")
 	pages := fs.String("pages", "", "PDF page selection (e.g. 1,3-5, 1-based original page numbers; only selected pages are parsed, IR page numbers are not reordered)")
 	pdfFont := fs.String("pdf-font", "", "CJK font for PDF export (TrueType path; required when the document contains non-Latin text; embedded as a glyph subset on export)")
+	showVersion := fs.Bool("version", false, "print version and exit")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nModel management:\n  owl models download|use|ls|rm    optional OCR/layout/formula model profiles (see 'owl models -h' and docs/models.md)\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
+
+	if *showVersion {
+		fmt.Println(versionLine())
+		return
+	}
 
 	if fs.NArg() != 1 {
 		fs.Usage()
@@ -196,6 +207,39 @@ func runParse(args []string) {
 	if err := os.WriteFile(*out, data, 0o644); err != nil {
 		fmt.Fprintf(os.Stderr, "owl: write output: %v\n", err)
 		os.Exit(1)
+	}
+}
+
+// versionLine reports the build identity: a release stamp when the binary was
+// built with -ldflags -X, otherwise the toolchain-recorded VCS revision (no
+// tags required).
+func versionLine() string {
+	rev, when := "", ""
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range bi.Settings {
+			switch s.Key {
+			case "vcs.revision":
+				rev = s.Value
+			case "vcs.time":
+				when = s.Value
+			}
+		}
+	}
+	return versionLineFrom(version, rev, when)
+}
+
+func versionLineFrom(v, rev, when string) string {
+	switch {
+	case v != "devel":
+		return "owl version " + v
+	case rev != "":
+		line := "owl devel (commit " + rev
+		if when != "" {
+			line += ", built " + when
+		}
+		return line + ")"
+	default:
+		return "owl devel"
 	}
 }
 

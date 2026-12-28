@@ -160,7 +160,9 @@ if err := owl.PDF(doc, &buf, owl.WithPDFFont("NotoSansSC-Regular.ttf")); err != 
 ### Command line
 
 ```sh
-go install github.com/3th1nk/owl/cmd/owl@latest
+# OCR performance requires the SIMD kernels; without the experiment the CLI
+# builds fine but OCR inference runs 1-2 orders of magnitude slower.
+GOEXPERIMENT=simd go install github.com/3th1nk/owl/cmd/owl@latest
 
 owl -format md report.pdf > report.md
 owl -format content_list -ocr -layout-model-dir ./layout scan.pdf > blocks.json
