@@ -83,6 +83,12 @@ spans, attachments).
 
 `Style` carries typography when the source provides it (font name/size, bold,
 italic, underline, strike, vertical align, color, highlight, alignment).
+Paragraph alignment (`Align`: left/center/right/justify) is populated by the
+DOCX (`w:jc`, direct or through the basedOn style chain), PPTX (`a:pPr/@algn`,
+only when joined paragraphs agree), ODF (`fo:text-align` through the parent
+style chain) and HTML (inline `text-align` or the legacy `align` attribute)
+producers; `start`/`end` map to left/right (LTR default) and distributed
+alignment is dropped.
 
 ## Tables
 

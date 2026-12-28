@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/3th1nk/owl/internal/detect"
 	"github.com/3th1nk/owl/internal/ooxml/encrypt"
@@ -118,6 +119,26 @@ func ctxErr(ctx context.Context) error {
 		return fmt.Errorf("parse aborted: %w", err)
 	}
 	return nil
+}
+
+// alignStyle maps a source alignment token to the IR Align constant (empty
+// when the value has no IR equivalent). OOXML w:jc and CSS / ODF
+// fo:text-align share the left/right/center/start/end/justify vocabulary
+// (w:jc spells justify as "both"), PPTX a:pPr uses l/ctr/r/just. Logical
+// start/end map to left/right (LTR mainstream default; RTL documents are out
+// of scope). Distributed alignment has no IR equivalent and is dropped.
+func alignStyle(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "left", "start", "l":
+		return AlignLeft
+	case "center", "ctr":
+		return AlignCenter
+	case "right", "end", "r":
+		return AlignRight
+	case "justify", "both", "just":
+		return AlignJustify
+	}
+	return ""
 }
 
 // newRoot creates the root virtual container node. The root's Parent points to

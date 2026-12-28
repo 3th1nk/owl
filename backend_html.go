@@ -47,7 +47,12 @@ func parseHTMLWith(ctx context.Context, doc *Document, data []byte, parent NodeI
 	// body extraction then no longer sees these subtrees.
 	notes := collectHTMLNotes(parsed)
 
-	h := &htmlParser{doc: doc, ctx: ctx}
+	// Alignment is style info: readability's _cleanStyles strips style/align
+	// (presentational attributes) from the extraction clone, so record it from
+	// the pristine DOM before extraction and look it up by path at projection.
+	aligns := collectHTMLAligns(parsed)
+
+	h := &htmlParser{doc: doc, ctx: ctx, aligns: aligns}
 	if len(media) > 0 && media[0] != nil {
 		h.media = media[0]
 	}
@@ -372,6 +377,7 @@ type htmlParser struct {
 	doc         *Document
 	mode        string
 	originPaths map[*xhtml.Node]string
+	aligns      map[string]string // DOM path -> alignment, read from the pristine tree before extraction
 	media       *htmlMedia
 	ctx         context.Context
 	err         error // cancellation error (first)
@@ -464,6 +470,9 @@ func (h *htmlParser) blockNode(n *xhtml.Node, parent NodeID) {
 		}
 		node.Level = level
 		node.Text = strings.TrimSpace(h.inlineText(n, node.ID))
+		if a := h.nodeAlign(n); a != "" {
+			node.Style = &Style{Align: a}
+		}
 		return
 	}
 
@@ -472,6 +481,9 @@ func (h *htmlParser) blockNode(n *xhtml.Node, parent NodeID) {
 		node := h.newBlockNode(parent, n)
 		node.Type = LabelText
 		node.Text = strings.TrimSpace(h.inlineText(n, node.ID))
+		if a := h.nodeAlign(n); a != "" {
+			node.Style = &Style{Align: a}
+		}
 
 	case "ul", "ol":
 		node := h.newBlockNode(parent, n)
@@ -487,6 +499,9 @@ func (h *htmlParser) blockNode(n *xhtml.Node, parent NodeID) {
 		// children (nested lists etc.) -- inline content is already in the text
 		// and is not converted again.
 		node.Text = strings.TrimSpace(h.listItemText(n, node.ID))
+		if a := h.nodeAlign(n); a != "" {
+			node.Style = &Style{Align: a}
+		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			if c.Type == xhtml.ElementNode && (blockTags[c.Data] || htmlHeadingLevel(c.Data) > 0) {
 				h.blockNode(c, node.ID)
@@ -532,6 +547,64 @@ func (h *htmlParser) blockNode(n *xhtml.Node, parent NodeID) {
 		node.Type = LabelText
 		node.Text = strings.TrimSpace(h.inlineText(n, node.ID))
 	}
+}
+
+// htmlCSSProp extracts a property value from an element's inline style
+// attribute (simple declaration split, no cascade); trimmed value, empty when
+// absent.
+func htmlCSSProp(n *xhtml.Node, prop string) string {
+	style := htmlextract.Attr(n, "style")
+	if style == "" {
+		return ""
+	}
+	for _, decl := range strings.Split(style, ";") {
+		k, v, ok := strings.Cut(decl, ":")
+		if ok && strings.EqualFold(strings.TrimSpace(k), prop) {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// htmlTextAlign resolves a block element's alignment: inline style text-align
+// first, then the legacy align attribute; empty when undeclared or unmapped.
+func htmlTextAlign(n *xhtml.Node) string {
+	if v := htmlCSSProp(n, "text-align"); v != "" {
+		if a := alignStyle(v); a != "" {
+			return a
+		}
+	}
+	return alignStyle(htmlextract.Attr(n, "align"))
+}
+
+// collectHTMLAligns records block elements' resolved alignment by DOM path
+// from the pristine tree (headings, paragraphs, containers, and list items;
+// table cells are not projected as styled nodes).
+func collectHTMLAligns(root *xhtml.Node) map[string]string {
+	m := map[string]string{}
+	var walk func(*xhtml.Node)
+	walk = func(n *xhtml.Node) {
+		if n.Type == xhtml.ElementNode &&
+			(blockTags[n.Data] || n.Data == "li" || htmlHeadingLevel(n.Data) > 0) {
+			if a := htmlTextAlign(n); a != "" {
+				m[htmlextract.DOMPath(n)] = a
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(root)
+	return m
+}
+
+// nodeAlign looks up a block element's alignment recorded from the pristine
+// DOM (empty when unrecorded).
+func (h *htmlParser) nodeAlign(n *xhtml.Node) string {
+	if h.aligns == nil {
+		return ""
+	}
+	return h.aligns[h.domPathOf(n)]
 }
 
 // hasHTMLBlockChild reports whether an element has block-level children.

@@ -42,8 +42,9 @@ func (s *Shape) IsTitle() bool {
 // Para is a text box paragraph.
 type Para struct {
 	Text   string
-	Bullet bool // a:buChar / a:buAutoNum present
-	Level  int  // indentation level, 0-based
+	Bullet bool   // a:buChar / a:buAutoNum present
+	Level  int    // indentation level, 0-based
+	Align  string // raw a:pPr algn val ("" when undeclared; mapped to IR Align by the projector)
 }
 
 // TCell is a table cell: gridSpan and hMerge/vMerge merge flags.

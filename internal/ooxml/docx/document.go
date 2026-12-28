@@ -14,6 +14,7 @@ type Para struct {
 	NumID   int    // numbering definition ID; -1 means not a list item
 	Level   int    // list level, default 0
 	Marker  string // numbering label ("1.", "a)", "1.1."); empty for bullets/unnumbered
+	Align   string // raw w:jc val ("" when undeclared; mapped to IR Align by the projector)
 	Formula bool   // whole paragraph is a standalone OMML formula (Text is LaTeX source without $$ delimiters)
 	Images  []string
 	Links   []string
@@ -322,12 +323,15 @@ func readPara(n *ooxml.TreeNode, rels ooxml.Rels, r *docReader) *Para {
 	return para
 }
 
-// readPPr parses the minimal paragraph properties: pStyle and numPr;
+// readPPr parses the minimal paragraph properties: pStyle, numPr, and jc;
 // outlineLvl is not handled here (headings are decided via styles), and
 // numbering references record numId and ilvl.
 func readPPr(ppr *ooxml.TreeNode, para *Para) {
 	if style := ppr.Child("pStyle"); style != nil {
 		para.StyleID = style.Attr("val")
+	}
+	if jc := ppr.Child("jc"); jc != nil {
+		para.Align = jc.Attr("val")
 	}
 	if numPr := ppr.Child("numPr"); numPr != nil {
 		numID := -1

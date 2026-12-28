@@ -177,6 +177,9 @@ func readParagraphs(txBody *ooxml.TreeNode) []Para {
 						para.Level = 0
 					}
 				}
+				if algn := el.Attr("algn"); algn != "" {
+					para.Align = algn
+				}
 				for _, c := range el.Children {
 					switch c.Name {
 					case "buChar", "buAutoNum":

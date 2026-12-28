@@ -180,6 +180,36 @@ func (c *pdfRunCtx) placeText(b *strings.Builder, text, fontRes string, lat *fon
 	return cur
 }
 
+// placeTextJustify emits a justified line: the leftover width (avail minus the
+// natural line width) is distributed over the line's spaces by positioning
+// each word segment; a line without spaces (pure CJK) or one that already
+// fills the width falls back to plain left-aligned placement. Returns the
+// ending x.
+func (c *pdfRunCtx) placeTextJustify(b *strings.Builder, text, fontRes string, lat *font.Widths, size, x, y, avail float64) float64 {
+	lineW := c.runWidth([]rune(text), lat, size)
+	spaces := strings.Count(text, " ")
+	if spaces == 0 || lineW >= avail-0.01 {
+		return c.placeText(b, text, fontRes, lat, size, x, y, false)
+	}
+	gap := (avail - lineW) / float64(spaces)
+	runes := []rune(text)
+	cur := x
+	start := 0
+	for i := 0; i < len(runes); i++ {
+		if runes[i] == ' ' {
+			if i > start {
+				cur = c.placeText(b, string(runes[start:i]), fontRes, lat, size, cur, y, false)
+				cur += gap // the separating space plus its share of the stretch
+			}
+			start = i + 1
+		}
+	}
+	if start < len(runes) {
+		cur = c.placeText(b, string(runes[start:]), fontRes, lat, size, cur, y, false)
+	}
+	return cur
+}
+
 // pdfImage is an embedded image payload.
 type pdfImage struct {
 	name  string

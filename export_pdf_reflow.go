@@ -137,6 +137,7 @@ func (f *pdfReflow) heading(n *Node) {
 	size := pdfHeadingSizes[lvl-1]
 	lead := size * 1.3
 	lines := pdfWrapLines(f.rc, text, f.rc.bold, size, f.width)
+	align := nodeAlign(n)
 	if f.top > f.margin+0.01 {
 		f.top += size * 0.5
 	}
@@ -149,7 +150,15 @@ func (f *pdfReflow) heading(n *Node) {
 				outlined = true
 				f.outlines = append(f.outlines, pdfOutline{level: lvl, title: pdfOutlineTitle(text), page: f.idx, y: f.pageH - f.top})
 			}
-			f.drawLine(line, f.rc.bold, "/F2", size, f.margin, true)
+			x := f.margin
+			if align == AlignCenter || align == AlignRight {
+				w := f.rc.runWidth([]rune(line), f.rc.bold, size)
+				x = f.margin + (f.width-w)/2
+				if align == AlignRight {
+					x = f.margin + f.width - w
+				}
+			}
+			f.drawLine(line, f.rc.bold, "/F2", size, x, true)
 		}
 		f.top += lead
 	}
@@ -161,23 +170,40 @@ func (f *pdfReflow) heading(n *Node) {
 
 // paragraph lays out a body paragraph (auto wrap, small space after); a
 // single hyperlink target on the node becomes a link annotation over the
-// whole paragraph block.
+// whole paragraph block, and Style.Align drives center/right/justify
+// placement (justify stretches every line except the last; lines without
+// spaces fall back to left alignment).
 func (f *pdfReflow) paragraph(n *Node) {
 	text := strings.Trim(n.Text, " \t\r\n")
 	if text == "" {
 		return
 	}
+	align := nodeAlign(n)
 	startTop := f.top
 	firstPage := -1
 	lead := pdfBodySize * pdfBodyLead
 	lines := pdfWrapLines(f.rc, text, f.rc.latin, pdfBodySize, f.width)
-	for _, line := range lines {
+	last := len(lines) - 1
+	for i, line := range lines {
 		f.ensure(lead)
 		if firstPage < 0 {
 			firstPage = f.idx
 		}
 		if line != "" {
-			f.drawLine(line, f.rc.latin, "/F1", pdfBodySize, f.margin, false)
+			switch {
+			case align == AlignCenter || align == AlignRight:
+				w := f.rc.runWidth([]rune(line), f.rc.latin, pdfBodySize)
+				x := f.margin + (f.width-w)/2
+				if align == AlignRight {
+					x = f.margin + f.width - w
+				}
+				f.drawLine(line, f.rc.latin, "/F1", pdfBodySize, x, false)
+			case align == AlignJustify && i < last:
+				base := f.pageH - (f.top + pdfBodySize*0.8)
+				f.rc.placeTextJustify(&f.pages[f.idx].content, line, "/F1", f.rc.latin, pdfBodySize, f.margin, base, f.width)
+			default:
+				f.drawLine(line, f.rc.latin, "/F1", pdfBodySize, f.margin, false)
+			}
 		}
 		f.top += lead
 	}
@@ -185,6 +211,15 @@ func (f *pdfReflow) paragraph(n *Node) {
 	if len(n.Links) == 1 && firstPage >= 0 {
 		f.annots = append(f.annots, pdfAnnot{page: firstPage, rect: [4]float64{f.margin, f.pageH - f.top, f.margin + f.width, f.pageH - startTop}, uri: n.Links[0]})
 	}
+}
+
+// nodeAlign returns the node's horizontal alignment from Style.Align ("" =
+// left/default).
+func nodeAlign(n *Node) string {
+	if n != nil && n.Style != nil {
+		return n.Style.Align
+	}
+	return ""
 }
 
 // list lays out a list container: each item has a marker and hanging indent,
@@ -211,7 +246,7 @@ func (f *pdfReflow) list(g *Node, level int) {
 			marker = "•"
 		}
 		if cn.Type == LabelListItem || cn.Text != "" {
-			f.listItem(marker, cn.Text, cn.Links, level)
+			f.listItem(marker, cn.Text, cn.Links, nodeAlign(cn), level)
 		}
 		for _, gc := range cn.Children {
 			gcn := f.doc.Node(gc)
@@ -229,8 +264,9 @@ func (f *pdfReflow) list(g *Node, level int) {
 
 // listItem lays out a single list item: marker at the left edge of the first
 // line, wrapped and continuation lines align with the text start; a single
-// hyperlink target covers the item's text block.
-func (f *pdfReflow) listItem(marker, text string, links []string, level int) {
+// hyperlink target covers the item's text block, and center/right alignment
+// applies to the text area (justify falls back to left).
+func (f *pdfReflow) listItem(marker, text string, links []string, align string, level int) {
 	size := pdfBodySize
 	lead := size * pdfBodyLead
 	indent := float64(level) * 18
@@ -256,7 +292,15 @@ func (f *pdfReflow) listItem(marker, text string, links []string, level int) {
 			f.drawLine(marker, f.rc.latin, "/F1", size, x, false)
 		}
 		if line != "" {
-			f.drawLine(line, f.rc.latin, "/F1", size, textX, false)
+			tx := textX
+			if align == AlignCenter || align == AlignRight {
+				w := f.rc.runWidth([]rune(line), f.rc.latin, size)
+				tx = textX + (avail-w)/2
+				if align == AlignRight {
+					tx = textX + avail - w
+				}
+			}
+			f.drawLine(line, f.rc.latin, "/F1", size, tx, false)
 		}
 		f.top += lead
 	}

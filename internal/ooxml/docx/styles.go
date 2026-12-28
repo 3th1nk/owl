@@ -21,9 +21,10 @@ type Styles struct {
 // styleDef is a paragraph style's numbering reference and inheritance chain.
 type styleDef struct {
 	basedOn  string
-	numID    int  // numbering definition ID from style numPr; -1 if none
-	ilvl     int  // level from style numPr, default 0 (inherited independently of numId)
-	hasNumPr bool // whether the style itself has numPr (its ilvl applies locally)
+	align    string // raw w:jc val from the style's pPr ("" when undeclared)
+	numID    int    // numbering definition ID from style numPr; -1 if none
+	ilvl     int    // level from style numPr, default 0 (inherited independently of numId)
+	hasNumPr bool   // whether the style itself has numPr (its ilvl applies locally)
 }
 
 // ReadStyles parses styles.xml: tries word/styles.xml first, then the target of
@@ -78,6 +79,9 @@ func (s *Styles) parse(data []byte) {
 					}
 					level = v
 				}
+			}
+			if jc := ppr.Child("jc"); jc != nil {
+				def.align = jc.Attr("val")
 			}
 			if numPr := ppr.Child("numPr"); numPr != nil {
 				def.hasNumPr = true
@@ -144,6 +148,25 @@ func (s *Styles) StyleNumbering(styleID string) (numID, ilvl int) {
 		id = def.basedOn
 	}
 	return -1, 0
+}
+
+// StyleAlign resolves a style's paragraph alignment: walks the basedOn chain,
+// taking the nearest w:jc declaration; empty when undeclared anywhere on the
+// chain. Stops on cycles or more than 16 levels.
+func (s *Styles) StyleAlign(styleID string) string {
+	seen := map[string]bool{}
+	for id, depth := styleID, 0; id != "" && !seen[id] && depth < 16; depth++ {
+		seen[id] = true
+		def, ok := s.defs[id]
+		if !ok {
+			break
+		}
+		if def.align != "" {
+			return def.align
+		}
+		id = def.basedOn
+	}
+	return ""
 }
 
 // builtinHeadingLevel matches craft's built-in style name logic:

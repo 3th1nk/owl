@@ -108,6 +108,9 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 		n.Type = LabelTitle
 		n.Level = 1
 		n.Text = text
+		if a := uniformAlign(sh.Paras); a != "" {
+			n.Style = &Style{Align: a}
+		}
 		pj.doc.AddChild(pj.parent, id)
 		return
 	}
@@ -116,6 +119,7 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 	// (consecutive ones share one container), the rest merge into one body node.
 	var list NodeID
 	var plain []string
+	var plainParas []pptx.Para
 	for _, para := range sh.Paras {
 		if strings.TrimSpace(para.Text) == "" {
 			continue
@@ -127,6 +131,7 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 			pj.listItem(list, para)
 		} else {
 			plain = append(plain, para.Text)
+			plainParas = append(plainParas, para)
 		}
 	}
 	if len(plain) > 0 {
@@ -135,8 +140,33 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 		n.Layer = LayerBody
 		n.Type = LabelText
 		n.Text = strings.Join(plain, "\n")
+		if a := uniformAlign(plainParas); a != "" {
+			n.Style = &Style{Align: a}
+		}
 		pj.doc.AddChild(pj.parent, id)
 	}
+}
+
+// uniformAlign returns the common IR alignment when every non-empty paragraph
+// declares the same one; empty when none declares alignment or the values
+// differ (a joined node cannot express per-paragraph alignment).
+func uniformAlign(paras []pptx.Para) string {
+	var out string
+	for _, p := range paras {
+		if strings.TrimSpace(p.Text) == "" {
+			continue
+		}
+		a := alignStyle(p.Align)
+		if a == "" {
+			continue
+		}
+		if out == "" {
+			out = a
+		} else if out != a {
+			return ""
+		}
+	}
+	return out
 }
 
 // newList creates a list container under the current slide.
@@ -159,6 +189,9 @@ func (pj *pptxProjector) listItem(list NodeID, para pptx.Para) {
 	n.Text = para.Text
 	if para.Level > 0 {
 		n.Attrs = Attrs{"pptx.level": para.Level}
+	}
+	if a := alignStyle(para.Align); a != "" {
+		n.Style = &Style{Align: a}
 	}
 	pj.doc.AddChild(list, id)
 }

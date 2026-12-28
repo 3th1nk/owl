@@ -75,6 +75,12 @@ func (pj *docxProjector) para(p *docx.Para, index int) {
 		return
 	}
 
+	// Paragraph alignment: direct w:jc first, then the basedOn style chain.
+	align := alignStyle(p.Align)
+	if align == "" {
+		align = alignStyle(pj.styles.StyleAlign(p.StyleID))
+	}
+
 	// Heading detection: style outline level (0-based) -> IR Level + 1. Numbered
 	// headings merge the label into the heading text (docling semantics: the
 	// number is part of the heading itself).
@@ -82,7 +88,7 @@ func (pj *docxProjector) para(p *docx.Para, index int) {
 		if p.Marker != "" {
 			text = p.Marker + " " + text
 		}
-		pj.heading(text, level+1, index)
+		pj.heading(text, level+1, index, align)
 		return
 	}
 	if p.Formula && !p.IsListItem() {
@@ -90,17 +96,17 @@ func (pj *docxProjector) para(p *docx.Para, index int) {
 		return
 	}
 	if p.IsListItem() {
-		pj.listItem(text, p.Level, p.Marker, index)
+		pj.listItem(text, p.Level, p.Marker, index, align)
 		return
 	}
 	if p.Marker != "" {
 		text = p.Marker + " " + text
 	}
-	pj.textBlock(text, p, index)
+	pj.textBlock(text, p, index, align)
 }
 
 // heading projects a heading node.
-func (pj *docxProjector) heading(text string, level, index int) {
+func (pj *docxProjector) heading(text string, level, index int, align string) {
 	pj.currentList = 0
 	id := pj.doc.NewNode()
 	n := pj.doc.Node(id)
@@ -112,6 +118,9 @@ func (pj *docxProjector) heading(text string, level, index int) {
 	}
 	n.Level = level
 	n.Text = text
+	if align != "" {
+		n.Style = &Style{Align: align}
+	}
 	n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: anchorAt(index)}}}}
 	pj.doc.AddChild(pj.doc.Root, id)
 }
@@ -119,7 +128,7 @@ func (pj *docxProjector) heading(text string, level, index int) {
 // listItem projects a list item: consecutive items share one container; when
 // ordered (real numbering) vs unordered (bullet) changes, start a new container --
 // under Word semantics they are distinct lists.
-func (pj *docxProjector) listItem(text string, level int, marker string, index int) {
+func (pj *docxProjector) listItem(text string, level int, marker string, index int, align string) {
 	ordered := marker != ""
 	if pj.currentList != 0 {
 		if was, _ := pj.doc.Node(pj.currentList).Attrs["md.ordered"].(bool); was != ordered {
@@ -152,6 +161,9 @@ func (pj *docxProjector) listItem(text string, level int, marker string, index i
 	if marker != "" {
 		n.Attrs["docx.marker"] = marker
 	}
+	if align != "" {
+		n.Style = &Style{Align: align}
+	}
 	n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: anchorAt(index)}}}}
 	pj.doc.AddChild(pj.currentList, id)
 }
@@ -169,13 +181,16 @@ func (pj *docxProjector) formulaBlock(latex string, index int) {
 }
 
 // textBlock projects a body text paragraph (including images).
-func (pj *docxProjector) textBlock(text string, p *docx.Para, index int) {
+func (pj *docxProjector) textBlock(text string, p *docx.Para, index int, align string) {
 	pj.currentList = 0
 	id := pj.doc.NewNode()
 	n := pj.doc.Node(id)
 	n.Layer = LayerBody
 	n.Type = LabelText
 	n.Text = text
+	if align != "" {
+		n.Style = &Style{Align: align}
+	}
 	if len(p.Links) > 0 {
 		n.Links = append([]string(nil), p.Links...)
 	}

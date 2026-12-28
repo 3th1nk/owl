@@ -67,9 +67,10 @@ func (p odfTextProps) toStyle() *Style {
 type odfStyleDef struct {
 	parent       string
 	text         odfTextProps
-	breakBefore  bool  // paragraph style declares fo:break-before="page"
-	tableDisplay *bool // table style display switch; nil when undeclared
-	pageVisible  *bool // drawing-page style visibility switch; nil when undeclared
+	align        string // raw fo:text-align from paragraph-properties ("" when undeclared)
+	breakBefore  bool   // paragraph style declares fo:break-before="page"
+	tableDisplay *bool  // table style display switch; nil when undeclared
+	pageVisible  *bool  // drawing-page style visibility switch; nil when undeclared
 }
 
 // odfStyles collects style definitions from content.xml/styles.xml and resolves inheritance chains.
@@ -107,6 +108,9 @@ func collectODFStyles(root *ooxml.TreeNode, s *odfStyles) {
 			if pp := st.Child("paragraph-properties"); pp != nil {
 				if strings.EqualFold(strings.TrimSpace(pp.Attr("break-before")), "page") {
 					d.breakBefore = true
+				}
+				if v := pp.Attr("text-align"); v != "" {
+					d.align = v
 				}
 			}
 		}
@@ -218,6 +222,28 @@ func (s *odfStyles) textProps(family, name string) odfTextProps {
 	return p
 }
 
+// paraAlign resolves a paragraph style's alignment: walks the parent chain,
+// taking the nearest fo:text-align declaration; empty when undeclared.
+// Stops on cycles or more than 16 levels.
+func (s *odfStyles) paraAlign(name string) string {
+	if s == nil || name == "" {
+		return ""
+	}
+	seen := map[string]bool{}
+	for cur, depth := name, 0; cur != "" && !seen[cur] && depth < 16; depth++ {
+		seen[cur] = true
+		d := s.defs[[2]string{"paragraph", cur}]
+		if d == nil {
+			break
+		}
+		if d.align != "" {
+			return d.align
+		}
+		cur = d.parent
+	}
+	return ""
+}
+
 // paraStyle computes the node-level style of an ODT paragraph: paragraph style
 // properties merged with the first styled inline span that has text (IR Style is
 // node-level and cannot express run-level styles).
@@ -225,11 +251,19 @@ func (s *odfStyles) paraStyle(p *ooxml.TreeNode) *Style {
 	if s == nil || p == nil {
 		return nil
 	}
-	props := s.textProps("paragraph", p.Attr("style-name"))
+	styleName := p.Attr("style-name")
+	props := s.textProps("paragraph", styleName)
 	if span := firstODFTextSpanStyle(p); span != "" {
 		props = props.mergeFrom(s.textProps("text", span))
 	}
-	return props.toStyle()
+	style := props.toStyle()
+	if align := alignStyle(s.paraAlign(styleName)); align != "" {
+		if style == nil {
+			style = &Style{}
+		}
+		style.Align = align
+	}
+	return style
 }
 
 // firstODFTextSpanStyle returns, in document order, the style name of the first styled text:span that has text.
