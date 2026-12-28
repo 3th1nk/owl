@@ -14,6 +14,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
 // pdfTestSqueeze strips all whitespace to allow contains assertions on
@@ -26,6 +28,32 @@ func pdfTestSqueeze(s string) string {
 			continue
 		}
 		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// pdfTestStreams concatenates the decoded content streams of all pages in a
+// generated PDF, via owl's own syntax parser (content-stream token assertions
+// run on decompressed data; doubles as a parse check of the output).
+func pdfTestStreams(t *testing.T, pdf []byte) string {
+	t.Helper()
+	sd, err := syntax.Open(pdf, syntax.DefaultLimits())
+	if err != nil {
+		t.Fatalf("syntax open: %v", err)
+	}
+	pagesDict, ok := sd.Resolve(sd.Root().Get("Pages")).(*syntax.Dict)
+	if !ok {
+		t.Fatalf("missing page tree")
+	}
+	var b strings.Builder
+	for _, pd := range collectPages(sd, pagesDict, 0) {
+		stm, ok := sd.Resolve(pd.Get("Contents")).(*syntax.Stream)
+		if !ok {
+			continue
+		}
+		if data := sd.ReadStreamData(stm); data != nil {
+			b.Write(data)
+		}
 	}
 	return b.String()
 }
@@ -128,8 +156,14 @@ func TestPDFExportReflow(t *testing.T) {
 		t.Fatalf("two exports differ in bytes")
 	}
 	out := a.String()
-	for _, want := range []string{"/F4", "/F2", " re S", "/Subtype /Image", "/Im1 Do"} {
+	for _, want := range []string{"/F4", "/F2", "/Subtype /Image"} {
 		if !strings.Contains(out, want) {
+			t.Errorf("object dictionaries missing %q", want)
+		}
+	}
+	streams := pdfTestStreams(t, a.Bytes())
+	for _, want := range []string{" re S", "/Im1 Do"} {
+		if !strings.Contains(streams, want) {
 			t.Errorf("content stream missing %q", want)
 		}
 	}
@@ -264,7 +298,7 @@ func TestPDFExportGeometryTable(t *testing.T) {
 	if err := PDF(doc, &buf); err != nil {
 		t.Fatalf("PDF: %v", err)
 	}
-	if !strings.Contains(buf.String(), " re S") {
+	if !strings.Contains(pdfTestStreams(t, buf.Bytes()), " re S") {
 		t.Errorf("geometry-path table did not draw grid lines")
 	}
 	back, err := Parse(t.Context(), NewSource("out.pdf", bytes.NewReader(buf.Bytes())))

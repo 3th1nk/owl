@@ -28,19 +28,22 @@ const (
 var pdfHeadingSizes = [...]float64{20, 17, 15, 13, 12, 11}
 
 // pdfReflow is the flowing layout engine: holds the page list and current
-// page cursor (top is distance from page top in pt).
+// page cursor (top is distance from page top in pt), and collects heading
+// bookmarks and single-target URI link annotations while laying out.
 type pdfReflow struct {
-	doc     *Document
-	rc      *pdfRunCtx
-	pages   []pdfPage
-	idx     int
-	pageW   float64
-	pageH   float64
-	margin  float64
-	top     float64
-	width   float64
-	imgName map[int]string
-	imgSize map[int][2]int
+	doc      *Document
+	rc       *pdfRunCtx
+	pages    []pdfPage
+	idx      int
+	pageW    float64
+	pageH    float64
+	margin   float64
+	top      float64
+	width    float64
+	imgName  map[int]string
+	imgSize  map[int][2]int
+	outlines []pdfOutline
+	annots   []pdfAnnot
 }
 
 func newPDFReflow(doc *Document, rc *pdfRunCtx, pageW, pageH float64, imgName map[int]string, imgSize map[int][2]int) *pdfReflow {
@@ -69,9 +72,9 @@ func (f *pdfReflow) ensure(h float64) {
 }
 
 // drawLine draws a line of text at top on the current page (baseline = top + 0.8*size).
-func (f *pdfReflow) drawLine(text string, lat *font.Widths, res string, size, x float64) {
+func (f *pdfReflow) drawLine(text string, lat *font.Widths, res string, size, x float64, bold bool) {
 	base := f.pageH - (f.top + size*0.8)
-	f.rc.placeText(&f.pages[f.idx].content, text, res, lat, size, x, base)
+	f.rc.placeText(&f.pages[f.idx].content, text, res, lat, size, x, base, bold)
 }
 
 // layout walks document blocks and lays them out.
@@ -92,10 +95,10 @@ func (f *pdfReflow) body(id NodeID) {
 	case LabelTitle, LabelSectionHeader:
 		f.heading(n)
 	case LabelText, LabelUnknown:
-		f.paragraph(n.Text)
+		f.paragraph(n)
 	case LabelListItem:
 		if p := f.doc.Node(n.Parent); p == nil || p.Group == nil || p.Group.Kind != GroupList {
-			f.paragraph(n.Text)
+			f.paragraph(n)
 		}
 	case LabelCode:
 		f.code(n.Text)
@@ -116,7 +119,9 @@ func (f *pdfReflow) body(id NodeID) {
 	}
 }
 
-// heading lays out a heading: font size by Level, bold, space before and after.
+// heading lays out a heading: font size by Level, bold, space before and
+// after. Records a bookmark (first rendered line position) and, for
+// single-target headings, a link annotation over the heading block.
 func (f *pdfReflow) heading(n *Node) {
 	text := strings.TrimSpace(n.Text)
 	if text == "" {
@@ -135,32 +140,51 @@ func (f *pdfReflow) heading(n *Node) {
 	if f.top > f.margin+0.01 {
 		f.top += size * 0.5
 	}
+	topStart := f.top
+	var outlined bool
 	for _, line := range lines {
 		f.ensure(lead)
 		if line != "" {
-			f.drawLine(line, f.rc.bold, "/F2", size, f.margin)
+			if !outlined {
+				outlined = true
+				f.outlines = append(f.outlines, pdfOutline{level: lvl, title: pdfOutlineTitle(text), page: f.idx, y: f.pageH - f.top})
+			}
+			f.drawLine(line, f.rc.bold, "/F2", size, f.margin, true)
 		}
 		f.top += lead
 	}
 	f.top += size * 0.3
+	if len(n.Links) == 1 {
+		f.annots = append(f.annots, pdfAnnot{page: f.idx, rect: [4]float64{f.margin, f.pageH - f.top, f.margin + f.width, f.pageH - topStart}, uri: n.Links[0]})
+	}
 }
 
-// paragraph lays out a body paragraph (auto wrap, small space after).
-func (f *pdfReflow) paragraph(text string) {
-	text = strings.Trim(text, " \t\r\n")
+// paragraph lays out a body paragraph (auto wrap, small space after); a
+// single hyperlink target on the node becomes a link annotation over the
+// whole paragraph block.
+func (f *pdfReflow) paragraph(n *Node) {
+	text := strings.Trim(n.Text, " \t\r\n")
 	if text == "" {
 		return
 	}
+	startTop := f.top
+	firstPage := -1
 	lead := pdfBodySize * pdfBodyLead
 	lines := pdfWrapLines(f.rc, text, f.rc.latin, pdfBodySize, f.width)
 	for _, line := range lines {
 		f.ensure(lead)
+		if firstPage < 0 {
+			firstPage = f.idx
+		}
 		if line != "" {
-			f.drawLine(line, f.rc.latin, "/F1", pdfBodySize, f.margin)
+			f.drawLine(line, f.rc.latin, "/F1", pdfBodySize, f.margin, false)
 		}
 		f.top += lead
 	}
 	f.top += 4
+	if len(n.Links) == 1 && firstPage >= 0 {
+		f.annots = append(f.annots, pdfAnnot{page: firstPage, rect: [4]float64{f.margin, f.pageH - f.top, f.margin + f.width, f.pageH - startTop}, uri: n.Links[0]})
+	}
 }
 
 // list lays out a list container: each item has a marker and hanging indent,
@@ -187,7 +211,7 @@ func (f *pdfReflow) list(g *Node, level int) {
 			marker = "•"
 		}
 		if cn.Type == LabelListItem || cn.Text != "" {
-			f.listItem(marker, cn.Text, level)
+			f.listItem(marker, cn.Text, cn.Links, level)
 		}
 		for _, gc := range cn.Children {
 			gcn := f.doc.Node(gc)
@@ -204,8 +228,9 @@ func (f *pdfReflow) list(g *Node, level int) {
 }
 
 // listItem lays out a single list item: marker at the left edge of the first
-// line, wrapped and continuation lines align with the text start.
-func (f *pdfReflow) listItem(marker, text string, level int) {
+// line, wrapped and continuation lines align with the text start; a single
+// hyperlink target covers the item's text block.
+func (f *pdfReflow) listItem(marker, text string, links []string, level int) {
 	size := pdfBodySize
 	lead := size * pdfBodyLead
 	indent := float64(level) * 18
@@ -224,17 +249,21 @@ func (f *pdfReflow) listItem(marker, text string, level int) {
 	} else {
 		lines = pdfWrapLines(f.rc, text, f.rc.latin, size, avail)
 	}
+	startTop := f.top
 	for i, line := range lines {
 		f.ensure(lead)
 		if i == 0 {
-			f.drawLine(marker, f.rc.latin, "/F1", size, x)
+			f.drawLine(marker, f.rc.latin, "/F1", size, x, false)
 		}
 		if line != "" {
-			f.drawLine(line, f.rc.latin, "/F1", size, textX)
+			f.drawLine(line, f.rc.latin, "/F1", size, textX, false)
 		}
 		f.top += lead
 	}
 	f.top += 2
+	if len(links) == 1 && text != "" {
+		f.annots = append(f.annots, pdfAnnot{page: f.idx, rect: [4]float64{f.margin, f.pageH - f.top, f.margin + f.width, f.pageH - startTop}, uri: links[0]})
+	}
 }
 
 // code lays out a code block: Courier monospace, original lines preserved,
@@ -252,7 +281,7 @@ func (f *pdfReflow) code(text string) {
 		for _, seg := range pdfWrapHard(f.rc, line, f.rc.mono, size, f.width) {
 			f.ensure(lead)
 			if seg != "" {
-				f.drawLine(seg, f.rc.mono, "/F4", size, f.margin)
+				f.drawLine(seg, f.rc.mono, "/F4", size, f.margin, false)
 			}
 			f.top += lead
 		}
@@ -281,7 +310,7 @@ func (f *pdfReflow) formula(text string) {
 			if x < f.margin {
 				x = f.margin
 			}
-			f.drawLine(line, f.rc.latin, "/F1", pdfBodySize, x)
+			f.drawLine(line, f.rc.latin, "/F1", pdfBodySize, x, false)
 		}
 		f.top += lead
 	}
@@ -317,7 +346,7 @@ func (f *pdfReflow) picture(n *Node) {
 		}
 	}
 	if n.Media != nil && n.Media.Desc != "" {
-		f.paragraph(n.Media.Desc)
+		f.paragraph(&Node{Text: n.Media.Desc})
 	}
 }
 
@@ -604,7 +633,7 @@ func drawPDFTableRow(b *strings.Builder, pageH, x, top float64, tl *pdfTableLayo
 				continue
 			}
 			baseline := pageH - (top + tl.pad + float64(i)*tl.lead + tl.size*0.8)
-			rc.placeText(b, line, res, lat, tl.size, cx+tl.pad, baseline)
+			rc.placeText(b, line, res, lat, tl.size, cx+tl.pad, baseline, h.bold)
 		}
 	}
 }

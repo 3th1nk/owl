@@ -8,9 +8,14 @@ package owl
 // base14 standard fonts (zero embedding, metrics reused from
 // font.Base14Widths; code blocks use Courier); CJK embeds a TrueType font
 // injected via WithPDFFont as a dense subset of used glyphs
-// (Type0/CIDFontType2 + Identity-H + CIDToGIDMap + ToUnicode); images: JPEG
-// embedded directly (DCTDecode), PNG decoded and re-encoded as Flate. Output
-// bytes are deterministic (fixed ID and object order).
+// (Type0/CIDFontType2 + Identity-H + CIDToGIDMap + ToUnicode), with an
+// optional bold variant via WithPDFFontBold (/F5). Images: JPEG embedded
+// directly (DCTDecode, color space from the stream's component count), PNG
+// decoded and re-encoded as Flate with the alpha channel split into a
+// separate /SMask object; decoding is capped against decompression bombs.
+// Headings become hierarchical bookmarks; nodes with a single hyperlink
+// target get URI link annotations. Page content streams are Flate-compressed.
+// Output bytes are deterministic (fixed object order).
 
 import (
 	"bytes"
@@ -18,9 +23,10 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"image/color"
 	// Register PNG decoding (image embedding Flate path).
 	"image/jpeg"
-	_ "image/png"
+	"image/png"
 	"io"
 	"os"
 	"sort"
@@ -82,6 +88,7 @@ type pdfRunCtx struct {
 	bold    *font.Widths
 	mono    *font.Widths
 	cjk     *pdfCJK
+	cjkBold *pdfCJK       // optional bold variant (WithPDFFontBold); nil = bold CJK falls back to /F3
 	encByte map[rune]byte // rune -> WinAnsi byte (Latin runs)
 }
 
@@ -129,8 +136,11 @@ func (c *pdfRunCtx) runWidth(runes []rune, lat *font.Widths, size float64) float
 // placeText emits one line of text: split into script segments, each an
 // absolutely positioned BT/ET block (x advances by the previous segment
 // width). Returns the ending x. fontRes is the Latin font resource name
-// (/F1 /F2 /F4), and lat is the corresponding metrics table.
-func (c *pdfRunCtx) placeText(b *strings.Builder, text, fontRes string, lat *font.Widths, size, x, y float64) float64 {
+// (/F1 /F2 /F4), and lat is the corresponding metrics table. Bold CJK uses
+// the /F5 bold variant when injected (glyphs collected from the bold font;
+// advance metrics stay on the regular font -- same-family variants share
+// widths), otherwise it falls back to /F3.
+func (c *pdfRunCtx) placeText(b *strings.Builder, text, fontRes string, lat *font.Widths, size, x, y float64, bold bool) float64 {
 	runes := []rune(text)
 	i := 0
 	cur := x
@@ -143,12 +153,16 @@ func (c *pdfRunCtx) placeText(b *strings.Builder, text, fontRes string, lat *fon
 		seg := runes[i:j]
 		segW := c.runWidth(seg, lat, size)
 		if useCJK {
+			src, res := c.cjk, "/F3"
+			if bold && c.cjkBold != nil {
+				src, res = c.cjkBold, "/F5"
+			}
 			var hex strings.Builder
 			for _, r := range seg {
-				g := c.cjk.glyphID(r)
+				g := src.glyphID(r)
 				fmt.Fprintf(&hex, "%04X", g)
 			}
-			fmt.Fprintf(b, "BT /F3 %s Tf %s %s Td <%s> Tj ET\n", num2s(size), num2s(cur), num2s(y), hex.String())
+			fmt.Fprintf(b, "BT %s %s Tf %s %s Td <%s> Tj ET\n", res, num2s(size), num2s(cur), num2s(y), hex.String())
 		} else {
 			var hex strings.Builder
 			for _, r := range seg {
@@ -168,10 +182,13 @@ func (c *pdfRunCtx) placeText(b *strings.Builder, text, fontRes string, lat *fon
 
 // pdfImage is an embedded image payload.
 type pdfImage struct {
-	name string
-	data []byte
-	w, h int
-	jpeg bool
+	name  string
+	data  []byte
+	w, h  int
+	jpeg  bool
+	cs    string // /ColorSpace value: JPEG component count (gray/rgb/cmyk); decoded images are DeviceRGB
+	cmyk  bool   // CMYK JPEG: component values are stored inverted, needs /Decode reversal
+	smask []byte // alpha rows (gray, 8-bit) for decoded images; nil when opaque
 }
 
 // pdfPage is a page render payload.
@@ -202,7 +219,7 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 		return os.ReadFile(ref)
 	}
 
-	// Embedded font.
+	// Embedded fonts (regular is required for non-Latin text; bold is optional).
 	var cjk *pdfCJK
 	if o.pdfFontPath != "" {
 		data, err := os.ReadFile(o.pdfFontPath)
@@ -214,6 +231,18 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 			return fmt.Errorf("pdf: parse embedded font: %w", err)
 		}
 		cjk = &pdfCJK{font: f, raw: data, units: float64(f.UnitsPerEm()), used: map[rune]int{}}
+	}
+	var cjkBold *pdfCJK
+	if o.pdfFontBoldPath != "" {
+		data, err := os.ReadFile(o.pdfFontBoldPath)
+		if err != nil {
+			return fmt.Errorf("pdf: read bold font: %w", err)
+		}
+		f, err := sfnt.Parse(data)
+		if err != nil {
+			return fmt.Errorf("pdf: parse bold font: %w", err)
+		}
+		cjkBold = &pdfCJK{font: f, raw: data, units: float64(f.UnitsPerEm()), used: map[rune]int{}}
 	}
 
 	// Latin metrics and encoding bridge (build tables first for non-Latin checks and layout measurement).
@@ -235,9 +264,11 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 	for r, code := range map[rune]byte{0x2018: 0x91, 0x2019: 0x92, 0x201C: 0x93, 0x201D: 0x94} {
 		encByte[r] = code
 	}
-	rc := &pdfRunCtx{latin: latin, bold: bold, mono: mono, cjk: cjk, encByte: encByte}
+	rc := &pdfRunCtx{latin: latin, bold: bold, mono: mono, cjk: cjk, cjkBold: cjkBold, encByte: encByte}
 
-	// Image collection (JPEG embedded directly / PNG decoded to Flate; other formats skipped).
+	// Image collection (JPEG embedded directly with its component color space /
+	// PNG decoded to Flate with alpha split into an SMask; other formats and
+	// oversized PNGs skipped).
 	var imgs []pdfImage
 	imgName := map[int]string{}
 	imgSize := map[int][2]int{}
@@ -267,8 +298,17 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 			im := pdfImage{name: fmt.Sprintf("/Im%d", len(imgs)+1)}
 			if cfg, e := jpeg.DecodeConfig(bytes.NewReader(data)); e == nil && cfg.Width > 0 {
 				im.w, im.h, im.jpeg, im.data = cfg.Width, cfg.Height, true, data
-			} else if raw, e := decodeImageRGB(data); e == nil {
+				switch cfg.ColorModel {
+				case color.GrayModel:
+					im.cs = "/DeviceGray"
+				case color.CMYKModel:
+					im.cs, im.cmyk = "/DeviceCMYK", true
+				default:
+					im.cs = "/DeviceRGB"
+				}
+			} else if raw, e := decodeImageRGBA(data); e == nil {
 				im.w, im.h, im.data = raw.w, raw.h, raw.raw
+				im.smask = raw.alpha
 			} else {
 				continue
 			}
@@ -282,6 +322,11 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 	if pdfDocNeedsFont(doc, rc.canLatin, imgName) && cjk == nil {
 		return fmt.Errorf("pdf: document contains non-Latin text; provide a CJK font via WithPDFFont")
 	}
+
+	// Navigation collected on both layout paths: heading bookmarks and
+	// single-target URI link annotations.
+	var outlines []pdfOutline
+	var annots []pdfAnnot
 
 	// Pages.
 	pages := doc.Pages
@@ -379,9 +424,17 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 					if y < 8 {
 						y = 8
 					}
+					if len(n.Links) == 1 {
+						// Single hyperlink target: cover the node's bounding box (IR links
+						// are node-level; multi-target nodes are skipped, not mis-mapped).
+						annots = append(annots, pdfAnnot{page: pi, rect: [4]float64{bb.X0, bb.Y0, bb.X1, bb.Y1}, uri: n.Links[0]})
+					}
 				} else {
 					y = pageH - fallbackY
 					fallbackY += size * 1.4
+				}
+				if bold {
+					outlines = append(outlines, pdfOutline{level: n.Level, title: pdfOutlineTitle(text), page: pi, y: y + 0.8*size})
 				}
 				rc.placeLine(&pp[pi].content, text, bold, size, x, y)
 			}
@@ -390,9 +443,11 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 		rf := newPDFReflow(doc, rc, pages[0].Width, pages[0].Height, imgName, imgSize)
 		rf.layout()
 		pp = rf.pages
+		outlines = append(outlines, rf.outlines...)
+		annots = append(annots, rf.annots...)
 	}
 
-	return pdfWrite(w, doc, pp, rc.cjk, imgs)
+	return pdfWrite(w, doc, pp, rc, imgs, outlines, annots)
 }
 
 // pdfHasGeometry reports whether the document has usable page geometry
@@ -489,7 +544,7 @@ func (c *pdfRunCtx) placeLine(b *strings.Builder, text string, bold bool, size, 
 		if line == "" {
 			continue
 		}
-		c.placeText(b, line, res, lat, size, x, cur)
+		c.placeText(b, line, res, lat, size, x, cur, bold)
 	}
 }
 
@@ -530,29 +585,49 @@ func picMediaIdx(n *Node) int {
 	return -1
 }
 
-// imageRGB is a decoded raw RGB buffer.
-type imageRGB struct {
-	w, h int
-	raw  []byte
+// maxPNGDecodePixels caps the decode path against decompression bombs
+// (512 MiB worth of RGBA pixels); larger images are skipped.
+const maxPNGDecodePixels = (512 << 20) / 4
+
+// imageRGBA is a decoded raw RGB buffer plus its alpha channel (nil when
+// fully opaque).
+type imageRGBA struct {
+	w, h  int
+	raw   []byte
+	alpha []byte
 }
 
-// decodeImageRGB decodes PNG (standard library registered formats) into RGB rows.
-func decodeImageRGB(data []byte) (imageRGB, error) {
+// decodeImageRGBA decodes PNG (standard library registered formats) into RGB
+// rows plus alpha. The pixel count is capped from the PNG header before any
+// pixel buffer is allocated.
+func decodeImageRGBA(data []byte) (imageRGBA, error) {
+	if cfg, e := png.DecodeConfig(bytes.NewReader(data)); e == nil && int64(cfg.Width)*int64(cfg.Height) > maxPNGDecodePixels {
+		return imageRGBA{}, fmt.Errorf("png too large: %dx%d pixels", cfg.Width, cfg.Height)
+	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return imageRGB{}, err
+		return imageRGBA{}, err
 	}
 	b := img.Bounds()
-	out := make([]byte, b.Dx()*b.Dy()*3)
-	i := 0
+	out := imageRGBA{w: b.Dx(), h: b.Dy(), raw: make([]byte, b.Dx()*b.Dy()*3), alpha: make([]byte, b.Dx()*b.Dy())}
+	opaque := true
+	i, k := 0, 0
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
-			r, g, bl, _ := img.At(x, y).RGBA()
-			out[i], out[i+1], out[i+2] = byte(r>>8), byte(g>>8), byte(bl>>8)
+			r, g, bl, a := img.At(x, y).RGBA()
+			out.raw[i], out.raw[i+1], out.raw[i+2] = byte(r>>8), byte(g>>8), byte(bl>>8)
+			if a != 0xFFFF {
+				opaque = false
+			}
+			out.alpha[k] = byte(a >> 8)
 			i += 3
+			k++
 		}
 	}
-	return imageRGB{w: b.Dx(), h: b.Dy(), raw: out}, nil
+	if opaque {
+		out.alpha = nil // keep fully opaque images on the plain RGB path
+	}
+	return out, nil
 }
 
 // num2s formats fixed two-decimal numbers (avoiding float noise breaking determinism).
@@ -560,55 +635,120 @@ func num2s(v float64) string {
 	return strconv.FormatFloat(v, 'f', 2, 64)
 }
 
+// cjkObjs holds the pre-allocated object numbers of one Type0 font group.
+type cjkObjs struct{ font, desc, fd, file, toUni, cidMap int }
+
+// pdfOutlineTitle flattens a heading text into a single-line bookmark title.
+func pdfOutlineTitle(s string) string {
+	return strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
+}
+
+// prepareCJKFonts gathers the used-glyph list and subset data for one CJK font
+// (nil or unused -> no group).
+func prepareCJKFonts(c *pdfCJK) ([]pdfGlyph, []byte, []byte) {
+	if c == nil || len(c.used) == 0 {
+		return nil, nil, nil
+	}
+	var glyphs []pdfGlyph
+	for r, gid := range c.used {
+		if gid > 0 {
+			glyphs = append(glyphs, pdfGlyph{gid: gid, r: r, w: c.advance(r)})
+		}
+	}
+	sort.Slice(glyphs, func(i, j int) bool { return glyphs[i].gid < glyphs[j].gid })
+	fontData := c.raw
+	var cidToGid []byte
+	if sub, oldToNew, ok := subsetTrueTypeFont(c.raw, c.used); ok {
+		fontData = sub
+		maxG := 0
+		for _, g := range glyphs {
+			if g.gid > maxG {
+				maxG = g.gid
+			}
+		}
+		cidToGid = make([]byte, (maxG+1)*2)
+		for old, nw := range oldToNew {
+			if old >= 0 && old <= maxG {
+				binary.BigEndian.PutUint16(cidToGid[old*2:], uint16(nw))
+			}
+		}
+	}
+	return glyphs, fontData, cidToGid
+}
+
+// writeCJKFontGroup writes one Type0 font object group (Type0 / CIDFontType2 /
+// FontDescriptor / FontFile2 / ToUnicode, plus CIDToGIDMap when subsetting
+// remapped glyph ids) at pre-allocated numbers.
+func writeCJKFontGroup(p *pdfWriter, base string, glyphs []pdfGlyph, fontData []byte, cidToGid []byte, o cjkObjs) {
+	var wArr strings.Builder
+	wArr.WriteString("[")
+	for i := 0; i < len(glyphs); {
+		j := i
+		for j+1 < len(glyphs) && glyphs[j+1].gid == glyphs[j].gid+1 && glyphs[j+1].w == glyphs[j].w {
+			j++
+		}
+		fmt.Fprintf(&wArr, "%d[%d]", glyphs[i].gid, int(glyphs[i].w))
+		i = j + 1
+	}
+	wArr.WriteString("]")
+	p.obj()
+	fmt.Fprintf(&p.out, "<< /Type /Font /Subtype /Type0 /BaseFont /%s /Encoding /Identity-H /DescendantFonts [%d 0 R] /ToUnicode %d 0 R >>\n", base, o.desc, o.toUni)
+	p.end()
+	p.obj()
+	cidMapEntry := ""
+	if cidToGid != nil {
+		cidMapEntry = fmt.Sprintf(" /CIDToGIDMap %d 0 R", o.cidMap)
+	}
+	fmt.Fprintf(&p.out, "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /%s /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "+
+		"/FontDescriptor %d 0 R /DW 1000 /W %s%s >>\n", base, o.fd, wArr.String(), cidMapEntry)
+	p.end()
+	p.obj()
+	fmt.Fprintf(&p.out, "<< /Type /FontDescriptor /FontName /%s /Flags 4 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 %d 0 R >>\n", base, o.file)
+	p.end()
+	var zf bytes.Buffer
+	zw := zlib.NewWriter(&zf)
+	zw.Write(fontData)
+	zw.Close()
+	p.obj()
+	fmt.Fprintf(&p.out, "<< /Length %d /Length1 %d /Filter /FlateDecode >>\nstream\n", zf.Len(), len(fontData))
+	p.out.Write(zf.Bytes())
+	p.out.WriteString("\nendstream\n")
+	p.end()
+	p.obj()
+	p.out.WriteString(pdfToUnicode(glyphs))
+	p.end()
+	if cidToGid != nil {
+		p.obj()
+		fmt.Fprintf(&p.out, "<< /Length %d >>\nstream\n", len(cidToGid))
+		p.out.Write(cidToGid)
+		p.out.WriteString("\nendstream\n")
+		p.end()
+	}
+}
+
 // pdfWrite assembles objects, xref, and trailer. Object number allocation
 // (computed before writing to keep references consistent): 1 Catalog,
 // 2 Pages, 3.. per-page content stream + page object, then 3 Latin fonts
-// (Helvetica/Helvetica-Bold/Courier), the CJK object group
-// (Type0/Descendant/FontDescriptor/FontFile2/ToUnicode/CIDToGIDMap),
-// images, Info.
-func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, cjk *pdfCJK, imgs []pdfImage) error {
-	var out bytes.Buffer
-	out.WriteString("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
-	offsets := make([]int, 0, 16)
-	startObj := func() int {
-		offsets = append(offsets, out.Len())
-		fmt.Fprintf(&out, "%d 0 obj\n", len(offsets))
-		return len(offsets)
-	}
-	endObj := func() { out.WriteString("endobj\n") }
+// (Helvetica/Helvetica-Bold/Courier), the CJK object groups
+// (Type0/Descendant/FontDescriptor/FontFile2/ToUnicode/CIDToGIDMap, regular
+// and optional bold), images (plus an SMask object per transparent image),
+// link annotations, the outlines tree, Info.
+func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, rc *pdfRunCtx, imgs []pdfImage, outlines []pdfOutline, annots []pdfAnnot) error {
+	p := &pdfWriter{}
+	p.out.WriteString("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
 
-	// CJK glyph list and dense subset (computed once before writing; the object ledger depends on it).
-	var glyphs []pdfGlyph
-	embedCJK := cjk != nil && len(cjk.used) > 0
-	var fontData []byte
-	var cidToGid []byte
-	if embedCJK {
-		for r, gid := range cjk.used {
-			if gid > 0 {
-				glyphs = append(glyphs, pdfGlyph{gid: gid, r: r, w: cjk.advance(r)})
-			}
-		}
-		sort.Slice(glyphs, func(i, j int) bool { return glyphs[i].gid < glyphs[j].gid })
-		fontData = cjk.raw
-		if sub, oldToNew, ok := subsetTrueTypeFont(cjk.raw, cjk.used); ok {
-			fontData = sub
-			maxG := 0
-			for _, g := range glyphs {
-				if g.gid > maxG {
-					maxG = g.gid
-				}
-			}
-			cidToGid = make([]byte, (maxG+1)*2)
-			for old, nw := range oldToNew {
-				if old >= 0 && old <= maxG {
-					binary.BigEndian.PutUint16(cidToGid[old*2:], uint16(nw))
-				}
-			}
-		}
-	}
+	// CJK glyph lists and dense subsets (computed once before writing; the object ledger depends on them).
+	regGlyphs, regData, regCIDMap := prepareCJKFonts(rc.cjk)
+	embedCJK := len(regGlyphs) > 0
 	cjkBase := "Owl"
-	if cidToGid != nil {
+	if regCIDMap != nil {
 		cjkBase = "OWLSUB+Owl" // subset font name: 6 uppercase letters prefix + "+"
+	}
+	boldGlyphs, boldData, boldCIDMap := prepareCJKFonts(rc.cjkBold)
+	embedCJKBold := rc.cjkBold != nil && len(boldGlyphs) > 0
+	boldBase := "Owl-Bold"
+	if boldCIDMap != nil {
+		boldBase = "OWLSUB+Owl-Bold"
 	}
 
 	firstPageObj := 3
@@ -622,45 +762,87 @@ func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, cjk *pdfCJK, imgs []pdfI
 	fontBold := fontHelv + 1
 	fontMono := fontBold + 1
 	nextObj := fontMono + 1
-	fontCJK, cjkDesc, cjkFD, cjkFile, cjkToUni, cjkCIDMap := 0, 0, 0, 0, 0, 0
+	var regObjs, boldObjs cjkObjs
 	if embedCJK {
-		fontCJK, cjkDesc, cjkFD, cjkFile, cjkToUni = nextObj, nextObj+1, nextObj+2, nextObj+3, nextObj+4
+		regObjs = cjkObjs{font: nextObj, desc: nextObj + 1, fd: nextObj + 2, file: nextObj + 3, toUni: nextObj + 4}
 		nextObj += 5
-		if cidToGid != nil {
-			cjkCIDMap = nextObj
+		if regCIDMap != nil {
+			regObjs.cidMap = nextObj
+			nextObj++
+		}
+	}
+	if embedCJKBold {
+		boldObjs = cjkObjs{font: nextObj, desc: nextObj + 1, fd: nextObj + 2, file: nextObj + 3, toUni: nextObj + 4}
+		nextObj += 5
+		if boldCIDMap != nil {
+			boldObjs.cidMap = nextObj
 			nextObj++
 		}
 	}
 	imgObjs := make([]int, len(imgs))
+	smaskObjs := make([]int, len(imgs))
 	for i := range imgs {
 		imgObjs[i] = nextObj
 		nextObj++
+		if imgs[i].smask != nil {
+			smaskObjs[i] = nextObj
+			nextObj++
+		}
+	}
+	annotFirst := nextObj
+	nextObj += len(annots)
+	outlineRoot, outlineFirst := 0, 0
+	if len(outlines) > 0 {
+		// Items first, root last -- matching the physical write order.
+		outlineFirst = nextObj
+		outlineRoot = nextObj + len(outlines)
+		nextObj += 1 + len(outlines)
 	}
 	infoObj := nextObj
 	nextObj++
 
 	// 1 Catalog / 2 Pages.
-	startObj()
-	out.WriteString("<< /Type /Catalog /Pages 2 0 R >>\n")
-	endObj()
-	startObj()
+	p.obj()
+	catalog := "<< /Type /Catalog /Pages 2 0 R"
+	if outlineRoot != 0 {
+		catalog += fmt.Sprintf(" /Outlines %d 0 R", outlineRoot)
+	}
+	p.out.WriteString(catalog + " >>\n")
+	p.end()
+	p.obj()
 	kids := make([]string, len(pp))
 	for i := range pp {
 		kids[i] = fmt.Sprintf("%d 0 R", pageObjs[i])
 	}
-	fmt.Fprintf(&out, "<< /Type /Pages /Kids [%s] /Count %d >>\n", strings.Join(kids, " "), len(pp))
-	endObj()
+	fmt.Fprintf(&p.out, "<< /Type /Pages /Kids [%s] /Count %d >>\n", strings.Join(kids, " "), len(pp))
+	p.end()
 
-	// Pages (resource dictionary references object numbers assigned later -- object ledger already fixed).
+	// Annots grouped per page (annotation objects written later, numbers fixed).
+	annotsByPage := map[int][]int{}
+	for i, a := range annots {
+		annotsByPage[a.page] = append(annotsByPage[a.page], annotFirst+i)
+	}
+
+	// Pages: Flate-compressed content stream + page object (the resource
+	// dictionary references object numbers assigned later -- ledger already fixed).
 	for pi := range pp {
-		startObj()
-		stream := pp[pi].content.String()
-		fmt.Fprintf(&out, "<< /Length %d >>\nstream\n%s\nendstream\n", len(stream), stream)
-		endObj()
-		startObj()
+		p.obj()
+		stream := []byte(pp[pi].content.String())
+		var z bytes.Buffer
+		zw := zlib.NewWriter(&z)
+		zw.Write(stream)
+		zw.Close()
+		fmt.Fprintf(&p.out, "<< /Length %d /Filter /FlateDecode >>\nstream\n", z.Len())
+		p.out.Write(z.Bytes())
+		p.out.WriteString("\nendstream\n")
+		p.end()
+		p.obj()
 		res := "<< /Font << /F1 " + itoa(fontHelv) + " 0 R /F2 " + itoa(fontBold) + " 0 R /F4 " + itoa(fontMono) + " 0 R"
 		if embedCJK {
-			res += " /F3 " + itoa(fontCJK) + " 0 R"
+			res += " /F3 " + itoa(regObjs.font) + " 0 R"
+		}
+		if embedCJKBold {
+			res += " /F5 " + itoa(boldObjs.font) + " 0 R"
 		}
 		res += " >>"
 		if len(imgs) > 0 {
@@ -671,105 +853,101 @@ func pdfWrite(w io.Writer, doc *Document, pp []pdfPage, cjk *pdfCJK, imgs []pdfI
 			res += " >>"
 		}
 		res += " >>"
-		fmt.Fprintf(&out, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %s %s] /Resources %s /Contents %d 0 R >>\n",
-			num2s(pp[pi].w), num2s(pp[pi].h), res, contentObjs[pi])
-		endObj()
+		annotsEntry := ""
+		if obs := annotsByPage[pi]; len(obs) > 0 {
+			parts := make([]string, len(obs))
+			for i, o := range obs {
+				parts[i] = fmt.Sprintf("%d 0 R", o)
+			}
+			annotsEntry = " /Annots [" + strings.Join(parts, " ") + "]"
+		}
+		fmt.Fprintf(&p.out, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %s %s] /Resources %s%s /Contents %d 0 R >>\n",
+			num2s(pp[pi].w), num2s(pp[pi].h), res, annotsEntry, contentObjs[pi])
+		p.end()
 	}
 
 	// Latin fonts (base14, zero embedding).
-	startObj()
-	out.WriteString("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\n")
-	endObj()
-	startObj()
-	out.WriteString("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\n")
-	endObj()
-	startObj()
-	out.WriteString("<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>\n")
-	endObj()
+	p.obj()
+	p.out.WriteString("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\n")
+	p.end()
+	p.obj()
+	p.out.WriteString("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\n")
+	p.end()
+	p.obj()
+	p.out.WriteString("<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>\n")
+	p.end()
 
-	// CJK Type0 object group.
+	// CJK Type0 object groups (regular /F3, optional bold /F5).
 	if embedCJK {
-		var wArr strings.Builder
-		wArr.WriteString("[")
-		for i := 0; i < len(glyphs); {
-			j := i
-			for j+1 < len(glyphs) && glyphs[j+1].gid == glyphs[j].gid+1 && glyphs[j+1].w == glyphs[j].w {
-				j++
-			}
-			fmt.Fprintf(&wArr, "%d[%d]", glyphs[i].gid, int(glyphs[i].w))
-			i = j + 1
-		}
-		wArr.WriteString("]")
-		startObj()
-		fmt.Fprintf(&out, "<< /Type /Font /Subtype /Type0 /BaseFont /%s /Encoding /Identity-H /DescendantFonts [%d 0 R] /ToUnicode %d 0 R >>\n", cjkBase, cjkDesc, cjkToUni)
-		endObj()
-		startObj()
-		cidMapEntry := ""
-		if cidToGid != nil {
-			cidMapEntry = fmt.Sprintf(" /CIDToGIDMap %d 0 R", cjkCIDMap)
-		}
-		fmt.Fprintf(&out, "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /%s /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "+
-			"/FontDescriptor %d 0 R /DW 1000 /W %s%s >>\n", cjkBase, cjkFD, wArr.String(), cidMapEntry)
-		endObj()
-		startObj()
-		fmt.Fprintf(&out, "<< /Type /FontDescriptor /FontName /%s /Flags 4 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 %d 0 R >>\n", cjkBase, cjkFile)
-		endObj()
-		// FontFile2 (subset or whole font, Flate compressed).
-		var zf bytes.Buffer
-		zw := zlib.NewWriter(&zf)
-		zw.Write(fontData)
-		zw.Close()
-		startObj()
-		fmt.Fprintf(&out, "<< /Length %d /Length1 %d /Filter /FlateDecode >>\nstream\n", zf.Len(), len(fontData))
-		out.Write(zf.Bytes())
-		out.WriteString("\nendstream\n")
-		endObj()
-		startObj()
-		out.WriteString(pdfToUnicode(glyphs))
-		endObj()
-		if cidToGid != nil {
-			startObj()
-			fmt.Fprintf(&out, "<< /Length %d >>\nstream\n", len(cidToGid))
-			out.Write(cidToGid)
-			out.WriteString("\nendstream\n")
-			endObj()
-		}
+		writeCJKFontGroup(p, cjkBase, regGlyphs, regData, regCIDMap, regObjs)
+	}
+	if embedCJKBold {
+		writeCJKFontGroup(p, boldBase, boldGlyphs, boldData, boldCIDMap, boldObjs)
 	}
 
-	// Images.
+	// Images (JPEG DCTDecode passthrough; decoded images Flate + optional SMask).
 	for i, im := range imgs {
-		startObj()
+		p.obj()
 		if im.jpeg {
-			fmt.Fprintf(&out, "<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n", im.w, im.h, len(im.data))
-			out.Write(im.data)
-			out.WriteString("\nendstream\n")
+			decode := ""
+			if im.cmyk {
+				// Adobe CMYK JPEG stores inverted component values (ISO 32000 8.9.5.2).
+				decode = " /Decode [1 0 1 0 1 0 1 0]"
+			}
+			fmt.Fprintf(&p.out, "<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s /BitsPerComponent 8%s /Filter /DCTDecode /Length %d >>\nstream\n",
+				im.w, im.h, im.cs, decode, len(im.data))
+			p.out.Write(im.data)
+			p.out.WriteString("\nendstream\n")
 		} else {
 			var z bytes.Buffer
 			zw := zlib.NewWriter(&z)
 			zw.Write(im.data)
 			zw.Close()
-			fmt.Fprintf(&out, "<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length %d >>\nstream\n", im.w, im.h, z.Len())
-			out.Write(z.Bytes())
-			out.WriteString("\nendstream\n")
+			smask := ""
+			if smaskObjs[i] != 0 {
+				smask = fmt.Sprintf(" /SMask %d 0 R", smaskObjs[i])
+			}
+			fmt.Fprintf(&p.out, "<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8%s /Filter /FlateDecode /Length %d >>\nstream\n",
+				im.w, im.h, smask, z.Len())
+			p.out.Write(z.Bytes())
+			p.out.WriteString("\nendstream\n")
 		}
-		endObj()
-		_ = imgObjs[i]
+		p.end()
+		if im.smask != nil {
+			var z bytes.Buffer
+			zw := zlib.NewWriter(&z)
+			zw.Write(im.smask)
+			zw.Close()
+			p.obj()
+			fmt.Fprintf(&p.out, "<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length %d >>\nstream\n",
+				im.w, im.h, z.Len())
+			p.out.Write(z.Bytes())
+			p.out.WriteString("\nendstream\n")
+			p.end()
+		}
+	}
+
+	// Link annotation objects (numbers already referenced from page dicts).
+	writeLinkAnnots(p, annots, annotFirst)
+
+	// Outlines tree (bookmark entries then root, at pre-allocated numbers).
+	if len(outlines) > 0 {
+		writeOutlineTree(p, outlineRoot, outlineFirst, outlines, pageObjs)
 	}
 
 	// Info.
-	startObj()
-	fmt.Fprintf(&out, "<< /Producer (owl) /Title %s >>\n", pdfTextString(firstTitle(doc)))
-	endObj()
+	p.obj()
+	fmt.Fprintf(&p.out, "<< /Producer (owl) /Title %s >>\n", pdfTextString(firstTitle(doc)))
+	p.end()
 
-	xref := out.Len()
+	xref := p.out.Len()
 	total := nextObj - 1
-	fmt.Fprintf(&out, "xref\n0 %d\n0000000000 65535 f\r\n", total+1)
-	for _, off := range offsets {
-		fmt.Fprintf(&out, "%010d 00000 n\r\n", off)
+	fmt.Fprintf(&p.out, "xref\n0 %d\n0000000000 65535 f\r\n", total+1)
+	for _, off := range p.offsets {
+		fmt.Fprintf(&p.out, "%010d 00000 n\r\n", off)
 	}
-	fmt.Fprintf(&out, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", total+1, xref)
-	_, err := w.Write(out.Bytes())
-	_ = infoObj
+	fmt.Fprintf(&p.out, "trailer\n<< /Size %d /Root 1 0 R /Info %d 0 R >>\nstartxref\n%d\n%%%%EOF\n", total+1, infoObj, xref)
+	_, err := w.Write(p.out.Bytes())
 	return err
 }
 

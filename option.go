@@ -26,8 +26,9 @@ type options struct {
 	pages      string            // PDF page selection expression ("1,3-5"; empty = all pages)
 	renderDPI  float64           // render DPI for rasterizing PDF scanned pages for OCR (0 = default 200)
 
-	mediaSource func(ref string) ([]byte, error) // export direction: fetch media bytes by Media.Ref; nil = read from disk path
-	pdfFontPath string                           // CJK embedded font for PDF export (TrueType path)
+	mediaSource     func(ref string) ([]byte, error) // export direction: fetch media bytes by Media.Ref; nil = read from disk path
+	pdfFontPath     string                           // CJK embedded font for PDF export (TrueType path)
+	pdfFontBoldPath string                           // CJK bold variant for PDF export (empty = bold CJK falls back to the regular font)
 }
 
 // LayoutRegion is a region detected by the layout model. Box is in source-image
@@ -147,6 +148,15 @@ func WithResourceStore(store ResourceStore) Option {
 // base14 standard fonts with zero embedding.
 func WithPDFFont(path string) Option {
 	return func(o *options) { o.pdfFontPath = path }
+}
+
+// WithPDFFontBold sets the CJK bold variant for PDF export (a TrueType font
+// file path): bold CJK text (headings, emphasized runs) uses this font as a
+// separate subset (/F5). Width measurement stays on the regular font (same
+// family variants share advance widths); without this option bold CJK falls
+// back to the regular font.
+func WithPDFFontBold(path string) Option {
+	return func(o *options) { o.pdfFontBoldPath = path }
 }
 
 // WithMediaSource sets the media byte source for the export direction

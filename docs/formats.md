@@ -65,7 +65,7 @@ the layout model; tables and formulas are recognized when their options are conf
 | `MarshalJSON(doc)` / `UnmarshalJSON` | Full IR JSON, round-trippable |
 | `DOCX(doc, w)` | Content-faithful DOCX: styles, numbering, tables (spans/header rows/nested), inline images, formulas as native OMML, page breaks |
 | `EPUB(doc, w)` | Valid EPUB 3 container: navigation from top-level headings, CSS, embedded media, deterministic output |
-| `PDF(doc, w)` | Layout-preserving placement when the document has page geometry, otherwise automatic reflow pagination; real ruled tables, images, embedded CJK subset font (`WithPDFFont`) |
+| `PDF(doc, w)` | Layout-preserving placement when the document has page geometry, otherwise automatic reflow pagination; real ruled tables, images (JPEG passthrough with native color space, PNG with alpha via SMask), embedded CJK subset font (`WithPDFFont`, optional bold variant `WithPDFFontBold`), hierarchical bookmarks from heading levels, URI link annotations, compressed content streams |
 | `RenderPage(ctx, data, page)` | PDF page to `*image.RGBA` plus page width/height in pt and rotation |
 
 All writers are deterministic for identical input and options. Media bytes in EPUB,
@@ -95,6 +95,8 @@ DOCX and PDF exports are read through `WithMediaSource` (default: from disk path
   JPX images without an alternate color space degrade to blank regions.
 - **PDF export does not reproduce original pagination** for documents without geometry;
   it produces clean reflow pages. CJK text requires a TrueType font path via
-  `WithPDFFont`; without it exporting non-Latin text fails fast.
+  `WithPDFFont`; without it exporting non-Latin text fails fast. An optional bold
+  variant can be injected via `WithPDFFontBold`; without it bold CJK falls back to
+  the regular font.
 - **No Office layout engine.** Exporters preserve content and structure, not the exact
   pixel layout of the source application.
