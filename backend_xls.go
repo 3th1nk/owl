@@ -67,6 +67,17 @@ func parseXLS(ctx context.Context, doc *Document, data []byte, password string, 
 			}
 			oc.Comment = c.Comment
 			oc.CommentAuthor = c.CommentAuthor
+			if len(c.Runs) > 0 {
+				runs := make([]map[string]any, 0, len(c.Runs))
+				for _, r := range c.Runs {
+					if f := r.Font; f != nil {
+						runs = append(runs, richRunEntry(r.Start, f.Name, f.Size, f.Bold, f.Italic))
+					} else {
+						runs = append(runs, richRunEntry(r.Start, "", 0, false, false))
+					}
+				}
+				oc.Attrs = Attrs{"xls.rich_runs": runs}
+			}
 			return oc
 		}
 		td := &TableData{Rows: sh.Rows, Cols: sh.Cols, Cells: make([][]Cell, len(sh.Cells))}

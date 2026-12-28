@@ -70,3 +70,23 @@ type Cell struct {
 	// content; consumers combine as needed.
 	NestedTables []*TableData `json:"nested_tables,omitempty"`
 }
+
+// richRunEntry builds one rich-text formatting run entry for a cell attr: the
+// rune start offset plus the run font's non-zero fields (key names mirror
+// Style's wire names).
+func richRunEntry(start int, fontName string, fontSize float64, bold, italic bool) map[string]any {
+	m := map[string]any{"start": start}
+	if fontName != "" {
+		m["font_name"] = fontName
+	}
+	if fontSize != 0 {
+		m["font_size"] = fontSize
+	}
+	if bold {
+		m["bold"] = true
+	}
+	if italic {
+		m["italic"] = true
+	}
+	return m
+}

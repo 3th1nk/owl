@@ -28,6 +28,23 @@ type Font struct {
 	Italic bool
 }
 
+// RichRun is one FormatRun of a rich-text string as stored in the file: Start
+// is the zero-based index of the run's first UTF-16 code unit, Font the index
+// into the workbook font table.
+type RichRun struct {
+	Start int
+	Font  int
+}
+
+// CellRun is a rich-text run resolved against the cell text and the workbook
+// font table: Start is the zero-based rune offset into Cell.Text where the run
+// begins (it applies up to the next run's start), Font the run's font (nil when
+// the font index is out of range).
+type CellRun struct {
+	Start int
+	Font  *Font
+}
+
 // Cell is a table cell.
 type Cell struct {
 	Text          string
@@ -39,6 +56,7 @@ type Cell struct {
 	Link          string // hyperlink URL (HLINK record)
 	Comment       string // cell comment (NOTE + OBJ/TXO)
 	CommentAuthor string
+	Runs          []CellRun // rich-text formatting runs (SST rich strings, RSTRING); nil for plain text
 }
 
 // Sheet is a worksheet (including chart sheets).
@@ -105,6 +123,7 @@ type rawCell struct {
 	text    string
 	isValue bool
 	xf      int
+	runs    []RichRun
 }
 
 type xlsChartSpec struct {
@@ -306,7 +325,7 @@ func Parse(workbook []byte, password string) ([]Sheet, error) {
 		if err := parseSheet(workbook, bs.offset, sb, sst, xfFmts, formats, date1904, biff8, codepage, bstore, idx, externSheets); err != nil {
 			continue // one failed sheet must not fail the whole workbook
 		}
-		sh := sb.build(bs.name, bs.hidden, xfFonts, xfAligns, fonts)
+		sh := sb.build(bs.name, bs.hidden, xfFonts, xfAligns, fonts, biff8)
 		outIdx := len(out)
 		sheetOutByIndex[idx] = outIdx
 		out = append(out, sh)
@@ -382,7 +401,7 @@ func parseBoundSheet(data []byte, biff8 bool, codepage int) (boundSheet, bool) {
 	return boundSheet{name: name, offset: pos, hidden: state != 0, sheetType: sheetType}, true
 }
 
-func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFmts []int, formats map[int]string, date1904, biff8 bool, codepage int, bstore map[int]Image, sheetIndex int, externSheets []int) error {
+func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []sharedString, xfFmts []int, formats map[int]string, date1904, biff8 bool, codepage int, bstore map[int]Image, sheetIndex int, externSheets []int) error {
 	if start+4 > len(workbook) {
 		return errors.New("xls: sheet offset out of range")
 	}
@@ -441,10 +460,11 @@ func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFm
 				xf := int(binary.LittleEndian.Uint16(data[4:]))
 				isst := int(binary.LittleEndian.Uint32(data[6:]))
 				text := ""
+				var runs []RichRun
 				if isst >= 0 && isst < len(sst) {
-					text = sst[isst]
+					text, runs = sst[isst].text, sst[isst].runs
 				}
-				sb.set(row, col, rawCell{text: text, xf: xf})
+				sb.set(row, col, rawCell{text: text, runs: runs, xf: xf})
 			}
 		case recLabel, recRString:
 			if len(data) >= 8 {
@@ -459,7 +479,11 @@ func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []string, xfFm
 					s, ok = readXLSByteString(data[6:], false, codepage)
 				}
 				if ok {
-					sb.set(row, col, rawCell{text: s, xf: xf})
+					cell := rawCell{text: s, xf: xf}
+					if typ == recRString {
+						cell.runs = rstringRuns(data[6:], biff8)
+					}
+					sb.set(row, col, cell)
 				}
 			}
 		case recNumber:
@@ -652,7 +676,7 @@ func (sb *sheetBuilder) set(row, col int, c rawCell) {
 // build produces a Sheet equivalent to a logical grid TableData: pads empty
 // rows/columns, applies merged spans (covered cells hold zero values), XF font
 // styles and horizontal alignment, hyperlinks and the header heuristic.
-func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, xfAligns []string, fonts []Font) Sheet {
+func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, xfAligns []string, fonts []Font, biff8 bool) Sheet {
 	maxRow, maxCol := -1, -1
 	for r, m := range sb.cells {
 		if r > maxRow {
@@ -707,11 +731,10 @@ func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, xfAligns 
 		if xf < 0 || xf >= len(xfFonts) {
 			return nil
 		}
-		fi := xfFonts[xf]
-		if fi < 0 || fi >= len(fonts) {
+		f, ok := fontAt(fonts, xfFonts[xf], biff8)
+		if !ok {
 			return nil
 		}
-		f := fonts[fi]
 		if f.Name == "" && f.Size == 0 && !f.Bold && !f.Italic {
 			return nil
 		}
@@ -729,7 +752,7 @@ func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, xfAligns 
 		if m := sb.cells[r]; m != nil {
 			for c, raw := range m {
 				if c <= maxCol {
-					row[c] = Cell{Text: raw.text, Style: fontFor(raw.xf), Align: alignFor(raw.xf)}
+					row[c] = Cell{Text: raw.text, Style: fontFor(raw.xf), Align: alignFor(raw.xf), Runs: resolveRuns(raw.text, raw.runs, fonts, biff8)}
 				}
 			}
 		}
@@ -1150,27 +1173,27 @@ func (c *sstCursor) readU32() (int, bool) {
 }
 
 // readString parses an XLUnicodeRichExtendedString, handling the encoding flags
-// on record continuations.
-func (c *sstCursor) readString() (string, bool) {
+// on record continuations, and returns its formatting runs.
+func (c *sstCursor) readString() (string, []RichRun, bool) {
 	cch, ok := c.readU16()
 	if !ok {
-		return "", false
+		return "", nil, false
 	}
 	gb := c.readN(1)
 	if len(gb) < 1 {
-		return "", false
+		return "", nil, false
 	}
 	flags := gb[0]
 	high := flags&1 != 0
 	richCount, extLen := 0, 0
 	if flags&8 != 0 {
 		if richCount, ok = c.readU16(); !ok {
-			return "", false
+			return "", nil, false
 		}
 	}
 	if flags&4 != 0 {
 		if extLen, ok = c.readU32(); !ok {
-			return "", false
+			return "", nil, false
 		}
 	}
 	var b strings.Builder
@@ -1215,16 +1238,124 @@ func (c *sstCursor) readString() (string, bool) {
 			remaining--
 		}
 	}
+	var runs []RichRun
 	if richCount > 0 {
-		c.readN(richCount * 4)
+		runs = parseFormatRuns(c.readN(richCount * 4))
 	}
 	if extLen > 0 {
 		c.readN(extLen)
 	}
-	return b.String(), true
+	return b.String(), runs, true
 }
 
-func parseSST(segs [][]byte) []string {
+// sharedString is one SST entry: the string text and its formatting runs (nil
+// for a plain string).
+type sharedString struct {
+	text string
+	runs []RichRun
+}
+
+// parseFormatRuns decodes FormatRun entries (ich u16 + ifnt u16 each); a
+// truncated tail is dropped.
+func parseFormatRuns(b []byte) []RichRun {
+	n := len(b) / 4
+	if n == 0 {
+		return nil
+	}
+	out := make([]RichRun, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, RichRun{
+			Start: int(binary.LittleEndian.Uint16(b[i*4:])),
+			Font:  int(binary.LittleEndian.Uint16(b[i*4+2:])),
+		})
+	}
+	return out
+}
+
+// rstringRuns decodes the formatting runs of a BIFF8 RSTRING record body
+// starting at cch: the character data is followed by cRun and cRun FormatRun
+// entries. Returns nil when the record carries no runs.
+func rstringRuns(data []byte, biff8 bool) []RichRun {
+	if !biff8 || len(data) < 3 {
+		return nil
+	}
+	cch := int(binary.LittleEndian.Uint16(data))
+	pos := 3 + cch
+	if data[2]&1 != 0 {
+		pos += cch
+	}
+	if pos+2 > len(data) {
+		return nil
+	}
+	n := int(binary.LittleEndian.Uint16(data[pos:]))
+	pos += 2
+	if n <= 0 || pos >= len(data) {
+		return nil
+	}
+	if avail := (len(data) - pos) / 4; n > avail {
+		n = avail
+	}
+	return parseFormatRuns(data[pos : pos+n*4])
+}
+
+// fontAt resolves a workbook font table index. BIFF8 font indices skip index 4
+// ("there is no 4": the fifth FONT record is font index 5), so indices >= 4 map
+// one position earlier in the file-order font list; BIFF5 indices are used as
+// is. Verified against a LibreOffice-written workbook (7 FONT records addressed
+// by indices 0-3 and 5-7) and Apache POI's getFontRecordAt.
+func fontAt(fonts []Font, idx int, biff8 bool) (Font, bool) {
+	if idx < 0 {
+		return Font{}, false
+	}
+	pos := idx
+	if biff8 && idx >= 4 {
+		pos = idx - 1
+	}
+	if pos >= len(fonts) {
+		return Font{}, false
+	}
+	return fonts[pos], true
+}
+
+// resolveRuns maps FormatRun entries onto the cell text: Start becomes a rune
+// offset into text and Font the workbook font (nil when the index is out of
+// range).
+func resolveRuns(text string, runs []RichRun, fonts []Font, biff8 bool) []CellRun {
+	if len(runs) == 0 {
+		return nil
+	}
+	out := make([]CellRun, 0, len(runs))
+	for _, r := range runs {
+		cr := CellRun{Start: utf16OffsetToRune(text, r.Start)}
+		if f, ok := fontAt(fonts, r.Font, biff8); ok {
+			cr.Font = &f
+		}
+		out = append(out, cr)
+	}
+	return out
+}
+
+// utf16OffsetToRune converts a UTF-16 code unit offset into a rune offset in s
+// (offsets past the end clamp to the rune count).
+func utf16OffsetToRune(s string, ich int) int {
+	if ich <= 0 {
+		return 0
+	}
+	units, runes := 0, 0
+	for _, r := range s {
+		if units >= ich {
+			return runes
+		}
+		units++
+		if r > 0xFFFF {
+			units++
+		}
+		runes++
+	}
+	return runes
+}
+
+func parseSST(segs [][]byte) []sharedString {
 	if len(segs) == 0 {
 		return nil
 	}
@@ -1241,13 +1372,13 @@ func parseSST(segs [][]byte) []string {
 	if unique < 0 || unique > 1<<20 {
 		unique = 1 << 20
 	}
-	out := make([]string, 0, unique)
+	out := make([]sharedString, 0, unique)
 	for i := 0; i < unique; i++ {
-		s, ok := c.readString()
+		s, runs, ok := c.readString()
 		if !ok {
 			break
 		}
-		out = append(out, s)
+		out = append(out, sharedString{text: s, runs: runs})
 	}
 	return out
 }
