@@ -126,6 +126,34 @@ func TestReadSlideShapes(t *testing.T) {
 	}
 }
 
+// TestReadParagraphsBulletType: a:buAutoNum marks an ordered (auto-numbered)
+// bullet, a:buChar an unordered character bullet, a:buNone neither.
+func TestReadParagraphsBulletType(t *testing.T) {
+	txBody := `<txBody xmlns="a"><a:p><a:pPr><a:buChar char="•"/></a:pPr><a:r><a:t>char bullet</a:t></a:r></a:p>` +
+		`<a:p><a:pPr><a:buAutoNum type="arabicPeriod"/></a:pPr><a:r><a:t>auto num</a:t></a:r></a:p>` +
+		`<a:p><a:pPr><a:buAutoNum type="arabicPeriod"/><a:buNone/></a:pPr><a:r><a:t>disabled</a:t></a:r></a:p>` +
+		`<a:p><a:r><a:t>plain</a:t></a:r></a:p></txBody>`
+	tree, err := ooxml.ParseTree([]byte(txBody))
+	if err != nil {
+		t.Fatalf("ParseTree: %v", err)
+	}
+	paras := readParagraphs(tree)
+	if len(paras) != 4 {
+		t.Fatalf("paragraph count = %d, want 4", len(paras))
+	}
+	cases := []struct {
+		text    string
+		bullet  bool
+		ordered bool
+	}{{"char bullet", true, false}, {"auto num", true, true}, {"disabled", false, false}, {"plain", false, false}}
+	for i, w := range cases {
+		p := paras[i]
+		if p.Text != w.text || p.Bullet != w.bullet || p.Ordered != w.ordered {
+			t.Errorf("para %d = %+v, want %q bullet=%v ordered=%v", i, p, w.text, w.bullet, w.ordered)
+		}
+	}
+}
+
 func TestReadNotes(t *testing.T) {
 	p := testPackage(t)
 	if got := ReadSlide(p, "ppt/slides/slide1.xml").Notes; got != "First page notes" {

@@ -116,8 +116,10 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 	}
 
 	// Project paragraphs one by one: bullet paragraphs become list items
-	// (consecutive ones share one container), the rest merge into one body node.
+	// (consecutive ones share one container, split when the ordered flag
+	// changes), the rest merge into one body node.
 	var list NodeID
+	var listOrdered, hasList bool
 	var plain []string
 	var plainParas []pptx.Para
 	for _, para := range sh.Paras {
@@ -125,8 +127,9 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 			continue
 		}
 		if para.Bullet {
-			if list == 0 {
-				list = pj.newList()
+			if !hasList || listOrdered != para.Ordered {
+				list = pj.newList(para.Ordered)
+				listOrdered, hasList = para.Ordered, true
 			}
 			pj.listItem(list, para)
 		} else {
@@ -169,13 +172,16 @@ func uniformAlign(paras []pptx.Para) string {
 	return out
 }
 
-// newList creates a list container under the current slide.
-func (pj *pptxProjector) newList() NodeID {
+// newList creates a list container under the current slide; ordered records
+// the a:buAutoNum bullet form in both the format-specific and the canonical
+// ordering flag the exporters read.
+func (pj *pptxProjector) newList(ordered bool) NodeID {
 	id := pj.doc.NewNode()
 	g := pj.doc.Node(id)
 	g.Layer = LayerBody
 	g.Type = LabelGroup
 	g.Group = &Group{Kind: GroupList}
+	g.Attrs = Attrs{"pptx.ordered": ordered, "md.ordered": ordered}
 	pj.doc.AddChild(pj.parent, id)
 	return id
 }

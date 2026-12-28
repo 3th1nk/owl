@@ -273,3 +273,52 @@ func TestPPTXChartAndSmartArtEndToEnd(t *testing.T) {
 		t.Errorf("chart provenance markers missing: title=%v table=%v", chartTitle, chartTbl)
 	}
 }
+
+// TestPPTXOrderedList: a:buAutoNum paragraphs project an ordered list container
+// (pptx.ordered + canonical md.ordered), a following a:buChar run splits into an
+// unordered container, and the ordered flag reaches the content_list sub_type.
+func TestPPTXOrderedList(t *testing.T) {
+	entries := map[string]string{
+		"_rels/.rels":                     `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rP" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
+		"[Content_Types].xml":             `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"ppt/presentation.xml":            `<?xml version="1.0"?><p:presentation xmlns:p="urn:p" xmlns:r="urn:r"><p:sldIdLst><p:sldId id="256" r:id="rS1"/></p:sldIdLst></p:presentation>`,
+		"ppt/_rels/presentation.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`,
+		"ppt/slides/slide1.xml": `<?xml version="1.0"?><p:sld xmlns:p="urn:p" xmlns:a="urn:a"><p:cSld><p:spTree>
+<p:sp><p:nvSpPr><p:cNvPr name="Body"/><p:nvPr/></p:nvSpPr><p:txBody>
+<a:p><a:pPr><a:buAutoNum type="arabicPeriod"/></a:pPr><a:r><a:t>numbered one</a:t></a:r></a:p>
+<a:p><a:pPr><a:buAutoNum type="arabicPeriod"/></a:pPr><a:r><a:t>numbered two</a:t></a:r></a:p>
+<a:p><a:pPr><a:buChar char="•"/></a:pPr><a:r><a:t>char item</a:t></a:r></a:p>
+</p:txBody></p:sp>
+</p:spTree></p:cSld></p:sld>`,
+	}
+	doc, err := Parse(context.Background(), NewSource("ordered.pptx", bytes.NewReader(buildZipGeneric(t, entries))))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	var lists []*Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelGroup && n.Group != nil && n.Group.Kind == GroupList {
+			lists = append(lists, n)
+		}
+		return true
+	})
+	if len(lists) != 2 {
+		t.Fatalf("list containers = %d, want 2 (ordered run, then character run)", len(lists))
+	}
+	if v, _ := lists[0].Attrs["md.ordered"].(bool); !v {
+		t.Errorf("first container md.ordered = %v, want true", lists[0].Attrs["md.ordered"])
+	}
+	if v, _ := lists[0].Attrs["pptx.ordered"].(bool); !v {
+		t.Errorf("first container pptx.ordered = %v, want true", lists[0].Attrs["pptx.ordered"])
+	}
+	if v, _ := lists[1].Attrs["md.ordered"].(bool); v {
+		t.Errorf("second container md.ordered = %v, want false", lists[1].Attrs["md.ordered"])
+	}
+	cl, err := ContentList(doc)
+	if err != nil {
+		t.Fatalf("ContentList: %v", err)
+	}
+	if !strings.Contains(string(cl), `"sub_type": "decimal"`) {
+		t.Errorf("content_list missing ordered sub_type: %s", cl)
+	}
+}

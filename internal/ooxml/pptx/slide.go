@@ -159,13 +159,14 @@ func readTableFrame(tbl *ooxml.TreeNode) *Shape {
 
 // readParagraphs parses txBody paragraphs: text, bullets, and indentation level.
 // A paragraph is a list item when bullet is non-empty (a:buChar / a:buAutoNum);
-// a:buNone explicitly disables it.
+// a:buNone explicitly disables it. Ordered records the a:buAutoNum form
+// (auto-numbered bullet; a:buChar is a character bullet and unordered).
 func readParagraphs(txBody *ooxml.TreeNode) []Para {
 	var out []Para
 	for _, ap := range txBody.ChildrenOf("p") {
 		para := Para{}
 		var text strings.Builder
-		var bulletSeen, none bool
+		var charBullet, autoNum, none bool
 
 		var walk func(*ooxml.TreeNode)
 		walk = func(el *ooxml.TreeNode) {
@@ -182,8 +183,10 @@ func readParagraphs(txBody *ooxml.TreeNode) []Para {
 				}
 				for _, c := range el.Children {
 					switch c.Name {
-					case "buChar", "buAutoNum":
-						bulletSeen = true
+					case "buChar":
+						charBullet = true
+					case "buAutoNum":
+						autoNum = true
 					case "buNone":
 						none = true
 					}
@@ -203,7 +206,8 @@ func readParagraphs(txBody *ooxml.TreeNode) []Para {
 		walk(ap)
 
 		para.Text = text.String()
-		para.Bullet = bulletSeen && !none
+		para.Bullet = (charBullet || autoNum) && !none
+		para.Ordered = autoNum && !none
 		out = append(out, para)
 	}
 	return out
