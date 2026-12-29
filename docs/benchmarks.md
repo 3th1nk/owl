@@ -9,17 +9,21 @@ summarizes the current published baseline and explains how to reproduce it.
 
 ## PDF text path (vs poppler)
 
-Corpus: pdf.js `test/pdfs` (1130 files, master snapshot as of 2026-12-24). Reference:
-`pdftotext` 26.03.0.
+Corpus: pdf.js `test/pdfs` (1134 files, pinned master snapshot
+`361b4734`). Reference: `pdftotext` 26.03.0.
 
 | Metric | Result |
 |---|---|
-| Crash-free rate | **98.1%** (21 failures: 11 wrong/missing password, 9 deeply corrupt files, 1 unreadable encryption dictionary) |
-| Both-sides-have-text subset (416 files) | trigram coverage **93.5%** / reverse coverage **92.0%** / similarity **83.7%** |
-| Curated subset (22 files in the current snapshot) | trigram **80.6%** / reverse **77.2%** / similarity **68.5%** (no-crash 100%) |
+| Crash-free rate | **98.3%** (19 failures: 9 wrong/missing password, 9 deeply corrupt files, 1 unreadable encryption dictionary) |
+| Both-sides-have-text subset (417 files) | trigram coverage **94.3%** / reverse coverage **93.0%** / similarity **84.2%** |
+| Curated subset (22 files in the current snapshot) | trigram **80.8%** / reverse **77.5%** / similarity **71.4%** (no-crash 100%, 11-file both-sided subset) |
 
-Against `docling-parse` 7.29.1 on 400 sampled files: trigram 88.3% / reverse 86.3% /
-similarity 76.5%; owl's failure set is a strict subset of docling-parse's.
+Measured 2026-12-29 on the current HEAD (A/B-verified byte-identical against
+the 2026-12-28 build on the same corpus; the gains over the 2026-12-24
+measurement — 93.5/92.0/83.7 — accumulated from the block-growth and
+cross-page merge batches). Against `docling-parse` 7.29.1 on 400 sampled
+files: trigram 88.3% / reverse 86.3% / similarity 76.5%; owl's failure set is
+a strict subset of docling-parse's.
 
 ## Heading hierarchy
 
@@ -84,15 +88,22 @@ with 98 per-page timeouts -- medium is dominated; small stays the default.
 | Table Edit distance | **0.1645** | **0.1645** |
 | Formula Edit distance | 0.7927 | 0.7927 |
 
-Refreshed 2026-12-28 on the same Linux machine with the current code HEAD (alignment
-projection batches, Tagged PDF export, encryption tolerance, and the 2026-12-27 block-growth
-table-row merging included; PP-DocLayoutV2 layout model, small OCR tier, content_list output,
-4 workers, 3h11m; all 1651 pages evaluated, one page re-run after a concurrency-induced
-watchdog timeout): text **0.0772** / reading order **0.1906** / TEDS **0.7546** / structure
-**0.8440** / formula 0.7923. Against the 2026-12-26 V2 control under the same protocol
+Refreshed 2026-12-29 on the same Linux machine with the current code HEAD (the ordered-list
+flags, content-list nested-block emission, comment authors, rich-text runs and ClassMap
+expansion included; PP-DocLayoutV2 layout model, small OCR tier, content_list output,
+4 workers, 3h08m + one retry round; 1651/1651 pages): text **0.0768** / reading order
+**0.1904** / TEDS **0.7546** / structure **0.8440** / formula 0.7923. Identical to the
+2026-12-28 run within noise (only 12 of the 1651 predictions differ, all fragile newspaper
+pages; table scores are bit-identical) -- zero regression from the intervening commits.
+
+Refreshed 2026-12-28 on the same Linux machine (alignment projection batches, Tagged PDF
+export, encryption tolerance, and the 2026-12-27 block-growth table-row merging included;
+PP-DocLayoutV2 layout model, small OCR tier, content_list output, 4 workers, 3h11m):
+text **0.0772** / reading order **0.1906** / TEDS **0.7546** / structure **0.8440** /
+formula 0.7923. Against the 2026-12-26 V2 control under the same protocol
 (0.0768 / 0.1904 / 0.7341 / 0.8282) the table scores improve by +2.05 / +1.58 (the block-growth
 row merging batch landing on the full corpus), with text and reading order unchanged within
-noise -- no regression from the six intervening commits. The V4 numbers below remain the
+noise. The V4 numbers below remain the
 recommended configuration (the reading-order gap vs this run is the layout model, not code).
 
 Refreshed 2026-12-26 with the nearest-region reading-order rule (an OCR line outside
@@ -189,8 +200,9 @@ categories (KaTeX rendering) are not implemented; the score averages the five
 implemented categories (baseline 0.421 as of 2026-12-15, **0.454** as of
 2026-12-24, re-measured with a cleared extraction cache after an earlier
 same-day 0.440 was found to reuse stale cache entries, **0.465** as of
-2026-12-27 after the block-growth batch; not re-measured since, so it predates
-the 2026-12-28 cross-page merge; CI regression gate 0.40).
+2026-12-27 after the block-growth batch, re-confirmed **0.465** on
+2026-12-29 with the current HEAD (identical per-category pass counts); CI
+regression gate 0.40).
 
 ## OmniParseBench v1.1 (text family)
 
@@ -203,8 +215,17 @@ layer, and `-ocr` (embedded PP-OCRv6 small tier).
 
 | Configuration | text score |
 |---|---|
-| owl, text layer only | **32.6** |
+| owl, text layer only | **32.5** |
 | owl, `-ocr` | **55.7** |
 | pdftotext (reference, same scorer/dataset) | 36.2 |
+
+Refreshed 2026-12-29 on the same Linux machine with the current code HEAD (the
+2026-12-28 cross-page merge batch included, which the 32.6/55.7 run predated):
+the `-ocr` arm is bit-identical on every suite (55.7, tables/layout/format
+families unchanged), while the bare text-layer arm moves 32.6 → 32.5 — the
+cross-page paragraph merging trades -0.14 in the text family (concentrated in
+large_format 52.2 → 49.5 and tiny_plans 59.0 → 58.3, drawing pages where
+joining a spillover line across a page boundary can mis-anchor a block)
+against its OmniDocBench and pdf.js gains.
 
 OCR rescues the image-bound suites where text-layer tools score near zero (docparsing_images 0.03 → 0.76, realdoc_pages 0.05 → 0.70, forms_filled 0.03 → 0.68, books_bhl 0.07 → 0.69) and passes the digital-page suites where poppler's reading order loses (rotation_skew 0.74 vs 0.50, numbers_gov 0.85 vs 0.73, multiling_finepdfs 0.53 vs 0.38). Two corrections and one assembly change moved the arms from the previously published 30.9 / 49.5: the 2026-12-25 `-ocr` run had a prediction-packaging bug (1074 pages refetched after an hf-mirror quota failure wrote their outputs under a second filename pattern; 460 pages packaged as empty — repackaging alone lifts 49.5 → 54.1 with every other suite byte-identical), and PDF block assembly now grows blocks by glyph proximity with a Breuel-2003 reading-order traversal (poppler TextPage::coalesce semantics, replacing empty-band xy-cut), which returns 32.6 / 55.7 on this full re-run: narrow-gutter two-column pages no longer fuse across columns (tables_derived text 70.4 → 78.1 vs pdftotext 88.7), multi-column reading order recovers (olmo_multi_column 49.9 → 60.8 vs 69.0), large-format drawing pages reorder (63.5 → 68.4 vs 77.8), while drawing-page interleavings that accidentally matched split apart (tiny_plans 74.5 → 71.1, still above pdftotext 70.4). The residual gap to pdftotext on these suites is reading-order divergence around figures, captions and side-by-side columns — a policy difference against gold's poppler-derived conventions, not unrecovered geometry. Fetch with `tools/fetch-omniparse-bench.sh`; grading needs the official scorer package and the dataset (see the script header), and `tools/package-omniparse-predictions.py` packages text outputs for grading.
