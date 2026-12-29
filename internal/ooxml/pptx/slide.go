@@ -22,13 +22,14 @@ func ReadSlide(p *ooxml.Package, path string) *Slide {
 	// flattened into sequential shapes, with child coordinates mapped through
 	// each group's child-space transform (chOff/chExt) into slide space.
 	rels := p.RelsOf(path)
-	layout, master := slidePlaceholderChain(p, path)
+	inh := resolveSlideInheritance(p, path)
+	layout, master := inh.layoutGeom, inh.masterGeom
 	for _, spTree := range root.Descendants("spTree") {
 		var walk func(el *ooxml.TreeNode, xf geomXform)
 		walk = func(el *ooxml.TreeNode, xf geomXform) {
 			switch el.Name {
 			case "sp":
-				sh := readShape(el, rels)
+				sh := readShape(el, rels, &inh)
 				sh.Box = mapGeom(pointXfrm(xfrmOf(el)), xf)
 				if sh.Box == nil {
 					// No explicit xfrm: inherit the placeholder geometry from
@@ -170,8 +171,9 @@ func composeGroup(outer geomXform, grpSpPr *ooxml.TreeNode) geomXform {
 	}
 }
 
-// readShape parses a text box: placeholders and paragraphs.
-func readShape(sp *ooxml.TreeNode, rels ooxml.Rels) Shape {
+// readShape parses a text box: placeholders, paragraphs and their resolved
+// text formatting (through the layout/master inheritance chain).
+func readShape(sp *ooxml.TreeNode, rels ooxml.Rels, inh *slideInheritance) Shape {
 	sh := Shape{Paras: nil}
 	if nv := sp.Child("nvSpPr"); nv != nil {
 		if cNvPr := nv.Child("cNvPr"); cNvPr != nil {
@@ -185,9 +187,41 @@ func readShape(sp *ooxml.TreeNode, rels ooxml.Rels) Shape {
 		}
 	}
 	if txBody := sp.Child("txBody"); txBody != nil {
-		sh.Paras = readParagraphs(txBody, rels)
+		sh.Paras = readParagraphs(txBody, rels, shapeStyleCtx(sp, txBody, inh))
 	}
 	return sh
+}
+
+// shapeStyleCtx builds the paragraph style context of one shape: its own
+// lstStyle, the matched layout/master placeholder lstStyles, and the
+// txStyles bucket for its placeholder class.
+func shapeStyleCtx(sp, txBody *ooxml.TreeNode, inh *slideInheritance) *paraStyleCtx {
+	if inh == nil {
+		return nil
+	}
+	a := parsePhAttr(sp)
+	na := phAttr{phType: normalizePhType(a), idx: a.idx}
+	c := &paraStyleCtx{theme: inh.theme}
+	if lst := txBody.Child("lstStyle"); lst != nil {
+		c.shape = parseLvlStyles(lst, inh.theme)
+	}
+	if a.phType == "" && a.idx == "" {
+		c.classLvls = inh.txStyles["other"]
+		return c
+	}
+	class := placeholderClass(na.phType)
+	c.classLvls = inh.txStyles[class]
+	if lsp, ok := lookupPlaceholderSp(inh.layoutSp, na); ok {
+		if body := lsp.Child("txBody"); body != nil {
+			c.layoutLvls = parseLvlStyles(body.Child("lstStyle"), inh.theme)
+		}
+	}
+	if msp, ok := lookupPlaceholderSp(inh.masterSp, na); ok {
+		if body := msp.Child("txBody"); body != nil {
+			c.masterLvls = parseLvlStyles(body.Child("lstStyle"), inh.theme)
+		}
+	}
+	return c
 }
 
 // readPic parses an image: resolves blipFill's r:embed through relationships to a package path.
@@ -279,7 +313,7 @@ func readTableFrame(tbl *ooxml.TreeNode, rels ooxml.Rels) *Shape {
 			if txBody := tc.Child("txBody"); txBody != nil {
 				var lines []string
 				var links []string
-				for _, para := range readParagraphs(txBody, rels) {
+				for _, para := range readParagraphs(txBody, rels, nil) {
 					lines = append(lines, para.Text)
 					links = append(links, para.Links...)
 				}
@@ -300,13 +334,14 @@ func readTableFrame(tbl *ooxml.TreeNode, rels ooxml.Rels) *Shape {
 // (a:buChar / a:buAutoNum); a:buNone explicitly disables it. Ordered records
 // the a:buAutoNum form (auto-numbered bullet; a:buChar is a character bullet
 // and unordered).
-func readParagraphs(txBody *ooxml.TreeNode, rels ooxml.Rels) []Para {
+func readParagraphs(txBody *ooxml.TreeNode, rels ooxml.Rels, psc *paraStyleCtx) []Para {
 	var out []Para
 	for _, ap := range txBody.ChildrenOf("p") {
 		para := Para{}
 		var text strings.Builder
 		var charBullet, autoNum, none bool
 		var links []string
+		var runFmts []ParaFmt
 
 		var walk func(*ooxml.TreeNode)
 		walk = func(el *ooxml.TreeNode) {
@@ -338,6 +373,15 @@ func readParagraphs(txBody *ooxml.TreeNode, rels ooxml.Rels) []Para {
 			case "br":
 				text.WriteString("\n")
 				return
+			case "r":
+				// Direct run formatting: collected per run and lifted into the
+				// paragraph style when every run agrees (rPr itself stays
+				// skipped by the generic rPr case).
+				if rPr := el.Child("rPr"); rPr != nil {
+					if psc != nil {
+						runFmts = append(runFmts, parseDefRPr(rPr, psc.theme))
+					}
+				}
 			case "hlinkClick":
 				// Run-level hyperlink: r:id resolves through the slide rels.
 				// Action-only links (internal slide jumps without r:id) have no
@@ -359,6 +403,19 @@ func readParagraphs(txBody *ooxml.TreeNode, rels ooxml.Rels) []Para {
 		para.Bullet = (charBullet || autoNum) && !none
 		para.Ordered = autoNum && !none
 		para.Links = dedupeLinks(links)
+		if psc != nil {
+			f := psc.resolve(para.Level + 1)
+			if para.Align != "" {
+				f.Align = para.Align // direct paragraph algn overrides the chain
+			}
+			if uf := uniformRunFmt(runFmts); uf != nil {
+				f = f.mergeFrom(*uf)
+			}
+			if f.Has() {
+				style := f
+				para.Style = &style
+			}
+		}
 		out = append(out, para)
 	}
 	return out
@@ -415,7 +472,7 @@ func readNotes(p *ooxml.Package, slidePath string) string {
 			continue
 		}
 		if txBody := sp.Child("txBody"); txBody != nil {
-			for _, para := range readParagraphs(txBody, rels) {
+			for _, para := range readParagraphs(txBody, rels, nil) {
 				if strings.TrimSpace(para.Text) != "" {
 					lines = append(lines, para.Text)
 				}

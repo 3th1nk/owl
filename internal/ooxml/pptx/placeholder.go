@@ -94,14 +94,26 @@ func lookupPlaceholder(phType, idx string, layout, master map[string]Geom) (Geom
 	return Geom{}, false
 }
 
-// slidePlaceholderChain resolves the layout and master parts of a slide:
-// the slide's slideLayout relationship, then that layout's slideMaster
-// relationship. Either step may be missing (returns empty maps).
-func slidePlaceholderChain(p *ooxml.Package, slidePath string) (map[string]Geom, map[string]Geom) {
+// slideInheritance resolves the layout/master inheritance context of a
+// slide: placeholder geometries, placeholder sp nodes (for text styles),
+// the master txStyles buckets and the theme colors.
+type slideInheritance struct {
+	layoutGeom, masterGeom map[string]Geom
+	layoutSp, masterSp     map[string]*ooxml.TreeNode
+	txStyles               map[string]map[int]ParaFmt
+	theme                  map[string]string
+}
+
+func resolveSlideInheritance(p *ooxml.Package, slidePath string) slideInheritance {
+	inh := slideInheritance{
+		layoutGeom: map[string]Geom{}, masterGeom: map[string]Geom{},
+		layoutSp: map[string]*ooxml.TreeNode{}, masterSp: map[string]*ooxml.TreeNode{},
+		theme: map[string]string{},
+	}
 	rels := p.RelsOf(slidePath)
 	layRel, ok := rels.First("slideLayout")
 	if !ok || layRel.External {
-		return map[string]Geom{}, map[string]Geom{}
+		return inh
 	}
 	layoutPath := layRel.Target
 	layRels := p.RelsOf(layoutPath)
@@ -109,7 +121,73 @@ func slidePlaceholderChain(p *ooxml.Package, slidePath string) (map[string]Geom,
 	if mRel, ok := layRels.First("slideMaster"); ok && !mRel.External {
 		masterPath = mRel.Target
 	}
-	return placeholderGeoms(p, layoutPath), placeholderGeoms(p, masterPath)
+	inh.layoutGeom = placeholderGeoms(p, layoutPath)
+	inh.layoutSp = placeholderSps(p, layoutPath)
+	if masterPath != "" {
+		inh.masterGeom = placeholderGeoms(p, masterPath)
+		inh.masterSp = placeholderSps(p, masterPath)
+	}
+	masterData, err := p.Part(masterPath)
+	if err == nil {
+		if masterRoot, _ := ooxml.ParseTree(masterData); masterRoot != nil {
+			inh.txStyles = parseTxStyles(masterRoot, inh.theme)
+		}
+	}
+	inh.theme = themeColors(p, masterPath)
+	// txStyles need the theme for scheme colors; re-parse now that it exists.
+	if masterPath != "" {
+		if masterData, err := p.Part(masterPath); err == nil {
+			if masterRoot, _ := ooxml.ParseTree(masterData); masterRoot != nil {
+				inh.txStyles = parseTxStyles(masterRoot, inh.theme)
+			}
+		}
+	}
+	return inh
+}
+
+// placeholderSps collects the placeholder sp elements of a layout or master
+// part, keyed like placeholderGeoms (type/idx, type/, /idx aliases).
+func placeholderSps(p *ooxml.Package, path string) map[string]*ooxml.TreeNode {
+	out := map[string]*ooxml.TreeNode{}
+	if path == "" {
+		return out
+	}
+	data, err := p.Part(path)
+	if err != nil {
+		return out
+	}
+	root, _ := ooxml.ParseTree(data)
+	for _, sp := range root.Descendants("sp") {
+		a := parsePhAttr(sp)
+		if a.phType == "" && a.idx == "" {
+			continue
+		}
+		if a.phType == "" {
+			out[phKey("body", a.idx)] = sp
+			out[phKey("", a.idx)] = sp
+			continue
+		}
+		out[phKey(a.phType, a.idx)] = sp
+		out[phKey(a.phType, "")] = sp
+		// Normalized alias: a slide's ctrTitle maps onto the master's title
+		// placeholder (see normalizePhType).
+		if nt := normalizePhType(a); nt != a.phType {
+			out[phKey(nt, a.idx)] = sp
+			out[phKey(nt, "")] = sp
+		}
+	}
+	return out
+}
+
+// lookupPlaceholderSp finds the layout/master placeholder sp for a slide
+// placeholder: exact type+idx, then the type-less idx alias.
+func lookupPlaceholderSp(sps map[string]*ooxml.TreeNode, a phAttr) (*ooxml.TreeNode, bool) {
+	for _, key := range []string{phKey(a.phType, a.idx), phKey("", a.idx)} {
+		if sp, ok := sps[key]; ok && sp != nil {
+			return sp, true
+		}
+	}
+	return nil, false
 }
 
 // phAttr is a placeholder descriptor extracted from a slide shape.

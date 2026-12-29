@@ -134,9 +134,7 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 		n.Text = text
 		n.Links = dedupeStrings(links)
 		n.Prov = pj.shapeProv()
-		if a := uniformAlign(sh.Paras); a != "" {
-			n.Style = &Style{Align: a}
-		}
+		n.Style = joinParaStyle(uniformParaFmt(sh.Paras), uniformAlign(sh.Paras))
 		pj.doc.AddChild(pj.parent, id)
 		return
 	}
@@ -173,9 +171,7 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 		n.Text = strings.Join(plain, "\n")
 		n.Links = dedupeStrings(plainLinks)
 		n.Prov = pj.shapeProv()
-		if a := uniformAlign(plainParas); a != "" {
-			n.Style = &Style{Align: a}
-		}
+		n.Style = joinParaStyle(uniformParaFmt(plainParas), uniformAlign(plainParas))
 		pj.doc.AddChild(pj.parent, id)
 	}
 }
@@ -199,6 +195,69 @@ func uniformAlign(paras []pptx.Para) string {
 			return ""
 		}
 	}
+	return out
+}
+
+// joinParaStyle combines uniform paragraph character formatting with an
+// alignment token into one node-level Style (nil when neither applies).
+func joinParaStyle(f *pptx.ParaFmt, align string) *Style {
+	var st *Style
+	if f != nil {
+		st = &Style{FontSize: f.FontSize}
+		if f.Bold != nil {
+			st.Bold = *f.Bold
+		}
+		if f.Italic != nil {
+			st.Italic = *f.Italic
+		}
+		if f.Color != "" {
+			st.Color = "#" + f.Color
+		}
+		if *st == (Style{}) {
+			st = nil
+		}
+	}
+	if a := alignStyle(align); a != "" {
+		if st == nil {
+			st = &Style{}
+		}
+		st.Align = a
+	} else if f != nil && f.Align != "" {
+		// Alignment inherited through the placeholder chain.
+		if st == nil {
+			st = &Style{}
+		}
+		st.Align = alignStyle(f.Align)
+	}
+	return st
+}
+
+// uniformParaFmt collapses per-paragraph formatting of a joined node: every
+// paragraph must declare the same character formatting (alignment is
+// handled separately through uniformAlign).
+func uniformParaFmt(paras []pptx.Para) *pptx.ParaFmt {
+	var out *pptx.ParaFmt
+	for _, p := range paras {
+		if strings.TrimSpace(p.Text) == "" {
+			continue
+		}
+		if p.Style == nil {
+			return nil // an undeclared paragraph clears the joined style
+		}
+		cp := *p.Style
+		cp.Align = ""
+		if out == nil {
+			out = &cp
+			continue
+		}
+		if !out.Equal(cp) {
+			return nil
+		}
+	}
+	if out == nil || !out.Has() {
+		return nil
+	}
+	out.Align = ""
 	return out
 }
 
@@ -228,9 +287,7 @@ func (pj *pptxProjector) listItem(list NodeID, para pptx.Para) {
 	if para.Level > 0 {
 		n.Attrs = Attrs{"pptx.level": para.Level}
 	}
-	if a := alignStyle(para.Align); a != "" {
-		n.Style = &Style{Align: a}
-	}
+	n.Style = joinParaStyle(uniformParaFmt([]pptx.Para{para}), alignStyle(para.Align))
 	pj.doc.AddChild(list, id)
 }
 

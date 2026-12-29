@@ -59,7 +59,8 @@ type Para struct {
 	Bullet  bool     // a:buChar / a:buAutoNum present
 	Ordered bool     // bullet is a:buAutoNum (auto-numbered); false for character bullets
 	Level   int      // indentation level, 0-based
-	Align   string   // raw a:pPr algn val ("" when undeclared; mapped to IR Align by the projector)
+	Align   string   // direct a:pPr algn val ("" when undeclared; mapped to IR Align by the projector)
+	Style   *ParaFmt // formatting resolved through the lstStyle/txStyles chain (nil when nothing declared)
 	Links   []string // hyperlink targets from a:hlinkClick, deduped in document order
 }
 

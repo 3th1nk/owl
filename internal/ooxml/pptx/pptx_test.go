@@ -191,7 +191,7 @@ func TestReadParagraphsBulletType(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseTree: %v", err)
 	}
-	paras := readParagraphs(tree, ooxml.Rels{})
+	paras := readParagraphs(tree, ooxml.Rels{}, nil)
 	if len(paras) != 4 {
 		t.Fatalf("paragraph count = %d, want 4", len(paras))
 	}
