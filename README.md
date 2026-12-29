@@ -129,6 +129,20 @@ if err != nil {
 // Encode to PNG/JPEG/WebP with the standard library or any encoder you prefer.
 ```
 
+### Slice a document for lazy loading
+
+Workbooks and slide decks split naturally into independent units, which keeps big files out of a single payload: `owl.Manifest(doc)` describes the layout (one entry per worksheet or slide; flow documents report exactly one slice) and `owl.SliceJSON(doc, i)` encodes slice i as a standalone IR document — fresh node pool, remapped media, slide slices carry their page fact. Each payload marshals with the same schema and round-trips through `owl.UnmarshalJSON`, so a viewer can fetch entries on demand.
+
+```go
+m := owl.Manifest(doc)          // m.Entries: ID / Label / slide Width+Height
+for i := range m.Entries {
+	data, err := owl.SliceJSON(doc, i) // self-contained IR JSON of entry i
+	// serve or store data; m.Entries[i] describes it (fill File/Bytes yourself)
+}
+```
+
+The CLI wraps the same API: `owl -format json-slices -o outdir input.xlsx` writes `outdir/manifest.json` plus `slice-<i>.json` files ready to serve over HTTP.
+
 ### Concurrency
 
 `Parse`, `RenderPage` and the exporters are package-level functions with no

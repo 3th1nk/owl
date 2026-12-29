@@ -1,5 +1,5 @@
 // owl command line tool: parses documents and exports text, Markdown, HTML, EPUB, DOCX, PDF, content_list or IR JSON.
-// Usage: owl [-format text|md|html|epub|docx|pdf|content_list|json] [-password pwd] [-o out] <input>
+// Usage: owl [-format text|md|html|epub|docx|pdf|content_list|json|json-slices] [-password pwd] [-o out] <input>
 //
 //	owl models download|use|ls|rm ...  manage optional model profiles ("owl models -h")
 package main
@@ -11,7 +11,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path"
+	"path/filepath"
 	"runtime/debug"
+	"strings"
 
 	"github.com/3th1nk/owl"
 	"github.com/3th1nk/owl/ocr"
@@ -31,7 +34,7 @@ func main() {
 
 func runParse(args []string) {
 	fs := flag.NewFlagSet("owl", flag.ExitOnError)
-	format := fs.String("format", "text", "export format: text | md | html | epub | docx | pdf | content_list | json")
+	format := fs.String("format", "text", "export format: text | md | html | epub | docx | pdf | content_list | json | json-slices")
 	out := fs.String("o", "", "output file (default stdout)")
 	password := fs.String("password", "", "password for encrypted documents (PDF, OOXML and legacy Office encryption)")
 	rtlDst := fs.String("rtl-dst", "visual", "RTL ligature dst order: visual (reverse like poppler) | logical (emit spec logical order, fixes lam-alef reversal)")
@@ -49,7 +52,7 @@ func runParse(args []string) {
 	pdfFont := fs.String("pdf-font", "", "CJK font for PDF export (TrueType path; required when the document contains non-Latin text; embedded as a glyph subset on export)")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	fs.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nModel management:\n  owl models download|use|ls|rm    optional OCR/layout/formula model profiles (see 'owl models -h' and docs/models.md)\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n")
+		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json|json-slices] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nModel management:\n  owl models download|use|ls|rm    optional OCR/layout/formula model profiles (see 'owl models -h' and docs/models.md)\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n  json-slices   IR sharded into a directory (manifest.json + slice-N.json; -o is the output directory; workbooks slice per worksheet, slide decks per slide, flow documents a single slice)\n")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
@@ -144,6 +147,46 @@ func runParse(args []string) {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "owl: parse: %v\n", err)
 		os.Exit(1)
+	}
+
+	// json-slices writes a directory of lazy-loading payloads instead of a
+	// single data stream: manifest.json plus one standalone IR file per
+	// slice (worksheet or slide; flow documents emit a single slice).
+	if *format == "json-slices" {
+		dir := *out
+		if dir == "" {
+			dir = strings.TrimSuffix(input, path.Ext(input)) + "-slices"
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			fmt.Fprintf(os.Stderr, "owl: create output dir: %v\n", err)
+			os.Exit(1)
+		}
+		manifest := owl.Manifest(doc)
+		for i := range manifest.Entries {
+			payload, err := owl.SliceJSON(doc, i)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "owl: slice %d: %v\n", i, err)
+				os.Exit(1)
+			}
+			name := fmt.Sprintf("slice-%d.json", i)
+			if err := os.WriteFile(filepath.Join(dir, name), payload, 0o644); err != nil {
+				fmt.Fprintf(os.Stderr, "owl: write slice: %v\n", err)
+				os.Exit(1)
+			}
+			manifest.Entries[i].File = name
+			manifest.Entries[i].Bytes = int64(len(payload))
+		}
+		mdata, err := json.MarshalIndent(manifest, "", "  ")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "owl: manifest serialization: %v\n", err)
+			os.Exit(1)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), mdata, 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "owl: write manifest: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "owl: wrote %d slice(s) to %s\n", len(manifest.Entries), dir)
+		return
 	}
 
 	var data []byte

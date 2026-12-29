@@ -118,6 +118,20 @@ if err != nil {
 // PNG/JPEG/WebP 编码由业务层用标准库或任意编码器完成。
 ```
 
+### 文档分片与懒加载
+
+工作簿和幻灯片天然按独立单元拆分,可以把大文件切出单一负载之外:`owl.Manifest(doc)` 描述分片布局(每个工作表或每张幻灯片一个条目;流式文档只报告一个分片),`owl.SliceJSON(doc, i)` 把第 i 片编码为自包含的 IR 文档——全新节点池、媒体索引重映射、幻灯片分片携带页面尺寸。每个负载使用同一 schema 编组,可经 `owl.UnmarshalJSON` 无损回读,查看端可以按需拉取条目。
+
+```go
+m := owl.Manifest(doc)          // m.Entries: ID / Label / 幻灯片 Width+Height
+for i := range m.Entries {
+	data, err := owl.SliceJSON(doc, i) // 第 i 个条目的自包含 IR JSON
+	// 交付或存储 data;m.Entries[i] 描述该条目(File/Bytes 由调用方填写)
+}
+```
+
+CLI 封装同一 API:`owl -format json-slices -o outdir input.xlsx` 生成 `outdir/manifest.json` 与 `slice-<i>.json`,可直接以 HTTP 服务。
+
 ### 并发
 
 `Parse`、`RenderPage` 与各导出器是包级函数,没有共享可变状态:对不同文档的并发调用是安全的(有 `-race` 测试覆盖)。`*Document` 在 `Parse` 返回后只读——同一文档的并发导出已在 `-race` 下验证。OCR 引擎是唯一有状态的对象:用 `ocr.New` 构造一次、跨文档复用,必要时可从多个 goroutine 调用(默认 CPU 后端已验证;峰值内存随在途调用数增长,GPU 后端未做并发验证)。用完 `Close`。
