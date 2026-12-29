@@ -59,8 +59,12 @@ func runUpgrade(args []string) {
 }
 
 func upgrade(api, exe, current string) error {
-	client := &http.Client{Timeout: 15 * time.Minute}
-	rel, err := fetchLatest(client, api)
+	// Short timeout for the JSON API, a generous one for the release asset:
+	// archives are tens of megabytes and slow links can legitimately take
+	// tens of minutes.
+	apiClient := &http.Client{Timeout: 30 * time.Second}
+	dlClient := &http.Client{Timeout: 60 * time.Minute}
+	rel, err := fetchLatest(apiClient, api)
 	if err != nil {
 		return err
 	}
@@ -80,11 +84,11 @@ func upgrade(api, exe, current string) error {
 		return err
 	}
 	fmt.Printf("latest release: %s\ndownloading %s\n", rel.TagName, a.Name)
-	archData, err := download(client, a.BrowserDownloadURL)
+	archData, err := download(dlClient, a.BrowserDownloadURL)
 	if err != nil {
 		return fmt.Errorf("download %s: %w", a.Name, err)
 	}
-	sums, err := fetchSums(client, rel)
+	sums, err := fetchSums(apiClient, rel)
 	if err != nil {
 		return err
 	}
