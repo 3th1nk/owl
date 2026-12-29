@@ -239,7 +239,7 @@ options.
 | PDF text path (pdf.js corpus, 1127 files) | 98.1% crash-free; trigram coverage 93.8% / similarity 82.0% vs poppler on 410 shared-text files |
 | Heading hierarchy (arXiv, 150 papers) | 66.6% coverage with 97.4% exact-level agreement |
 | OOXML parsing (POI test-data, 582 files) | 93.6% parsed successfully (all failures are corrupt ZIPs) |
-| OmniDocBench v1.6 (1651 pages, content_list, PP-DocLayoutV4) | text Edit 0.0720 · reading order 0.1771 · table TEDS 0.7529 (structure 0.8427) |
+| OmniDocBench v1.6 (1651 pages, content_list, PP-DocLayoutV4) | text Edit 0.0720 · reading order 0.1771 · table TEDS 0.7529 (structure 0.8427) · formula CDM 34.89 |
 | PDF rendering (pdf.js corpus) | 1106/1106 first pages rendered; 1985/1985 pages in full-page validation |
 
 Methodology, per-corpus details and reproduction commands:

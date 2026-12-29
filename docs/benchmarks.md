@@ -88,24 +88,27 @@ with 98 per-page timeouts -- medium is dominated; small stays the default.
 | Table Edit distance | **0.1645** | **0.1645** |
 | Formula Edit distance | 0.7927 | 0.7927 |
 
+Formula CDM for this configuration was added on 2026-12-29 (content_list arm, default configuration without the formula model; the evaluator's CDM stage under the local TeX Live 2026 environment described in the notes below): **34.89**, for an Overall of **67.7** under the leaderboard formula ((1 − text Edit) × 100 + CDM + TEDS) / 3.
+
 Refreshed 2026-12-29 on the same Linux machine with the current code HEAD (the ordered-list
 flags, content-list nested-block emission, comment authors, rich-text runs and ClassMap
 expansion included; PP-DocLayoutV2 layout model, small OCR tier, content_list output,
 4 workers, 3h08m + one retry round; 1651/1651 pages): text **0.0768** / reading order
-**0.1904** / TEDS **0.7546** / structure **0.8440** / formula 0.7923. Identical to the
+**0.1904** / TEDS **0.7341** / structure **0.8282** / formula 0.7923. Identical to the
 2026-12-28 run within noise (only 12 of the 1651 predictions differ, all fragile newspaper
 pages; table scores are bit-identical) -- zero regression from the intervening commits.
 
-Formula CDM was added to this row on 2026-12-29 by re-scoring the same 1651 predictions with the evaluator's CDM stage enabled (Apple M4 development machine, 8 CDM workers; GT and predictions render through one local TeX Live 2026 / Ghostscript 10.06 / ImageMagick 7.1.2 environment, whereas the official repro image pins TeX Live 2025 / Ghostscript 9.55, so a small cross-environment drift cannot be excluded): **CDM 34.95** page-level (0 errors, 0 timeouts across 2352 matched pairs), Overall **67.6** under the leaderboard formula ((1 − text Edit) × 100 + CDM + TEDS) / 3. All five previously published metrics of this run reproduced bit-for-bit in the same scoring pass, confirming protocol identity. The default configuration has no formula model enabled, which is the main driver of the CDM gap against leaderboard pipelines that recognize formulas by default; a full-corpus formula-model arm with its CDM score remains pending on the Linux benchmark machine.
+Formula CDM was added to this row on 2026-12-29 by re-scoring the same 1651 predictions with the evaluator's CDM stage enabled (Apple M4 development machine, 8 CDM workers; GT and predictions render through one local TeX Live 2026 / Ghostscript 10.06 / ImageMagick 7.1.2 environment, whereas the official repro image pins TeX Live 2025 / Ghostscript 9.55, so a small cross-environment drift cannot be excluded): **CDM 34.95** page-level (0 errors, 0 timeouts across 2352 matched pairs), Overall **66.9** under the leaderboard formula with this row's per-table TEDS. The scoring pass reproduced every published metric of this row bit-for-bit. The default configuration has no formula model enabled, which is the main driver of the CDM gap against leaderboard pipelines that recognize formulas by default; a full-corpus formula-model arm with its CDM score remains pending on the Linux benchmark machine.
 
 Refreshed 2026-12-28 on the same Linux machine (alignment projection batches, Tagged PDF
 export, encryption tolerance, and the 2026-12-27 block-growth table-row merging included;
 PP-DocLayoutV2 layout model, small OCR tier, content_list output, 4 workers, 3h11m):
-text **0.0772** / reading order **0.1906** / TEDS **0.7546** / structure **0.8440** /
+text **0.0772** / reading order **0.1906** / TEDS **0.7341** / structure **0.8282** /
 formula 0.7923. Against the 2026-12-26 V2 control under the same protocol
-(0.0768 / 0.1904 / 0.7341 / 0.8282) the table scores improve by +2.05 / +1.58 (the block-growth
-row merging batch landing on the full corpus), with text and reading order unchanged within
-noise. The V4 numbers below remain the
+(0.0768 / 0.1904 / 0.7341 / 0.8282) the table scores are bit-identical -- the full-corpus
+TEDS gain published earlier for this batch (+2.05 / +1.58) compared a per-table mean
+against a per-page mean and was an aggregation-convention artifact, not a measured gain;
+text and reading order are unchanged within noise. The V4 numbers below remain the
 recommended configuration (the reading-order gap vs this run is the layout model, not code).
 
 Refreshed 2026-12-26 with the nearest-region reading-order rule (an OCR line outside
@@ -121,6 +124,10 @@ scores are unchanged.
 
 Notes:
 
+- Table TEDS and structure TEDS throughout this section are **per-table means** (the
+  official leaderboard convention). Per-page means run higher (0.7546 / 0.8440 for the
+  2026-12-29 row) because table-dense pages weigh more; never mix the two when comparing
+  rows. Formula and text metrics are page-level means.
 - The formula value above is the LaTeX-string Edit distance **without** the optional
   formula model enabled; the style-robust CDM score for the 2026-12-29 row is **34.95**,
   see the refresh note above. With the formula model enabled
@@ -141,13 +148,13 @@ Layout model and reading-order check on a 240-page stratified subset (2026-12-26
 |---|---|---|---|---|
 | `text_block` Edit distance | 0.1257 | **0.0746** | 0.1073 | **0.0747** |
 | Reading order Edit distance | 0.2520 | 0.2052 | 0.2185 | **0.1929** |
-| Table TEDS (84 tables) | 0.8039 | 0.8039 | 0.8075 | 0.8075 |
-| Table structure TEDS | 0.8823 | 0.8823 | 0.8987 | 0.8987 |
+| Table TEDS (84 tables) | 0.8027 | 0.8027 | 0.8060 | 0.8060 |
+| Table structure TEDS | 0.8798 | 0.8798 | 0.8931 | 0.8931 |
 | Formula Edit distance (formula model off) | 0.7643 | 0.7643 | 0.7643 | 0.7643 |
 
 Strict coverage left 43 of 240 pages (V2) and 27 (V4) in OCR line order, 19 of the V4 pages for a single uncovered line. Paired per-page bootstrap against the strict rule: V2 text -0.051 [-0.076, -0.030] (23 pages better, 1 worse) and reading order -0.047 [-0.071, -0.026] (21 against 2); V4 text -0.033 [-0.053, -0.015] (14 against 0) and reading order -0.026 [-0.043, -0.011] (11 against 0). Output on the 410 fully covered page runs is identical under both rules. With the nearest-region rule the two models tie on text (+0.0001 [-0.008, +0.009]) and V4 leads on reading order (-0.012 [-0.022, -0.004]).
 
-Formula CDM for the V4 arms was added on 2026-12-29 by re-scoring the same subset predictions with the evaluator's CDM stage (same local TeX Live 2026 environment as the full-corpus CDM note above): **36.65**, identical under the strict and nearest-region rules (formula recognition does not depend on the ordering rule; text, reading order and formula Edit all reproduced the published rows bit-for-bit), for a leaderboard-formula Overall of **70.0** on the recommended nearest-region arm. The TEDS rows in this table were refreshed in the same pass by re-scoring all four arms under the current evaluator, superseding the 2026-12-26 values (V2 0.8027 / structure 0.8798, V4 0.8060 / 0.8931): every non-table metric reproduced the published rows bit-for-bit, all 84 tables scored with zero timeouts and zero errors in every arm, and the evaluator code is identical to the full-corpus runs whose TEDS reproduced exactly, so the delta sits in the 2026-12-26 subset scoring pass, not the code.
+Formula CDM for the V4 arms was added on 2026-12-29 by re-scoring the same subset predictions with the evaluator's CDM stage (same local TeX Live 2026 environment as the full-corpus CDM note above): **36.65**, identical under the strict and nearest-region rules (formula recognition does not depend on the ordering rule; text, reading order and formula Edit all reproduced the published rows bit-for-bit), for a leaderboard-formula Overall of **69.9** on the recommended nearest-region arm. The re-scoring pass also reproduced the 2026-12-26 per-table TEDS and structure values exactly (84 tables, zero timeouts and zero errors in every arm); an interim revision of these cells quoted per-page means and has been withdrawn.
 
 ## PDF page rendering
 
