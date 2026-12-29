@@ -29,6 +29,7 @@ type odfTextProps struct {
 	boldSet, italicSet bool
 	fontName           string
 	fontSize           float64 // unit: pt
+	color              string  // hex RRGGBB from fo:color ("" undeclared)
 }
 
 // mergeFrom overrides current values with the explicit properties of the later-applied q.
@@ -45,15 +46,18 @@ func (p odfTextProps) mergeFrom(q odfTextProps) odfTextProps {
 	if q.fontSize > 0 {
 		p.fontSize = q.fontSize
 	}
+	if q.color != "" {
+		p.color = q.color
+	}
 	return p
 }
 
 // toStyle converts to the IR Style; returns nil when no properties are set.
 func (p odfTextProps) toStyle() *Style {
-	if !p.boldSet && !p.italicSet && p.fontName == "" && p.fontSize == 0 {
+	if !p.boldSet && !p.italicSet && p.fontName == "" && p.fontSize == 0 && p.color == "" {
 		return nil
 	}
-	st := &Style{FontName: p.fontName, FontSize: p.fontSize}
+	st := &Style{FontName: p.fontName, FontSize: p.fontSize, Color: p.color}
 	if p.boldSet {
 		st.Bold = p.bold
 	}
@@ -157,6 +161,11 @@ func parseODFTextProps(tp *ooxml.TreeNode) odfTextProps {
 	if fs := strings.TrimSpace(tp.Attr("font-style")); fs != "" {
 		p.italicSet = true
 		p.italic = strings.EqualFold(fs, "italic") || strings.EqualFold(fs, "oblique")
+	}
+	if fc := strings.TrimSpace(tp.Attr("color")); len(fc) == 7 && fc[0] == '#' {
+		if _, err := strconv.ParseUint(fc[1:], 16, 32); err == nil {
+			p.color = strings.ToUpper(fc[1:])
+		}
 	}
 	if fn := strings.TrimSpace(tp.Attr("font-name")); fn != "" {
 		p.fontName = fn
