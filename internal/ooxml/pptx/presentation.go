@@ -56,18 +56,20 @@ func (s *Shape) IsTitle() bool {
 // Para is a text box paragraph.
 type Para struct {
 	Text    string
-	Bullet  bool   // a:buChar / a:buAutoNum present
-	Ordered bool   // bullet is a:buAutoNum (auto-numbered); false for character bullets
-	Level   int    // indentation level, 0-based
-	Align   string // raw a:pPr algn val ("" when undeclared; mapped to IR Align by the projector)
+	Bullet  bool     // a:buChar / a:buAutoNum present
+	Ordered bool     // bullet is a:buAutoNum (auto-numbered); false for character bullets
+	Level   int      // indentation level, 0-based
+	Align   string   // raw a:pPr algn val ("" when undeclared; mapped to IR Align by the projector)
+	Links   []string // hyperlink targets from a:hlinkClick, deduped in document order
 }
 
 // TCell is a table cell: gridSpan and hMerge/vMerge merge flags.
 type TCell struct {
 	Text   string
-	Span   int  // gridSpan, default 1
-	HMerge bool // horizontally merged into the cell on the left
-	VMerge bool // vertically merged into the cell above
+	Span   int      // gridSpan, default 1
+	HMerge bool     // horizontally merged into the cell on the left
+	VMerge bool     // vertically merged into the cell above
+	Links  []string // hyperlink targets from the cell's paragraphs, deduped in document order
 }
 
 // TRow is a table row.

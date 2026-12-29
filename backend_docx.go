@@ -88,7 +88,7 @@ func (pj *docxProjector) para(p *docx.Para, index int) {
 		if p.Marker != "" {
 			text = p.Marker + " " + text
 		}
-		pj.heading(text, level+1, index, align)
+		pj.heading(text, level+1, index, blockStyle(align, p.Char))
 		return
 	}
 	if p.Formula && !p.IsListItem() {
@@ -96,17 +96,70 @@ func (pj *docxProjector) para(p *docx.Para, index int) {
 		return
 	}
 	if p.IsListItem() {
-		pj.listItem(text, p.Level, p.Marker, index, align)
+		pj.listItem(text, p.Level, p.Marker, index, blockStyle(align, p.Char))
 		return
 	}
 	if p.Marker != "" {
 		text = p.Marker + " " + text
 	}
-	pj.textBlock(text, p, index, align)
+	pj.textBlock(text, p, index, blockStyle(align, p.Char))
+}
+
+// charStyle maps uniform run formatting to the IR typography fields (unknown
+// vocabulary is dropped rather than guessed; colors are hex-validated at read
+// time). Returns nil when nothing is declared.
+func charStyle(c *docx.CharProps) *Style {
+	if c == nil {
+		return nil
+	}
+	st := &Style{
+		FontName: c.FontName,
+		FontSize: c.FontSize,
+	}
+	if c.Bold != nil {
+		st.Bold = *c.Bold
+	}
+	if c.Italic != nil {
+		st.Italic = *c.Italic
+	}
+	if c.Strike != nil {
+		st.Strike = *c.Strike
+	}
+	switch c.Underline {
+	case UnderlineNone, UnderlineSingle, UnderlineDouble, UnderlineDotted, UnderlineDashed, UnderlineWave:
+		st.Underline = c.Underline
+	}
+	switch c.VertAlign {
+	case VertAlignSuperscript, VertAlignSubscript:
+		st.VertAlign = c.VertAlign
+	}
+	if c.Color != "" {
+		st.Color = "#" + c.Color
+	}
+	if c.Highlight != "" {
+		st.Highlight = "#" + c.Highlight
+	}
+	if *st == (Style{}) {
+		return nil
+	}
+	return st
+}
+
+// blockStyle combines paragraph alignment with uniform character formatting
+// into one node-level Style (nil when neither is declared).
+func blockStyle(align string, c *docx.CharProps) *Style {
+	st := charStyle(c)
+	if a := alignStyle(align); a != "" {
+		if st == nil {
+			st = &Style{}
+		}
+		st.Align = a
+	}
+	return st
 }
 
 // heading projects a heading node.
-func (pj *docxProjector) heading(text string, level, index int, align string) {
+func (pj *docxProjector) heading(text string, level, index int, style *Style) {
 	pj.currentList = 0
 	id := pj.doc.NewNode()
 	n := pj.doc.Node(id)
@@ -118,9 +171,7 @@ func (pj *docxProjector) heading(text string, level, index int, align string) {
 	}
 	n.Level = level
 	n.Text = text
-	if align != "" {
-		n.Style = &Style{Align: align}
-	}
+	n.Style = style
 	n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: anchorAt(index)}}}}
 	pj.doc.AddChild(pj.doc.Root, id)
 }
@@ -128,7 +179,7 @@ func (pj *docxProjector) heading(text string, level, index int, align string) {
 // listItem projects a list item: consecutive items share one container; when
 // ordered (real numbering) vs unordered (bullet) changes, start a new container --
 // under Word semantics they are distinct lists.
-func (pj *docxProjector) listItem(text string, level int, marker string, index int, align string) {
+func (pj *docxProjector) listItem(text string, level int, marker string, index int, style *Style) {
 	ordered := marker != ""
 	if pj.currentList != 0 {
 		if was, _ := pj.doc.Node(pj.currentList).Attrs["md.ordered"].(bool); was != ordered {
@@ -161,9 +212,7 @@ func (pj *docxProjector) listItem(text string, level int, marker string, index i
 	if marker != "" {
 		n.Attrs["docx.marker"] = marker
 	}
-	if align != "" {
-		n.Style = &Style{Align: align}
-	}
+	n.Style = style
 	n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: anchorAt(index)}}}}
 	pj.doc.AddChild(pj.currentList, id)
 }
@@ -181,16 +230,14 @@ func (pj *docxProjector) formulaBlock(latex string, index int) {
 }
 
 // textBlock projects a body text paragraph (including images).
-func (pj *docxProjector) textBlock(text string, p *docx.Para, index int, align string) {
+func (pj *docxProjector) textBlock(text string, p *docx.Para, index int, style *Style) {
 	pj.currentList = 0
 	id := pj.doc.NewNode()
 	n := pj.doc.Node(id)
 	n.Layer = LayerBody
 	n.Type = LabelText
 	n.Text = text
-	if align != "" {
-		n.Style = &Style{Align: align}
-	}
+	n.Style = style
 	if len(p.Links) > 0 {
 		n.Links = append([]string(nil), p.Links...)
 	}
@@ -257,8 +304,8 @@ func projectNested(t *docx.Table) *TableData {
 			if c.Span > 1 {
 				oc.ColSpan = c.Span
 			}
-			if a := alignStyle(c.Align); a != "" {
-				oc.Style = &Style{Align: a}
+			if st := cellStyle(c); st != nil {
+				oc.Style = st
 			}
 			for _, nt := range c.Nested {
 				nc := projectNested(nt)
@@ -277,6 +324,19 @@ func projectNested(t *docx.Table) *TableData {
 		}
 	}
 	return td
+}
+
+// cellStyle maps a cell's common alignment and uniform character formatting
+// into one Cell.Style (nil when neither is declared).
+func cellStyle(c docx.TCell) *Style {
+	st := charStyle(c.Char)
+	if a := alignStyle(c.Align); a != "" {
+		if st == nil {
+			st = &Style{}
+		}
+		st.Align = a
+	}
+	return st
 }
 
 // applyVMerges computes vertical merge spans from restart/continue markers;

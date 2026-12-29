@@ -173,7 +173,7 @@ func readShape(sp *ooxml.TreeNode, rels ooxml.Rels) Shape {
 		}
 	}
 	if txBody := sp.Child("txBody"); txBody != nil {
-		sh.Paras = readParagraphs(txBody)
+		sh.Paras = readParagraphs(txBody, rels)
 	}
 	return sh
 }
@@ -219,7 +219,7 @@ func readFrame(p *ooxml.Package, frame *ooxml.TreeNode, rels ooxml.Rels) *Shape 
 		return nil
 	}
 	if tbl := data.Child("tbl"); tbl != nil {
-		sh := readTableFrame(tbl)
+		sh := readTableFrame(tbl, rels)
 		sh.Name = name
 		return sh
 	}
@@ -251,7 +251,7 @@ func readFrame(p *ooxml.Package, frame *ooxml.TreeNode, rels ooxml.Rels) *Shape 
 }
 
 // readTableFrame parses an a:tbl element into Shape.Table.
-func readTableFrame(tbl *ooxml.TreeNode) *Shape {
+func readTableFrame(tbl *ooxml.TreeNode, rels ooxml.Rels) *Shape {
 	sh := &Shape{Table: &Table{}}
 	for _, tr := range tbl.ChildrenOf("tr") {
 		row := TRow{}
@@ -266,10 +266,13 @@ func readTableFrame(tbl *ooxml.TreeNode) *Shape {
 			cell.VMerge = tc.Attr("vMerge") == "1"
 			if txBody := tc.Child("txBody"); txBody != nil {
 				var lines []string
-				for _, para := range readParagraphs(txBody) {
+				var links []string
+				for _, para := range readParagraphs(txBody, rels) {
 					lines = append(lines, para.Text)
+					links = append(links, para.Links...)
 				}
 				cell.Text = strings.Join(lines, "\n")
+				cell.Links = dedupeLinks(links)
 			}
 			row.Cells = append(row.Cells, cell)
 		}
@@ -278,16 +281,20 @@ func readTableFrame(tbl *ooxml.TreeNode) *Shape {
 	return sh
 }
 
-// readParagraphs parses txBody paragraphs: text, bullets, and indentation level.
-// A paragraph is a list item when bullet is non-empty (a:buChar / a:buAutoNum);
-// a:buNone explicitly disables it. Ordered records the a:buAutoNum form
-// (auto-numbered bullet; a:buChar is a character bullet and unordered).
-func readParagraphs(txBody *ooxml.TreeNode) []Para {
+// readParagraphs parses txBody paragraphs: text, bullets, indentation level,
+// and hyperlink targets (a:hlinkClick r:id resolved through the slide part's
+// relationships; TargetMode="External" holds the URL, internal targets hold an
+// in-package path). A paragraph is a list item when bullet is non-empty
+// (a:buChar / a:buAutoNum); a:buNone explicitly disables it. Ordered records
+// the a:buAutoNum form (auto-numbered bullet; a:buChar is a character bullet
+// and unordered).
+func readParagraphs(txBody *ooxml.TreeNode, rels ooxml.Rels) []Para {
 	var out []Para
 	for _, ap := range txBody.ChildrenOf("p") {
 		para := Para{}
 		var text strings.Builder
 		var charBullet, autoNum, none bool
+		var links []string
 
 		var walk func(*ooxml.TreeNode)
 		walk = func(el *ooxml.TreeNode) {
@@ -319,6 +326,16 @@ func readParagraphs(txBody *ooxml.TreeNode) []Para {
 			case "br":
 				text.WriteString("\n")
 				return
+			case "hlinkClick":
+				// Run-level hyperlink: r:id resolves through the slide rels.
+				// Action-only links (internal slide jumps without r:id) have no
+				// target to record.
+				if id := el.Attr("id"); id != "" {
+					if rel, ok := rels.ByID(id); ok {
+						links = append(links, rel.Target)
+					}
+				}
+				return
 			}
 			for _, c := range el.Children {
 				walk(c)
@@ -329,7 +346,25 @@ func readParagraphs(txBody *ooxml.TreeNode) []Para {
 		para.Text = text.String()
 		para.Bullet = (charBullet || autoNum) && !none
 		para.Ordered = autoNum && !none
+		para.Links = dedupeLinks(links)
 		out = append(out, para)
+	}
+	return out
+}
+
+// dedupeLinks removes duplicate targets, preserving document order.
+func dedupeLinks(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	out := in[:0]
+	for _, v := range in {
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
 	}
 	return out
 }
@@ -368,7 +403,7 @@ func readNotes(p *ooxml.Package, slidePath string) string {
 			continue
 		}
 		if txBody := sp.Child("txBody"); txBody != nil {
-			for _, para := range readParagraphs(txBody) {
+			for _, para := range readParagraphs(txBody, rels) {
 				if strings.TrimSpace(para.Text) != "" {
 					lines = append(lines, para.Text)
 				}

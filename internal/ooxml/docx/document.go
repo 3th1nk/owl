@@ -10,12 +10,13 @@ import (
 // Para is a paragraph block: text and properties are parsed as a minimal set.
 type Para struct {
 	Text    string
-	StyleID string // style ID referenced by pStyle
-	NumID   int    // numbering definition ID; -1 means not a list item
-	Level   int    // list level, default 0
-	Marker  string // numbering label ("1.", "a)", "1.1."); empty for bullets/unnumbered
-	Align   string // raw w:jc val ("" when undeclared; mapped to IR Align by the projector)
-	Formula bool   // whole paragraph is a standalone OMML formula (Text is LaTeX source without $$ delimiters)
+	StyleID string     // style ID referenced by pStyle
+	NumID   int        // numbering definition ID; -1 means not a list item
+	Level   int        // list level, default 0
+	Marker  string     // numbering label ("1.", "a)", "1.1."); empty for bullets/unnumbered
+	Align   string     // raw w:jc val ("" when undeclared; mapped to IR Align by the projector)
+	Char    *CharProps // uniform character formatting across the paragraph's runs (nil when none or mixed)
+	Formula bool       // whole paragraph is a standalone OMML formula (Text is LaTeX source without $$ delimiters)
 	Images  []string
 	Links   []string
 }
@@ -28,8 +29,10 @@ type TCell struct {
 	Text       string
 	Span       int // gridSpan, default 1
 	VMerge     string
-	Align      string // raw w:jc value when every host paragraph declares the same one ("" when none or mixed)
-	alignMixed bool   // internal: paragraphs declared conflicting alignments
+	Align      string     // raw w:jc value when every host paragraph declares the same one ("" when none or mixed)
+	Char       *CharProps // uniform character formatting when every host paragraph agrees (nil when none or mixed)
+	alignMixed bool       // internal: paragraphs declared conflicting alignments
+	charMixed  bool       // internal: paragraphs declared conflicting character formatting
 	Images     []string
 	Links      []string
 	Nested     []*Table // nested tables (w:tbl inside the cell, true nesting semantics; flattened text was removed)
@@ -243,6 +246,7 @@ func readPara(n *ooxml.TreeNode, rels ooxml.Rels, r *docReader) *Para {
 	var text strings.Builder
 	var nonMathText bool
 	var formulas []string
+	var runProps []CharProps
 
 	var walk func(*ooxml.TreeNode)
 	walk = func(el *ooxml.TreeNode) {
@@ -254,6 +258,12 @@ func readPara(n *ooxml.TreeNode, rels ooxml.Rels, r *docReader) *Para {
 			"pPrChange", "rPrChange", "sectPrChange", "tblPrChange", "trPrChange", "tcPrChange":
 			// Final view after accepting revisions: skip deleted/moved-from content (including images/links/breaks inside) and property revision history.
 			return
+		case "r":
+			// Collect the effective formatting of text-bearing runs; the rPr
+			// subtree itself stays skipped by the generic rPr case above.
+			if runHasText(el) {
+				runProps = append(runProps, effectiveChar(r, para, el))
+			}
 		case "oMathPara", "oMath":
 			if latex := ommlToLatex(el); latex != "" {
 				formulas = append(formulas, latex)
@@ -287,7 +297,10 @@ func readPara(n *ooxml.TreeNode, rels ooxml.Rels, r *docReader) *Para {
 			return // text box content is collected as separate blocks by paraBlocks
 		case "hyperlink":
 			if id := el.Attr("id"); id != "" {
-				if rel, ok := rels.ByID(id); ok && !rel.External {
+				// w:hyperlink/@r:id resolves to a relationship whose Target is the
+				// link destination: an absolute URL for TargetMode="External" (the
+				// common web/email case) or an in-package path otherwise.
+				if rel, ok := rels.ByID(id); ok {
 					para.Links = append(para.Links, rel.Target)
 				}
 			}
@@ -312,6 +325,9 @@ func readPara(n *ooxml.TreeNode, rels ooxml.Rels, r *docReader) *Para {
 	} else {
 		para.Text = text.String()
 	}
+	// Node-level character formatting: only when every text-bearing run agrees
+	// on the effective value (style chain + rStyle + direct rPr).
+	para.Char = uniformChar(runProps)
 	// Apart from direct numPr, inherit numbering along the style chain (numId
 	// and ilvl are independent, ilvl defaults to 0), then advance counters in
 	// document order to get the label.
@@ -324,6 +340,35 @@ func readPara(n *ooxml.TreeNode, rels ooxml.Rels, r *docReader) *Para {
 		para.Marker = r.num.Marker(para.NumID, para.Level)
 	}
 	return para
+}
+
+// runHasText reports whether the run carries any visible text (a w:t with
+// content; tab/break/image-only runs do not participate in style uniformity).
+func runHasText(run *ooxml.TreeNode) bool {
+	for _, t := range run.Descendants("t") {
+		if t.Text.String() != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// effectiveChar resolves a run's effective character formatting: paragraph
+// style chain, then the run's character style (w:rStyle), then direct rPr.
+func effectiveChar(r *docReader, para *Para, run *ooxml.TreeNode) CharProps {
+	var out CharProps
+	if r != nil && r.styles != nil {
+		out = r.styles.StyleChar(para.StyleID)
+	}
+	if rPr := run.Child("rPr"); rPr != nil {
+		if r != nil && r.styles != nil {
+			if rs := rPr.Child("rStyle"); rs != nil {
+				out = out.mergeFrom(r.styles.RunChar(rs.Attr("val")))
+			}
+		}
+		out = out.mergeFrom(parseCharProps(rPr))
+	}
+	return out
 }
 
 // readPPr parses the minimal paragraph properties: pStyle, numPr, and jc;
@@ -510,6 +555,22 @@ func collectCellContent(tc *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docRe
 						cell.Align = a
 					default:
 						cell.Align, cell.alignMixed = "", true
+					}
+					// Cell character formatting: the same agreement rule, over
+					// the paragraphs' uniform run formatting.
+					switch {
+					case blk.Para.Char == nil:
+						if cell.Char != nil {
+							cell.Char, cell.charMixed = nil, true
+						}
+					case cell.charMixed:
+						// stay cleared
+					case cell.Char == nil:
+						cell.Char = blk.Para.Char
+					case cell.Char.equal(*blk.Para.Char):
+						// keep
+					default:
+						cell.Char, cell.charMixed = nil, true
 					}
 					cell.Images = append(cell.Images, blk.Para.Images...)
 					cell.Links = append(cell.Links, blk.Para.Links...)

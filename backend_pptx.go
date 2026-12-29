@@ -116,8 +116,10 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 	// First title placeholder -> title node.
 	if sh.IsTitle() && !*titleDone {
 		var lines []string
+		var links []string
 		for _, para := range sh.Paras {
 			lines = append(lines, para.Text)
+			links = append(links, para.Links...)
 		}
 		text := strings.Join(lines, "\n")
 		if strings.TrimSpace(text) == "" {
@@ -130,6 +132,7 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 		n.Type = LabelTitle
 		n.Level = 1
 		n.Text = text
+		n.Links = dedupeStrings(links)
 		n.Prov = pj.shapeProv()
 		if a := uniformAlign(sh.Paras); a != "" {
 			n.Style = &Style{Align: a}
@@ -145,6 +148,7 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 	var listOrdered, hasList bool
 	var plain []string
 	var plainParas []pptx.Para
+	var plainLinks []string
 	for _, para := range sh.Paras {
 		if strings.TrimSpace(para.Text) == "" {
 			continue
@@ -158,6 +162,7 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 		} else {
 			plain = append(plain, para.Text)
 			plainParas = append(plainParas, para)
+			plainLinks = append(plainLinks, para.Links...)
 		}
 	}
 	if len(plain) > 0 {
@@ -166,6 +171,7 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 		n.Layer = LayerBody
 		n.Type = LabelText
 		n.Text = strings.Join(plain, "\n")
+		n.Links = dedupeStrings(plainLinks)
 		n.Prov = pj.shapeProv()
 		if a := uniformAlign(plainParas); a != "" {
 			n.Style = &Style{Align: a}
@@ -218,6 +224,7 @@ func (pj *pptxProjector) listItem(list NodeID, para pptx.Para) {
 	n.Layer = LayerBody
 	n.Type = LabelListItem
 	n.Text = para.Text
+	n.Links = para.Links
 	if para.Level > 0 {
 		n.Attrs = Attrs{"pptx.level": para.Level}
 	}
@@ -238,6 +245,7 @@ func (pj *pptxProjector) table(t *pptx.Table) NodeID {
 			if c.Span > 1 {
 				oc.ColSpan = c.Span
 			}
+			oc.Links = c.Links
 			cells[i] = oc
 		}
 		td.Cells = append(td.Cells, cells)

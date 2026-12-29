@@ -126,6 +126,60 @@ func TestReadSlideShapes(t *testing.T) {
 	}
 }
 
+// TestReadParagraphsHyperlinks: a:hlinkClick r:id resolves through the slide
+// rels (TargetMode="External" holds the URL), targets dedupe in document
+// order, and action-only links without r:id are skipped; table cells collect
+// their paragraphs' targets.
+func TestReadParagraphsHyperlinks(t *testing.T) {
+	slideXML := `<?xml version="1.0"?><sld xmlns="p"><cSld><spTree>
+<p:sp><p:txBody><a:p><a:r><a:rPr><a:hlinkClick r:id="rL1"/></a:rPr><a:t>Linked site and </a:t></a:r><a:r><a:rPr><a:hlinkClick r:id="rL2"/></a:rPr><a:t>docs</a:t></a:r><a:r><a:rPr><a:hlinkClick r:id="rL1"/></a:rPr><a:t> again</a:t></a:r></a:p>
+<a:p><a:r><a:rPr><a:hlinkClick action="ppaction://hlinksldjump" r:id="rSld"/></a:rPr><a:t>jump</a:t></a:r></a:p>
+<a:p><a:r><a:rPr><a:hlinkClick action="ppaction://noaction"/></a:rPr><a:t>action only</a:t></a:r></a:p></p:txBody></p:sp>
+<p:graphicFrame><a:graphic><a:graphicData><tbl>
+<a:tr><tc><txBody><a:p><a:r><a:rPr><a:hlinkClick r:id="rL1"/></a:rPr><a:t>cell link</a:t></a:r></a:p></txBody></tc></a:tr>
+</tbl></a:graphicData></a:graphic></p:graphicFrame>
+</spTree></cSld></sld>`
+	relsXML := `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+		`<Relationship Id="rL1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/" TargetMode="External"/>` +
+		`<Relationship Id="rL2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/docs" TargetMode="External"/>` +
+		`<Relationship Id="rSld" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slide2.xml"/></Relationships>`
+	p := buildPptx(t, map[string]string{
+		"_rels/.rels":                      testEntries,
+		"[Content_Types].xml":              `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"ppt/presentation.xml":             `<?xml version="1.0"?><presentation xmlns="p" xmlns:r="r"><sldIdLst><sldId id="256" r:id="rS1"/></sldIdLst></presentation>`,
+		"ppt/_rels/presentation.xml.rels":  `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`,
+		"ppt/slides/slide1.xml":            slideXML,
+		"ppt/slides/_rels/slide1.xml.rels": relsXML,
+	})
+	s := ReadSlide(p, "ppt/slides/slide1.xml")
+	if len(s.Shapes) != 2 {
+		t.Fatalf("shape count = %d, want 2", len(s.Shapes))
+	}
+	paras := s.Shapes[0].Paras
+	if len(paras) != 3 {
+		t.Fatalf("paragraph count = %d, want 3", len(paras))
+	}
+	want := [][]string{
+		{"https://example.com/", "https://example.com/docs"}, // duplicates removed, order kept
+		{"ppt/slides/slide2.xml"},                            // internal target resolved to its package path
+		nil,                                                  // action without r:id has no target
+	}
+	for i, w := range want {
+		if len(paras[i].Links) != len(w) {
+			t.Fatalf("para %d links = %v, want %v", i, paras[i].Links, w)
+		}
+		for j := range w {
+			if paras[i].Links[j] != w[j] {
+				t.Errorf("para %d link %d = %q, want %q", i, j, paras[i].Links[j], w[j])
+			}
+		}
+	}
+	cell := s.Shapes[1].Table.Rows[0].Cells[0]
+	if len(cell.Links) != 1 || cell.Links[0] != "https://example.com/" {
+		t.Errorf("cell links = %v, want [https://example.com/]", cell.Links)
+	}
+}
+
 // TestReadParagraphsBulletType: a:buAutoNum marks an ordered (auto-numbered)
 // bullet, a:buChar an unordered character bullet, a:buNone neither.
 func TestReadParagraphsBulletType(t *testing.T) {
@@ -137,7 +191,7 @@ func TestReadParagraphsBulletType(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseTree: %v", err)
 	}
-	paras := readParagraphs(tree)
+	paras := readParagraphs(tree, ooxml.Rels{})
 	if len(paras) != 4 {
 		t.Fatalf("paragraph count = %d, want 4", len(paras))
 	}

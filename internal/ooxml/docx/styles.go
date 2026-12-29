@@ -12,29 +12,39 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
-// Styles holds heading detection, style numbering info, and table style
-// alignment from styles.xml.
+// Styles holds heading detection, style numbering info, table style
+// alignment, and character formatting (paragraph/character style rPr) from
+// styles.xml.
 type Styles struct {
 	outline    map[string]int
 	defs       map[string]styleDef
-	tableAlign map[string]string // table style id -> raw w:jc ("" when undeclared)
-	tableBase  map[string]string // table style id -> basedOn id
+	tableAlign map[string]string       // table style id -> raw w:jc ("" when undeclared)
+	tableBase  map[string]string       // table style id -> basedOn id
+	charDefs   map[string]charStyleDef // character style id -> rPr formatting + chain
 }
 
 // styleDef is a paragraph style's numbering reference and inheritance chain.
 type styleDef struct {
 	basedOn  string
-	align    string // raw w:jc val from the style's pPr ("" when undeclared)
-	numID    int    // numbering definition ID from style numPr; -1 if none
-	ilvl     int    // level from style numPr, default 0 (inherited independently of numId)
-	hasNumPr bool   // whether the style itself has numPr (its ilvl applies locally)
+	align    string    // raw w:jc val from the style's pPr ("" when undeclared)
+	char     CharProps // character formatting declared by the style's rPr
+	numID    int       // numbering definition ID from style numPr; -1 if none
+	ilvl     int       // level from style numPr, default 0 (inherited independently of numId)
+	hasNumPr bool      // whether the style itself has numPr (its ilvl applies locally)
+}
+
+// charStyleDef is a character style's (w:style/@type="character") formatting
+// and inheritance chain.
+type charStyleDef struct {
+	basedOn string
+	char    CharProps
 }
 
 // ReadStyles parses styles.xml: tries word/styles.xml first, then the target of
 // the main part's styles relationship. Returns an empty table (no heading or
 // numbering detection) when missing or corrupt.
 func ReadStyles(p *ooxml.Package, mainPart string) *Styles {
-	s := &Styles{outline: map[string]int{}, defs: map[string]styleDef{}, tableAlign: map[string]string{}, tableBase: map[string]string{}}
+	s := &Styles{outline: map[string]int{}, defs: map[string]styleDef{}, tableAlign: map[string]string{}, tableBase: map[string]string{}, charDefs: map[string]charStyleDef{}}
 	data, err := p.Part("word/styles.xml")
 	if err == nil {
 		s.parse(data)
@@ -78,6 +88,21 @@ func (s *Styles) parse(data []byte) {
 			}
 			continue
 		}
+		if st.Attr("type") == "character" {
+			id := st.Attr("styleId")
+			if id == "" {
+				continue
+			}
+			def := charStyleDef{}
+			if b := st.Child("basedOn"); b != nil {
+				def.basedOn = b.Attr("val")
+			}
+			if rPr := st.Child("rPr"); rPr != nil {
+				def.char = parseCharProps(rPr)
+			}
+			s.charDefs[id] = def
+			continue
+		}
 		if st.Attr("type") != "paragraph" {
 			continue
 		}
@@ -92,6 +117,9 @@ func (s *Styles) parse(data []byte) {
 		builtin := st.Attr("customStyle") != "1"
 		level := -1
 
+		if rPr := st.Child("rPr"); rPr != nil {
+			def.char = parseCharProps(rPr)
+		}
 		if ppr := st.Child("pPr"); ppr != nil {
 			if lvl := ppr.Child("outlineLvl"); lvl != nil {
 				if v, err := strconv.Atoi(lvl.Attr("val")); err == nil {
@@ -188,6 +216,55 @@ func (s *Styles) StyleAlign(styleID string) string {
 		id = def.basedOn
 	}
 	return ""
+}
+
+// StyleChar resolves a paragraph style's character formatting: walks the
+// basedOn chain, merging each property's nearest rPr declaration. Stops on
+// cycles or more than 16 levels. Only declared fields are returned; theme
+// defaults (docDefaults) are not resolved, so default-styled paragraphs stay
+// unstyled rather than stamped with the document font.
+func (s *Styles) StyleChar(styleID string) CharProps {
+	var chain []CharProps
+	seen := map[string]bool{}
+	for id, depth := styleID, 0; id != "" && !seen[id] && depth < 16; depth++ {
+		seen[id] = true
+		def, ok := s.defs[id]
+		if !ok {
+			break
+		}
+		if def.char.declared() {
+			chain = append(chain, def.char)
+		}
+		id = def.basedOn
+	}
+	var out CharProps
+	for i := len(chain) - 1; i >= 0; i-- {
+		out = out.mergeFrom(chain[i])
+	}
+	return out
+}
+
+// RunChar resolves a character style's (w:rStyle) formatting over its basedOn
+// chain, same nearest-declaration-wins semantics as StyleChar.
+func (s *Styles) RunChar(styleID string) CharProps {
+	var chain []CharProps
+	seen := map[string]bool{}
+	for id, depth := styleID, 0; id != "" && !seen[id] && depth < 16; depth++ {
+		seen[id] = true
+		def, ok := s.charDefs[id]
+		if !ok {
+			break
+		}
+		if def.char.declared() {
+			chain = append(chain, def.char)
+		}
+		id = def.basedOn
+	}
+	var out CharProps
+	for i := len(chain) - 1; i >= 0; i-- {
+		out = out.mergeFrom(chain[i])
+	}
+	return out
 }
 
 // TableAlign resolves a table style's paragraph alignment: walks the basedOn

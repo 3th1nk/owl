@@ -80,7 +80,7 @@ func chartTxText(tx *ooxml.TreeNode) string {
 	}
 	if rich := tx.Child("rich"); rich != nil {
 		var lines []string
-		for _, p := range readParagraphs(rich) {
+		for _, p := range readParagraphs(rich, ooxml.Rels{}) {
 			if t := strings.TrimSpace(p.Text); t != "" {
 				lines = append(lines, t)
 			}
@@ -280,7 +280,7 @@ func readSmartArt(p *ooxml.Package, target string) []Para {
 		}
 		var texts []string
 		if tEl := pt.Child("t"); tEl != nil {
-			for _, para := range readParagraphs(tEl) {
+			for _, para := range readParagraphs(tEl, ooxml.Rels{}) {
 				if s := strings.TrimSpace(para.Text); s != "" {
 					texts = append(texts, s)
 				}

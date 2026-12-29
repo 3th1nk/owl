@@ -98,7 +98,12 @@ chain; mixed values are dropped), XLSX (`alignment/horizontal` of the
 cellXfs xf), XLS/XLSB (the XF alignment byte), ODF (the cell
 paragraphs' style chain) and HTML (`text-align`/`align` on `td`/`th`).
 Alignment declared on a DOCX table style (`tblStyle` paragraph
-properties) is not yet inherited into cells.
+properties) is not yet inherited into cells. DOCX node typography beyond
+alignment comes from the runs' effective character formatting — paragraph
+style chain, then `w:rStyle` character-style chain, then direct `rPr` —
+lifted only when every text-bearing run of the node agrees on each field
+(theme defaults from `docDefaults` are not resolved); table cells apply the
+same agreement rule across their host paragraphs.
 
 ## Tables
 

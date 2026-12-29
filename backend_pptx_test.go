@@ -521,3 +521,65 @@ func TestPPTXShapeProvBoxes(t *testing.T) {
 		t.Errorf("content_list title bbox = %v, want [100 100 580 340]", titleBBox)
 	}
 }
+
+// TestPPTXHyperlinks: a:hlinkClick targets surface as node-level IR Links on
+// the title, merged body text, list items and table cells, deduped in
+// document order.
+func TestPPTXHyperlinks(t *testing.T) {
+	data := buildZipGeneric(t, map[string]string{
+		"_rels/.rels":                     `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rP" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
+		"[Content_Types].xml":             `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"ppt/presentation.xml":            `<?xml version="1.0"?><p:presentation xmlns:p="urn:p" xmlns:r="urn:r"><p:sldIdLst><p:sldId id="256" r:id="rS1"/></p:sldIdLst></p:presentation>`,
+		"ppt/_rels/presentation.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`,
+		"ppt/slides/slide1.xml": `<?xml version="1.0"?><p:sld xmlns:p="urn:p" xmlns:a="urn:a" xmlns:r="urn:r"><p:cSld><p:spTree>
+<p:sp><p:nvSpPr><p:cNvPr name="Title"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:rPr><a:hlinkClick r:id="rHome"/></a:rPr><a:t>Project Home</a:t></a:r></a:p></p:txBody></p:sp>
+<p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody>
+<a:p><a:pPr><a:buChar/></a:pPr><a:r><a:rPr><a:hlinkClick r:id="rDocs"/></a:rPr><a:t>Read the docs</a:t></a:r></a:p>
+<a:p><a:r><a:rPr><a:hlinkClick r:id="rHome"/></a:rPr><a:t>Visit </a:t></a:r><a:r><a:rPr><a:hlinkClick r:id="rDocs"/></a:rPr><a:t>the portal</a:t></a:r></a:p>
+</p:txBody></p:sp>
+<p:graphicFrame><a:graphic><a:graphicData><a:tbl>
+<a:tr><a:tc><a:txBody><a:p><a:r><a:rPr><a:hlinkClick r:id="rDocs"/></a:rPr><a:t>Linked cell</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>Plain cell</a:t></a:r></a:p></a:txBody></a:tc></a:tr>
+</a:tbl></a:graphicData></a:graphic></p:graphicFrame>
+</p:spTree></p:cSld></p:sld>`,
+		"ppt/slides/_rels/slide1.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rHome" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/" TargetMode="External"/><Relationship Id="rDocs" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/docs" TargetMode="External"/></Relationships>`,
+	})
+	doc := parseSourceBytes(t, "links.pptx", data)
+
+	var title, body, item *Node
+	var table *TableData
+	Walk(doc, func(n *Node) bool {
+		switch {
+		case n.Type == LabelTitle && title == nil:
+			title = n
+		case n.Type == LabelListItem && item == nil:
+			item = n
+		case n.Type == LabelText && n.Layer == LayerBody && body == nil && strings.Contains(n.Text, "portal"):
+			body = n
+		case n.Type == LabelTable && table == nil:
+			table = n.Table
+		}
+		return true
+	})
+	if title == nil || len(title.Links) != 1 || title.Links[0] != "https://example.com/" {
+		t.Errorf("title links = %v, want [https://example.com/]", title.Links)
+	}
+	if item == nil || len(item.Links) != 1 || item.Links[0] != "https://example.com/docs" {
+		t.Errorf("list item links = %v, want [https://example.com/docs]", item.Links)
+	}
+	// Joined body node: targets dedupe across the merged paragraphs.
+	wantBody := []string{"https://example.com/", "https://example.com/docs"}
+	if body == nil || len(body.Links) != len(wantBody) {
+		t.Fatalf("body links = %v, want %v", body.Links, wantBody)
+	}
+	for i, w := range wantBody {
+		if body.Links[i] != w {
+			t.Errorf("body link %d = %q, want %q", i, body.Links[i], w)
+		}
+	}
+	if table == nil || len(table.Cells[0][0].Links) != 1 || table.Cells[0][0].Links[0] != "https://example.com/docs" {
+		t.Errorf("cell links = %v, want [https://example.com/docs]", table.Cells[0][0].Links)
+	}
+	if len(table.Cells[0][1].Links) != 0 {
+		t.Errorf("plain cell should have no links: %v", table.Cells[0][1].Links)
+	}
+}

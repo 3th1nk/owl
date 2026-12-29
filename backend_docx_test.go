@@ -299,3 +299,78 @@ func TestDOCXOMMLFormulas(t *testing.T) {
 		t.Errorf("formula inside w:del should not be emitted:\n%s", md)
 	}
 }
+
+// TestDOCXCharStyleProjection: uniform run formatting lifts into node-level IR
+// Style (typography fields mapped from the raw OOXML vocabulary), headings and
+// list items included; mixed runs stay unstyled; table cells carry the common
+// formatting of their paragraphs.
+func TestDOCXCharStyleProjection(t *testing.T) {
+	data := buildZipGeneric(t, map[string]string{
+		"_rels/.rels":         `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
+		"[Content_Types].xml": `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"word/document.xml": `<?xml version="1.0"?><w:document xmlns:w="urn:test"><w:body>
+<w:p><w:pPr><w:pStyle w:val="H1"/></w:pPr><w:r><w:t>Styled Manual</w:t></w:r></w:p>
+<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:i/><w:sz w:val="28"/><w:color w:val="FF0000"/><w:u w:val="single"/><w:rFonts w:ascii="Arial"/></w:rPr><w:t>Centered emphasis</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>Bold step</w:t></w:r></w:p>
+<w:p><w:r><w:t>plain </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>mixed</w:t></w:r></w:p>
+<w:p><w:r><w:rPr><w:u w:val="dottedHeavy"/><w:vertAlign w:val="superscript"/><w:highlight w:val="yellow"/></w:rPr><w:t>exotic</w:t></w:r></w:p>
+<w:tbl><w:tr><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Key</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Value</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>os</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>linux</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+</w:body></w:document>`,
+		"word/styles.xml": `<?xml version="1.0"?><w:styles xmlns:w="urn:test"><w:style w:type="paragraph" w:styleId="H1"><w:name w:val="heading 1"/><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style></w:styles>`,
+	})
+	doc := parseSourceBytes(t, "styled.docx", data)
+
+	var title, styled, mixed, exotic, item *Node
+	var table *TableData
+	Walk(doc, func(n *Node) bool {
+		switch {
+		case n.Type == LabelTitle && title == nil:
+			title = n
+		case n.Type == LabelText && n.Layer == LayerBody:
+			switch {
+			case strings.HasPrefix(n.Text, "Centered"):
+				styled = n
+			case strings.Contains(n.Text, "mixed"):
+				mixed = n
+			case strings.HasPrefix(n.Text, "exotic"):
+				exotic = n
+			}
+		case n.Type == LabelListItem && item == nil:
+			item = n
+		case n.Type == LabelTable && table == nil:
+			table = n.Table
+		}
+		return true
+	})
+
+	// Heading lifts its style-chain rPr (bold, 16pt).
+	if title == nil || title.Style == nil || !title.Style.Bold || title.Style.FontSize != 16 {
+		t.Errorf("title style = %+v, want bold 16pt", title.Style)
+	}
+	// Direct formatting + alignment combine into one style.
+	st := styled.Style
+	if st == nil || !st.Bold || !st.Italic || st.FontSize != 14 || st.FontName != "Arial" ||
+		st.Color != "#FF0000" || st.Underline != "single" || st.Align != "center" {
+		t.Errorf("styled text = %+v, want bold italic 14pt Arial #FF0000 single center", st)
+	}
+	// List item lifts its uniform run formatting.
+	if item == nil || item.Style == nil || !item.Style.Bold {
+		t.Errorf("list item style = %+v, want bold", item.Style)
+	}
+	// Mixed runs: no style.
+	if mixed == nil || mixed.Style != nil {
+		t.Errorf("mixed paragraph style = %+v, want nil", mixed.Style)
+	}
+	// Unknown underline vocabulary drops; superscript and named highlight map.
+	st = exotic.Style
+	if st == nil || st.VertAlign != "superscript" || st.Highlight != "#FFFF00" || st.Underline != "" {
+		t.Errorf("exotic style = %+v, want superscript + #FFFF00 highlight, no underline", st)
+	}
+	// Cell: bold header cell keeps bold; plain cell stays unstyled.
+	if got := table.Cells[0][0].Style; got == nil || !got.Bold {
+		t.Errorf("header cell style = %+v, want bold", got)
+	}
+	if got := table.Cells[0][1].Style; got != nil {
+		t.Errorf("plain cell style = %+v, want nil", got)
+	}
+}
