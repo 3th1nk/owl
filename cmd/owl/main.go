@@ -187,11 +187,15 @@ func runParse(args []string) {
 			fmt.Fprintf(os.Stderr, "owl: JSON serialization: %v\n", err)
 			os.Exit(1)
 		}
-		// Pretty-print so JSON is readable line by line.
-		var pretty map[string]any
-		if json.Unmarshal(data, &pretty) == nil {
-			if pretty2, e := json.MarshalIndent(pretty, "", "  "); e == nil {
-				data = pretty2
+		// Pretty-print for readability — skipped for bulk payloads: IR of large
+		// spreadsheets is dominated by per-cell records where indentation more
+		// than doubles the size (60万格 → 53 MB 缩进 / 20 MB 紧凑).
+		if int64(len(data)) <= 1<<20 {
+			var pretty map[string]any
+			if json.Unmarshal(data, &pretty) == nil {
+				if pretty2, e := json.MarshalIndent(pretty, "", "  "); e == nil {
+					data = pretty2
+				}
 			}
 		}
 	default:
