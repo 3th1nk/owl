@@ -210,11 +210,11 @@ owl models use layout-v4                     # 在 ~/.owl/config.json 中登记�
 
 | 领域 | 结果 |
 |---|---|
-| PDF 文本路径（pdf.js 语料 1127 文件） | 不崩溃率 98.1%；双侧有文本 410 文件相对 poppler trigram 覆盖 93.8% / 相似度 82.0% |
-| 标题层级（arXiv 150 篇） | 覆盖率 66.6%，命中层级精确一致 97.4% |
+| PDF 文本路径（pdf.js 语料 1134 文件） | 不崩溃率 98.3%；双侧有文本 417 文件相对 poppler trigram 覆盖 94.3% / 相似度 84.2% |
+| 标题层级（arXiv 150 篇） | 覆盖率 76.4%，命中层级精确一致 98.8% |
 | OOXML 解析（POI test-data 582 件） | 成功率 93.6%（失败全部为损坏 ZIP） |
 | OmniDocBench v1.6（1651 页，content_list，PP-DocLayoutV4） | text Edit 0.0720 · 读序 0.1771 · 表 TEDS 0.7529（结构 0.8427）· 公式 CDM 34.89 |
-| PDF 渲染（pdf.js 语料） | 首页 1106/1106 全部成功；全页验证 1985/1985 页零失败 |
+| PDF 渲染（pdf.js 语料） | 可打开文件 1109/1112 全部渲染成功，零失败 |
 
 口径、各语料细节与复现命令见 [docs/benchmarks.md](docs/benchmarks.md)。
 
