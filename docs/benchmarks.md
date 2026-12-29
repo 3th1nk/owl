@@ -147,6 +147,8 @@ Layout model and reading-order check on a 240-page stratified subset (2026-12-26
 
 Strict coverage left 43 of 240 pages (V2) and 27 (V4) in OCR line order, 19 of the V4 pages for a single uncovered line. Paired per-page bootstrap against the strict rule: V2 text -0.051 [-0.076, -0.030] (23 pages better, 1 worse) and reading order -0.047 [-0.071, -0.026] (21 against 2); V4 text -0.033 [-0.053, -0.015] (14 against 0) and reading order -0.026 [-0.043, -0.011] (11 against 0). Output on the 410 fully covered page runs is identical under both rules. With the nearest-region rule the two models tie on text (+0.0001 [-0.008, +0.009]) and V4 leads on reading order (-0.012 [-0.022, -0.004]).
 
+Formula CDM for the V4 arms was added on 2026-12-29 by re-scoring the same subset predictions with the evaluator's CDM stage (same local TeX Live 2026 environment as the full-corpus CDM note above): **36.65**, identical under the strict and nearest-region rules (formula recognition does not depend on the ordering rule; text, reading order and formula Edit all reproduced the published rows bit-for-bit), for a leaderboard-formula Overall of **70.0** on the recommended nearest-region arm. This re-scoring pass reproduced the subset TEDS as 80.75 / structure 89.87 against the 80.60 / 89.31 above (+0.15 / +0.56) with zero per-table timeouts and evaluator code identical to the full-corpus runs whose TEDS reproduced exactly, so the delta points at the 2026-12-26 subset scoring pass, not the code.
+
 ## PDF page rendering
 
 Corpus: pdf.js `test/pdfs`, 1130 files (2026-12-24 snapshot): 1112 openable, 18 open
