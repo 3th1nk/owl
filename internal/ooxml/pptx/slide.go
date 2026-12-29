@@ -31,16 +31,22 @@ func ReadSlide(p *ooxml.Package, path string) *Slide {
 			case "sp":
 				sh := readShape(el, rels, &inh)
 				sh.Box = mapGeom(pointXfrm(xfrmOf(el)), xf)
+				a := parsePhAttr(el)
 				if sh.Box == nil {
 					// No explicit xfrm: inherit the placeholder geometry from
 					// the layout/master chain. The inherited box is already in
 					// slide space, so no group transform applies.
-					if a := parsePhAttr(el); a.phType != "" || a.idx != "" {
+					if a.phType != "" || a.idx != "" {
 						if g, ok := lookupPlaceholder(normalizePhType(a), a.idx, layout, master); ok {
 							g := g
 							sh.Box = &g
 						}
 					}
+				}
+				// Vertical text anchor: the shape's bodyPr, inherited from the
+				// matching layout/master placeholder when undeclared.
+				if sh.Anchor == "" {
+					sh.Anchor = inheritAnchor(inh, a, el)
 				}
 				s.Shapes = append(s.Shapes, sh)
 			case "pic":
@@ -188,6 +194,9 @@ func readShape(sp *ooxml.TreeNode, rels ooxml.Rels, inh *slideInheritance) Shape
 	}
 	if txBody := sp.Child("txBody"); txBody != nil {
 		sh.Paras = readParagraphs(txBody, rels, shapeStyleCtx(sp, txBody, inh))
+		if bodyPr := txBody.Child("bodyPr"); bodyPr != nil {
+			sh.Anchor = bodyPr.Attr("anchor") // "t"/"ctr"/"b"; "" when undeclared
+		}
 	}
 	return sh
 }
@@ -201,9 +210,9 @@ func shapeStyleCtx(sp, txBody *ooxml.TreeNode, inh *slideInheritance) *paraStyle
 	}
 	a := parsePhAttr(sp)
 	na := phAttr{phType: normalizePhType(a), idx: a.idx}
-	c := &paraStyleCtx{theme: inh.theme}
+	c := &paraStyleCtx{theme: inh.theme, fonts: inh.fonts}
 	if lst := txBody.Child("lstStyle"); lst != nil {
-		c.shape = parseLvlStyles(lst, inh.theme)
+		c.shape = parseLvlStyles(lst, inh.theme, inh.fonts)
 	}
 	if a.phType == "" && a.idx == "" {
 		c.classLvls = inh.txStyles["other"]
@@ -213,12 +222,12 @@ func shapeStyleCtx(sp, txBody *ooxml.TreeNode, inh *slideInheritance) *paraStyle
 	c.classLvls = inh.txStyles[class]
 	if lsp, ok := lookupPlaceholderSp(inh.layoutSp, na); ok {
 		if body := lsp.Child("txBody"); body != nil {
-			c.layoutLvls = parseLvlStyles(body.Child("lstStyle"), inh.theme)
+			c.layoutLvls = parseLvlStyles(body.Child("lstStyle"), inh.theme, inh.fonts)
 		}
 	}
 	if msp, ok := lookupPlaceholderSp(inh.masterSp, na); ok {
 		if body := msp.Child("txBody"); body != nil {
-			c.masterLvls = parseLvlStyles(body.Child("lstStyle"), inh.theme)
+			c.masterLvls = parseLvlStyles(body.Child("lstStyle"), inh.theme, inh.fonts)
 		}
 	}
 	return c
@@ -379,7 +388,7 @@ func readParagraphs(txBody *ooxml.TreeNode, rels ooxml.Rels, psc *paraStyleCtx) 
 				// skipped by the generic rPr case).
 				if rPr := el.Child("rPr"); rPr != nil {
 					if psc != nil {
-						runFmts = append(runFmts, parseDefRPr(rPr, psc.theme))
+						runFmts = append(runFmts, parseDefRPr(rPr, psc.theme, psc.fonts))
 					}
 				}
 			case "hlinkClick":

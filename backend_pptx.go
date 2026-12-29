@@ -135,6 +135,9 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 		n.Links = dedupeStrings(links)
 		n.Prov = pj.shapeProv()
 		n.Style = joinParaStyle(uniformParaFmt(sh.Paras), uniformAlign(sh.Paras))
+		if sh.Anchor != "" {
+			n.Attrs = Attrs{"pptx.anchor": sh.Anchor}
+		}
 		pj.doc.AddChild(pj.parent, id)
 		return
 	}
@@ -156,7 +159,7 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 				list = pj.newList(para.Ordered)
 				listOrdered, hasList = para.Ordered, true
 			}
-			pj.listItem(list, para)
+			pj.listItem(list, para, sh.Anchor)
 		} else {
 			plain = append(plain, para.Text)
 			plainParas = append(plainParas, para)
@@ -172,6 +175,9 @@ func (pj *pptxProjector) textShape(sh pptx.Shape, titleDone *bool) {
 		n.Links = dedupeStrings(plainLinks)
 		n.Prov = pj.shapeProv()
 		n.Style = joinParaStyle(uniformParaFmt(plainParas), uniformAlign(plainParas))
+		if sh.Anchor != "" {
+			n.Attrs = Attrs{"pptx.anchor": sh.Anchor}
+		}
 		pj.doc.AddChild(pj.parent, id)
 	}
 }
@@ -203,7 +209,7 @@ func uniformAlign(paras []pptx.Para) string {
 func joinParaStyle(f *pptx.ParaFmt, align string) *Style {
 	var st *Style
 	if f != nil {
-		st = &Style{FontSize: f.FontSize}
+		st = &Style{FontSize: f.FontSize, FontName: f.FontName}
 		if f.Bold != nil {
 			st.Bold = *f.Bold
 		}
@@ -276,8 +282,9 @@ func (pj *pptxProjector) newList(ordered bool) NodeID {
 	return id
 }
 
-// listItem projects a list item, recording level in attributes.
-func (pj *pptxProjector) listItem(list NodeID, para pptx.Para) {
+// listItem projects a list item, recording level in attributes. anchor is
+// the shape's vertical text anchor (a:bodyPr), projected as an attribute.
+func (pj *pptxProjector) listItem(list NodeID, para pptx.Para, anchor string) {
 	id := pj.doc.NewNode()
 	n := pj.doc.Node(id)
 	n.Layer = LayerBody
@@ -288,6 +295,12 @@ func (pj *pptxProjector) listItem(list NodeID, para pptx.Para) {
 		n.Attrs = Attrs{"pptx.level": para.Level}
 	}
 	n.Style = joinParaStyle(uniformParaFmt([]pptx.Para{para}), alignStyle(para.Align))
+	if anchor != "" {
+		if n.Attrs == nil {
+			n.Attrs = Attrs{}
+		}
+		n.Attrs["pptx.anchor"] = anchor
+	}
 	pj.doc.AddChild(list, id)
 }
 

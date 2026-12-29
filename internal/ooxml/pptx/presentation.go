@@ -30,11 +30,14 @@ type Shape struct {
 	Chart  *Chart // chart; nil if not a chart
 
 	// Box is the shape's axis-aligned bounding box on the slide in pt (a:xfrm
-	// off/ext mapped through enclosing group child-space transforms); nil when
-	// the shape carries no xfrm (placeholder geometry inherited from the
-	// layout/master is not resolved). Rotation is not applied: the unrotated
-	// frame is recorded.
+	// off/ext mapped through enclosing group child-space transforms; placeholder
+	// geometry inherited from the layout/master counts). Rotation is not
+	// applied: the unrotated frame is recorded.
 	Box *Geom
+	// Anchor is the vertical text anchor of the text body (a:bodyPr@anchor,
+	// inherited from the layout/master placeholder): "t", "ctr" or "b";
+	// "" when undeclared or not a text shape.
+	Anchor string
 }
 
 // Geom is a rectangle in pt: position of the top-left corner and extent.

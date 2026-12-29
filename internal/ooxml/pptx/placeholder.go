@@ -102,6 +102,7 @@ type slideInheritance struct {
 	layoutSp, masterSp     map[string]*ooxml.TreeNode
 	txStyles               map[string]map[int]ParaFmt
 	theme                  map[string]string
+	fonts                  map[string]string
 }
 
 func resolveSlideInheritance(p *ooxml.Package, slidePath string) slideInheritance {
@@ -127,18 +128,12 @@ func resolveSlideInheritance(p *ooxml.Package, slidePath string) slideInheritanc
 		inh.masterGeom = placeholderGeoms(p, masterPath)
 		inh.masterSp = placeholderSps(p, masterPath)
 	}
-	masterData, err := p.Part(masterPath)
-	if err == nil {
-		if masterRoot, _ := ooxml.ParseTree(masterData); masterRoot != nil {
-			inh.txStyles = parseTxStyles(masterRoot, inh.theme)
-		}
-	}
 	inh.theme = themeColors(p, masterPath)
-	// txStyles need the theme for scheme colors; re-parse now that it exists.
+	inh.fonts = themeFonts(p, masterPath)
 	if masterPath != "" {
 		if masterData, err := p.Part(masterPath); err == nil {
 			if masterRoot, _ := ooxml.ParseTree(masterData); masterRoot != nil {
-				inh.txStyles = parseTxStyles(masterRoot, inh.theme)
+				inh.txStyles = parseTxStyles(masterRoot, inh.theme, inh.fonts)
 			}
 		}
 	}
@@ -222,4 +217,35 @@ func normalizePhType(a phAttr) string {
 	default:
 		return a.phType
 	}
+}
+
+// inheritAnchor resolves a shape's vertical text anchor: the shape's own
+// bodyPr, then the matching layout placeholder's, then the master's. Only
+// t/ctr/b are recognized (Office's remaining anchor values are rare).
+func inheritAnchor(inh slideInheritance, a phAttr, sp *ooxml.TreeNode) string {
+	read := func(spEl *ooxml.TreeNode) string {
+		if txBody := spEl.Child("txBody"); txBody != nil {
+			if bodyPr := txBody.Child("bodyPr"); bodyPr != nil {
+				return bodyPr.Attr("anchor")
+			}
+		}
+		return ""
+	}
+	na := phAttr{phType: normalizePhType(a), idx: a.idx}
+	if v := read(sp); v != "" {
+		if v == "t" || v == "ctr" || v == "b" {
+			return v
+		}
+	}
+	for _, sps := range []map[string]*ooxml.TreeNode{inh.layoutSp, inh.masterSp} {
+		if phSp, ok := lookupPlaceholderSp(sps, na); ok {
+			if v := read(phSp); v != "" {
+				if v == "t" || v == "ctr" || v == "b" {
+					return v
+				}
+				break // nearest declared anchor wins even if unrecognized
+			}
+		}
+	}
+	return ""
 }

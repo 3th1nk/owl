@@ -24,6 +24,7 @@ type ParaFmt struct {
 	Bold     *bool
 	Italic   *bool
 	Color    string // hex RRGGBB without '#' ("auto"/theme-less dropped)
+	FontName string // resolved latin/ea typeface (theme tokens resolved; "" undeclared)
 }
 
 // equal reports whether two formats declare identical values (a field
@@ -32,7 +33,7 @@ func (f ParaFmt) Equal(other ParaFmt) bool { return eqParaFmt(f, other) }
 
 // has reports whether any formatting is declared.
 func (f ParaFmt) Has() bool {
-	return f.Align != "" || f.FontSize != 0 || f.Bold != nil || f.Italic != nil || f.Color != ""
+	return f.Align != "" || f.FontSize != 0 || f.Bold != nil || f.Italic != nil || f.Color != "" || f.FontName != ""
 }
 
 // mergeFrom overlays declared fields of other (the nearer source wins).
@@ -52,6 +53,9 @@ func (f ParaFmt) mergeFrom(other ParaFmt) ParaFmt {
 	if other.Color != "" {
 		f.Color = other.Color
 	}
+	if other.FontName != "" {
+		f.FontName = other.FontName
+	}
 	return f
 }
 
@@ -63,6 +67,7 @@ type styleChain struct {
 	master map[int]ParaFmt // the master placeholder's lstStyle
 	class  map[int]ParaFmt // master txStyles bucket for the placeholder class
 	theme  map[string]string
+	fonts  map[string]string
 }
 
 // paraFmtFor resolves the effective formatting of a paragraph at lvl
@@ -147,6 +152,7 @@ type paraStyleCtx struct {
 	masterLvls map[int]ParaFmt
 	classLvls  map[int]ParaFmt
 	theme      map[string]string
+	fonts      map[string]string
 }
 
 // resolve computes the effective paragraph formatting at lvl (1-based):
@@ -179,6 +185,9 @@ func resolveFmt(lvl int, sources ...map[int]ParaFmt) ParaFmt {
 				}
 				if out.Color == "" && f.Color != "" {
 					out.Color = f.Color
+				}
+				if out.FontName == "" && f.FontName != "" {
+					out.FontName = f.FontName
 				}
 				if out.Align == "" && f.Align != "" {
 					out.Align = f.Align
@@ -235,8 +244,9 @@ func resolveSchemeColor(val string, theme map[string]string) string {
 }
 
 // parseDefRPr reads character formatting from a defRPr/rPr element: sz
-// (hundredths of a point → pt), b/i, and the fill color.
-func parseDefRPr(rPr *ooxml.TreeNode, theme map[string]string) ParaFmt {
+// (hundredths of a point → pt), b/i, fill color, and the typeface (theme
+// tokens resolved through the theme fonts).
+func parseDefRPr(rPr *ooxml.TreeNode, theme map[string]string, fonts map[string]string) ParaFmt {
 	var f ParaFmt
 	if v, err := strconv.ParseFloat(strings.TrimSpace(rPr.Attr("sz")), 64); err == nil && v > 0 {
 		f.FontSize = v / 100
@@ -250,6 +260,9 @@ func parseDefRPr(rPr *ooxml.TreeNode, theme map[string]string) ParaFmt {
 	if v := rPr.Attr("i"); v != "" {
 		b := !(v == "0" || v == "false")
 		f.Italic = &b
+	}
+	if f.FontName == "" {
+		f.FontName = parseTypeface(rPr, fonts)
 	}
 	if fill := rPr.Child("solidFill"); fill != nil {
 		if c := fill.Child("srgbClr"); c != nil {
@@ -296,7 +309,7 @@ func applyTint(hex string, tintEl *ooxml.TreeNode) string {
 }
 
 // parseLvlStyles parses a lstStyle element into per-lvl paragraph formats.
-func parseLvlStyles(lst *ooxml.TreeNode, theme map[string]string) map[int]ParaFmt {
+func parseLvlStyles(lst *ooxml.TreeNode, theme, fonts map[string]string) map[int]ParaFmt {
 	out := map[int]ParaFmt{}
 	if lst == nil {
 		return out
@@ -312,7 +325,7 @@ func parseLvlStyles(lst *ooxml.TreeNode, theme map[string]string) map[int]ParaFm
 		}
 		f := ParaFmt{Align: lvl.Attr("algn")}
 		if defRPr := lvl.Child("defRPr"); defRPr != nil {
-			f = f.mergeFrom(parseDefRPr(defRPr, theme))
+			f = f.mergeFrom(parseDefRPr(defRPr, theme, fonts))
 		}
 		out[n] = f
 	}
@@ -321,7 +334,7 @@ func parseLvlStyles(lst *ooxml.TreeNode, theme map[string]string) map[int]ParaFm
 
 // parseTxStyles parses the master's p:txStyles element into the three
 // placeholder class buckets.
-func parseTxStyles(root *ooxml.TreeNode, theme map[string]string) map[string]map[int]ParaFmt {
+func parseTxStyles(root *ooxml.TreeNode, theme, fonts map[string]string) map[string]map[int]ParaFmt {
 	out := map[string]map[int]ParaFmt{}
 	tx := root.Child("txStyles")
 	if tx == nil {
@@ -330,11 +343,11 @@ func parseTxStyles(root *ooxml.TreeNode, theme map[string]string) map[string]map
 	for _, bucket := range tx.Children {
 		switch bucket.Name {
 		case "titleStyle":
-			out["title"] = parseLvlStyles(bucket, theme)
+			out["title"] = parseLvlStyles(bucket, theme, fonts)
 		case "bodyStyle":
-			out["body"] = parseLvlStyles(bucket, theme)
+			out["body"] = parseLvlStyles(bucket, theme, fonts)
 		case "otherStyle":
-			out["other"] = parseLvlStyles(bucket, theme)
+			out["other"] = parseLvlStyles(bucket, theme, fonts)
 		}
 	}
 	return out
@@ -352,4 +365,93 @@ func placeholderClass(phType string) string {
 	default:
 		return "other"
 	}
+}
+
+// themeFonts parses the theme part's fontScheme into the four slot typefaces
+// (major/minor × latin/ea). Empty when the theme part is missing.
+func themeFonts(p *ooxml.Package, masterPath string) map[string]string {
+	out := map[string]string{}
+	rels := p.RelsOf(masterPath)
+	rel, ok := rels.First("theme")
+	if !ok || rel.External {
+		return out
+	}
+	data, err := p.Part(rel.Target)
+	if err != nil {
+		return out
+	}
+	root, _ := ooxml.ParseTree(data)
+	for _, scheme := range root.Descendants("fontScheme") {
+		for _, seg := range scheme.Children {
+			prefix := ""
+			switch seg.Name {
+			case "majorFont":
+				prefix = "+mj-"
+			case "minorFont":
+				prefix = "+mn-"
+			default:
+				continue
+			}
+			for _, f := range seg.Children {
+				switch f.Name {
+				case "latin":
+					out[prefix+"lt"] = f.Attr("typeface")
+				case "ea":
+					out[prefix+"ea"] = f.Attr("typeface")
+				}
+			}
+			break // first majorFont/minorFont wins
+		}
+		break
+	}
+	return out
+}
+
+// resolveTypeface maps theme typeface tokens ("+mj-lt", "+mn-ea", ...) to
+// real font names; direct names pass through. East-asian typefaces are
+// preferred over latin ones when both are declared on the token (CJK decks
+// render through the ea slot).
+func resolveTypeface(v string, fonts map[string]string) string {
+	switch v {
+	case "+mj-lt":
+		if f := fonts["+mj-ea"]; f != "" {
+			return f
+		}
+		return fonts["+mj-lt"]
+	case "+mn-lt":
+		if f := fonts["+mn-ea"]; f != "" {
+			return f
+		}
+		return fonts["+mn-lt"]
+	case "+mj-ea":
+		return fonts["+mj-ea"]
+	case "+mn-ea":
+		return fonts["+mn-ea"]
+	default:
+		if v != "" && !strings.HasPrefix(v, "+") {
+			return v
+		}
+		return ""
+	}
+}
+
+// parseTypeface reads the latin/ea typefaces of a defRPr/rPr, resolving
+// theme tokens. Returns the FontName ("" undeclared) — the ea typeface wins
+// over latin when both are declared (CJK decks render through ea).
+func parseTypeface(el *ooxml.TreeNode, fonts map[string]string) string {
+	latin, ea := "", ""
+	if f := el.Child("latin"); f != nil {
+		latin = f.Attr("typeface")
+	}
+	if f := el.Child("ea"); f != nil {
+		ea = f.Attr("typeface")
+	}
+	// The ea slot is frequently empty (decks without a CJK theme font): an
+	// empty ea resolution falls back to the latin typeface.
+	if ea != "" {
+		if name := resolveTypeface(ea, fonts); name != "" {
+			return name
+		}
+	}
+	return resolveTypeface(latin, fonts)
 }

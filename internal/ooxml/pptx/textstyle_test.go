@@ -25,14 +25,14 @@ func TestReadParagraphsStyleChain(t *testing.T) {
 <p:txBody><a:p><a:pPr algn="l"/><a:r><a:t>Plain runs</a:t></a:r></a:p></p:txBody></p:sp>
 </spTree></cSld></sld>`
 	p := buildPptx(t, map[string]string{
-		"_rels/.rels":                       testEntries,
-		"[Content_Types].xml":               `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
-		"ppt/presentation.xml":              `<?xml version="1.0"?><presentation xmlns="p"><sldIdLst><sldId id="256" r:id="rS1"/></sldIdLst></presentation>`,
-		"ppt/_rels/presentation.xml.rels":   `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`,
-		"ppt/slideLayouts/slideLayout1.xml": layoutXML,
-		"ppt/slideMasters/slideMaster1.xml": masterXML,
-		"ppt/slides/slide1.xml":             slideXML,
-		"ppt/slides/_rels/slide1.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rL1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>`,
+		"_rels/.rels":                                  testEntries,
+		"[Content_Types].xml":                          `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"ppt/presentation.xml":                         `<?xml version="1.0"?><presentation xmlns="p"><sldIdLst><sldId id="256" r:id="rS1"/></sldIdLst></presentation>`,
+		"ppt/_rels/presentation.xml.rels":              `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`,
+		"ppt/slideLayouts/slideLayout1.xml":            layoutXML,
+		"ppt/slideMasters/slideMaster1.xml":            masterXML,
+		"ppt/slides/slide1.xml":                        slideXML,
+		"ppt/slides/_rels/slide1.xml.rels":             `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rL1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>`,
 		"ppt/slideLayouts/_rels/slideLayout1.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rM1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>`,
 	})
 	s := ReadSlide(p, "ppt/slides/slide1.xml")
