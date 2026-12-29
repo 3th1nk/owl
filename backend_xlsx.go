@@ -232,11 +232,11 @@ func buildSheetTable(sh *xlsx.Sheet, styles *xlsx.Styles) *TableData {
 		}
 		cells := make([]Cell, width)
 		for _, c := range row.Cells {
-			oc := Cell{Text: c.Text}
+			oc := Cell{Text: c.Text, NumberFormat: styles.FormatCode(c.Style)}
 			if c.Row != j+1 {
 				// The source row deviates from the dense-projection slot
-				// (empty rows dropped): keep it explicit. Aligned rows leave
-				// the JSON unchanged.
+				// (empty rows dropped, sparse sheets): keep it explicit.
+				// Aligned cells leave the JSON unchanged.
 				oc.Row, oc.Column = c.Row, c.Col
 			}
 			if fs := styles.Font(c.Style); fs != nil {

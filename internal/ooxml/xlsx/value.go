@@ -229,6 +229,20 @@ func (s *Styles) Align(styleIdx int) string {
 	return s.xfAligns[styleIdx]
 }
 
+// FormatCode returns the number format code of a cell style index ("" for
+// General, unsupported or out of range). Built-in ids resolve through
+// builtinFormatCodes (writers reference them by id without a numFmt element).
+func (s *Styles) FormatCode(styleIdx int) string {
+	if s == nil || styleIdx < 0 || styleIdx >= len(s.xfFmtIDs) {
+		return ""
+	}
+	id := s.xfFmtIDs[styleIdx]
+	if code, ok := s.numFmts[id]; ok && code != "" {
+		return code
+	}
+	return builtinFormatCodes[id]
+}
+
 // xlsHorizAlign maps the 3-bit horizontal alignment of a BIFF8 XF / MS-XLSB
 // XF alignment byte to its OOXML-style token ("" for general and values
 // without an IR equivalent: fill, center-across-selection, distributed).
