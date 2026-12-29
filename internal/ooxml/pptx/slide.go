@@ -22,6 +22,7 @@ func ReadSlide(p *ooxml.Package, path string) *Slide {
 	// flattened into sequential shapes, with child coordinates mapped through
 	// each group's child-space transform (chOff/chExt) into slide space.
 	rels := p.RelsOf(path)
+	layout, master := slidePlaceholderChain(p, path)
 	for _, spTree := range root.Descendants("spTree") {
 		var walk func(el *ooxml.TreeNode, xf geomXform)
 		walk = func(el *ooxml.TreeNode, xf geomXform) {
@@ -29,6 +30,17 @@ func ReadSlide(p *ooxml.Package, path string) *Slide {
 			case "sp":
 				sh := readShape(el, rels)
 				sh.Box = mapGeom(pointXfrm(xfrmOf(el)), xf)
+				if sh.Box == nil {
+					// No explicit xfrm: inherit the placeholder geometry from
+					// the layout/master chain. The inherited box is already in
+					// slide space, so no group transform applies.
+					if a := parsePhAttr(el); a.phType != "" || a.idx != "" {
+						if g, ok := lookupPlaceholder(normalizePhType(a), a.idx, layout, master); ok {
+							g := g
+							sh.Box = &g
+						}
+					}
+				}
 				s.Shapes = append(s.Shapes, sh)
 			case "pic":
 				if sh := readPic(el, rels); sh != nil {
