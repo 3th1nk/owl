@@ -374,3 +374,38 @@ func TestDOCXCharStyleProjection(t *testing.T) {
 		t.Errorf("plain cell style = %+v, want nil", got)
 	}
 }
+
+// TestDOCXCellLinks: hyperlinks inside table cells surface as Cell.Links
+// (reader collects them from the cell's paragraphs; the projector must carry
+// them into the IR grid).
+func TestDOCXCellLinks(t *testing.T) {
+	data := buildZipGeneric(t, map[string]string{
+		"_rels/.rels":         `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
+		"[Content_Types].xml": `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"word/document.xml": `<?xml version="1.0"?><w:document xmlns:w="urn:test" xmlns:r="urn:r"><w:body>
+<w:tbl><w:tr>
+<w:tc><w:p><w:hyperlink r:id="rHelp"><w:r><w:t>Help center</w:t></w:r></w:hyperlink></w:p></w:tc>
+<w:tc><w:p><w:r><w:t>Plain cell</w:t></w:r></w:p></w:tc>
+</w:tr></w:tbl>
+</w:body></w:document>`,
+		"word/_rels/document.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rHelp" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/help" TargetMode="External"/></Relationships>`,
+	})
+	doc := parseSourceBytes(t, "cell-links.docx", data)
+	var table *TableData
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable {
+			table = n.Table
+			return false
+		}
+		return true
+	})
+	if table == nil {
+		t.Fatal("table missing")
+	}
+	if len(table.Cells[0][0].Links) != 1 || table.Cells[0][0].Links[0] != "https://example.com/help" {
+		t.Errorf("linked cell = %+v, want one help-center link", table.Cells[0][0])
+	}
+	if len(table.Cells[0][1].Links) != 0 {
+		t.Errorf("plain cell should have no links: %+v", table.Cells[0][1].Links)
+	}
+}

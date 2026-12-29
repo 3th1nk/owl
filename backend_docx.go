@@ -300,7 +300,7 @@ func projectNested(t *docx.Table) *TableData {
 	for _, row := range t.Rows {
 		cells := make([]Cell, row.GridBefore+len(row.Cells))
 		for i, c := range row.Cells {
-			oc := Cell{Text: c.Text}
+			oc := Cell{Text: c.Text, Links: c.Links}
 			if c.Span > 1 {
 				oc.ColSpan = c.Span
 			}
