@@ -9,6 +9,7 @@ package ppt
 
 import (
 	"encoding/binary"
+	"fmt"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -78,6 +79,7 @@ type shapeInfo struct {
 	placeholder bool
 	background  bool
 	exObjID     uint32
+	fill        string // shape fill color hex ("" undeclared)
 }
 
 // groupInfo is an SpgrContainer group and indices of its direct member shapes.
@@ -413,6 +415,10 @@ func collectSlideShapes(slideData []byte, masters map[int][]masterLevel, hyperli
 				}
 				bbox, has := shapeBBox(c, newSpace)
 				text, authTitle := shapeTextBlocks(c.Payload, masters, hyperlinks)
+				fill := shapeFillColorHex(c)
+				for i := range text {
+					text[i].FillColor = fill
+				}
 				shapes = append(shapes, shapeInfo{
 					order:       len(shapes),
 					container:   c,
@@ -694,4 +700,45 @@ func slideElements(slideData []byte, images map[int]Image, slideW, slideH float6
 		out[i] = e.el
 	}
 	return out
+}
+
+// shapeFillColorHex reads the shape fill color from FOPT property 385
+// (fillColor, COLORREF 0x00bbggrr). Scheme-index fills (0x08000000 flag)
+// need the slide color scheme and are skipped.
+func shapeFillColorHex(container officeart.Record) string {
+	props := officeart.ShapeProps(container.Payload)
+	v, ok := props[385]
+	if !ok || v&0x08000000 != 0 {
+		return ""
+	}
+	rgb := v & 0xFFFFFF
+	r := rgb & 0xFF
+	g := (rgb >> 8) & 0xFF
+	b := (rgb >> 16) & 0xFF
+	return fmt.Sprintf("%02X%02X%02X", r, g, b)
+}
+
+// placeholderPlacementID extracts the OEPlaceholderAtom placement id from a
+// shape's ClientData (ok=false for non-placeholder shapes).
+func placeholderPlacementID(containerPayload []byte) (int, bool) {
+	for _, c := range officeartChildren(containerPayload) {
+		if c.Type != 0xF011 { // OfficeArtClientData
+			continue
+		}
+		var recs []officeartRecord
+		if c.Ver == 0xF {
+			flattenOfficeArt(c.Payload, &recs)
+		} else {
+			for _, d := range officeartChildren(c.Payload) {
+				recs = append(recs, d.officeartRecord)
+			}
+		}
+		for _, r := range recs {
+			if r.Type == recOEPlaceholderAtom && len(r.Payload) >= 4 {
+				id := int(int32(uint32(r.Payload[0]) | uint32(r.Payload[1])<<8 | uint32(r.Payload[2])<<16 | uint32(r.Payload[3])<<24))
+				return id, true
+			}
+		}
+	}
+	return 0, false
 }

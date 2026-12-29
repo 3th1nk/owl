@@ -43,6 +43,9 @@ func parsePPT(ctx context.Context, doc *Document, data []byte, password string, 
 	}
 	applyBlockStyle := func(n *Node, b ppt.Block) {
 		st := &Style{Bold: b.Bold, Italic: b.Italic, Strike: b.Strike}
+		if b.FillColor != "" {
+			st.Highlight = "#" + b.FillColor
+		}
 		if a := alignStyle(b.Align); a != "" {
 			st.Align = a
 		}

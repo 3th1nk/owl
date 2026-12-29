@@ -43,11 +43,14 @@ type Block struct {
 	Ordered   bool
 	Align     string // raw a:pPr algn token from StyleTextPropAtom ("" when undeclared)
 	Links     []string
+	FillColor string // shape fill color hex RRGGBB ("" undeclared); applies to all blocks of the shape
 }
 
 // Slide is a single slide.
 type Slide struct {
 	Blocks []Block
+	// Fill is the slide background fill color hex RRGGBB ("" undeclared).
+	Fill string
 	// Elements are mixed elements (table/text/picture) in shape traversal order; when non-empty they take
 	// precedence over Blocks (Blocks remain the legacy atom fallback when no shape text is found).
 	Elements []Element
