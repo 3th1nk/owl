@@ -6,10 +6,10 @@ import (
 	"testing"
 )
 
-// sales.xlsb was written with SheetJS CE 0.18.5 (bookSST and compression).
+// sample-sales.xlsb was written with SheetJS CE 0.18.5 (bookSST and compression).
 // Reading it requires neither a JS engine nor a native spreadsheet library.
 func TestParseXLSB(t *testing.T) {
-	data, err := os.ReadFile("testdata/sales.xlsb")
+	data, err := os.ReadFile("testdata/xlsb/sample-sales.xlsb")
 	if err != nil {
 		t.Fatal(err)
 	}

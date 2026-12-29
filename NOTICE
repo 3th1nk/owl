@@ -102,7 +102,7 @@ in this repository are authoritative.
    License: Apache License 2.0 (copyright notice retained on distribution).
    Port base: main (HEAD 2026-12-11; testdata/ samples and manifest in
    tools/ooxml-corpus.sha256)
-   Usage: 7 small samples under testdata/docx|pptx|xlsx are in-repo regression
+   Usage: poi- prefixed small samples under testdata/ are in-repo regression
    fixtures (asserted by datafile_test.go); the full corpus is not committed
    and is used only for local comparison.
    Registered: 2026-12-11
@@ -291,3 +291,12 @@ in this repository are authoritative.
    internal/pdf/raster/data/DroidSansFallback.ttf; fallback glyph source for
    non-embedded Type0/CID and Symbol/ZapfDingbats fonts; font data unmodified.
    Registered: 2026-12-18
+22. Legacy Office encrypted fixtures (test fixtures)
+   Source: msoffcrypto-tool test suite (rc4cryptoapi DOC/PPT password samples
+   and their plaintext twins)
+   URL: https://github.com/nolze/msoffcrypto-tool
+   License: MIT
+   Usage: root-package legacy decryption regression tests
+   (backend_legacy_enc_test.go; the XLS twins live in
+   internal/xls/testdata).
+   Registered: 2026-12-29

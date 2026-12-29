@@ -1,7 +1,7 @@
 package owl
 
-// Regression tests over the Apache POI XLSB corpus (testdata/poi-xlsb, MIT-licensed
-// Apache-2.0 project): the authoritative BIFF12 sample set. Every plain file must
+// Regression tests over the Apache POI XLSB corpus (testdata/xlsb, Apache-2.0
+// project): the authoritative BIFF12 sample set. Every plain file must
 // parse without errors, the agile-encrypted one must parse with the password, and
 // the bug66682 value-semantics file must keep literal and formula cells identical.
 
@@ -16,7 +16,7 @@ import (
 
 func poiXLSBFixtures(t *testing.T) []string {
 	t.Helper()
-	files, err := filepath.Glob("testdata/poi-xlsb/*.xlsb")
+	files, err := filepath.Glob("testdata/xlsb/poi-*.xlsb")
 	if err != nil || len(files) != 11 {
 		t.Fatalf("expected 11 POI fixtures, got %d (%v)", len(files), err)
 	}
@@ -48,7 +48,7 @@ func TestParseXLSBCorpus(t *testing.T) {
 // password and parses like a plain workbook; without the password it fails
 // with ErrPasswordRequired.
 func TestParseXLSBCorpusEncrypted(t *testing.T) {
-	data, err := os.ReadFile("testdata/poi-xlsb/protected_passtika.xlsb")
+	data, err := os.ReadFile("testdata/xlsb/poi-protected_passtika.xlsb")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestParseXLSBCorpusEncrypted(t *testing.T) {
 // TestParseXLSBBug66682Semantics POI bug #66682: literal and formula cells
 // must produce identical formatted values (bools, numbers, strings, errors).
 func TestParseXLSBBug66682Semantics(t *testing.T) {
-	data, err := os.ReadFile("testdata/poi-xlsb/bug66682.xlsb")
+	data, err := os.ReadFile("testdata/xlsb/poi-bug66682.xlsb")
 	if err != nil {
 		t.Fatal(err)
 	}

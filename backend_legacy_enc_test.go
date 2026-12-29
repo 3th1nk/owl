@@ -3,7 +3,8 @@ package owl
 // Password-protected legacy Office end-to-end tests: encrypted DOC/PPT/XLS
 // parse with WithPassword and produce the same text as their plaintext twins.
 // Fixtures: msoffcrypto-tool test suite (MIT), password Password1234_ (DOC,
-// PPT, XLS rc4cryptoapi) and 123456789012345 (XLS xor).
+// PPT, XLS rc4cryptoapi) and 123456789012345 (XLS xor). The XLS twins live in
+// internal/xls/testdata.
 
 import (
 	"bytes"
@@ -24,8 +25,8 @@ func legacyFixture(t *testing.T, name string) []byte {
 }
 
 func TestParseEncryptedDOC(t *testing.T) {
-	enc := legacyFixture(t, "testdata/legacy-office/rc4cryptoapi_password.doc")
-	plain := legacyFixture(t, "testdata/legacy-office/rc4cryptoapi_password_plain.doc")
+	enc := legacyFixture(t, "testdata/doc/rc4cryptoapi_password.doc")
+	plain := legacyFixture(t, "testdata/doc/rc4cryptoapi_password_plain.doc")
 	docEnc, err := Parse(t.Context(), NewSource("enc.doc", bytes.NewReader(enc)), WithPassword(legacyPassword))
 	if err != nil {
 		t.Fatalf("Parse encrypted doc: %v", err)
@@ -43,8 +44,8 @@ func TestParseEncryptedDOC(t *testing.T) {
 }
 
 func TestParseEncryptedPPT(t *testing.T) {
-	enc := legacyFixture(t, "testdata/legacy-office/rc4cryptoapi_password.ppt")
-	plain := legacyFixture(t, "testdata/legacy-office/rc4cryptoapi_password_plain.ppt")
+	enc := legacyFixture(t, "testdata/ppt/rc4cryptoapi_password.ppt")
+	plain := legacyFixture(t, "testdata/ppt/rc4cryptoapi_password_plain.ppt")
 	pptEnc, err := Parse(t.Context(), NewSource("enc.ppt", bytes.NewReader(enc)), WithPassword(legacyPassword))
 	if err != nil {
 		t.Fatalf("Parse encrypted ppt: %v", err)
@@ -82,8 +83,8 @@ func TestParseEncryptedXLS(t *testing.T) {
 
 func TestParseLegacyEncryptedNoPassword(t *testing.T) {
 	for _, name := range []string{
-		"testdata/legacy-office/rc4cryptoapi_password.doc",
-		"testdata/legacy-office/rc4cryptoapi_password.ppt",
+		"testdata/doc/rc4cryptoapi_password.doc",
+		"testdata/ppt/rc4cryptoapi_password.ppt",
 		"internal/xls/testdata/rc4cryptoapi_password.xls",
 	} {
 		data := legacyFixture(t, name)
@@ -100,8 +101,8 @@ func TestParseLegacyEncryptedNoPassword(t *testing.T) {
 // the decryption path (the detection reads FIB/CurrentUser markers).
 func TestUnencryptedLegacyIgnored(t *testing.T) {
 	for _, name := range []string{
-		"testdata/legacy-office/rc4cryptoapi_password_plain.doc",
-		"testdata/legacy-office/rc4cryptoapi_password_plain.ppt",
+		"testdata/doc/rc4cryptoapi_password_plain.doc",
+		"testdata/ppt/rc4cryptoapi_password_plain.ppt",
 		"internal/xls/testdata/rc4cryptoapi_password_plain.xls",
 	} {
 		data := legacyFixture(t, name)
@@ -109,7 +110,7 @@ func TestUnencryptedLegacyIgnored(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if _, err := Parse(t.Context(), NewSource("plain.doc", bytes.NewReader(legacyFixture(t, "testdata/legacy-office/rc4cryptoapi_password_plain.doc"))), WithPassword("whatever")); err != nil {
+	if _, err := Parse(t.Context(), NewSource("plain.doc", bytes.NewReader(legacyFixture(t, "testdata/doc/rc4cryptoapi_password_plain.doc"))), WithPassword("whatever")); err != nil {
 		t.Errorf("plain doc with a password must ignore it: %v", err)
 	}
 }
