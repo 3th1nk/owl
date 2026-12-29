@@ -37,6 +37,7 @@ type Document struct {
     Pages  []Page  `json:"pages,omitempty"`
     Media  []Media `json:"media,omitempty"`
     Ext    Ext     `json:"ext,omitempty"`
+    Styles []CellFormat `json:"styles,omitempty"`
 }
 ```
 
@@ -51,6 +52,9 @@ type Document struct {
   never enters the IR.
 - `Ext`: per-format extension slots (currently empty placeholder types for
   PDF, spreadsheets and presentations).
+- `Styles`: the document-level styles dictionary — a wire artifact of the
+  IR JSON projection (see [Styles dictionary](#styles-dictionary)); absent
+  from the in-memory model.
 
 ## Node
 
@@ -113,7 +117,9 @@ structure: source `row`/`column` (1-based, when available), `rowspan`/
 `colspan`, `header`, style, vertical alignment, wrap, background, borders,
 formula and raw value, number format, links, comments, and `nested_tables`
 (true nesting; the cell owns child tables, its `Text` excludes their
-content).
+content). In the IR JSON projection a cell whose format record is shared
+carries `style_ref` instead of the inline `style`/`number_format` pair —
+see [Styles dictionary](#styles-dictionary).
 
 ## Media and MediaRef
 
@@ -200,6 +206,67 @@ Both are locked by golden fixtures under `testdata/golden/`
 (`TestIRGoldenJSON` / `TestContentListGolden`); any output change fails the
 test, and intentional changes regenerate the goldens with `UPDATE_GOLDEN=1`
 together with a schema-version review.
+
+### Styles dictionary
+
+Bulk table grids are the dominant IR size driver, and spreadsheet styles
+repeat heavily (column-level formats, body rows sharing one format record).
+To keep the wire form compact, `MarshalJSON` interns repeated styles into
+the document-level `styles` array instead of expanding the full style on
+every cell:
+
+- Each `styles` entry is one deduplicated format record: `{"style": {...},
+  "number_format": "..."}` — the same `Style` object as nodes carry, plus
+  the cell's number format code. Either field may be absent.
+- A style is interned when the identical style + number format pair occurs
+  at two or more sites document-wide (node styles, table cells, nested
+  tables all count). Interned sites carry `"style_ref": N` (an index into
+  `styles`) and drop their inline `style`/`number_format`; single-use
+  styles stay inline as before.
+- Resolution rule for consumers: a site with `style_ref` takes
+  `styles[style_ref].style` as its style and — for table cells —
+  `styles[style_ref].number_format` as its number format when the site has
+  no inline value. `styles` entries are never referenced from other
+  `styles` entries; indices are stable within one document.
+- The dictionary exists only on the wire. The Go model keeps styles inline;
+  `MarshalJSON` interns and restores around encoding, and `UnmarshalJSON`
+  resolves references back into sites while clearing the dictionary, so the
+  round trip is lossless in both directions.
+- Consumers that render directly from JSON must honor `style_ref`;
+  consumers that decode through `UnmarshalJSON` need no extra handling.
+  This is an additive, optional field pair (`styles` + `style_ref`) and does
+  not bump the schema version.
+
+### Slice manifest
+
+`owl.Manifest(doc)` (CLI: `owl -format json-slices`) produces a transfer
+manifest for lazy-loading viewers. It is a sibling contract of the IR JSON,
+not an IR document itself:
+
+```json
+{
+  "kind": "owl-slice-manifest",
+  "schema": 1,
+  "format": "xlsx",
+  "source": { "name": "...", "mime": "...", "size": 0, "sha256": "..." },
+  "slices": "sheets",
+  "entries": [
+    { "id": "sheet-1", "label": "Summary", "file": "slice-0.json", "bytes": 963 }
+  ]
+}
+```
+
+- `slices` is `sheets` (one payload per worksheet group), `slides` (one per
+  slide group; slide entries additionally carry `width`/`height` canvas
+  facts in pt) or `none` (flow documents: exactly one entry, `id: "doc"`).
+- `entries[i].file` points at a standalone IR document of the same
+  `schema` — fresh node pool, media remapped, slide slices carrying their
+  page fact — decodable with `UnmarshalJSON` and rendered without the
+  rest of the document. `file` and `bytes` are transfer hints filled by the
+  exporter; the API leaves them empty.
+- Entry `id` is `sheet-N` / `slide-N` / `doc`; `label` repeats the
+  worksheet name or slide label. Entry order matches document order, and
+  slice numbering in `file` names matches entry order.
 
 ### Content list fields
 
