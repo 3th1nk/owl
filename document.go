@@ -13,6 +13,11 @@ type Document struct {
 	Pages  []Page  `json:"pages,omitempty"` // set only for paginated formats
 	Media  []Media `json:"media,omitempty"` // metadata for images and attachments
 	Ext    Ext     `json:"ext,omitempty"`   // format-specific extensions, set only by the matching backend
+	// Styles is the document-level styles dictionary (wire artifact): cells
+	// whose format record is shared carry a StyleRef index into it. Populated
+	// by MarshalJSON when two or more cells share a format; resolved and
+	// cleared by UnmarshalJSON.
+	Styles []CellFormat `json:"styles,omitempty"`
 }
 
 // Node returns the node at index id in the node pool, or nil if out of range.

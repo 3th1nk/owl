@@ -51,6 +51,7 @@ type Cell struct {
 	Header  bool   `json:"header,omitempty"`  // whether this is a header cell
 
 	Style         *Style       `json:"style,omitempty"`          // cell text style (font + Style.Align horizontal alignment)
+	StyleRef      *int         `json:"style_ref,omitempty"`      // index into the document styles dictionary (wire artifact; resolved on unmarshal)
 	VAlign        string       `json:"valign,omitempty"`         // vertical alignment, see VAlign* constants
 	Wrap          bool         `json:"wrap,omitempty"`           // auto wrap (inverted from OOXML w:noWrap; XLSX wrapText)
 	Background    string       `json:"background,omitempty"`     // shading/fill color #RRGGBB (OOXML w:shd fill / XLSX fill / ODF fo:background-color)

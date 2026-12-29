@@ -1,6 +1,3 @@
-# Committed testdata sample manifest: every tracked file under testdata/
-# except README.md and this manifest. Regenerate with tools/gen-testdata-manifest.sh;
-# coverage and hashes are verified by TestSampleManifest (testdata_manifest_test.go).
 d005b579756d729588f0168b0442bdc5362a1635313a4c398bdd3959d11461b7  testdata/csv/rfc4180-sample.csv
 9c5217bea80fb1a7811ad7709dd9bb35f6c639bac7154580dd4c99d54e1fc0e0  testdata/doc/rc4cryptoapi_password.doc
 65eb884be862337c0e51e78bf57be6cb6601040a16055a87d1e4dd3de4c04303  testdata/doc/rc4cryptoapi_password_plain.doc
@@ -16,7 +13,7 @@ b5c30080ffe667ef27414302ffd3ccd01ef1c85d4a5a459761b9c82c3421a4e0  testdata/docx/
 2d3aedaf149375071e54c10a898c1900b343fb22a7b2db9261a32b1452ed7737  testdata/docx/poi-table.docx
 3c00dc7f4917a43c6475f9eae4603224b9ed2f08355ac2c6dcdd3233ebff3e70  testdata/eml/sample-attachments.eml
 9270de32592db1026feaf1af2e2ef0c576156006b4a9b79c8810181accd64c34  testdata/golden/content-list-poi-table.json
-4d37afc7a8d1ec9df7a3db39d2e94c747012bc2183c7a6d15e39356419a52212  testdata/golden/ir-doc-revisions.json
+454ea1836b1a187db9ea4427724ee542a87bd09d89095bb730b3fa382a22a370  testdata/golden/ir-doc-revisions.json
 cc4ffb6ca088c13493b8e5d3c0180bc83acc51255de1e11d57f7c3d9f855a1ba  testdata/golden/ir-eml-attachments.json
 39bc8d0679f5c6139905e5c1a92722869dde8b68a0f615501351439e1846c51e  testdata/html/005-unescape-html-entities/expected-metadata.json
 9f7844f28df16128ac734a31ce2c141955e23d79c137097916850fe833a60be2  testdata/html/005-unescape-html-entities/source.html

@@ -103,13 +103,17 @@ type Node struct {
 	Parent   NodeID   `json:"parent,omitempty"`
 	Children []NodeID `json:"children,omitempty"`
 
-	Text  string       `json:"text,omitempty"`  // plain text of text-like nodes
-	Links []string     `json:"links,omitempty"` // hyperlink targets (deduped in document order; OOXML w:hyperlink / ODF text:a / HTML a@href)
-	Level int          `json:"level,omitempty"` // heading level, 0 for non-headings
-	Group *Group       `json:"group,omitempty"` // container semantics, set only on group nodes
-	Table *TableData   `json:"table,omitempty"` // cell grid, set only on table nodes
-	Media *MediaRef    `json:"media,omitempty"` // picture or attachment reference; binary stays out of the IR
-	Style *Style       `json:"style,omitempty"` // typography style for downstream reclassification
-	Prov  []Provenance `json:"prov,omitempty"`  // provenance, filled per backend capability
-	Attrs Attrs        `json:"attrs,omitempty"` // format-specific supplemental info
+	Text  string     `json:"text,omitempty"`  // plain text of text-like nodes
+	Links []string   `json:"links,omitempty"` // hyperlink targets (deduped in document order; OOXML w:hyperlink / ODF text:a / HTML a@href)
+	Level int        `json:"level,omitempty"` // heading level, 0 for non-headings
+	Group *Group     `json:"group,omitempty"` // container semantics, set only on group nodes
+	Table *TableData `json:"table,omitempty"` // cell grid, set only on table nodes
+	Media *MediaRef  `json:"media,omitempty"` // picture or attachment reference; binary stays out of the IR
+	Style *Style     `json:"style,omitempty"` // typography style for downstream reclassification
+	// StyleRef indexes the document styles dictionary (wire artifact of the
+	// JSON export: repeated styles are interned there). Resolved back into
+	// Style on unmarshal; nil for inline styles.
+	StyleRef *int         `json:"style_ref,omitempty"`
+	Prov     []Provenance `json:"prov,omitempty"`  // provenance, filled per backend capability
+	Attrs    Attrs        `json:"attrs,omitempty"` // format-specific supplemental info
 }
