@@ -125,23 +125,27 @@ func TestParseXLSXSparseCellCoordinates(t *testing.T) {
 		}
 		return true
 	})
-	if table == nil || len(table.Cells) != 2 || len(table.Cells[0]) < 2 || len(table.Cells[1]) < 1 {
+	// Cells sit at their worksheet column (leading gaps become empty cells),
+	// with the source position kept explicit when the row deviates from the
+	// dense projection.
+	if table == nil || len(table.Cells) != 2 || len(table.Cells[0]) < 5 || len(table.Cells[1]) < 4 {
 		t.Fatalf("table = %#v, want two sparse source rows", table)
 	}
 	want := []struct {
 		text   string
 		row    int
 		column int
+		slot   int
 	}{
-		{text: "second-column", row: 2, column: 2},
-		{text: "fifth-column", row: 2, column: 5},
-		{text: "fourth-column", row: 5, column: 4},
+		{text: "second-column", row: 2, column: 2, slot: 1},
+		{text: "fifth-column", row: 2, column: 5, slot: 4},
+		{text: "fourth-column", row: 5, column: 4, slot: 3},
 	}
-	got := []Cell{table.Cells[0][0], table.Cells[0][1], table.Cells[1][0]}
+	got := []Cell{table.Cells[0][1], table.Cells[0][4], table.Cells[1][3]}
 	for i, expected := range want {
 		cell := got[i]
 		if cell.Text != expected.text || cell.Row != expected.row || cell.Column != expected.column {
-			t.Errorf("cell %d = %+v, want text %q at %d,%d", i, cell, expected.text, expected.row, expected.column)
+			t.Errorf("cell %d at slot %d = %+v, want text %q at %d,%d", i, expected.slot, cell, expected.text, expected.row, expected.column)
 		}
 	}
 }
@@ -493,5 +497,50 @@ func TestSampleXLSXRichText(t *testing.T) {
 	}
 	if plain.Text != "Plain cell" || plain.Attrs != nil {
 		t.Errorf("cell B1 = %+v", plain)
+	}
+}
+
+// TestParseXLSXMergesAfterEmptyRows: merged regions are worksheet coordinates
+// while the dense table drops empty rows; merges must translate through the
+// row mapping, and rows missing their leading (merged-over) cells keep column
+// alignment instead of shifting left into the merge footprint.
+func TestParseXLSXMergesAfterEmptyRows(t *testing.T) {
+	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+	doc := parseSourceBytes(t, "merged.xlsx", zipEntries(t, map[string]string{
+		"_rels/.rels":                `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="` + ns + `/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+		"[Content_Types].xml":        `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"xl/workbook.xml":            `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="` + ns + `"><sheets><sheet name="M" sheetId="1" r:id="rS1"/></sheets></workbook>`,
+		"xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="` + ns + `/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+		"xl/styles.xml":              `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs><xf numFmtId="0"/></cellXfs></styleSheet>`,
+		// Row 2 is empty (dropped by the reader); A4:A5 merges the month cell,
+		// and the writer omits A5 entirely.
+		"xl/worksheets/sheet1.xml": `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>` +
+			`<row r="1"><c r="A1" t="inlineStr"><is><t>Title</t></is></c><c r="B1" t="inlineStr"><is><t>Sub</t></is></c></row>` +
+			`<row r="3"><c r="A3" t="inlineStr"><is><t>month</t></is></c><c r="B3" t="inlineStr"><is><t>channel</t></is></c></row>` +
+			`<row r="4"><c r="A4" t="inlineStr"><is><t>2026-10</t></is></c><c r="B4" t="inlineStr"><is><t>natural</t></is></c></row>` +
+			`<row r="5"><c r="B5" t="inlineStr"><is><t>campaign</t></is></c></row>` +
+			`</sheetData><mergeCells count="2"><mergeCell ref="A1:B1"/><mergeCell ref="A4:A5"/></mergeCells></worksheet>`,
+	}))
+
+	var table *TableData
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTable {
+			table = n.Table
+			return false
+		}
+		return true
+	})
+	if table == nil || len(table.Cells) != 4 {
+		t.Fatalf("table = %#v, want four table rows (title, header, two data rows)", table)
+	}
+	if got := table.Cells[0][0]; got.Text != "Title" || got.ColSpan != 2 {
+		t.Errorf("title cell = %+v, want Title with colspan 2", got)
+	}
+	month := table.Cells[2][0]
+	if month.Text != "2026-10" || month.RowSpan != 2 {
+		t.Errorf("month cell = %+v, want 2026-10 with rowspan 2", month)
+	}
+	if got := table.Cells[3][1]; got.Text != "campaign" {
+		t.Errorf("row-5 cell = %+v, want campaign at column B (not zeroed by the merge)", got)
 	}
 }

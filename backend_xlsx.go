@@ -216,14 +216,26 @@ func buildSheetTable(sh *xlsx.Sheet, styles *xlsx.Styles) *TableData {
 	td := &TableData{}
 	styleCache := map[*xlsx.FontStyle]*Style{}
 
-	// Rows placed in record order, columns padded to the global max column count.
+	// Rows placed in record order, cells placed by their worksheet column so
+	// sparse leading cells (merged anchors omitted by writers) keep column
+	// alignment; remaining gaps padded to the global max column count.
+	// Record order drops empty worksheet rows, so sheet row numbers and table
+	// row indices diverge; merges are translated through the same mapping.
+	rowIndexByNum := make(map[int]int, len(sh.Rows))
 	for j, row := range sh.Rows {
-		cells := make([]Cell, len(row.Cells))
-		for i, c := range row.Cells {
+		rowIndexByNum[row.Index] = j
+		width := len(row.Cells)
+		for _, c := range row.Cells {
+			if c.Col > width {
+				width = c.Col
+			}
+		}
+		cells := make([]Cell, width)
+		for _, c := range row.Cells {
 			oc := Cell{Text: c.Text}
-			if c.Row != j+1 || c.Col != i+1 {
-				// The source position deviates from the dense-projection slot
-				// (sparse sheet, gaps): keep it explicit. Aligned cells leave
+			if c.Row != j+1 {
+				// The source row deviates from the dense-projection slot
+				// (empty rows dropped): keep it explicit. Aligned rows leave
 				// the JSON unchanged.
 				oc.Row, oc.Column = c.Row, c.Col
 			}
@@ -265,7 +277,9 @@ func buildSheetTable(sh *xlsx.Sheet, styles *xlsx.Styles) *TableData {
 				}
 				oc.Attrs = Attrs{"xlsx.rich_runs": runs}
 			}
-			cells[i] = oc
+			if slot := c.Col - 1; slot >= 0 && slot < len(cells) {
+				cells[slot] = oc
+			}
 		}
 		td.Cells = append(td.Cells, cells)
 	}
@@ -283,15 +297,18 @@ func buildSheetTable(sh *xlsx.Sheet, styles *xlsx.Styles) *TableData {
 
 	// Run header heuristic first (based on raw data), then apply explicit header
 	// rows from independent table parts and merge padding.
-	var firstRow []xlsx.Cell
+	var valueCols map[int]bool
 	if len(sh.Rows) > 0 {
-		firstRow = sh.Rows[0].Cells
+		valueCols = make(map[int]bool, len(sh.Rows[0].Cells))
+		for _, c := range sh.Rows[0].Cells {
+			valueCols[c.Col] = c.IsValue()
+		}
 	}
 	// Values and dates are determined by cell type, not text form: display text
 	// may be number-format-rendered results like "6.2%" or "$1,234.50".
-	markHeaderRowUnless(td, func(j int) bool { return j < len(firstRow) && firstRow[j].IsValue() })
+	markHeaderRowUnless(td, func(j int) bool { return valueCols[j+1] })
 	applyTablePartHeaders(td, sh)
-	applyMerges(td, sh.Merges)
+	applyMerges(td, sh.Merges, rowIndexByNum)
 	return td
 }
 
@@ -323,9 +340,9 @@ func applyTablePartHeaders(td *TableData, sh *xlsx.Sheet) {
 			if !ok || ri >= len(td.Cells) {
 				continue
 			}
-			for j, xc := range sh.Rows[ri].Cells {
-				if xc.Col >= c0 && xc.Col <= c1 && j < len(td.Cells[ri]) {
-					td.Cells[ri][j].Header = true
+			for _, xc := range sh.Rows[ri].Cells {
+				if xc.Col >= c0 && xc.Col <= c1 && xc.Col-1 < len(td.Cells[ri]) {
+					td.Cells[ri][xc.Col-1].Header = true
 				}
 			}
 		}
@@ -333,17 +350,26 @@ func applyTablePartHeaders(td *TableData, sh *xlsx.Sheet) {
 }
 
 // applyMerges converts merged regions to top-left cell spans, clearing covered
-// cells to placeholders. Overlapping or out-of-range regions ignore later ones.
-func applyMerges(td *TableData, merges []string) {
+// cells to placeholders. Region coordinates are worksheet row/column numbers,
+// translated into table indices through rowIndexByNum (empty rows dropped by
+// the reader shift the dense projection). Overlapping or out-of-range regions
+// ignore later ones.
+func applyMerges(td *TableData, merges []string, rowIndexByNum map[int]int) {
 	covered := map[[2]int]bool{}
 	for _, ref := range merges {
 		c0, r0, c1, r1, ok := parseRange(ref)
 		if !ok {
 			continue
 		}
-		// Convert to 0-based indices and check bounds.
-		top, left, bottom, right := r0-1, c0-1, r1-1, c1-1
-		if top < 0 || left < 0 || top > bottom || left > right ||
+		// Translate sheet rows to dense table rows; a region touching a dropped
+		// empty row cannot be placed and is skipped.
+		top, okTop := rowIndexByNum[r0]
+		bottom, okBottom := rowIndexByNum[r1]
+		if !okTop || !okBottom {
+			continue
+		}
+		left, right := c0-1, c1-1
+		if left < 0 || top > bottom || left > right ||
 			bottom >= td.Rows || right >= td.Cols || (top == bottom && left == right) {
 			continue
 		}
