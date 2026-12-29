@@ -51,6 +51,8 @@ These decisions are final and should not be reopened:
   correctly rather than copying it.
 - Write the minimum code that solves the problem; do not add unrequested features,
   abstractions or configurability; do not handle impossible cases.
+- Tool layout: `cmd/` holds the stable, workflow-documented CLIs (`owl`, `owlcmp`, `owl-table`, ...); `tools/` groups evaluation and experiment scaffolding by pipeline family and may mix Python/Shell/Go `main` packages (e.g. the outline-eval family `headings` + `outline_gt.py` + `outline_eval.py`, the `ocr-bench` experiment mains).
+
 - Edit existing files with exact replacements (`old_string` / `new_string`) only; if a
   match fails, re-read the source and retry; never rewrite content with scripts or
   whole-file overwrites. Change only what is necessary — do not opportunistically tweak
