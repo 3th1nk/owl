@@ -141,6 +141,8 @@ Full-corpus confirmation (2026-12-26, OmniDocBench 1651 pages, Linux test machin
 | License | Upstream weights: PaddleOCR PP-FormulaNet (Apache-2.0); the ONNX conversion is distributed in the MinerU model repository (verify upstream license terms before use) |
 | Loading | `ocr.WithFormulaModelDir(dir)` together with `owl.WithFormula`; CLI `-formula-model-dir` (requires `-layout-model-dir`) |
 
+Corpus note (2026-12-29): PP-DocLayoutV4 emits no `display_formula` regions on OmniDocBench (formulas are labeled `inline_formula` there), so formula recognition with a V4 layout directory covers inline writeback only; display-formula blocks require the default V2 layout path.
+
 ### 3. Multilingual OCR recognition — PP-OCRv5 rec (13 models)
 
 The embedded recognition dictionary does not cover Hangul, Cyrillic, Arabic, Thai,

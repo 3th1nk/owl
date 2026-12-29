@@ -214,6 +214,7 @@ owl models use layout-v4                     # 在 ~/.owl/config.json 中登记�
 | 标题层级（arXiv 150 篇） | 覆盖率 76.4%，命中层级精确一致 98.8% |
 | OOXML 解析（POI test-data 582 件） | 成功率 93.6%（失败全部为损坏 ZIP） |
 | OmniDocBench v1.6（1651 页，content_list，PP-DocLayoutV4） | text Edit 0.0720 · 读序 0.1771 · 表 TEDS 0.7529（结构 0.8427）· 公式 CDM 34.89 |
+| OmniDocBench v1.6（可选公式模型） | 公式 CDM 90.15 · text Edit 0.0691 · 读序 0.1694 · Overall 85.5 |
 | PDF 渲染（pdf.js 语料） | 可打开文件 1109/1112 全部渲染成功，零失败 |
 
 口径、各语料细节与复现命令见 [docs/benchmarks.md](docs/benchmarks.md)。

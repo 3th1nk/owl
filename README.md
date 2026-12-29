@@ -240,6 +240,7 @@ options.
 | Heading hierarchy (arXiv, 150 papers) | 76.4% coverage with 98.8% exact-level agreement |
 | OOXML parsing (POI test-data, 582 files) | 93.6% parsed successfully (all failures are corrupt ZIPs) |
 | OmniDocBench v1.6 (1651 pages, content_list, PP-DocLayoutV4) | text Edit 0.0720 · reading order 0.1771 · table TEDS 0.7529 (structure 0.8427) · formula CDM 34.89 |
+| OmniDocBench v1.6 with the optional formula model | formula CDM 90.15 · text Edit 0.0691 · reading order 0.1694 · Overall 85.5 |
 | PDF rendering (pdf.js corpus) | 1109/1112 openable files rendered, 0 failures |
 
 Methodology, per-corpus details and reproduction commands:
