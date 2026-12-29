@@ -18,7 +18,8 @@ Markdown、HTML、JSON、DOCX、EPUB 与 PDF——内置纯 Go OCR 管线处理�
 
 - **纯 Go、单二进制**：`CGO_ENABLED=0`，无外部进程、服务或网络依赖，交叉编译无障碍。
 - **一个 import 即用全部内置格式**：`import "github.com/3th1nk/owl"` 即可解析 PDF、
-  Office、ODF、HTML、Markdown、电子书、旧版二进制 Office 与图片，格式自动探测分发。
+  Office、OpenDocument、HTML、纯文本、电子书、邮件、图片等格式，自动探测分发；
+  逐格式的完整列表见下方「支持的格式」。
 - **统一 IR**：标题、段落、列表、表格（跨度与嵌套表）、公式、图片、内容层（正文/页眉页脚/备注）
   与溯源信息在所有格式间共用一套结构，下游检索、分块与导出代码只需写一份。
 - **内置 OCR 与模型**：可选 `ocr` 子包内嵌 PP-OCRv6 small + SLANet-plus 权重（纯 Go 推理，

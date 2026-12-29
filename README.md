@@ -21,8 +21,9 @@ English | [简体中文](README.zh-CN.md)
 - **Pure Go, single binary**: `CGO_ENABLED=0`, no external binaries, services or network
   calls. Cross-compiles cleanly.
 - **One import, every built-in format**: `import "github.com/3th1nk/owl"` and parse PDF,
-  Office, ODF, HTML, Markdown, e-books, legacy binary Office and images — format detection
-  is automatic.
+  Office, OpenDocument, HTML, plain text, e-books, mail, images and more — format
+  detection is automatic. The full per-format list lives in
+  [Supported formats](#supported-formats) below.
 - **Unified IR**: headings, paragraphs, lists, tables (spans, nested tables), formulas,
   pictures, layers (body/furniture/notes) and provenance share one schema across formats.
   Downstream search, chunking and export code is written once.
