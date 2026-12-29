@@ -96,6 +96,8 @@ expansion included; PP-DocLayoutV2 layout model, small OCR tier, content_list ou
 2026-12-28 run within noise (only 12 of the 1651 predictions differ, all fragile newspaper
 pages; table scores are bit-identical) -- zero regression from the intervening commits.
 
+Formula CDM was added to this row on 2026-12-29 by re-scoring the same 1651 predictions with the evaluator's CDM stage enabled (Apple M4 development machine, 8 CDM workers; GT and predictions render through one local TeX Live 2026 / Ghostscript 10.06 / ImageMagick 7.1.2 environment, whereas the official repro image pins TeX Live 2025 / Ghostscript 9.55, so a small cross-environment drift cannot be excluded): **CDM 34.95** page-level (0 errors, 0 timeouts across 2352 matched pairs), Overall **67.6** under the leaderboard formula ((1 − text Edit) × 100 + CDM + TEDS) / 3. All five previously published metrics of this run reproduced bit-for-bit in the same scoring pass, confirming protocol identity. The default configuration has no formula model enabled, which is the main driver of the CDM gap against leaderboard pipelines that recognize formulas by default; a full-corpus formula-model arm with its CDM score remains pending on the Linux benchmark machine.
+
 Refreshed 2026-12-28 on the same Linux machine (alignment projection batches, Tagged PDF
 export, encryption tolerance, and the 2026-12-27 block-growth table-row merging included;
 PP-DocLayoutV2 layout model, small OCR tier, content_list output, 4 workers, 3h11m):
@@ -120,8 +122,8 @@ scores are unchanged.
 Notes:
 
 - The formula value above is the LaTeX-string Edit distance **without** the optional
-  formula model enabled (the evaluator on our test machine has no TeX distribution, so
-  the style-robust CDM score cannot be computed locally). With the formula model enabled
+  formula model enabled; the style-robust CDM score for the 2026-12-29 row is **34.95**,
+  see the refresh note above. With the formula model enabled
   on a 28-page formula-heavy sample, `display_formula` Edit distance improved from
   0.7778 to **0.2513**, `text_block` from 0.1683 to **0.1152**, and reading order from
   0.3806 to **0.2982**.
