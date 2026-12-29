@@ -30,6 +30,10 @@ Markdown、HTML、JSON、DOCX、EPUB 与 PDF——内置纯 Go OCR 管线处理�
 
 ## 安装
 
+每个 GitHub Release 都附有预构建的 CLI 二进制（linux、macOS、Windows；amd64，linux/macOS
+另有 arm64）：`owl-<tag>-<os>-<arch>.tar.gz`（Windows 为 `.zip`），并附 `SHA256SUMS`
+校验清单——解压后把 `owl` 放进 PATH 即可。源码安装：
+
 ```sh
 go get github.com/3th1nk/owl
 ```

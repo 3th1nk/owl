@@ -1,0 +1,85 @@
+# Release build matrix for the owl CLI, attached to the GitHub release of a
+# pushed tag. The asset naming is a stable contract consumed by installers and
+# the planned `owl upgrade` command: owl-<tag>-<os>-<arch>.tar.gz (windows:
+# .zip) plus a SHA256SUMS manifest covering all archives.
+#
+# Trigger: a pushed v* tag builds the full matrix and uploads a DRAFT release
+# for review. workflow_dispatch serves as a dry run: it builds the same matrix
+# without touching any release, so the tag push should follow a green dry run.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version to stamp into the binaries (dry run, e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Resolve version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build matrix
+        run: |
+          set -euo pipefail
+          ver="${{ steps.ver.outputs.tag }}"
+          mkdir dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            os=${target%/*}; arch=${target#*/}; ext=""; archive=tar.gz
+            if [ "$os" = windows ]; then ext=.exe; archive=zip; fi
+            name="owl-${ver}-${os}-${arch}"
+            mkdir "dist/$name"
+            bin="dist/$name/owl$ext"
+            # OCR performance requires GOEXPERIMENT=simd (it gates the gomlx
+            # SIMD kernels); a target whose toolchain rejects the experiment
+            # still ships via the non-SIMD kernels (functional, slower OCR).
+            if ! env GOEXPERIMENT=simd CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+                 go build -trimpath -ldflags "-s -w -X main.version=${ver}" -o "$bin" ./cmd/owl; then
+              echo "::warning::SIMD build failed for ${target}, falling back to the non-SIMD kernels"
+              env CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+                go build -trimpath -ldflags "-s -w -X main.version=${ver}" -o "$bin" ./cmd/owl
+            fi
+            if [ "$archive" = zip ]; then
+              (cd dist && zip -qr "$name.zip" "$name")
+            else
+              (cd dist && tar czf "$name.tar.gz" "$name")
+            fi
+            rm -r "dist/$name"
+          done
+      - name: Checksums
+        run: (cd dist && sha256sum owl-* > ../SHA256SUMS)
+      - name: Draft release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ steps.ver.outputs.tag }}" --draft \
+            --title "owl ${{ steps.ver.outputs.tag }}" \
+            --notes "Prebuilt owl CLI binaries; see README for install, usage and model profiles ('owl models download')." \
+            dist/* SHA256SUMS
+      - name: Upload build artifacts (dry run)
+        if: github.event_name != 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-dist
+          path: |
+            dist/*
+            SHA256SUMS

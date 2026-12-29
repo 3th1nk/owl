@@ -39,6 +39,11 @@ English | [简体中文](README.zh-CN.md)
 
 ## Installation
 
+Prebuilt CLI binaries are attached to every GitHub Release as
+`owl-<tag>-<os>-<arch>.tar.gz` (windows: `.zip`) for linux, macOS and Windows
+(amd64; arm64 for linux and macOS), with a `SHA256SUMS` manifest — extract and
+put `owl` on your PATH. Otherwise:
+
 ```sh
 go get github.com/3th1nk/owl
 ```
