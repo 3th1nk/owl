@@ -1,11 +1,12 @@
 # Release build matrix for the owl CLI, attached to the GitHub release of a
 # pushed tag. The asset naming is a stable contract consumed by installers and
-# the planned `owl upgrade` command: owl-<tag>-<os>-<arch>.tar.gz (windows:
-# .zip) plus a SHA256SUMS manifest covering all archives.
+# the `owl upgrade` command: owl-<tag>-<os>-<arch>.tar.gz (windows: .zip) plus
+# a SHA256SUMS manifest covering all archives.
 #
-# Trigger: a pushed v* tag builds the full matrix and uploads a DRAFT release
-# for review. workflow_dispatch serves as a dry run: it builds the same matrix
-# without touching any release, so the tag push should follow a green dry run.
+# Trigger: a pushed v* tag builds the full matrix, exercises the windows SIMD
+# kernels on a real windows runner, and uploads a DRAFT release for review.
+# workflow_dispatch serves as a dry run: it runs the same pipeline without
+# touching any release, so the tag push should follow a green dry run.
 name: Release
 
 on:
@@ -21,7 +22,7 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -64,6 +65,36 @@ jobs:
             fi
             rm -r "dist/$name"
           done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-dist
+          path: dist/*
+
+  windows-smoke:
+    # The windows release asset is cross-compiled on Linux; this job runs the
+    # embedded-weights OCR pipeline on real windows hardware so the SIMD
+    # kernels are exercised at runtime before anything is released.
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: OCR determinism with SIMD kernels
+        env:
+          GOEXPERIMENT: simd
+        run: go test -count=1 -run TestDeterminismRounds ./ocr
+
+  publish:
+    needs: [build, windows-smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-dist
+          path: dist
       - name: Checksums
         run: (cd dist && sha256sum owl-* > ../SHA256SUMS)
       - name: Draft release
@@ -71,15 +102,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ steps.ver.outputs.tag }}" --draft \
-            --title "owl ${{ steps.ver.outputs.tag }}" \
-            --notes "Prebuilt owl CLI binaries; see README for install, usage and model profiles ('owl models download')." \
+          gh release create "${{ github.ref_name }}" --draft \
+            --title "owl ${{ github.ref_name }}" \
+            --notes "Prebuilt owl CLI binaries; see README for install, usage, 'owl models download' and 'owl upgrade'." \
             dist/* SHA256SUMS
-      - name: Upload build artifacts (dry run)
-        if: github.event_name != 'push'
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-dist
-          path: |
-            dist/*
-            SHA256SUMS

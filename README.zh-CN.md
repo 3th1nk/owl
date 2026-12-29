@@ -170,6 +170,7 @@ owl -format docx -o book.docx document.epub
 owl models ls                                # 列出可用模型档位
 owl models download layout-v4 rec-korean     # 下载并做 SHA-256 校验，落入 ~/.owl/models/
 owl models use layout-v4                     # 在 ~/.owl/config.json 中登记为默认
+owl upgrade                                  # 自更新到最新 GitHub release
 ```
 
 常用 flag：`-format text|md|html|epub|docx|pdf|content_list|json`、`-ocr`、

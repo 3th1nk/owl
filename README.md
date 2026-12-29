@@ -190,6 +190,7 @@ owl -format docx -o book.docx document.epub
 owl models ls                       # available model profiles
 owl models download layout-v4 rec-korean   # fetch + SHA-256 verify into ~/.owl/models/
 owl models use layout-v4            # register as the default in ~/.owl/config.json
+owl upgrade                         # self-update to the latest GitHub release
 ```
 
 Useful flags: `-format text|md|html|epub|docx|pdf|content_list|json`, `-ocr`,
