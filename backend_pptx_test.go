@@ -372,6 +372,92 @@ func TestPPTXSlideGeometryPages(t *testing.T) {
 			t.Errorf("MediaBox[%d] = %v, want %v", i, v, w)
 		}
 	}
+	// Reflow exports one page per slide (2-slide deck -> 2 pages), and each
+	// slide's content lands on its own page.
+	if got := pptxPDFPageCount(t, &buf); got != 2 {
+		t.Fatalf("exported page count = %d, want one page per slide (2)", got)
+	}
+	back := parseSourceBytes(t, "out.pdf", buf.Bytes())
+	if p := pptxBackPage(t, back, "Project Review"); p != 1 {
+		t.Fatalf("slide 1 title landed on page %d, want 1", p)
+	}
+	if p := pptxBackPage(t, back, "Second Slide Title"); p != 2 {
+		t.Fatalf("slide 2 title landed on page %d, want 2", p)
+	}
+}
+
+// pptxPDFPageCount reads /Pages /Count from an exported PDF.
+func pptxPDFPageCount(t *testing.T, buf *bytes.Buffer) int {
+	t.Helper()
+	sd, err := syntax.Open(buf.Bytes(), syntax.DefaultLimits())
+	if err != nil {
+		t.Fatalf("syntax open: %v", err)
+	}
+	pagesDict, ok := sd.Resolve(sd.Root().Get("Pages")).(*syntax.Dict)
+	if !ok {
+		t.Fatalf("missing page tree")
+	}
+	n, ok := sd.Resolve(pagesDict.Get("Count")).(syntax.Int)
+	if !ok {
+		t.Fatalf("missing page count")
+	}
+	return int(n)
+}
+
+// pptxBackPage round-trip parses an exported PDF and returns the page number
+// the first node containing substr landed on (0 when absent).
+func pptxBackPage(t *testing.T, doc *Document, substr string) int {
+	t.Helper()
+	page := 0
+	Walk(doc, func(n *Node) bool {
+		if page == 0 && strings.Contains(n.Text, substr) && len(n.Prov) > 0 && n.Prov[0].Page > 0 {
+			page = n.Prov[0].Page
+		}
+		return true
+	})
+	return page
+}
+
+// TestPPTXReflowSlidePaginationOverflow: slide content taller than the slide
+// page spills onto continuation pages (content preservation), and the next
+// slide still starts on a fresh page instead of interleaving.
+func TestPPTXReflowSlidePaginationOverflow(t *testing.T) {
+	var bodyLines strings.Builder
+	for i := 1; i <= 24; i++ {
+		bodyLines.WriteString(`<a:p><a:r><a:t>overflow line `)
+		bodyLines.WriteString(string([]byte{byte('0' + i/10), byte('0' + i%10)}))
+		bodyLines.WriteString(`</a:t></a:r></a:p>`)
+	}
+	entries := map[string]string{
+		"_rels/.rels":                     `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rP" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
+		"[Content_Types].xml":             `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`,
+		"ppt/presentation.xml":            `<?xml version="1.0"?><p:presentation xmlns:p="urn:p" xmlns:r="urn:r"><p:sldIdLst><p:sldId id="256" r:id="rS1"/><p:sldId id="257" r:id="rS2"/></p:sldIdLst><p:sldSz cx="6400800" cy="5080000"/></p:presentation>`,
+		"ppt/_rels/presentation.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="rS2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/></Relationships>`,
+		"ppt/slides/slide1.xml": `<?xml version="1.0"?><p:sld xmlns:p="urn:p" xmlns:a="urn:a"><p:cSld><p:spTree>
+<p:sp><p:nvSpPr><p:cNvPr name="Title"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Long Slide</a:t></a:r></a:p></p:txBody></p:sp>
+<p:sp><p:nvSpPr><p:nvPr/></p:nvSpPr><p:txBody>` + bodyLines.String() + `</p:txBody></p:sp>
+</p:spTree></p:cSld></p:sld>`,
+		"ppt/slides/slide2.xml": `<?xml version="1.0"?><p:sld xmlns:p="urn:p" xmlns:a="urn:a"><p:cSld><p:spTree>
+<p:sp><p:nvSpPr><p:cNvPr name="Title 2"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>After Overflow</a:t></a:r></a:p></p:txBody></p:sp>
+</p:spTree></p:cSld></p:sld>`,
+	}
+	doc := parseSourceBytes(t, "deck.pptx", buildZipGeneric(t, entries))
+	var buf bytes.Buffer
+	if err := PDF(doc, &buf); err != nil {
+		t.Fatalf("PDF: %v", err)
+	}
+	// 400pt-tall slide page: slide 1 (title + 24 lines) spills onto a second
+	// page; slide 2 starts on page 3.
+	if got := pptxPDFPageCount(t, &buf); got != 3 {
+		t.Fatalf("page count = %d, want 3 (slide 1 spill + slide 2 fresh page)", got)
+	}
+	back := parseSourceBytes(t, "out.pdf", buf.Bytes())
+	if p := pptxBackPage(t, back, "overflow line 24"); p != 2 {
+		t.Fatalf("slide 1 last line landed on page %d, want 2", p)
+	}
+	if p := pptxBackPage(t, back, "After Overflow"); p != 3 {
+		t.Fatalf("slide 2 title landed on page %d, want 3", p)
+	}
 }
 
 // TestPPTXShapeProvBoxes: shape a:xfrm geometry lands in node Prov (page +

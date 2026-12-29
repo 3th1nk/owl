@@ -46,6 +46,7 @@ type pdfReflow struct {
 	outlines []pdfOutline
 	annots   []pdfAnnot
 	tb       *taggedBuilder
+	slideOff bool // a GroupSlide container was laid out (next one starts a fresh page)
 }
 
 func newPDFReflow(doc *Document, rc *pdfRunCtx, pageW, pageH float64, imgName map[int]string, imgSize map[int][2]int, tb *taggedBuilder) *pdfReflow {
@@ -114,6 +115,15 @@ func (f *pdfReflow) body(id NodeID) {
 		if n.Group != nil && n.Group.Kind == GroupList {
 			f.list(n, 0)
 			return
+		}
+		// Deck containers (PPTX/ODP/PPT slides) each start on a fresh page; the
+		// first slide uses the initial page. Content taller than one slide page
+		// still spills onto continuation pages (content preservation).
+		if n.Group != nil && n.Group.Kind == GroupSlide {
+			if f.slideOff {
+				f.newPage()
+			}
+			f.slideOff = true
 		}
 	}
 	for _, c := range n.Children {
