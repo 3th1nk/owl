@@ -154,3 +154,28 @@ func TestGroupLinesAbsorbsCombiningMark(t *testing.T) {
 		t.Errorf("mark absorption = %+v, want one line \"e\\u0301\"", out)
 	}
 }
+
+// TestOutlierBoundaryAbsorbs: a right-side outlier at EXACTLY minColSpacing2
+// (one em -- the LaTeX section-number gap) joins the block; beyond it still
+// separates. Measured on arXiv: numbered headings whose number and text sit
+// exactly one em apart were split into two blocks, and the lone-number
+// fragment failed outline re-leveling (133 exact-level misses).
+func TestOutlierBoundaryAbsorbs(t *testing.T) {
+	g := func(x, x1 float64, text string) interpret.Glyph {
+		return interpret.Glyph{X: x, X1: x1, Y: 400, Size: 10, Text: text}
+	}
+	merged := GroupLinesOrdered([]interpret.Glyph{
+		g(50, 60, "3.1"),
+		g(70, 95, "Related work"), // gap = col2 exactly (10 = 1.0 x 10)
+	}, 1, 612, 792)
+	if len(merged) != 1 || merged[0].Text != "3.1 Related work" {
+		t.Errorf("boundary outlier not absorbed: %d lines %v", len(merged), merged)
+	}
+	split := GroupLinesOrdered([]interpret.Glyph{
+		g(50, 60, "3.1"),
+		g(70.1, 95, "Related work"), // just beyond col2: column-distance
+	}, 1, 612, 792)
+	if len(split) != 2 {
+		t.Errorf("beyond-boundary outlier absorbed: %d lines %v", len(split), split)
+	}
+}

@@ -210,11 +210,11 @@ func outlierMatches(sorted []interpret.Glyph, used []bool, b *glyphBlock, intra,
 		}
 		if side < 0 {
 			e := glyphEnd(g)
-			if e > b.xMin || e <= b.xMin-col2 {
+			if e > b.xMin || e < b.xMin-col2 {
 				continue
 			}
 		} else {
-			if g.X < b.xMax || g.X >= b.xMax+col2 {
+			if g.X < b.xMax || g.X > b.xMax+col2 {
 				continue
 			}
 		}
