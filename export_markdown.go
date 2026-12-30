@@ -15,14 +15,42 @@ func Markdown(doc *Document, opts ...Option) string {
 		opt(&o)
 	}
 	var b strings.Builder
-	exportNode(doc, doc.Root, &b, map[NodeID]int{}, o.gfmTables)
+	exportNode(doc, doc.Root, &b, map[NodeID]int{}, o.gfmTables, nil)
 	return b.String()
+}
+
+// MarkdownSpan maps one emitted Markdown block back to its source.
+type MarkdownSpan struct {
+	Start int          `json:"start"`          // byte offset in the Markdown string, inclusive (Go string indexing)
+	End   int          `json:"end"`            // byte offset, exclusive; the span covers exactly the bytes the node wrote, including its surrounding blank-line separators
+	Node  NodeID       `json:"node"`           // contributing IR node (pool identifier)
+	Prov  []Provenance `json:"prov,omitempty"` // all source locations of the node (a paragraph merged across two PDF pages carries both page rectangles); empty for backends without provenance
+}
+
+// MarkdownMapped projects the document to Markdown and maps every emitted
+// block back to its source, the same projection Markdown produces. Spans are
+// byte-offset ranges in the returned string, in output order, one per content
+// node (containers emit no spans; their children do). Consumers resolve
+// md[span.Start:span.End] for display or citation, and span.Prov for the
+// originating page rectangle, anchor, DOM path or line range. Which prov
+// fields are filled depends on the backend; see the provenance coverage table
+// in docs/ir-schema.md.
+func MarkdownMapped(doc *Document, opts ...Option) (string, []MarkdownSpan) {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+	var b strings.Builder
+	var spans []MarkdownSpan
+	exportNode(doc, doc.Root, &b, map[NodeID]int{}, o.gfmTables, &spans)
+	return b.String(), spans
 }
 
 // exportNode recursively emits nodes. listCounter records the number of
 // items emitted per ordered-list container; gfmTables selects the plain pipe
-// table form over HTML-in-Markdown.
-func exportNode(doc *Document, id NodeID, b *strings.Builder, listCounter map[NodeID]int, gfmTables bool) {
+// table form over HTML-in-Markdown; spans (when non-nil) records the output
+// range of every node's own content.
+func exportNode(doc *Document, id NodeID, b *strings.Builder, listCounter map[NodeID]int, gfmTables bool, spans *[]MarkdownSpan) {
 	n := doc.Node(id)
 	if n == nil {
 		return
@@ -33,6 +61,7 @@ func exportNode(doc *Document, id NodeID, b *strings.Builder, listCounter map[No
 		return
 	}
 
+	start := b.Len()
 	switch n.Type {
 	case LabelTitle, LabelSectionHeader:
 		b.WriteString("\n" + strings.Repeat("#", maxInt(n.Level, 1)) + " " + n.Text + "\n")
@@ -86,9 +115,12 @@ func exportNode(doc *Document, id NodeID, b *strings.Builder, listCounter map[No
 	case LabelGroup:
 		// Container emits no content itself; only recurse into children.
 	}
+	if spans != nil && b.Len() > start {
+		*spans = append(*spans, MarkdownSpan{Start: start, End: b.Len(), Node: id, Prov: n.Prov})
+	}
 
 	for _, c := range n.Children {
-		exportNode(doc, c, b, listCounter, gfmTables)
+		exportNode(doc, c, b, listCounter, gfmTables, spans)
 	}
 }
 

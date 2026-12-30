@@ -169,12 +169,38 @@ func (m *mdParser) newBlockNode(parent NodeID, n ast.Node, level int) *Node {
 	node := m.doc.Node(id)
 	node.Layer = LayerBody
 	node.Level = level
+	// Blocks whose content lives in child nodes (list items, tables) have no
+	// raw line segment of their own: fall back to the first source position
+	// in their subtree.
+	start := -1
 	if lines := n.Lines(); lines != nil && lines.Len() > 0 {
-		first := lines.At(0)
-		node.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorLine, Value: strconv.Itoa(m.lineAt(first.Start))}}}}
+		start = lines.At(0).Start
+	} else {
+		start = m.firstPos(n)
+	}
+	if start >= 0 {
+		node.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorLine, Value: strconv.Itoa(m.lineAt(start))}}}}
 	}
 	m.doc.AddChild(parent, id)
 	return node
+}
+
+// firstPos finds the first source byte offset in an AST subtree: block line
+// segments directly, inline text segments at the leaves, first-child chains
+// in between. -1 when the subtree carries no source position.
+func (m *mdParser) firstPos(n ast.Node) int {
+	if lines := n.Lines(); lines != nil && lines.Len() > 0 {
+		return lines.At(0).Start
+	}
+	if t, ok := n.(*ast.Text); ok && t.Segment.Start >= 0 {
+		return t.Segment.Start
+	}
+	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		if p := m.firstPos(c); p >= 0 {
+			return p
+		}
+	}
+	return -1
 }
 
 // linesText concatenates all text lines of a block node.

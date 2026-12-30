@@ -59,6 +59,7 @@ the layout model; tables and formulas are recognized when their options are conf
 | Export | Notes |
 |---|---|
 | `Markdown(doc)` | Headings, lists, tables as HTML-in-Markdown (spans and nested tables preserved), formulas, images; `<br/>` for line breaks inside cells. `WithGFMTables` opts plain tables (no spans/nested tables) into GFM pipe tables; complex tables keep HTML |
+| `MarkdownMapped(doc)` | The same Markdown projection plus per-block source mapping: byte-offset spans in output order, each carrying its IR node and provenance (`md[span.Start:span.End]` renders the block; `span.Prov` gives the originating locations — a paragraph merged across two PDF pages carries both page rectangles). Byte offsets are Go string indices |
 | `HTML(doc)` | Semantic HTML document, `<thead>`/`<th>` table semantics, MathML formulas |
 | `Text(doc)` | Plain-text projection |
 | `ContentList(doc)` | MinerU-compatible block-level JSON (`type` + `bbox`, captions, image paths) |

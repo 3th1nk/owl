@@ -143,3 +143,46 @@ func TestGFMTableFallbackAndHeaderless(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkdownMapped(t *testing.T) {
+	doc := parseSource(t, "manual.md", mdSample)
+	md, spans := MarkdownMapped(doc)
+	// The mapped projection is byte-identical to the plain one.
+	if md != Markdown(doc) {
+		t.Errorf("MarkdownMapped output differs from Markdown")
+	}
+	// title, h2, paragraph, two list items, code, table — in output order.
+	if len(spans) != 7 {
+		t.Fatalf("spans = %d, want 7: %+v", len(spans), spans)
+	}
+	prevEnd := 0
+	for i, s := range spans {
+		if s.Start < prevEnd {
+			t.Errorf("span %d overlaps the previous one: [%d,%d)", i, s.Start, s.End)
+		}
+		if s.End <= s.Start || s.End > len(md) {
+			t.Errorf("span %d out of bounds: [%d,%d) len=%d", i, s.Start, s.End, len(md))
+		}
+		prevEnd = s.End
+	}
+	if text := md[spans[0].Start:spans[0].End]; !strings.Contains(text, "User Manual") {
+		t.Errorf("first span not the title: %q", text)
+	}
+	if text := md[spans[len(spans)-1].Start:spans[len(spans)-1].End]; !strings.Contains(text, "<table>") {
+		t.Errorf("last span not the table: %q", text)
+	}
+	// Markdown input carries source line locators on every block.
+	for i, s := range spans {
+		hasLine := false
+		for _, p := range s.Prov {
+			for _, l := range p.Locators {
+				if l.Kind == LocatorLine {
+					hasLine = true
+				}
+			}
+		}
+		if !hasLine {
+			t.Errorf("span %d has no line locator: %+v", i, s.Prov)
+		}
+	}
+}

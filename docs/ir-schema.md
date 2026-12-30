@@ -139,6 +139,23 @@ shapes carry `page` + `bbox` from their `a:xfrm` (mapped through enclosing
 group child-space transforms; placeholder geometry inherited from the
 layout/master is not resolved, and rotation is not applied).
 
+Per-backend locator coverage (`offset`/`length` are not populated by any
+backend yet):
+
+| Backend | Prov on body content |
+|---|---|
+| PDF | `page` + `bbox` + `line` on every block; cross-page merged nodes carry one entry per contributing location |
+| XLSX / XLSB | `sheet` on the sheet group; cell coordinates live in the table data (`Cell.Row`/`Cell.Column`, explicit when the dense slot deviates); comments add `range` |
+| XLS | `sheet` on the sheet group; charts carry anchor cell attrs |
+| PPTX / PPT | `anchor` `slide:N` on the slide group; shapes carry `page` + `bbox` |
+| DOCX | `anchor` `p:<block index>` on every block |
+| HTML / MHTML | `dom` (original-tree DOM path) on every block |
+| Markdown | `line` on every block (first source line of the subtree) |
+| Plain text / CSV / TSV / OCR'd images | `line` |
+| EPUB | `dom` per chapter body; **gap**: no chapter identifier, so DOM paths are ambiguous across chapters |
+| ODF (ODT body) | **gap**: no provenance on text nodes (ODS sheet groups and ODP slide groups carry locators) |
+| RTF / DOC / EML | **gap**: no provenance on body nodes |
+
 ## Diagnostics
 
 `Document.Diagnostics` holds observable parse events: skipped content,
