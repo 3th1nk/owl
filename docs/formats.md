@@ -58,15 +58,24 @@ the layout model; tables and formulas are recognized when their options are conf
 
 | Export | Notes |
 |---|---|
-| `Markdown(doc)` | Headings, lists, tables as HTML-in-Markdown (spans and nested tables preserved), formulas, images; `<br/>` for line breaks inside cells |
+| `Markdown(doc)` | Headings, lists, tables as HTML-in-Markdown (spans and nested tables preserved), formulas, images; `<br/>` for line breaks inside cells. `WithGFMTables` opts plain tables (no spans/nested tables) into GFM pipe tables; complex tables keep HTML |
 | `HTML(doc)` | Semantic HTML document, `<thead>`/`<th>` table semantics, MathML formulas |
 | `Text(doc)` | Plain-text projection |
 | `ContentList(doc)` | MinerU-compatible block-level JSON (`type` + `bbox`, captions, image paths) |
+| `JSONL(doc, w)` | The ContentList projection as newline-delimited JSON, one block per line, for streaming consumers |
+| `Tables(doc)` / `CSVTable` / `TSVTable` | Tables in document order; CSV with RFC 4180 quoting, TSV with tab/newline folding; cell text kept verbatim, span-covered grid slots become empty cells |
 | `MarshalJSON(doc)` / `UnmarshalJSON` | Full IR JSON, round-trippable |
 | `DOCX(doc, w)` | Content-faithful DOCX: styles, numbering, tables (spans/header rows/nested), inline images, formulas as native OMML, page breaks |
 | `EPUB(doc, w)` | Valid EPUB 3 container: navigation from top-level headings, CSS, embedded media, deterministic output |
 | `PDF(doc, w)` | Layout-preserving placement when the document has page geometry, otherwise automatic reflow pagination with each deck slide (PPTX/ODP/PPT) starting a fresh page; real ruled tables, images (JPEG passthrough with native color space, PNG with alpha via SMask), embedded CJK subset font (`WithPDFFont`, optional bold variant `WithPDFFontBold`), hierarchical bookmarks from heading levels, URI link annotations, paragraph and table-cell alignment rendering in reflow, Tagged PDF structure tree (headings/tables/lists/figures with Alt text, ParentTree + MarkedContent MCIDs), compressed content streams |
 | `RenderPage(ctx, data, page)` | PDF page to `*image.RGBA` plus page width/height in pt and rotation |
+| `Inspect(ctx, src)` | Lightweight inspection without content parsing: format, encryption, metadata (`/Info`, docProps, ODF `meta.xml`, EML headers, EPUB OPF), page/sheet/slide/chapter counts, PDF embedded-file and EML attachment names. PDF opens lazily; OCR never runs. Sealed encrypted OOXML reports `encrypted` alone unless a password is given. Legacy Office metadata (OLE summary property sets) and DOC/DOCX page counts are not reported yet |
+
+Diagnostics: parsing records observable events (recovery attempts, OCR use,
+blank-vs-scan pages, skipped or partially failed content) in
+`Document.Diagnostics` with stable reason codes; see
+[ir-schema.md](ir-schema.md) for the code table. They never appear in the
+content exports above.
 
 All writers are deterministic for identical input and options. Media bytes in EPUB,
 DOCX and PDF exports are read through `WithMediaSource` (default: from disk paths).

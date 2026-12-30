@@ -202,9 +202,12 @@ owl models use layout-v4            # register as the default in ~/.owl/config.j
 owl upgrade                         # self-update to the latest GitHub release
 ```
 
-Useful flags: `-format text|md|html|epub|docx|pdf|content_list|json`, `-ocr`,
-`-layout-model-dir`, `-formula-model-dir`, `-ocr-rec-model-dir`, `-render-dpi`,
-`-pages`, `-password`, `-media-dir`, `-pdf-font`, `-deskew`.
+Useful flags: `-format text|md|html|epub|docx|pdf|content_list|json|jsonl|csv|tsv|info`,
+`-ocr`, `-layout-model-dir`, `-formula-model-dir`, `-ocr-rec-model-dir`,
+`-render-dpi`, `-pages`, `-password`, `-media-dir`, `-pdf-font`, `-deskew`,
+`-gfm-tables` (Markdown simple tables as GFM pipe tables). `-format info`
+reports format, metadata, encryption, counts and attachment names without
+parsing content.
 
 Model directories and the OCR backend can be set persistently in
 `$OWL_HOME/config.json` (default `~/.owl/config.json`, Windows

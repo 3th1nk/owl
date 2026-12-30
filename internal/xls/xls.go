@@ -153,6 +153,30 @@ type sheetBuilder struct {
 	notes  []xlsCellNote
 }
 
+// Probe reports Workbook-stream facts without a full parse: whether the
+// stream is encrypted, and how many BOUNDSHEET records the globals substream
+// declares (0 when encrypted or unreadable).
+func Probe(workbook []byte) (encrypted bool, sheets int) {
+	if findFilePass(workbook) != nil {
+		return true, 0
+	}
+	for off := 0; off+4 <= len(workbook); {
+		typ := binary.LittleEndian.Uint16(workbook[off:])
+		ln := int(binary.LittleEndian.Uint16(workbook[off+2:]))
+		if off+4+ln > len(workbook) {
+			break
+		}
+		if typ == recBoundSheet {
+			sheets++
+		}
+		if typ == recEOF { // end of the globals substream
+			break
+		}
+		off += 4 + ln
+	}
+	return false, sheets
+}
+
 // Parse parses a Workbook stream (BIFF8 or BIFF5).
 func Parse(workbook []byte, password string) ([]Sheet, error) {
 	if len(workbook) < 8 {

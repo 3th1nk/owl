@@ -57,7 +57,7 @@ func runParse(args []string) {
 	gfmTables := fs.Bool("gfm-tables", false, "md export: render simple tables (no spans/nested tables) as GFM pipe tables instead of HTML-in-Markdown; complex tables keep HTML")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	fs.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json|json-slices|jsonl|csv|tsv] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nModel management:\n  owl models download|use|ls|rm    optional OCR/layout/formula model profiles (see 'owl models -h' and docs/models.md)\n\nUpgrade:\n  owl upgrade                  self-update the CLI to the latest GitHub release\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n  json-slices   IR sharded into a directory (manifest.json + slice-N.json; -o is the output directory; workbooks slice per worksheet, slide decks per slide, flow documents a single slice)\n  jsonl         newline-delimited content blocks (ContentList entries, one per line, for streaming consumers)\n  csv           extracted tables as CSV (RFC 4180), blank-line separated\n  tsv           extracted tables as tab-separated values, blank-line separated\n")
+		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json|json-slices|jsonl|csv|tsv] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nModel management:\n  owl models download|use|ls|rm    optional OCR/layout/formula model profiles (see 'owl models -h' and docs/models.md)\n\nUpgrade:\n  owl upgrade                  self-update the CLI to the latest GitHub release\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n  json-slices   IR sharded into a directory (manifest.json + slice-N.json; -o is the output directory; workbooks slice per worksheet, slide decks per slide, flow documents a single slice)\n  jsonl         newline-delimited content blocks (ContentList entries, one per line, for streaming consumers)\n  csv           extracted tables as CSV (RFC 4180), blank-line separated\n  tsv           extracted tables as tab-separated values, blank-line separated\n  info          lightweight inspection JSON (format/metadata/encryption/counts/attachments; no content parsing)\n")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
@@ -148,6 +148,30 @@ func runParse(args []string) {
 	if *pdfFont != "" {
 		opts = append(opts, owl.WithPDFFont(*pdfFont))
 	}
+	// Lightweight inspection (-format info) reports format/metadata/counts
+	// without parsing content: it must not run the full parse below.
+	if *format == "info" {
+		info, err := owl.Inspect(context.Background(), owl.NewSource(input, f), owl.WithPassword(*password))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "owl: inspect: %v\n", err)
+			os.Exit(1)
+		}
+		data, err := json.MarshalIndent(info, "", "  ")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "owl: info serialization: %v\n", err)
+			os.Exit(1)
+		}
+		if *out == "" {
+			fmt.Println(string(data))
+			return
+		}
+		if err := os.WriteFile(*out, data, 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "owl: write output: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	doc, err := owl.Parse(context.Background(), owl.NewSource(input, f), opts...)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "owl: parse: %v\n", err)

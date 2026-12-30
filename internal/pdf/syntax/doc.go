@@ -33,6 +33,13 @@ func (d *Document) Context() context.Context { return d.ctx }
 // file whose cross-reference structures parsed cleanly).
 func (d *Document) RepairNotes() []string { return d.repairs }
 
+// Encrypted reports whether the document uses the standard security handler
+// (an empty user password still decrypts transparently).
+func (d *Document) Encrypted() bool { return d.encrypt != nil }
+
+// Trailer returns the document trailer dictionary (first-wins across the /Prev chain).
+func (d *Document) Trailer() *Dict { return d.trailer }
+
 // noteRepair records one recovery action.
 func (d *Document) noteRepair(what string) { d.repairs = append(d.repairs, what) }
 
