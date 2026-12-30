@@ -208,3 +208,35 @@ func TestOrderColumnsFourColsAndNested(t *testing.T) {
 		}
 	}
 }
+
+// TestDotlessNumberedBodySize: dotless numbered headings at body size in
+// regular font are candidates ("1 Introduction" is invisible to the size and
+// style gates); the dotted form stays a list item, and numbered noise tails
+// (sentence-final period, trailing digit) are rejected.
+func TestDotlessNumberedBodySize(t *testing.T) {
+	pages := [][]Line{
+		{
+			lineAt(700, 12, 792, "1 Introduction", 1),
+			lineAt(650, 12, 792, "The quick brown fox jumps over the lazy dog", 1),
+			lineAt(600, 12, 792, "2.1 Related work", 1),
+		},
+	}
+	out := Classify(pages)
+	if out[0][0].Kind != KindTitle || out[0][0].Level != 1 {
+		t.Errorf("dotless numbered body-size line = %+v, want level-1 title", out[0][0])
+	}
+	if out[0][2].Kind != KindTitle || out[0][2].Level != 2 {
+		t.Errorf("deep dotless numbered line = %+v, want level-2 title", out[0][2])
+	}
+	noise := [][]Line{
+		{lineAt(700, 12, 792, "1 IARC. IARC monographs on the evaluation of carcinogenic risks.", 1)},
+		{lineAt(700, 12, 792, "16 June 2010", 1)},
+		{lineAt(700, 12, 792, "1. First procedural step", 1)},
+	}
+	on := Classify(noise)
+	for i, lines := range on {
+		if lines[0].Kind == KindTitle {
+			t.Errorf("noise line %d (%q) became a title: %+v", i, noise[i][0].Text, lines[0])
+		}
+	}
+}

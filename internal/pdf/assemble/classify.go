@@ -138,7 +138,20 @@ func Classify(pages [][]Line) [][]ClassifiedLine {
 				isCapsFontName(ln.FontName)) && ln.FontName != bodyFont
 			sizeOK := ln.Size >= baseSize*titleRatio
 			styledOK := styled && ln.Size >= baseSize*0.95
-			if (!sizeOK && !styledOK) || len([]rune(ln.Text)) > titleMaxRun {
+			// Dotless numbered lines ("1 Introduction", "2.1 Related work")
+			// are candidates regardless of size or style: their level comes
+			// from the explicit number. The dotted form ("1. First step")
+			// stays with the list markers -- the punctuation distinguishes
+			// numbered list items from section numbers (arXiv fresh-sample
+			// bucket: 144 GT misses, e.g. 2612.46554v1's whole numbered
+			// outline at body size in regular font). Sentence-final
+			// punctuation or a trailing digit rejects the ambiguous
+			// neighbours -- numbered reference entries and legal clauses end
+			// with a period, dates and TOC lines end with a page number --
+			// while section titles do not (tagged-corpus A/B: 71/71 FP all
+			// matched these two shapes).
+			numberedOK := headingNumberLevel(ln.Text) > 0 && !numItemRe.MatchString(ln.Text) && !numberedNoiseTail(ln.Text)
+			if (!sizeOK && !styledOK && !numberedOK) || len([]rune(ln.Text)) > titleMaxRun {
 				continue
 			}
 			if isDisplayMathOrSymbolLine(ln.Text) {
@@ -439,6 +452,16 @@ func headingNumberLevel(text string) int {
 		return 0
 	}
 	return strings.Count(m[1], ".") + 1
+}
+
+// numberedNoiseTail rejects dotless-numbered lines whose tail marks them as
+// numbered-list or clause noise rather than section titles: a sentence-final
+// period (reference entries, legal clauses) or a trailing digit (dates, TOC
+// lines with page numbers).
+var numberedTailRe = regexp.MustCompile(`[.….。]\s*$|\d\s*$`)
+
+func numberedNoiseTail(text string) bool {
+	return numberedTailRe.MatchString(strings.TrimRight(text, " \t"))
 }
 
 // isBoldFontName is the bold signal from font names: common bold weight words
