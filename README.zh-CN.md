@@ -182,11 +182,13 @@ owl models use layout-v4                     # 在 ~/.owl/config.json 中登记�
 owl upgrade                                  # 自更新到最新 GitHub release
 ```
 
-常用 flag：`-format text|md|html|epub|docx|pdf|content_list|json|jsonl|csv|tsv|info`、
+常用 flag：`-format text|md|html|epub|docx|pdf|content_list|json|jsonl|csv|tsv|info|debug`、
 `-ocr`、`-layout-model-dir`、`-formula-model-dir`、`-ocr-rec-model-dir`、
 `-render-dpi`、`-pages`、`-password`、`-media-dir`、`-pdf-font`、`-deskew`、
-`-gfm-tables`（Markdown 简单表格输出 GFM 管道表）。`-format info` 不解析正文,
-只报告格式、元数据、加密状态、页/表/片计数与附件名。
+`-gfm-tables`（Markdown 简单表格输出 GFM 管道表）、`-region page:x0,y0,x1,y1`
+（pt,左上原点;只导出与该页面区域相交的内容）。`-format info` 不解析正文,
+只报告格式、元数据、加密状态、页/表/片计数与附件名;`-format debug` 生成自包含的
+HTML 调试视图（页面位图叠加内容块、阅读顺序与表格网格,附诊断信息）。
 
 模型目录与推理后端可在 `$OWL_HOME/config.json`（默认 `~/.owl/config.json`，Windows 为
 `%USERPROFILE%\.owl\config.json`）中持久配置；显式 flag 始终优先于配置文件，配置生效的

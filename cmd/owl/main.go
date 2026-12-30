@@ -10,15 +10,42 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 
 	"github.com/3th1nk/owl"
 	"github.com/3th1nk/owl/ocr"
 )
+
+// parseRegionSpec parses a -region value "page:x0,y0,x1,y1" (pt, top-left origin).
+func parseRegionSpec(s string) (int, owl.Rect, error) {
+	parts := strings.SplitN(s, ":", 2)
+	if len(parts) != 2 {
+		return 0, owl.Rect{}, fmt.Errorf("region spec must be page:x0,y0,x1,y1, got %q", s)
+	}
+	page, err := strconv.Atoi(parts[0])
+	if err != nil || page < 1 {
+		return 0, owl.Rect{}, fmt.Errorf("region page must be a positive integer, got %q", parts[0])
+	}
+	coords := strings.Split(parts[1], ",")
+	if len(coords) != 4 {
+		return 0, owl.Rect{}, fmt.Errorf("region needs 4 coordinates x0,y0,x1,y1, got %q", parts[1])
+	}
+	var v [4]float64
+	for i, c := range coords {
+		f, ferr := strconv.ParseFloat(strings.TrimSpace(c), 64)
+		if ferr != nil {
+			return 0, owl.Rect{}, fmt.Errorf("region coordinate %q: %v", c, ferr)
+		}
+		v[i] = f
+	}
+	return page, owl.Rect{X0: v[0], Y0: v[1], X1: v[2], Y1: v[3]}, nil
+}
 
 // version is stamped at release builds via -ldflags -X; "devel" means a
 // source build, where the toolchain-recorded VCS revision is reported instead.
@@ -38,7 +65,7 @@ func main() {
 
 func runParse(args []string) {
 	fs := flag.NewFlagSet("owl", flag.ExitOnError)
-	format := fs.String("format", "text", "export format: text | md | html | epub | docx | pdf | content_list | json | json-slices | jsonl | csv | tsv")
+	format := fs.String("format", "text", "export format: text | md | html | epub | docx | pdf | content_list | json | json-slices | jsonl | csv | tsv | info | debug")
 	out := fs.String("o", "", "output file (default stdout)")
 	password := fs.String("password", "", "password for encrypted documents (PDF, OOXML and legacy Office encryption)")
 	rtlDst := fs.String("rtl-dst", "visual", "RTL ligature dst order: visual (reverse like poppler) | logical (emit spec logical order, fixes lam-alef reversal)")
@@ -55,9 +82,10 @@ func runParse(args []string) {
 	pages := fs.String("pages", "", "PDF page selection (e.g. 1,3-5, 1-based original page numbers; only selected pages are parsed, IR page numbers are not reordered)")
 	pdfFont := fs.String("pdf-font", "", "CJK font for PDF export (TrueType path; required when the document contains non-Latin text; embedded as a glyph subset on export)")
 	gfmTables := fs.Bool("gfm-tables", false, "md export: render simple tables (no spans/nested tables) as GFM pipe tables instead of HTML-in-Markdown; complex tables keep HTML")
+	region := fs.String("region", "", "extract one page region before export: page:x0,y0,x1,y1 in pt (top-left origin, crop semantics; PDF-style paginated documents)")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	fs.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json|json-slices|jsonl|csv|tsv] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nModel management:\n  owl models download|use|ls|rm    optional OCR/layout/formula model profiles (see 'owl models -h' and docs/models.md)\n\nUpgrade:\n  owl upgrade                  self-update the CLI to the latest GitHub release\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n  json-slices   IR sharded into a directory (manifest.json + slice-N.json; -o is the output directory; workbooks slice per worksheet, slide decks per slide, flow documents a single slice)\n  jsonl         newline-delimited content blocks (ContentList entries, one per line, for streaming consumers)\n  csv           extracted tables as CSV (RFC 4180), blank-line separated\n  tsv           extracted tables as tab-separated values, blank-line separated\n  info          lightweight inspection JSON (format/metadata/encryption/counts/attachments; no content parsing)\n")
+		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json|json-slices|jsonl|csv|tsv|info|debug] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nModel management:\n  owl models download|use|ls|rm    optional OCR/layout/formula model profiles (see 'owl models -h' and docs/models.md)\n\nUpgrade:\n  owl upgrade                  self-update the CLI to the latest GitHub release\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n  json-slices   IR sharded into a directory (manifest.json + slice-N.json; -o is the output directory; workbooks slice per worksheet, slide decks per slide, flow documents a single slice)\n  jsonl         newline-delimited content blocks (ContentList entries, one per line, for streaming consumers)\n  csv           extracted tables as CSV (RFC 4180), blank-line separated\n  tsv           extracted tables as tab-separated values, blank-line separated\n  info          lightweight inspection JSON (format/metadata/encryption/counts/attachments; no content parsing)\n  debug         offline debug view (self-contained HTML: page bitmaps with block/reading-order/table-grid overlays, captions, diagnostics)\n")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
@@ -172,10 +200,47 @@ func runParse(args []string) {
 		return
 	}
 
+	// Offline debug view (-format debug) re-parses with a geometry trace and
+	// renders page bitmaps; it must not run the single-pass parse below.
+	if *format == "debug" {
+		raw, rerr := io.ReadAll(f)
+		if rerr != nil {
+			fmt.Fprintf(os.Stderr, "owl: read input: %v\n", rerr)
+			os.Exit(1)
+		}
+		var buf bytes.Buffer
+		if derr := owl.DebugView(context.Background(), raw, &buf, opts...); derr != nil {
+			fmt.Fprintf(os.Stderr, "owl: debug view: %v\n", derr)
+			os.Exit(1)
+		}
+		if *out == "" {
+			os.Stdout.Write(buf.Bytes())
+			fmt.Println()
+			return
+		}
+		if err := os.WriteFile(*out, buf.Bytes(), 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "owl: write output: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	doc, err := owl.Parse(context.Background(), owl.NewSource(input, f), opts...)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "owl: parse: %v\n", err)
 		os.Exit(1)
+	}
+	if *region != "" {
+		page, rect, rerr := parseRegionSpec(*region)
+		if rerr != nil {
+			fmt.Fprintf(os.Stderr, "owl: %v\n", rerr)
+			os.Exit(2)
+		}
+		doc, rerr = owl.Region(doc, page, rect)
+		if rerr != nil {
+			fmt.Fprintf(os.Stderr, "owl: region: %v\n", rerr)
+			os.Exit(1)
+		}
 	}
 
 	// json-slices writes a directory of lazy-loading payloads instead of a

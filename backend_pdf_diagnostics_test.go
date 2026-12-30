@@ -45,6 +45,7 @@ func buildDiagnosticsPDF(t *testing.T, brokenPageImage bool) []byte {
 	}
 
 	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
 	offsets := map[int]int{}
 	writeObj := func(num int, body string) {
 		offsets[num] = buf.Len()

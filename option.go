@@ -27,6 +27,7 @@ type options struct {
 	renderDPI  float64           // render DPI for rasterizing PDF scanned pages for OCR (0 = default 200)
 
 	diags *diagnosticSink // parse-event sink, wired by Parse into Document.Diagnostics
+	debug *debugTrace     // optional layout-geometry trace for the debug view (nil = no collection)
 
 	mediaSource     func(ref string) ([]byte, error) // export direction: fetch media bytes by Media.Ref; nil = read from disk path
 	pdfFontPath     string                           // CJK embedded font for PDF export (TrueType path)

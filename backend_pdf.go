@@ -548,7 +548,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	if items := pdf.Outline(pageIndexOf(origPages)); len(items) > 0 {
 		assemble.ApplyOutlineLevels(classified, items)
 	}
-	proj := &pdfProjector{doc: doc, sizes: pageSizes}
+	proj := &pdfProjector{doc: doc, sizes: pageSizes, dbg: opts.debug}
 	for pi := range pages {
 		for _, text := range annotTexts[pi] {
 			proj.annotation(text, pageNums[pi])
@@ -734,6 +734,7 @@ type pdfProjector struct {
 	list    NodeID // current contiguous list container, 0 means none
 	// listOrdered mirrors the container's ordered flag for the run-split rule.
 	listOrdered bool
+	dbg         *debugTrace // optional layout-geometry trace (nil = no collection)
 }
 
 // prov builds line provenance: page number, flipped line rect, and line number.
@@ -1143,6 +1144,9 @@ func (p *pdfProjector) table(tb *assemble.Table) {
 			Y1: page.Height - tb.Y0,
 		},
 	}}
+	if p.dbg != nil {
+		p.dbg.addTableGrid(p.pageNum, *n.Prov[0].BBox, tb.RowY, tb.ColX, page.Height, len(tb.Cells), len(tb.Cells[0]))
+	}
 	p.doc.AddChild(p.doc.Root, id)
 }
 
