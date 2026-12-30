@@ -366,6 +366,26 @@ func buildStreamTable(grp []int, idx []int, corridors [][2]float64, lines []Line
 		consumed = append(consumed, li)
 	}
 
+	// Header-row recognition (stream path, symmetric with the ruled path's
+	// bold-majority rule): leading rows whose line font is bold are header
+	// rows; a whole-bold group carries no signal; capped at 4 rows.
+	headRows := 0
+	// Row 0 follows the project-wide first-row-text header convention
+	// (markHeaderRow); bold lines extend it into multi-level headers.
+	if rows > 0 && (headerRowByText(cells[0]) || (len(grp) > 0 && isBoldFontName(lines[grp[0]].FontName))) {
+		headRows = 1
+		for i := 1; i < rows && i < len(grp) && headRows < 4; i++ {
+			if isBoldFontName(lines[grp[i]].FontName) {
+				headRows++
+				continue
+			}
+			break
+		}
+	}
+	if headRows*2 > rows {
+		headRows = 0
+	}
+
 	// Width guard: a stream table spanning the full text area width (> 60% of
 	// page width) is likely a two-column layout rather than a table -- the
 	// column gutter forms a corridor and full-width headings pass the
@@ -378,6 +398,11 @@ func buildStreamTable(grp []int, idx []int, corridors [][2]float64, lines []Line
 	}
 
 	x0, x1 := colX[0], colX[cols]
+	for i := 0; i < headRows && i < rows; i++ {
+		for k := range cells[i] {
+			cells[i][k].Header = true
+		}
+	}
 	return &Table{
 		RowY:  rowY,
 		ColX:  colX,

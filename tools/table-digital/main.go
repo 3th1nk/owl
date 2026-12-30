@@ -165,10 +165,7 @@ func tableHTMLTeds(td *owl.TableData) string {
 					occupied[[2]int{r + dr, c + dc}] = true
 				}
 			}
-			tag := "td"
-			if cell.Header {
-				tag = "th"
-			}
+			tag := "td" // header accounting rides the header_rows field; TEDS normalization maps th to td anyway
 			attrs := ""
 			if rs > 1 {
 				attrs += fmt.Sprintf(` rowspan="%d"`, rs)

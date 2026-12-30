@@ -23,8 +23,9 @@ type Table struct {
 // TableCell is one logical cell (including merged spans).
 type TableCell struct {
 	Text    string
-	RowSpan int // >= 1 for a holder cell; zero value for a placeholder
-	ColSpan int
+	RowSpan int  // >= 1 for a holder cell; zero value for a placeholder
+	ColSpan int  // >= 1 for a holder cell; zero value for a placeholder
+	Header  bool // header-row cell (ruled path: majority-bold leading rows)
 }
 
 // Detection parameters (conservative values).
@@ -247,6 +248,47 @@ func componentTable(hc, vc []span, glyphs []interpret.Glyph, lines []Line, consu
 	}
 	for hi, hd := range holders {
 		t.Cells[hd.r][hd.c].Text = glyphsToText(cellGlyphs[hi])
+	}
+
+	// Header-row recognition (ruled path): leading rows whose characters are
+	// majority-bold are header rows -- section tables style header rows bold
+	// while body rows stay regular, and consecutive bold rows form multi-level
+	// headers. A whole-bold table carries no signal (k = 0, conservative
+	// default = the previous no-header behavior); capped at 4 rows.
+	rowBold := make([]int, rows)
+	rowTotal := make([]int, rows)
+	for hi, hd := range holders {
+		for _, g := range cellGlyphs[hi] {
+			n := len([]rune(g.Text))
+			rowTotal[hd.r] += n
+			if isBoldFontName(g.FontName) {
+				rowBold[hd.r] += n
+			}
+		}
+	}
+	headRows := 0
+	// Row 0 follows the project-wide first-row-text header convention
+	// (markHeaderRow: all non-empty first-row cells textual = header);
+	// further consecutive bold-majority rows extend it into multi-level
+	// headers. A whole-bold table carries no signal (k = 0, conservative
+	// default = the previous no-header behavior); capped at 4 rows.
+	if rowTotal[0] > 0 && (rowBold[0]*2 >= rowTotal[0] || headerRowByText(t.Cells[0])) {
+		headRows = 1
+		for r := 1; r < rows && headRows < 4; r++ {
+			if rowTotal[r] > 0 && rowBold[r]*2 >= rowTotal[r] {
+				headRows++
+				continue
+			}
+			break
+		}
+	}
+	if headRows*2 > rows {
+		headRows = 0
+	}
+	for r := 0; r < headRows; r++ {
+		for c := range t.Cells[r] {
+			t.Cells[r][c].Header = true
+		}
 	}
 
 	// Line-level consumption: line center falls inside a holder-cell rectangle

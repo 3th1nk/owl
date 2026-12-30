@@ -345,9 +345,12 @@ func TestParsePDFTableDetection(t *testing.T) {
 		t.Error("body text outside table should be projected normally")
 	}
 	// Markdown export contains an inline HTML table (HTML-in-md projection).
+	// First-row-text tables are recognized as headers (the project-wide
+	// markHeaderRow convention now applied to PDF digital tables), so the
+	// header row exports as thead/th.
 	md := Markdown(doc)
-	if !strings.Contains(md, "<td>Name Value</td>") {
-		t.Errorf("Markdown missing table:\n%s", md)
+	if !strings.Contains(md, "<th>Name Value</th>") {
+		t.Errorf("Markdown missing table header:\n%s", md)
 	}
 }
 

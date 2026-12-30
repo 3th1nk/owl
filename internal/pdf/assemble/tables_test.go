@@ -351,3 +351,69 @@ func TestDetectStreamRejectsParagraph(t *testing.T) {
 		t.Fatalf("paragraph misclassified as stream table: %d, want 0", len(tables))
 	}
 }
+
+// TestHeaderRowsBoldLeading: leading rows whose characters are majority-bold
+// become header rows (multi-level = consecutive bold rows); a whole-bold
+// table carries no header signal.
+func TestHeaderRowsBoldLeading(t *testing.T) {
+	grid := func(headerFont string) ([]interpret.Seg, []interpret.Glyph, []Line) {
+		var segs []interpret.Seg
+		for _, y := range []float64{600, 550, 500} {
+			segs = append(segs, segAt(72, y, 620, y))
+		}
+		for _, x := range []float64{72, 255, 620} {
+			segs = append(segs, segAt(x, 500, x, 600))
+		}
+		glyphs := []interpret.Glyph{
+			glyphAtFont("Name", 100, 570, 12, headerFont),
+			glyphAtFont("Value", 300, 570, 12, headerFont),
+			glyphAtFont("A", 100, 520, 12, "Times-Roman"),
+			glyphAtFont("B", 300, 520, 12, "Times-Roman"),
+		}
+		lines := []Line{
+			{Text: "Name", X0: 100, X1: 140, Y: 570, Size: 12, PageHeight: 792},
+			{Text: "Value", X0: 300, X1: 330, Y: 570, Size: 12, PageHeight: 792},
+			{Text: "A", X0: 100, X1: 120, Y: 520, Size: 12, PageHeight: 792},
+			{Text: "B", X0: 300, X1: 320, Y: 520, Size: 12, PageHeight: 792},
+		}
+		return segs, glyphs, lines
+	}
+
+	segs, glyphs, lines := grid("Times-Bold")
+	tables, _ := DetectTables(segs, glyphs, lines, 612, 792)
+	if len(tables) != 1 {
+		t.Fatalf("table count = %d", len(tables))
+	}
+	if !tables[0].Cells[0][0].Header || !tables[0].Cells[0][1].Header {
+		t.Errorf("bold header row not flagged: %+v", tables[0].Cells[0])
+	}
+	if tables[0].Cells[1][0].Header {
+		t.Errorf("regular row flagged as header: %+v", tables[0].Cells[1])
+	}
+
+	// Whole-bold table: no confident header signal.
+	segs, glyphs, lines = grid("Times-Bold")
+	for i := range glyphs {
+		glyphs[i].FontName = "Times-Bold"
+	}
+	for i := range lines {
+		lines[i].FontName = "Times-Bold"
+	}
+	tables, _ = DetectTables(segs, glyphs, lines, 612, 792)
+	if len(tables) != 1 {
+		t.Fatalf("all-bold table count = %d", len(tables))
+	}
+	for r, row := range tables[0].Cells {
+		for c, cell := range row {
+			if cell.Header {
+				t.Errorf("all-bold table flagged header at %d,%d", r, c)
+			}
+		}
+	}
+}
+
+func glyphAtFont(text string, x0, y, size float64, font string) interpret.Glyph {
+	g := glyphAt(text, x0, y, size)
+	g.FontName = font
+	return g
+}

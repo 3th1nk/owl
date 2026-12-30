@@ -684,6 +684,7 @@ func tableData(cells [][]assemble.TableCell) *TableData {
 				Text:    strings.ReplaceAll(tc.Text, "\n", " "),
 				RowSpan: tc.RowSpan,
 				ColSpan: tc.ColSpan,
+				Header:  tc.Header,
 			}
 		}
 	}

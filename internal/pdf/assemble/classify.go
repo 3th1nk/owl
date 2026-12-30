@@ -4,7 +4,9 @@ import (
 	"math"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -457,6 +459,41 @@ func headingNumberLevel(text string) int {
 		return 0
 	}
 	return strings.Count(m[1], ".") + 1
+}
+
+// headerRowByText reports the project-wide first-row header convention
+// (markHeaderRow in backend_xlsx.go / backend_docx.go): every non-empty cell
+// of the row is textual -- not a number, date, or boolean -- and at least one
+// cell is non-empty.
+func headerRowByText(row []TableCell) bool {
+	any := false
+	for _, c := range row {
+		if c.Text == "" {
+			continue
+		}
+		any = true
+		if isNumericLike(c.Text) {
+			return false
+		}
+	}
+	return any
+}
+
+// isNumericLike mirrors the spreadsheet value detection: floats, ISO dates,
+// booleans.
+var dateTimeLayouts = []string{"2006-01-02", "2006-01-02 15:04:05"}
+
+func isNumericLike(s string) bool {
+	s = strings.TrimSpace(s)
+	if _, err := strconv.ParseFloat(s, 64); err == nil {
+		return true
+	}
+	for _, layout := range dateTimeLayouts {
+		if _, err := time.Parse(layout, s); err == nil {
+			return true
+		}
+	}
+	return s == "true" || s == "false"
 }
 
 // numberedNoiseTail rejects dotless-numbered lines whose tail marks them as
