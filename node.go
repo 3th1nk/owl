@@ -23,11 +23,12 @@ type GroupKind string
 
 // Built-in container semantics.
 const (
-	GroupRoot    GroupKind = "root"    // virtual root container
-	GroupList    GroupKind = "list"    // list; children are list items
-	GroupSheet   GroupKind = "sheet"   // spreadsheet worksheet
-	GroupSlide   GroupKind = "slide"   // slide
-	GroupChapter GroupKind = "chapter" // logical grouping such as a chapter
+	GroupRoot       GroupKind = "root"       // virtual root container
+	GroupList       GroupKind = "list"       // list; children are list items
+	GroupSheet      GroupKind = "sheet"      // spreadsheet worksheet
+	GroupSlide      GroupKind = "slide"      // slide
+	GroupChapter    GroupKind = "chapter"    // logical grouping such as a chapter
+	GroupAttachment GroupKind = "attachment" // recursively parsed attachment; label is the parent path chain
 )
 
 // Group holds the semantics of a container node.

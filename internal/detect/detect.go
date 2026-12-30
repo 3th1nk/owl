@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/3th1nk/owl/internal/cfb"
+	"github.com/3th1nk/owl/internal/msg"
 )
 
 // Format is a format identifier matching root package owl.Format values.
@@ -37,6 +38,8 @@ const (
 	DOC      Format = "doc"
 	XLS      Format = "xls"
 	PPT      Format = "ppt"
+	MSG      Format = "msg"
+	ZIP      Format = "zip"
 	Unknown  Format = "unknown"
 )
 
@@ -50,7 +53,8 @@ func Sniff(name string, data []byte) Format {
 	switch ext {
 	case "pdf", "docx", "xlsx", "xlsb", "pptx", "html", "htm", "xhtml", "md", "markdown", "csv", "tsv", "txt",
 		"jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp",
-		"rtf", "mht", "mhtml", "eml", "epub", "odt", "ods", "odp", "ofd", "doc", "xls", "ppt":
+		"rtf", "mht", "mhtml", "eml", "epub", "odt", "ods", "odp", "ofd", "doc", "xls", "ppt",
+		"msg", "zip":
 		return byExt(ext)
 	}
 	// No magic and unknown extension: MIME headers (MHTML/EML) -> HTML -> plain text.
@@ -220,7 +224,8 @@ func sniffZip(data []byte) Format {
 	if hasContainer {
 		return EPUB
 	}
-	return Unknown
+	// Any other well-formed zip container is a generic ZIP archive.
+	return ZIP
 }
 
 // readZipHead reads up to n leading bytes of a zip entry and trims whitespace.
@@ -245,6 +250,9 @@ func looksLikeRTF(data []byte) bool {
 
 // sniffCFB distinguishes the three legacy Office formats by compound document stream names.
 func sniffCFB(data []byte) Format {
+	if msg.IsMSG(data) {
+		return MSG
+	}
 	switch cfb.Kind(data) {
 	case "doc":
 		return DOC

@@ -7,6 +7,7 @@ package owl
 // check names the uncovered nodes.
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"os"
@@ -70,10 +71,27 @@ func TestProvenanceCoverageCrossFormat(t *testing.T) {
 		{"markdown", "", "# Heading\n\nParagraph one.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"},
 		{"txt", "", "first line\nsecond line\n"},
 		{"csv", "", "a,b\n1,2\n"},
+		{"msg", "", "msg"}, // built below (CFB writer)
+		{"zip", "", "zip"}, // built below (archive/zip)
 	}
 	for _, fx := range fixtures {
 		t.Run(fx.name, func(t *testing.T) {
 			var doc *Document
+			switch fx.name {
+			case "msg":
+				xlsx, err := osReadFile("testdata/xlsx/sample-xlsx-multisheet.xlsx")
+				if err != nil {
+					t.Fatalf("attachment payload: %v", err)
+				}
+				fx.data = string(buildMSG(t, "季度报价单", "李四", []byte("请查收报价。"), map[string][]byte{"quotes.xlsx": xlsx}))
+			case "zip":
+				var buf bytes.Buffer
+				zw := zip.NewWriter(&buf)
+				w, _ := zw.Create("readme.txt")
+				w.Write([]byte("readme"))
+				zw.Close()
+				fx.data = buf.String()
+			}
 			if fx.path != "" {
 				data, err := os.ReadFile(fx.path)
 				if err != nil {

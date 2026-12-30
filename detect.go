@@ -29,5 +29,7 @@ const (
 	FormatDOC      = detect.DOC
 	FormatXLS      = detect.XLS
 	FormatPPT      = detect.PPT
+	FormatMSG      = detect.MSG
+	FormatZIP      = detect.ZIP
 	FormatUnknown  = detect.Unknown
 )

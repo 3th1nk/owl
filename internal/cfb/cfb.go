@@ -37,6 +37,7 @@ type File struct {
 type dirEntry struct {
 	name  string
 	typ   byte // 1=storage, 2=stream, 5=root
+	id    int  // directory ordinal (referenced by child/left/right IDs)
 	start uint32
 	size  uint64
 	child uint32
@@ -158,6 +159,126 @@ func (f *File) Has(name string) bool {
 	return false
 }
 
+// Entry is one child of a storage: a nested storage or a stream.
+type Entry struct {
+	Name      string
+	IsStorage bool
+	Size      uint64
+}
+
+// dirByID resolves a directory ordinal to the f.dirs index (-1 when absent).
+func (f *File) dirByID(id uint32) int {
+	if id == noStream || id == freeSect || int(id) >= len(f.dirs) {
+		return -1
+	}
+	if f.dirs[int(id)].id != int(id) {
+		// Ordinals and slice indexes diverge only when empty entries were
+		// skipped; fall back to a scan (directory counts stay small).
+		for i := range f.dirs {
+			if f.dirs[i].id == int(id) {
+				return i
+			}
+		}
+		return -1
+	}
+	return int(id)
+}
+
+// childTree walks the child red-black tree of dir (in-order = name order).
+func (f *File) childTree(dir int) []int {
+	if dir < 0 || dir >= len(f.dirs) || f.dirs[dir].child == noStream {
+		return nil
+	}
+	root := f.dirByID(f.dirs[dir].child)
+	if root < 0 {
+		return nil
+	}
+	var out []int
+	seen := map[int]bool{}
+	var walk func(int)
+	walk = func(i int) {
+		if i < 0 || seen[i] {
+			return
+		}
+		seen[i] = true
+		walk(f.dirByID(f.dirs[i].left))
+		out = append(out, i)
+		walk(f.dirByID(f.dirs[i].right))
+	}
+	walk(root)
+	return out
+}
+
+// resolvePath walks storages from the root by path segments ("/"-separated,
+// case-insensitive names) and returns the directory index.
+func (f *File) resolvePath(path string) (int, error) {
+	root := -1
+	for i := range f.dirs {
+		if f.dirs[i].typ == 5 {
+			root = i
+			break
+		}
+	}
+	if root < 0 {
+		return -1, errors.New("cfb: no root directory entry")
+	}
+	cur := root
+	for _, seg := range strings.Split(path, "/") {
+		if seg == "" {
+			continue
+		}
+		key := strings.ToLower(seg)
+		next := -1
+		for _, ci := range f.childTree(cur) {
+			if strings.ToLower(f.dirs[ci].name) == key {
+				next = ci
+				break
+			}
+		}
+		if next < 0 || f.dirs[next].typ != 1 {
+			return -1, fmt.Errorf("cfb: storage not found: %s", seg)
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+// Entries lists the children of the storage at path ("" is the root), in
+// tree (name) order.
+func (f *File) Entries(path string) ([]Entry, error) {
+	dir, err := f.resolvePath(path)
+	if err != nil {
+		return nil, err
+	}
+	var out []Entry
+	for _, ci := range f.childTree(dir) {
+		d := f.dirs[ci]
+		out = append(out, Entry{Name: d.name, IsStorage: d.typ == 1, Size: d.size})
+	}
+	return out, nil
+}
+
+// StorageStream reads a stream inside the storage at path by name
+// (case-insensitive), applying the same mini/regular split as Stream.
+func (f *File) StorageStream(path, name string) ([]byte, error) {
+	dir, err := f.resolvePath(path)
+	if err != nil {
+		return nil, err
+	}
+	key := strings.ToLower(name)
+	for _, ci := range f.childTree(dir) {
+		d := f.dirs[ci]
+		if d.typ != 2 || strings.ToLower(d.name) != key {
+			continue
+		}
+		if uint64(d.size) < uint64(f.miniCutoff) {
+			return f.readMini(d.start, d.size)
+		}
+		return f.readRegular(d.start, d.size)
+	}
+	return nil, fmt.Errorf("cfb: stream not found in %s: %s", path, name)
+}
+
 // readFAT assembles the FAT sector table (including the DIFAT extension chain).
 func (f *File) readFAT() error {
 	headerEntries := 109
@@ -218,7 +339,9 @@ func (f *File) readDirs() error {
 			continue
 		}
 		d := dirEntry{
-			typ:   typ,
+			typ: typ,
+			id:  i / 128, // ordinal: child/left/right IDs reference this, not the byte offset
+
 			left:  binary.LittleEndian.Uint32(e[0x44:]),
 			right: binary.LittleEndian.Uint32(e[0x48:]),
 			child: binary.LittleEndian.Uint32(e[0x4C:]),

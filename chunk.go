@@ -238,7 +238,7 @@ func (c *chunker) walk(doc *Document, id NodeID) {
 	case LayerFurniture, LayerBackground, LayerInvisible, LayerNotes:
 		return
 	}
-	if n.Type == LabelGroup && n.Group != nil && (n.Group.Kind == GroupSheet || n.Group.Kind == GroupSlide) {
+	if n.Type == LabelGroup && n.Group != nil && (n.Group.Kind == GroupSheet || n.Group.Kind == GroupSlide || n.Group.Kind == GroupAttachment) {
 		if n.Group.Label != "" {
 			c.pushGroup(n.Group.Label)
 			if n.Group.Kind == GroupSheet {

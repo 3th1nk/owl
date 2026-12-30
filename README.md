@@ -236,7 +236,8 @@ writes this file.
 | Office (legacy binary) | DOC, XLS (BIFF5/BIFF8), PPT; password-protected files via `-password` / `WithPassword` |
 | OpenDocument | ODT, ODS, ODP |
 | Markup / text | HTML (Readability + DOM fallback), Markdown, TXT, CSV, TSV, RTF |
-| E-books / mail | EPUB, MHTML, EML |
+| E-books / mail | EPUB, MHTML, EML, Outlook MSG |
+| Archives | ZIP containers (attachments parse recursively with `WithRecursion` / `-recurse-depth`) |
 | Chinese OFD | OFD |
 | Images | JPEG, PNG, GIF, BMP, TIFF, WebP (through OCR) |
 

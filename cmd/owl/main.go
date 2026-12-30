@@ -78,6 +78,7 @@ func runParse(args []string) {
 	formulaModelDir := fs.String("formula-model-dir", "", "formula model directory (formula.onnx + tokenizer.json, PP-FormulaNet_plus-M; requires -layout-model-dir; display_formula regions emit LaTeX blocks, inline_formula regions are written back into the line text)")
 	altText := fs.Bool("alt", true, "emit Tagged PDF /Alt alternative text (readable descriptions of images/formulas) as body content")
 	mediaDir := fs.String("media-dir", "", "media root directory (enables PDF image extraction; the library hosts <root>/<doc name>-<8-char digest>/ subdirectories to isolate documents)")
+	recurseDepth := fs.Int("recurse-depth", 0, "parse container attachments recursively up to N levels (EML/MSG/ZIP; 0 = attachments stay media)")
 	deskew := fs.Bool("deskew", false, "deskew small-angle scanned pages (projection method, detects within ±5°, rotates only above 0.3°)")
 	pages := fs.String("pages", "", "PDF page selection (e.g. 1,3-5, 1-based original page numbers; only selected pages are parsed, IR page numbers are not reordered)")
 	pdfFont := fs.String("pdf-font", "", "CJK font for PDF export (TrueType path; required when the document contains non-Latin text; embedded as a glyph subset on export)")
@@ -162,6 +163,9 @@ func runParse(args []string) {
 		if *formulaModelDir != "" {
 			opts = append(opts, owl.WithFormula(engine))
 		}
+	}
+	if *recurseDepth > 0 {
+		opts = append(opts, owl.WithRecursion(*recurseDepth))
 	}
 	if *rtlDst == "logical" {
 		opts = append(opts, owl.WithRTLDstOrder(owl.RTLDstLogical))

@@ -34,7 +34,7 @@ func TestSniffMagic(t *testing.T) {
 		{"xlsx with macros", zipBytes(t, "xl/vbaProject.bin", "xl/workbook.xml"), XLSX},
 		{"xlsx parts", zipBytes(t, "xl/workbook.xml", "[Content_Types].xml"), XLSX},
 		{"pptx parts", zipBytes(t, "ppt/slides/slide1.xml", "[Content_Types].xml"), PPTX},
-		{"plain zip is not OOXML", zipBytes(t, "misc/data.txt"), Unknown},
+		{"plain zip is a generic ZIP archive", zipBytes(t, "misc/data.txt"), ZIP},
 		{"html doctype", []byte("<!DOCTYPE html><html></html>"), HTML},
 		{"html uppercase tags", []byte("  <HTML><BODY>x</BODY></HTML>"), HTML},
 		{"html with BOM", append([]byte("\xef\xbb\xbf"), []byte("<!doctype html>")...), HTML},

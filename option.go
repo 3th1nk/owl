@@ -29,6 +29,8 @@ type options struct {
 	diags *diagnosticSink // parse-event sink, wired by Parse into Document.Diagnostics
 	debug *debugTrace     // optional layout-geometry trace for the debug view (nil = no collection)
 
+	recursion *recursionState // attachment recursive-parse state shared across nested parses; nil = disabled (attachments stay media)
+
 	mediaSource     func(ref string) ([]byte, error) // export direction: fetch media bytes by Media.Ref; nil = read from disk path
 	pdfFontPath     string                           // CJK embedded font for PDF export (TrueType path)
 	pdfFontBoldPath string                           // CJK bold variant for PDF export (empty = bold CJK falls back to the regular font)
@@ -210,6 +212,19 @@ func WithRenderDPI(dpi int) Option {
 // together with WithResourceStore, the latter takes precedence (clearer
 // intent). PDF image extraction (WithPDFMedia) and DOCX/PPTX image persistence
 // both go through this directory.
+// WithRecursion enables opt-in recursive parsing of container attachments
+// (EML/MSG/ZIP/MHTML): attachments whose detected format has a backend are
+// parsed into child IRs merged under attachment group subtrees. depth bounds
+// nesting (0 disables); file count and cumulative expanded bytes are capped
+// task-wide, and the shared context/time budget applies to nested parses.
+func WithRecursion(depth int) Option {
+	return func(o *options) {
+		if depth > 0 {
+			o.recursion = &recursionState{depth: depth}
+		}
+	}
+}
+
 func WithMediaDir(root string) Option {
 	return func(o *options) { o.mediaDir = root }
 }

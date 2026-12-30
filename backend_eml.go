@@ -96,6 +96,10 @@ func parseEML(ctx context.Context, doc *Document, data []byte, o parseOptions) e
 		n.Attrs = Attrs{"eml.part": "attachment"}
 		n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: "attachment:" + name}}}}
 		doc.AddChild(doc.Root, id)
+
+		// Opt-in recursion: supported attachments fold in as content subtrees
+		// behind the attachment node.
+		parseAttachmentDocument(ctx, doc, doc.Root, name, e.Body, o)
 	}
 
 	if len(htmlParts) > 0 {

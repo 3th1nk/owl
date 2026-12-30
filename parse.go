@@ -53,6 +53,17 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 		}
 		data = clear
 	}
+	return parseSniffed(ctx, src, data, o)
+}
+
+// parseSniffed sniffs the (already decrypted) payload and dispatches to the
+// format backend. Shared by Parse and recursive attachment parsing: callers
+// build their own options (with a fresh diagnostic sink and the shared
+// recursion state) and reuse the same dispatch.
+func parseSniffed(ctx context.Context, src *Source, data []byte, o options) (*Document, error) {
+	if err := ctxErr(ctx); err != nil {
+		return nil, err
+	}
 
 	doc := &Document{Schema: SchemaVersion, Root: 0}
 	doc.Format = Format(detect.Sniff(src.Name, data))
@@ -60,6 +71,7 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	doc.Source = *src
 	doc.newRoot()
 
+	var err error
 	switch doc.Format {
 	case FormatText:
 		err = parseText(ctx, doc, data)
@@ -99,6 +111,10 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 		err = parseDOC(ctx, doc, data, o.password, o.store)
 	case FormatXLS:
 		err = parseXLS(ctx, doc, data, o.password, o.store)
+	case FormatMSG:
+		err = parseMSG(ctx, doc, data, o)
+	case FormatZIP:
+		err = parseZIP(ctx, doc, data, o)
 	default:
 		// Recognized format with no backend yet: report separately from unknown formats.
 		if doc.Format != FormatUnknown {
@@ -196,6 +212,10 @@ func mimeOf(f Format) string {
 		return "application/msword"
 	case FormatXLS:
 		return "application/vnd.ms-excel"
+	case FormatMSG:
+		return "application/vnd.ms-outlook"
+	case FormatZIP:
+		return "application/zip"
 	case FormatImage:
 		// MIME is refined to the concrete subformat; the image backend backfills
 		// doc.Source.MIME after decoding.

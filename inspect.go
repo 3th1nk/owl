@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/3th1nk/owl/internal/cfb"
 	"github.com/3th1nk/owl/internal/detect"
@@ -101,6 +102,10 @@ func Inspect(ctx context.Context, src *Source, opts ...Option) (*DocInfo, error)
 		ierr = inspectEPUB(data, info)
 	case FormatEML:
 		ierr = inspectEML(data, info)
+	case FormatMSG:
+		ierr = inspectMSG(data, info)
+	case FormatZIP:
+		ierr = inspectZIP(data, info)
 	}
 	if ierr != nil {
 		return nil, ierr
@@ -405,4 +410,83 @@ func xmlLocalText(data []byte, targets map[string]*string) {
 			}
 		}
 	}
+}
+
+// inspectMSG lists MSG attachments and reads the subject without full content
+// parsing (property streams only).
+func inspectMSG(data []byte, info *DocInfo) error {
+	f, err := cfb.Open(data)
+	if err != nil {
+		return err
+	}
+	readStr := func(path, tag string) string {
+		for _, suffix := range []string{"001F", "001E"} {
+			if raw, err := f.StorageStream(path, "__substg1.0_"+tag+suffix); err == nil {
+				return decodeMSGString(raw, suffix)
+			}
+		}
+		return ""
+	}
+	if s := readStr("", "0037"); s != "" {
+		info.Title = s
+		info.Subject = s
+	}
+	if s := readStr("", "0042"); s != "" && info.Author == "" {
+		info.Author = s
+	}
+	entries, err := f.Entries("__attach_version1.0_#00000000")
+	if err != nil {
+		return nil
+	}
+	for _, e := range entries {
+		if !e.IsStorage {
+			continue
+		}
+		path := "__attach_version1.0_#00000000/" + e.Name
+		name := readStr(path, "3707")
+		if name == "" {
+			name = readStr(path, "3704")
+		}
+		if name == "" {
+			name = e.Name
+		}
+		size := int64(0)
+		if raw, err := f.StorageStream(path, "__substg1.0_37010102"); err == nil {
+			size = int64(len(raw))
+		}
+		info.Attachments = append(info.Attachments, AttachmentInfo{Name: name, Size: size})
+	}
+	return nil
+}
+
+// decodeMSGString decodes an MSG string property: Unicode (001F) or
+// codepage-encoded (001E, best-effort Windows-1252).
+func decodeMSGString(raw []byte, suffix string) string {
+	if suffix == "001F" {
+		var u []uint16
+		for i := 0; i+1 < len(raw); i += 2 {
+			u = append(u, uint16(raw[i])|uint16(raw[i+1])<<8)
+		}
+		return strings.TrimRight(string(utf16.Decode(u)), "\x00")
+	}
+	return strings.TrimRight(string(raw), "\x00")
+}
+
+// inspectZIP lists readable zip entries (bounded by the shared caps).
+func inspectZIP(data []byte, info *DocInfo) error {
+	pkg, err := openZipPackage(data, 20000, 256<<20, 512<<20)
+	if err != nil {
+		return err
+	}
+	for _, name := range pkg.Names() {
+		if strings.HasSuffix(name, "/") {
+			continue
+		}
+		size := int64(0)
+		if f := pkg.lookup(name); f != nil {
+			size = int64(f.UncompressedSize64)
+		}
+		info.Attachments = append(info.Attachments, AttachmentInfo{Name: name, Size: size})
+	}
+	return nil
 }
