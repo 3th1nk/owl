@@ -95,7 +95,13 @@ benchmarks.md.)
   and bounded batch concurrency. Document how much lookahead cross-page merges
   need and which results require the whole document.
 - Export extracted tables to XLSX with headers, spans and source references.
-  Preserve ambiguous numbers and identifiers as text.
+  Preserve ambiguous numbers and identifiers as text. (Shipped 2026-12-30 as a
+  data-layer projection: one sheet per table, cell text verbatim as inline
+  strings, span merges, wrapText for multi-line cells, deterministic bytes —
+  source references stay in the IR, and numbers are never coerced. Ruled-PDF
+  cell media places images back into their cells via the new `Cell.Media`
+  attribution. Numeric typing, styling and nested-table serialization stay
+  out, matching the CSV caliber.)
 
 **Acceptance check.** Test nested attachments against shared limits, including
 early cancellation. Measure peak memory and time to first output on Linux as
@@ -112,9 +118,9 @@ input size grows. Compare incremental content with full-document extraction.
 
 ## Current focus
 
-- **OCR quality and deployment**: broaden multilingual recognition through external PP-OCRv5 models; strengthen layout, table and formula integration. Keep the external layout-model directory contract current with upstream PP-DocLayout generations: describe the per-model contract (input side, class set, per-class thresholds, output schema) next to the weights instead of hardcoding the current generation's, so newer models (including quadrilateral boxes and richer reading-order outputs) can be adopted as directory options without code changes.
+- **OCR quality and deployment**: broaden multilingual recognition through external PP-OCRv5 models; strengthen layout, table and formula integration. Region crops on the OCR path shipped 2026-12-30: layout-detected image/chart/seal regions on scanned pages and image input are cropped into media files and picture nodes, so photos, signatures and seals embedded in scans or screenshots become extractable files. Keep the external layout-model directory contract current with upstream PP-DocLayout generations: describe the per-model contract (input side, class set, per-class thresholds, output schema) next to the weights instead of hardcoding the current generation's, so newer models (including quadrilateral boxes and richer reading-order outputs) can be adopted as directory options without code changes.
 - **PDF rendering fidelity**: rare image and filter edge cases, and visual regression coverage beyond the current corpus checks.
-- **Input format depth**: close remaining gaps in legacy Office (DOC/XLS/PPT), ODF, RTF and OFD — OLE equations (MTEF) on demand, ODT master-page pagination and OFD layout details.
+- **Input format depth**: close remaining gaps in legacy Office (DOC/XLS/PPT), ODF, RTF and OFD — OLE equations (MTEF) on demand, DOCX numbering format restoration (the largest measured depth gap: docling covers 52.0% on the Numbering.docx comparison) and OMML formula reading, PPTX charts and SmartArt, XLSX cell font styles and independent table parts. ODT master-page pagination and OFD layout details shipped 2026-12-27/28.
 - **Parsing and extraction quality**: heading hierarchy and reading order, table structure recovery (including borderless and note-style tables), caption association and text-spacing edge cases.
 - **API and contracts toward v1.0**: stabilize the IR schema, document contracts and keep the import surface small and idiomatic.
 
