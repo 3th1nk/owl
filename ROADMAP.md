@@ -80,6 +80,10 @@ order without omissions or duplicates.
 raise arXiv heading coverage without a layout model from 76.4% to at least 85%
 while retaining at least 98% exact-level agreement (baseline 98.8%). Aim for
 tagged-PDF heading F1 of 85 or higher from 71.7. These targets are unvalidated.
+(2026-12-30 first batch on a fresh arXiv sample: coverage 87.6% / exact-level
+agreement 99.3% — both arXiv targets met on that sample; tagged F1 80.4 from
+75.3 on the re-rendered corpus, 85 still open. See the refreshed rows in
+benchmarks.md.)
 
 ### 4. Handle document collections and large inputs
 

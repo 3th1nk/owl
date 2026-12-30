@@ -44,6 +44,23 @@ LibreOffice row is retained from the 2026-12-13 batch: a 2026-12-24 regeneration
 a non-comparable corpus (LibreOffice version drift changed bookmark export coverage),
 so it was not refreshed.
 
+Refreshed 2026-12-30 (heading-recall batch: struct heading marks survive table
+consumption; dotless numbered body-size headings; block-outlier boundary absorbs the
+one-em LaTeX number gap; deterministic tie-breaks in font/size modes), one binary,
+fresh corpora:
+
+| Corpus | Metric | owl | Note |
+|---|---|---|---|
+| arXiv, NEW 150-paper sample (2026-12-30 fetch) / 3346 bookmark-truth headings | coverage / exact-level agreement | **87.6% / 99.3%** | different sample than the 76.4% row above (the sampler takes most-recent submissions); includes the tagged-PDF/heading fixes |
+| LibreOffice tagged PDFs, re-rendered 113 docs, DOCX-source GT (138 headings) | recall / precision / F1 | **87.7% / 74.2% / 80.4** | DOCX-source GT identical to the 111-doc row; LO render regenerated (version drift), so recall movement reflects owl changes plus render drift |
+| pdf.js full corpus, 1133 files / 341 bookmark-truth headings | coverage / exact-level agreement | **51.4% / 100%** | new regression guard; misses concentrate in image-bound chapter pages (no-OCR arm), exact agreement 100% |
+
+Batch notes: the outlier-boundary fix restored level pairing for split
+numbered headings (exact agreement 94.5 -> 99.3, +1 deltas 133 -> 17);
+deterministic tie-breaks removed run-to-run classification flicker.
+pypdf 7.4.2 for GT extraction; heading dumps via tools/headings; metrics via
+tools/outline_eval.py, miss attribution via tools/outline_misses.py.
+
 ## Office and HTML inputs (vs docling 2.158.0)
 
 Net agreement after normalization on both sides:
