@@ -9,10 +9,13 @@ package owl
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
+	"image/color"
 	"image/draw"
 	"image/jpeg"
+	"image/png"
 	"math"
 	"sort"
 	"strings"
@@ -698,21 +701,33 @@ type ocrFormula struct {
 	latex string
 }
 
-// ocrBlock is a block payload on the OCR path: a layout formula region or a
-// layout table region. top is the top edge in Y-down page coordinates, used to
-// interleave with text lines in reading order.
+// ocrPic is a cropped layout region (image/chart/seal) on the OCR path: the
+// region cropped from the page pixels, PNG-encoded into the media store, with
+// its bbox already in page units (top origin -- the same Prov space as other
+// OCR-path nodes).
+type ocrPic struct {
+	bbox     Rect
+	class    string
+	mediaIdx int
+}
+
+// ocrBlock is a block payload on the OCR path: a layout formula region, a
+// layout table region, or a cropped image/chart/seal region. top is the top
+// edge in Y-down page coordinates, used to interleave with text lines in
+// reading order.
 type ocrBlock struct {
 	top   float64
 	form  *ocrFormula
 	table *assemble.Table
+	pic   *ocrPic
 }
 
-// ocrPageBlocks collects a page's formula and table blocks, sorted by top edge
-// (stable). When table coordinates are in PDF user space (Y up), top is
-// computed as pageH-Y1; when yDown is true, table coordinates are already
+// ocrPageBlocks collects a page's formula, table and crop blocks, sorted by
+// top edge (stable). When table coordinates are in PDF user space (Y up), top
+// is computed as pageH-Y1; when yDown is true, table coordinates are already
 // Y-down pixel coordinates (native image path), so take Y0 directly.
-func ocrPageBlocks(forms []ocrFormula, tables []*assemble.Table, pageH float64, ih int, yDown bool) []ocrBlock {
-	out := make([]ocrBlock, 0, len(forms)+len(tables))
+func ocrPageBlocks(forms []ocrFormula, tables []*assemble.Table, pics []ocrPic, pageH float64, ih int, yDown bool) []ocrBlock {
+	out := make([]ocrBlock, 0, len(forms)+len(tables)+len(pics))
 	for i := range forms {
 		f := &forms[i]
 		top := 0.0
@@ -728,19 +743,111 @@ func ocrPageBlocks(forms []ocrFormula, tables []*assemble.Table, pageH float64, 
 		}
 		out = append(out, ocrBlock{top: top, table: tb})
 	}
+	for i := range pics {
+		out = append(out, ocrBlock{top: pics[i].bbox.Y0, pic: &pics[i]})
+	}
 	sort.SliceStable(out, func(a, b int) bool { return out[a].top < out[b].top })
 	return out
 }
 
 // ocrBlock projects one OCR-path block: formula regions emit a LabelFormula
-// node, table regions emit a table node.
+// node, table regions emit a table node, cropped regions emit a picture node.
 func (p *pdfProjector) ocrBlock(b ocrBlock, iw, ih int) {
 	switch {
+	case b.pic != nil:
+		appendCropPicture(p.doc, b.pic, p.pageNum)
 	case b.form != nil:
 		p.formulaRegion(b.form.box, b.form.latex, iw, ih)
 	case b.table != nil:
-		p.table(b.table, nil) // scanned pages extract no media: no cell attribution
+		p.table(b.table, nil) // scanned tables carry no cell geometry: no cell attribution
 	}
+}
+
+// cropRegionClasses are the layout classes cropped from page pixels on the
+// OCR path (body-layer visual content; header/footer images are furniture).
+var cropRegionClasses = map[string]bool{"image": true, "chart": true, "seal": true}
+
+// cropRegionMinSide is the minimum crop width/height in pixels; slivers below
+// it are detection noise.
+const cropRegionMinSide = 16
+
+// cropRegionMedia crops image/chart/seal layout regions out of the rendered
+// page pixels (scanned pages and image-format input), PNG-encodes each into
+// the media store, and returns the pending picture payloads sorted by top edge
+// (bbox in page units). Regions covering ~95% of the page are the scan itself
+// and are skipped (a whole-page crop would duplicate the page). Same opt-in as
+// the digital image extraction: WithPDFMedia plus a resource store.
+func cropRegionMedia(doc *Document, ctx context.Context, store ResourceStore, iw, ih int, rgb []uint8, regions []LayoutRegion, pageW, pageH float64, pageNum int) []ocrPic {
+	if store == nil || len(rgb) < iw*ih*3 {
+		return nil
+	}
+	var out []ocrPic
+	for _, r := range regions {
+		if !cropRegionClasses[r.Class] {
+			continue
+		}
+		x0, y0, x1, y1 := int(math.Ceil(r.Box[0])), int(math.Ceil(r.Box[1])), int(math.Floor(r.Box[2])), int(math.Floor(r.Box[3]))
+		x0, y0 = max(x0, 0), max(y0, 0)
+		x1, y1 = min(x1, iw), min(y1, ih)
+		if x1-x0 < cropRegionMinSide || y1-y0 < cropRegionMinSide {
+			continue
+		}
+		if float64(x1-x0)*float64(y1-y0) >= 0.95*float64(iw)*float64(ih) {
+			continue
+		}
+		data, ok := encodeRegionPNG(rgb, iw, x0, y0, x1, y1)
+		if !ok {
+			continue
+		}
+		m := Media{}
+		storeMedia(ctx, store, &m, fmt.Sprintf("crop-p%d-%d.png", pageNum, len(out)+1), data)
+		if m.Ref == "" {
+			continue // write failed: a picture node with no stored ref has no downstream value
+		}
+		doc.Media = append(doc.Media, m)
+		sx, sy := pageW/float64(iw), pageH/float64(ih)
+		out = append(out, ocrPic{
+			bbox:     Rect{X0: float64(x0) * sx, Y0: float64(y0) * sy, X1: float64(x1) * sx, Y1: float64(y1) * sy},
+			class:    r.Class,
+			mediaIdx: len(doc.Media) - 1,
+		})
+	}
+	sort.SliceStable(out, func(a, b int) bool { return out[a].bbox.Y0 < out[b].bbox.Y0 })
+	return out
+}
+
+// encodeRegionPNG crops [x0,y0)-(x1,y1) out of the row-major HxWx3 RGB buffer
+// and PNG-encodes it.
+func encodeRegionPNG(rgb []uint8, iw, x0, y0, x1, y1 int) ([]byte, bool) {
+	if x0 < 0 || y0 < 0 || x1 > iw || x1 <= x0 || y1 <= y0 {
+		return nil, false
+	}
+	img := image.NewRGBA(image.Rect(0, 0, x1-x0, y1-y0))
+	for y := y0; y < y1; y++ {
+		row := rgb[y*iw*3 : y*iw*3+x1*3]
+		for x := x0; x < x1; x++ {
+			i := x * 3
+			img.SetRGBA(x-x0, y-y0, color.RGBA{row[i], row[i+1], row[i+2], 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, false
+	}
+	return buf.Bytes(), true
+}
+
+// appendCropPicture projects a cropped-region picture node (scanned and image
+// paths): body layer, media reference, crop attrs, provenance in page units.
+func appendCropPicture(doc *Document, pic *ocrPic, pageNum int) {
+	id := doc.NewNode()
+	n := doc.Node(id)
+	n.Layer = LayerBody
+	n.Type = LabelPicture
+	n.Media = &MediaRef{Index: pic.mediaIdx}
+	n.Attrs = Attrs{"image.part": "crop", "layout.class": pic.class}
+	n.Prov = []Provenance{{Page: pageNum, BBox: &pic.bbox}}
+	doc.AddChild(doc.Root, id)
 }
 
 // Page-level text-layer routing: thresholds for pageTextLayerBroken. Every

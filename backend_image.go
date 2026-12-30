@@ -94,9 +94,15 @@ func parseImage(ctx context.Context, doc *Document, data []byte, o parseOptions)
 		tables, tableRegions := imageTables(o, regions, w, h, rgb, ols)
 		// Layout formula regions -> formula recognition (display formula blocks + inline formula replacement)
 		forms, formRegions := imageFormulas(o, regions, w, h, rgb, ols, olsIdx, lines)
+		// Layout image/chart/seal regions crop out of the page pixels (same
+		// opt-in as the digital image extraction).
+		var crops []ocrPic
+		if o.pdfMedia && o.store != nil {
+			crops = cropRegionMedia(doc, ctx, o.store, w, h, rgb, regions, float64(w), float64(h), pageNum)
+		}
 
-		// Projection: blocks (formula/table) and text lines mixed by top edge
-		blocks := ocrPageBlocks(forms, tables, float64(h), h, true)
+		// Projection: blocks (formula/table/crop) and text lines mixed by top edge
+		blocks := ocrPageBlocks(forms, tables, crops, float64(h), h, true)
 		bi := 0
 		lineNum := 0
 		for li, ln := range lines {
@@ -252,10 +258,12 @@ func projectImageLine(doc *Document, ln assemble.Line, class string, ol OCRLine,
 }
 
 // projectImageBlock projects block-level nodes of an image page: formula
-// regions yield LabelFormula, table regions yield LabelTable. Provenance BBox is
-// pixel coordinates (top-left origin).
+// regions yield LabelFormula, table regions yield LabelTable, cropped regions
+// yield LabelPicture. Provenance BBox is pixel coordinates (top-left origin).
 func projectImageBlock(doc *Document, b ocrBlock, pageNum int) {
 	switch {
+	case b.pic != nil:
+		appendCropPicture(doc, b.pic, pageNum)
 	case b.form != nil:
 		id := doc.NewNode()
 		n := doc.Node(id)

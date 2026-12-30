@@ -162,7 +162,8 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	pageIW := make([]int, len(pages))               // full-page image size of OCR pages (for formula region scaling)
 	pageIH := make([]int, len(pages))
 	ocrTables := make([][]*assemble.Table, len(pages))
-	digClasses := make([][]string, len(pages)) // digital-page layout region classes (WithLayout injected)
+	ocrCropNodes := make([][]ocrPic, len(pages)) // cropped image/chart/seal regions (WithPDFMedia)
+	digClasses := make([][]string, len(pages))   // digital-page layout region classes (WithLayout injected)
 	pageTextStats := make([]interpret.TextStats, len(pages))
 	var ag []interpret.Glyph
 	for pi, pageDict := range pages {
@@ -260,6 +261,11 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 					regions, err = opts.layout.RecognizeLayoutPage(iw, ih, rgb)
 					if err != nil {
 						return fmt.Errorf("pdf: layout page %d: %w", pageNums[pi], err)
+					}
+					// Image/chart/seal regions crop out of the page pixels (same
+					// opt-in as the digital image extraction).
+					if opts.pdfMedia && opts.store != nil {
+						ocrCropNodes[pi] = cropRegionMedia(doc, ctx, opts.store, iw, ih, rgb, regions, w, h, pageNums[pi])
 					}
 				}
 				pageIW[pi], pageIH[pi] = iw, ih
@@ -589,7 +595,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		// OCR-path blocks (layout formula regions, layout table regions) interleave
 		// with text lines by top edge: previously formulas preceded all page body
 		// and tables followed all body text, breaking reading order.
-		blocks := ocrPageBlocks(ocrFormulas[pi], ocrTables[pi], pageSizes[pi].Height, pageIH[pi], false)
+		blocks := ocrPageBlocks(ocrFormulas[pi], ocrTables[pi], ocrCropNodes[pi], pageSizes[pi].Height, pageIH[pi], false)
 		bi := 0
 		for li, ln := range ocrLines[pi] {
 			if li < len(ocrTableSkip[pi]) && ocrTableSkip[pi][li] {

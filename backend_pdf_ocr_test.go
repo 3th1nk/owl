@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"fmt"
+	"image"
 	"testing"
 )
 
@@ -191,4 +192,51 @@ func TestParsePDFOCRCCITTScan(t *testing.T) {
 		t.Errorf("image size = %dx%d, want 16x2", stub.imgW, stub.imgH)
 	}
 	_ = doc
+}
+
+// TestCropRegionMedia: image/chart/seal regions crop into the media store
+// with page-unit bboxes; slivers, whole-page regions and non-crop classes are
+// skipped; payloads sort by top edge.
+func TestCropRegionMedia(t *testing.T) {
+	iw, ih := 100, 80
+	rgb := make([]uint8, iw*ih*3)
+	for i := range rgb {
+		rgb[i] = uint8(i % 251)
+	}
+	regions := []LayoutRegion{
+		{Class: "text", Score: 0.9, Box: [4]float64{0, 0, 40, 10}},   // non-crop class
+		{Class: "image", Score: 0.9, Box: [4]float64{60, 5, 95, 35}}, // crop, top
+		{Class: "seal", Score: 0.9, Box: [4]float64{10, 40, 45, 70}}, // crop, below
+		{Class: "chart", Score: 0.9, Box: [4]float64{0, 0, 10, 5}},   // sliver: skipped
+		{Class: "image", Score: 0.9, Box: [4]float64{0, 0, 100, 80}}, // whole page: skipped
+	}
+	store := &mapStore{}
+	doc := &Document{Schema: SchemaVersion, Root: 0, Nodes: []*Node{{ID: 0, Type: LabelGroup, Group: &Group{Kind: GroupRoot}}}}
+	pics := cropRegionMedia(doc, t.Context(), store, iw, ih, rgb, regions, 200, 160, 1)
+	if len(pics) != 2 {
+		t.Fatalf("crops = %d, want 2 (image+seal; text/sliver/whole-page skipped)", len(pics))
+	}
+	// Sorted by top edge: the image region (top 5px -> 10 page units) precedes the seal (40px -> 80).
+	if pics[0].class != "image" || pics[0].bbox.Y0 != 10 || pics[0].bbox.Y1 != 70 || pics[0].bbox.X0 != 120 {
+		t.Errorf("image crop mismatch: %+v", pics[0])
+	}
+	if pics[1].class != "seal" || pics[1].bbox.Y0 != 80 {
+		t.Errorf("seal crop mismatch: %+v", pics[1])
+	}
+	if len(doc.Media) != 2 {
+		t.Fatalf("media entries = %d, want 2", len(doc.Media))
+	}
+	if len(store.files) != 2 {
+		t.Fatalf("stored files = %d, want 2: %v", len(store.files), keysOf(store.files))
+	}
+	// Stored bytes are valid PNGs sized to the region.
+	for name, data := range store.files {
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("%s is not a decodable PNG: %v", name, err)
+		}
+		if cfg.Width < cropRegionMinSide || cfg.Height < cropRegionMinSide {
+			t.Errorf("%s crop size %dx%d below the minimum", name, cfg.Width, cfg.Height)
+		}
+	}
 }

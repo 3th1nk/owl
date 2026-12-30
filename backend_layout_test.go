@@ -456,3 +456,32 @@ func TestPDFDigitalPageLayout(t *testing.T) {
 		t.Fatalf("body line count = %d, want 1", bodies)
 	}
 }
+
+// TestScanPathRegionCrops: scanned-page image regions crop out of the rendered
+// pixels into picture nodes with page-unit provenance.
+func TestScanPathRegionCrops(t *testing.T) {
+	// Full-page image 100x50 pixels, page 400x200 (scale 4).
+	layout := &stubLayout{regions: []LayoutRegion{
+		{Class: "image", Score: 0.9, Box: [4]float64{10, 10, 90, 40}},
+	}}
+	store := &mapStore{}
+	doc, err := Parse(t.Context(), NewSource("scan.pdf", bytes.NewReader(buildScanPDFSize(t, 100, 50))),
+		WithOCR(&stubOCR{}), WithLayout(layout), WithResourceStore(store), WithPDFMedia(true))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	pics := nodesOfType(doc, LabelPicture)
+	if len(pics) != 1 {
+		t.Fatalf("picture nodes = %d, want 1", len(pics))
+	}
+	if pics[0].Attrs["image.part"] != "crop" || pics[0].Attrs["layout.class"] != "image" {
+		t.Errorf("crop attrs = %v", pics[0].Attrs)
+	}
+	// Pixel box (10,10)-(90,40) scaled 4x into page units (top origin).
+	if bb := pics[0].Prov[0].BBox; bb.X0 != 40 || bb.Y0 != 40 || bb.X1 != 360 || bb.Y1 != 160 {
+		t.Errorf("crop bbox = %+v, want page units (40,40)-(360,160)", bb)
+	}
+	if len(store.files) != 1 {
+		t.Fatalf("stored crops = %d, want 1", len(store.files))
+	}
+}

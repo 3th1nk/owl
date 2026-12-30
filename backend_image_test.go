@@ -486,3 +486,65 @@ func TestParseImageMultiFrameTIFFCancel(t *testing.T) {
 		t.Errorf("calls after cancel = %d, want no second page", len(rec.frames))
 	}
 }
+
+// TestParseImageRegionCrops: with a layout model and a media store, image/seal
+// regions crop out of the input pixels into picture nodes (image.part=crop)
+// while OCR text lines keep flowing.
+func TestParseImageRegionCrops(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 200, 150))
+	for y := 0; y < 150; y++ {
+		for x := 0; x < 200; x++ {
+			img.Set(x, y, color.White)
+		}
+	}
+	for y := 20; y < 100; y++ {
+		for x := 20; x < 120; x++ {
+			img.Set(x, y, color.RGBA{200, 30, 30, 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	stub := &stubOCR{lines: []OCRLine{{
+		Poly: [4][2]float64{{20, 120}, {180, 120}, {180, 140}, {20, 140}},
+		Text: "below the photo",
+	}}}
+	layout := &stubLayout{regions: []LayoutRegion{
+		{Class: "image", Score: 0.9, Box: [4]float64{20, 20, 120, 100}},
+		{Class: "seal", Score: 0.9, Box: [4]float64{140, 110, 185, 145}},
+		{Class: "header", Score: 0.9, Box: [4]float64{0, 0, 200, 10}}, // furniture: not cropped
+	}}
+	store := &mapStore{}
+	doc, err := Parse(t.Context(), NewSource("scan.png", bytes.NewReader(buf.Bytes())),
+		WithOCR(stub), WithLayout(layout), WithResourceStore(store), WithPDFMedia(true))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	pics := nodesOfType(doc, LabelPicture)
+	if len(pics) != 2 {
+		t.Fatalf("picture nodes = %d, want 2 (image+seal; header skipped)", len(pics))
+	}
+	for _, p := range pics {
+		if p.Attrs["image.part"] != "crop" {
+			t.Errorf("picture attrs = %v, want image.part=crop", p.Attrs)
+		}
+		if p.Media == nil || p.Media.Index < 0 || p.Media.Index >= len(doc.Media) {
+			t.Errorf("picture media ref broken: %+v", p.Media)
+		}
+	}
+	classes := []string{pics[0].Attrs["layout.class"].(string), pics[1].Attrs["layout.class"].(string)}
+	if classes[0] != "image" || classes[1] != "seal" {
+		t.Errorf("crop classes = %v, want [image seal] (reading order)", classes)
+	}
+	if bb := pics[0].Prov[0].BBox; bb.X0 != 20 || bb.Y0 != 20 || bb.X1 != 120 || bb.Y1 != 100 {
+		t.Errorf("image crop bbox = %+v, want the region in input pixels", bb)
+	}
+	if len(store.files) != 2 {
+		t.Fatalf("stored crops = %d, want 2: %v", len(store.files), keysOf(store.files))
+	}
+	// Text lines keep flowing beside the crops.
+	if texts := nodesOfType(doc, LabelText); len(texts) != 1 || texts[0].Text != "below the photo" {
+		t.Errorf("text lines broken: %+v", texts)
+	}
+}
