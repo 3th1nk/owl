@@ -83,9 +83,10 @@ func runParse(args []string) {
 	pdfFont := fs.String("pdf-font", "", "CJK font for PDF export (TrueType path; required when the document contains non-Latin text; embedded as a glyph subset on export)")
 	gfmTables := fs.Bool("gfm-tables", false, "md export: render simple tables (no spans/nested tables) as GFM pipe tables instead of HTML-in-Markdown; complex tables keep HTML")
 	region := fs.String("region", "", "extract one page region before export: page:x0,y0,x1,y1 in pt (top-left origin, crop semantics; PDF-style paginated documents)")
+	chunkBudget := fs.Int("chunk-budget", 0, "chunks format: per-chunk character budget (0 = unbounded, one passage per section)")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	fs.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json|json-slices|jsonl|csv|tsv|info|debug] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nModel management:\n  owl models download|use|ls|rm    optional OCR/layout/formula model profiles (see 'owl models -h' and docs/models.md)\n\nUpgrade:\n  owl upgrade                  self-update the CLI to the latest GitHub release\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n  json-slices   IR sharded into a directory (manifest.json + slice-N.json; -o is the output directory; workbooks slice per worksheet, slide decks per slide, flow documents a single slice)\n  jsonl         newline-delimited content blocks (ContentList entries, one per line, for streaming consumers)\n  csv           extracted tables as CSV (RFC 4180), blank-line separated\n  tsv           extracted tables as tab-separated values, blank-line separated\n  info          lightweight inspection JSON (format/metadata/encryption/counts/attachments; no content parsing)\n  debug         offline debug view (self-contained HTML: page bitmaps with block/reading-order/table-grid overlays, captions, diagnostics)\n")
+		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json|json-slices|jsonl|csv|tsv|info|debug|chunks] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nModel management:\n  owl models download|use|ls|rm    optional OCR/layout/formula model profiles (see 'owl models -h' and docs/models.md)\n\nUpgrade:\n  owl upgrade                  self-update the CLI to the latest GitHub release\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n  json-slices   IR sharded into a directory (manifest.json + slice-N.json; -o is the output directory; workbooks slice per worksheet, slide decks per slide, flow documents a single slice)\n  jsonl         newline-delimited content blocks (ContentList entries, one per line, for streaming consumers)\n  csv           extracted tables as CSV (RFC 4180), blank-line separated\n  tsv           extracted tables as tab-separated values, blank-line separated\n  info          lightweight inspection JSON (format/metadata/encryption/counts/attachments; no content parsing)\n  debug         offline debug view (self-contained HTML: page bitmaps with block/reading-order/table-grid overlays, captions, diagnostics)\n  chunks        retrieval passages with heading paths and provenance, one JSON object per line (use with -chunk-budget)\n")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
@@ -321,6 +322,17 @@ func runParse(args []string) {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "owl: content_list serialization: %v\n", err)
 			os.Exit(1)
+		}
+	case "chunks":
+		// Retrieval passages, one JSON object per line (JSONL convention).
+		for _, c := range owl.Chunks(doc, owl.ChunkOptions{Budget: *chunkBudget}) {
+			line, jerr := json.Marshal(c)
+			if jerr != nil {
+				fmt.Fprintf(os.Stderr, "owl: chunk serialization: %v\n", jerr)
+				os.Exit(1)
+			}
+			data = append(data, line...)
+			data = append(data, '\n')
 		}
 	case "jsonl":
 		var buf bytes.Buffer

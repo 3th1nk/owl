@@ -54,6 +54,12 @@ func mergeCrossPage(doc *Document) {
 			}
 		}
 		if did {
+			// The surviving node now spans both locations: absorbed nodes'
+			// provenance joins the leader's (multi-entry Prov = content
+			// spanning multiple locations, per the provenance contract).
+			if lead := doc.Node(lastID); lead != nil {
+				lead.Prov = append(lead.Prov, n.Prov...)
+			}
 			absorb()
 			continue // chains: the leading node stays as lastID
 		}
