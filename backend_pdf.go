@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -89,19 +90,16 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	// PDF embedded image extraction (enabled with WithPDFMedia + ResourceStore):
 	// image Do placements (object number -> bbox) are collected per page; the
 	// second pass extracts and stores them and emits picture nodes in reading
-	// order. Same object on the same page is deduplicated (tiled watermarks record
-	// only the first placement).
+	// order. Every placement is kept here: repeated photos/signatures pasted
+	// into several table cells need their per-placement anchors, and the
+	// tiled-watermark collapse is extractPageMedia's job
+	// (maxObjectPlacementsPerPage).
 	pageMediaPlacements := make([][]mediaPlacement, len(pages))
 	mediaHook := func(pi int) func(int, [4]float64) {
 		if !opts.pdfMedia || opts.store == nil {
 			return nil
 		}
 		return func(refNum int, bbox [4]float64) {
-			for _, mp := range pageMediaPlacements[pi] {
-				if mp.refNum == refNum {
-					return
-				}
-			}
 			pageMediaPlacements[pi] = append(pageMediaPlacements[pi], mediaPlacement{refNum: refNum, bbox: bbox})
 		}
 	}
@@ -654,7 +652,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 				lineTop = page.Height - cl.Y - cl.Size*0.8
 			}
 			for ti < len(tb) && proj.sizes[pi].Height-tb[ti].Y1 <= lineTop {
-				proj.table(tb[ti])
+				proj.table(tb[ti], pageMediaNodes[pi])
 				ti++
 			}
 			for sti < len(pageStructTables[pi]) && pageStructTables[pi][sti].bbox.Y0 <= lineTop {
@@ -685,7 +683,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			}
 		}
 		for ; ti < len(tb); ti++ {
-			proj.table(tb[ti]) // tables whose top edge is below the last line
+			proj.table(tb[ti], pageMediaNodes[pi]) // tables whose top edge is below the last line
 		}
 		for sti < len(pageStructTables[pi]) {
 			proj.dataTable(pageStructTables[pi][sti].td, pageStructTables[pi][sti].bbox)
@@ -1170,9 +1168,10 @@ func stripSpacerCols(td *TableData) {
 }
 
 // table projects a ruled table: grid text is filled in order with coordinates flipped to top-left origin.
-func (p *pdfProjector) table(tb *assemble.Table) {
+func (p *pdfProjector) table(tb *assemble.Table, media []mediaNode) {
 	td := tableData(tb.Cells)
 	td.ColX = append([]float64(nil), tb.ColX...)
+	attachCellMedia(td, tb, media, p.curPage.Height)
 	id := p.doc.NewNode()
 	n := p.doc.Node(id)
 	n.Layer = LayerBody
@@ -1192,6 +1191,72 @@ func (p *pdfProjector) table(tb *assemble.Table) {
 		p.dbg.addTableGrid(p.pageNum, *n.Prov[0].BBox, tb.RowY, tb.ColX, page.Height, len(tb.Cells), len(tb.Cells[0]))
 	}
 	p.doc.AddChild(p.doc.Root, id)
+}
+
+// attachCellMedia records picture placements that fall inside ruled-table
+// cells: a placement whose center lies in the table bbox maps to its cell
+// (spans resolve to the holder cell) and the media index lands in Cell.Media,
+// giving downstream consumers the cell anchor (XLSX export). Only ruled tables
+// carry row/column geometry; structure-tree and scanned tables are skipped.
+// Placement bboxes are top-origin while the table is in bottom-left user
+// space, so the center is flipped back before the grid lookup.
+func attachCellMedia(td *TableData, tb *assemble.Table, media []mediaNode, pageH float64) {
+	if len(media) == 0 || len(tb.RowY) < 2 || len(tb.ColX) < 2 || len(td.Cells) != len(tb.RowY)-1 {
+		return
+	}
+	for _, mn := range media {
+		cx := (mn.bbox.X0 + mn.bbox.X1) / 2
+		uy := pageH - (mn.bbox.Y0+mn.bbox.Y1)/2
+		if cx < tb.X0 || cx > tb.X1 || uy > tb.RowY[0] || uy < tb.RowY[len(tb.RowY)-1] {
+			continue
+		}
+		r, c := -1, -1
+		for i := 0; i+1 < len(tb.RowY); i++ {
+			if uy <= tb.RowY[i] && uy >= tb.RowY[i+1] {
+				r = i
+				break
+			}
+		}
+		for j := 0; j+1 < len(tb.ColX); j++ {
+			if cx >= tb.ColX[j] && cx <= tb.ColX[j+1] {
+				c = j
+				break
+			}
+		}
+		if r < 0 || c < 0 {
+			continue
+		}
+		hr, hc := holderCell(tb.Cells, r, c)
+		if hr < 0 || hr >= len(td.Cells) || hc >= len(td.Cells[hr]) {
+			continue
+		}
+		cell := &td.Cells[hr][hc]
+		if !slices.Contains(cell.Media, mn.mediaIdx) {
+			cell.Media = append(cell.Media, mn.mediaIdx)
+		}
+	}
+}
+
+// holderCell resolves grid position (r, c) to its holder cell: the nearest
+// holder up-left whose span covers (r, c). Holders sit at the top-left of a
+// span with RowSpan >= 1; placeholders covered by a merge are zero values.
+func holderCell(cells [][]assemble.TableCell, r, c int) (int, int) {
+	for rr := r; rr >= 0; rr-- {
+		for cc := c; cc >= 0 && cc < len(cells[rr]); cc-- {
+			h := cells[rr][cc]
+			if h.RowSpan < 1 {
+				continue // placeholder covered by a merged span
+			}
+			cs := h.ColSpan
+			if cs < 1 {
+				cs = 1
+			}
+			if rr+h.RowSpan > r && cc+cs > c {
+				return rr, cc
+			}
+		}
+	}
+	return -1, -1
 }
 
 // altText projects /Alt text as a body node: owl does not extract PDF images,

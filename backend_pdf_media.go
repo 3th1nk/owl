@@ -35,17 +35,34 @@ type mediaNode struct {
 	bbox     Rect
 }
 
+// maxObjectPlacementsPerPage caps the kept placements of one image object on
+// one page: more repeats than this is a tiled watermark (dozens of tiles
+// covering the page), and only the first placement is recorded. Photos and
+// signatures pasted into table cells stay far below the cap and keep every
+// anchor.
+const maxObjectPlacementsPerPage = 12
+
 // extractPageMedia extracts image placements collected for one page:
 // decode/pass through, write to store, register in doc.Media, and return
 // pending payloads sorted by top edge Y0. shared maps object number -> existing
-// payload (repeated placement of the same object, e.g. a cross-page logo,
-// reuses the same Media entry).
+// payload (repeated placement of the same object, e.g. a cross-page logo or a
+// signature pasted into several cells, reuses the same Media entry while each
+// placement keeps its own node and anchor).
 func extractPageMedia(doc *Document, pdf *syntax.Document, ctx context.Context, placements []mediaPlacement, store ResourceStore, shared map[int]mediaNode, pageNum int, pageH float64) []mediaNode {
 	if store == nil || len(placements) == 0 {
 		return nil
 	}
-	var out []mediaNode
+	counts := make(map[int]int, len(placements))
 	for _, mp := range placements {
+		counts[mp.refNum]++
+	}
+	var out []mediaNode
+	first := map[int]bool{}
+	for _, mp := range placements {
+		if counts[mp.refNum] > maxObjectPlacementsPerPage && first[mp.refNum] {
+			continue
+		}
+		first[mp.refNum] = true
 		if mn, ok := shared[mp.refNum]; ok {
 			cp := mn
 			cp.pageNum, cp.bbox = pageNum, flipBBox(mp.bbox, pageH)

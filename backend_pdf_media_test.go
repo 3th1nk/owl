@@ -478,3 +478,166 @@ func TestParsePDFMediaFormImage(t *testing.T) {
 		t.Errorf("bbox mismatch: %+v", bb)
 	}
 }
+
+// buildCellMediaPDF builds a one-page PDF (612x792) with a 2x2 ruled table
+// (x 72-432, y 600-680; row 0 is the top row 640-680) and one JPEG object
+// placed 1+extra times: the first placement sits in table cell (row 0, col 1),
+// the remaining extra placements form a strip below the table at y=100. The
+// same object exercises Media sharing; extra >= maxObjectPlacementsPerPage
+// exercises the tiled-watermark collapse.
+func buildCellMediaPDF(t *testing.T, extra int) []byte {
+	t.Helper()
+	jpegBytes := buildTinyJPEG(t)
+
+	var content strings.Builder
+	content.WriteString("72 600 360 2 re f\n") // bottom edge
+	content.WriteString("72 678 360 2 re f\n") // top edge
+	content.WriteString("72 600 2 80 re f\n")  // left edge
+	content.WriteString("430 600 2 80 re f\n") // right edge
+	content.WriteString("72 638 360 2 re f\n") // middle horizontal line
+	content.WriteString("252 600 2 80 re f\n") // middle vertical line
+	content.WriteString("BT /F2 12 Tf 82 650 Td (Name Value) Tj ET\n")
+	content.WriteString("BT /F2 12 Tf 82 610 Td (alpha beta) Tj ET\n")
+	// First placement: inside cell (row 0, col 1) -- x 262-302 in (252,432), y 645-675 in (640,680).
+	content.WriteString("q 40 0 0 30 262 645 cm /Im0 Do Q\n")
+	// Extra placements: strip below the table, distinct x positions.
+	for i := 0; i < extra; i++ {
+		fmt.Fprintf(&content, "q 40 0 0 30 %d 100 cm /Im0 Do Q\n", 30+i*38)
+	}
+
+	var comp bytes.Buffer
+	zw := zlib.NewWriter(&comp)
+	zw.Write([]byte(content.String()))
+	zw.Close()
+
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.7\n")
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
+	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F2 6 0 R >> /XObject << /Im0 5 0 R >> >> /Contents 7 0 R >>`)
+	writeObj(4, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>`)
+	offsets[5] = buf.Len()
+	fmt.Fprintf(&buf, "5 0 obj\n<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n", len(jpegBytes))
+	buf.Write(jpegBytes)
+	buf.WriteString("\nendstream\nendobj\n")
+	offsets[7] = buf.Len()
+	fmt.Fprintf(&buf, "7 0 obj\n<< /Length %d /Filter /FlateDecode >>\nstream\n", comp.Len())
+	buf.Write(comp.Bytes())
+	buf.WriteString("\nendstream\nendobj\n")
+
+	xref := buf.Len()
+	buf.WriteString("xref\n0 8\n0000000000 65535 f\r\n")
+	for n := 1; n <= 7; n++ {
+		if off, ok := offsets[n]; ok {
+			fmt.Fprintf(&buf, "%010d 00000 n\r\n", off)
+		} else {
+			buf.WriteString("0000000000 65535 f\r\n")
+		}
+	}
+	buf.WriteString("trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
+	return buf.Bytes()
+}
+
+// TestParsePDFCellMediaAttribution: repeated placements of one image keep
+// per-placement anchors (strip below the table is not dropped), and the
+// placement inside a ruled table cell lands in Cell.Media of its holder cell.
+func TestParsePDFCellMediaAttribution(t *testing.T) {
+	store := &mapStore{}
+	doc, err := Parse(t.Context(), NewSource("cellimg.pdf", bytes.NewReader(buildCellMediaPDF(t, 1))),
+		WithResourceStore(store), WithPDFMedia(true))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	// One shared Media entry, one picture node per placement.
+	if len(doc.Media) != 1 {
+		t.Fatalf("Media entries = %d, want 1 (shared object)", len(doc.Media))
+	}
+	var pics []*Node
+	var table *Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelPicture {
+			pics = append(pics, n)
+		}
+		if n.Type == LabelTable {
+			table = n
+		}
+		return true
+	})
+	if len(pics) != 2 {
+		t.Fatalf("picture nodes = %d, want 2 (per-placement anchors)", len(pics))
+	}
+	// Reading order (top edge): the in-cell image (top 117) precedes the strip image (top 662).
+	inCell, strip := pics[0], pics[1]
+	if bb := inCell.Prov[0].BBox; bb.X0 != 262 || bb.X1 != 302 || bb.Y0 != 117 || bb.Y1 != 147 {
+		t.Errorf("in-cell image bbox mismatch: %+v", bb)
+	}
+	if bb := strip.Prov[0].BBox; bb.X0 != 30 || bb.X1 != 70 || bb.Y0 != 662 || bb.Y1 != 692 {
+		t.Errorf("strip image bbox mismatch: %+v", bb)
+	}
+	// The in-cell placement is attributed to holder cell (0, 1); nothing else.
+	if table == nil {
+		t.Fatal("ruled table not detected")
+	}
+	if got := table.Table.Cells[0][1].Media; len(got) != 1 || got[0] != 0 {
+		t.Errorf("cell (0,1) media = %v, want [0]", got)
+	}
+	for r := 0; r < 2; r++ {
+		for c := 0; c < 2; c++ {
+			if r == 0 && c == 1 {
+				continue
+			}
+			if got := table.Table.Cells[r][c].Media; len(got) != 0 {
+				t.Errorf("cell (%d,%d) media = %v, want empty", r, c, got)
+			}
+		}
+	}
+	// JSON round-trip keeps the field.
+	data, err := MarshalJSON(doc)
+	if err != nil {
+		t.Fatalf("MarshalJSON: %v", err)
+	}
+	if !bytes.Contains(data, []byte(`"media":[0]`)) {
+		t.Errorf("JSON output lost cell media attribution")
+	}
+}
+
+// TestParsePDFTiledWatermarkCollapse: more than maxObjectPlacementsPerPage
+// placements of one object on one page collapse to the first placement, while
+// the in-table anchor and its attribution survive.
+func TestParsePDFTiledWatermarkCollapse(t *testing.T) {
+	store := &mapStore{}
+	doc, err := Parse(t.Context(), NewSource("wm.pdf", bytes.NewReader(buildCellMediaPDF(t, maxObjectPlacementsPerPage))),
+		WithResourceStore(store), WithPDFMedia(true))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	var pics []*Node
+	var table *Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelPicture {
+			pics = append(pics, n)
+		}
+		if n.Type == LabelTable {
+			table = n
+		}
+		return true
+	})
+	if len(pics) != 1 {
+		t.Fatalf("picture nodes = %d, want 1 (tiled watermark collapse)", len(pics))
+	}
+	if bb := pics[0].Prov[0].BBox; bb.X0 != 262 || bb.Y0 != 117 {
+		t.Errorf("kept node is not the first (in-cell) placement: %+v", bb)
+	}
+	if table == nil {
+		t.Fatal("ruled table not detected")
+	}
+	if got := table.Table.Cells[0][1].Media; len(got) != 1 {
+		t.Fatalf("in-cell attribution lost under collapse: %v", got)
+	}
+}

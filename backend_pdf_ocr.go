@@ -739,7 +739,7 @@ func (p *pdfProjector) ocrBlock(b ocrBlock, iw, ih int) {
 	case b.form != nil:
 		p.formulaRegion(b.form.box, b.form.latex, iw, ih)
 	case b.table != nil:
-		p.table(b.table)
+		p.table(b.table, nil) // scanned pages extract no media: no cell attribution
 	}
 }
 

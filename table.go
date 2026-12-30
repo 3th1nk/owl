@@ -68,6 +68,7 @@ type Cell struct {
 	Links         []string     `json:"links,omitempty"`          // hyperlink targets (OOXML w:hyperlink / ODF text:a / XLSX hyperlink)
 	Comment       string       `json:"comment,omitempty"`        // comment text
 	CommentAuthor string       `json:"comment_author,omitempty"` // comment author
+	Media         []int        `json:"media,omitempty"`          // media indexes (Document.Media) of images anchored to this cell; filled by the ruled PDF table path, consumed by XLSX export for in-cell image placement
 
 	Attrs Attrs `json:"attrs,omitempty"` // format-specific supplemental info
 
