@@ -1,0 +1,38 @@
+{
+  "name": "@3th1nk/owl",
+  "version": "0.0.0",
+  "description": "Universal document parsing CLI (pure Go): PDF, DOCX, XLSX, PPTX, ODT, DOC, PPT, XLS, XLSB, OFD and images to IR JSON, Markdown, HTML or content_list; exports EPUB, DOCX and PDF; embedded OCR for scanned documents.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/3th1nk/owl.git"
+  },
+  "bin": {
+    "owl": "bin/owl.js"
+  },
+  "files": [
+    "bin",
+    "README.md"
+  ],
+  "keywords": [
+    "pdf",
+    "docx",
+    "xlsx",
+    "pptx",
+    "document-parsing",
+    "ocr",
+    "markdown",
+    "cli"
+  ],
+  "optionalDependencies": {
+    "@3th1nk/owl-darwin-arm64": "0.0.0",
+    "@3th1nk/owl-darwin-x64": "0.0.0",
+    "@3th1nk/owl-linux-arm64": "0.0.0",
+    "@3th1nk/owl-linux-x64": "0.0.0",
+    "@3th1nk/owl-win32-x64": "0.0.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  }
+}

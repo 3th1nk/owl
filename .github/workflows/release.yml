@@ -20,6 +20,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write # npm trusted publishing (OIDC) for the @3th1nk/owl packages
 
 jobs:
   build:
@@ -106,3 +107,58 @@ jobs:
             --title "owl ${{ github.ref_name }}" \
             --notes "Prebuilt owl CLI binaries; see README for install, usage, 'owl models download' and 'owl upgrade'." \
             dist/* SHA256SUMS
+
+  publish-npm:
+    # npm distribution of the CLI: a thin launcher package (@3th1nk/owl, bin
+    # `owl`) plus one prebuilt-binary package per platform under
+    # optionalDependencies, so each install downloads only its own platform
+    # (~55-70 MB; the OCR models are embedded). Published via OIDC trusted
+    # publishing like owl-view; a brand-new package cannot first-publish via
+    # OIDC (npm/cli#8544), so bootstrap each name manually once. Platform
+    # packages publish before the main package so fresh installs always find
+    # their binary.
+    needs: [build, windows-smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      # trusted publishing needs npm >= 11.5.1; pin the latest CLI explicitly
+      - run: npm install -g npm@latest
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-dist
+          path: dist
+      - name: Resolve version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            tag="${GITHUB_REF_NAME}"
+          else
+            tag="${{ inputs.tag }}"
+          fi
+          echo "ver=${tag#v}" >> "$GITHUB_OUTPUT"
+      - name: Assemble packages
+        run: node npm/build.mjs dist npm-dist "${{ steps.ver.outputs.ver }}"
+      - name: Publish
+        run: |
+          set -euo pipefail
+          publish_one() {
+            dir="$1"
+            (
+              cd "$dir"
+              spec="$(node -p "require('./package.json').name + '@' + require('./package.json').version")"
+              if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+                npm publish --dry-run
+              elif npm view "$spec" >/dev/null 2>&1; then
+                echo "$spec is already on npm — skipping publish"
+              else
+                npm publish
+              fi
+            )
+          }
+          for dir in npm-dist/owl-*-*; do publish_one "$dir"; done
+          publish_one npm-dist/owl

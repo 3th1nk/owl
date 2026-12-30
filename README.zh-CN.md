@@ -31,7 +31,15 @@ Markdown、HTML、JSON、DOCX、EPUB 与 PDF——内置纯 Go OCR 管线处理�
 
 ## 安装
 
-每个 GitHub Release 都附有预构建的 CLI 二进制（linux、macOS、Windows；amd64，linux/macOS
+**npm**（预构建二进制；每个安装只下载本平台包，约 55-70MB——OCR 模型内嵌其中）：
+
+```sh
+npm install -g @3th1nk/owl   # 或免安装直接运行：npx @3th1nk/owl
+```
+
+若 PATH 上已有其他 `owl`（例如 `go install` 所装），全局安装会因同名 bin 冲突（EEXIST）失败；请改用 `npx`，或二选一保留。
+
+每个 GitHub Release 也附有预构建的 CLI 二进制（linux、macOS、Windows；amd64，linux/macOS
 另有 arm64）：`owl-<tag>-<os>-<arch>.tar.gz`（Windows 为 `.zip`），并附 `SHA256SUMS`
 校验清单——解压后把 `owl` 放进 PATH 即可。源码安装：
 

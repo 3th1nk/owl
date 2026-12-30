@@ -40,7 +40,15 @@ English | [简体中文](README.zh-CN.md)
 
 ## Installation
 
-Prebuilt CLI binaries are attached to every GitHub Release as
+**npm** (prebuilt binaries; each install downloads only its own platform, ~55-70 MB — the OCR models are embedded in the binary):
+
+```sh
+npm install -g @3th1nk/owl   # or run without installing: npx @3th1nk/owl
+```
+
+If another `owl` already sits on your PATH (e.g. from `go install`), the global install fails with a bin conflict (EEXIST); use `npx`, or keep only one of them.
+
+Prebuilt archives are also attached to every GitHub Release as
 `owl-<tag>-<os>-<arch>.tar.gz` (windows: `.zip`) for linux, macOS and Windows
 (amd64; arm64 for linux and macOS), with a `SHA256SUMS` manifest — extract and
 put `owl` on your PATH. Otherwise:
