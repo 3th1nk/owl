@@ -26,6 +26,8 @@ type options struct {
 	pages      string            // PDF page selection expression ("1,3-5"; empty = all pages)
 	renderDPI  float64           // render DPI for rasterizing PDF scanned pages for OCR (0 = default 200)
 
+	diags *diagnosticSink // parse-event sink, wired by Parse into Document.Diagnostics
+
 	mediaSource     func(ref string) ([]byte, error) // export direction: fetch media bytes by Media.Ref; nil = read from disk path
 	pdfFontPath     string                           // CJK embedded font for PDF export (TrueType path)
 	pdfFontBoldPath string                           // CJK bold variant for PDF export (empty = bold CJK falls back to the regular font)

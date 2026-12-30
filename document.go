@@ -13,6 +13,10 @@ type Document struct {
 	Pages  []Page  `json:"pages,omitempty"` // set only for paginated formats
 	Media  []Media `json:"media,omitempty"` // metadata for images and attachments
 	Ext    Ext     `json:"ext,omitempty"`   // format-specific extensions, set only by the matching backend
+	// Diagnostics holds observable parse events (recovery attempts, OCR use,
+	// skipped or partially failed content). They are kept separate from the
+	// node tree and never appear in content exports.
+	Diagnostics []Diagnostic `json:"diagnostics,omitempty"`
 	// Styles is the document-level styles dictionary (wire artifact): cells
 	// whose format record is shared carry a StyleRef index into it. Populated
 	// by MarshalJSON when two or more cells share a format; resolved and

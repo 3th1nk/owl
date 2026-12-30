@@ -33,7 +33,9 @@ import (
 // updates the page display size (w/h and IR Page) so OCR pixel coordinates map
 // linearly back into the page in the display coordinate system. If both
 // analysis and rendering fail, it falls back to the original pageFullImage.
-func selectOCRPageImage(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions, w, h *float64, pgSize *Page) (iw, ih int, rgb []uint8, ok bool) {
+// It also returns the render degradation warnings and the analyze-mode drawing
+// statistics (nil when analysis failed), for parse diagnostics.
+func selectOCRPageImage(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions, w, h *float64, pgSize *Page) (iw, ih int, rgb []uint8, ok bool, warns map[string]int, stats *raster.PageStats) {
 	stats, aerr := raster.AnalyzePage(pdf, pageDict)
 	if aerr == nil {
 		if stats == nil || stats.Images == 0 {
@@ -41,26 +43,38 @@ func selectOCRPageImage(pdf *syntax.Document, pageDict *syntax.Dict, opts parseO
 			// resources list an image but the content stream never calls Do):
 			// keep existing pageFullImage behavior.
 			if fw, fh, fpix, fok := pageFullImage(pdf, pageDict); fok {
-				return fw, fh, fpix, true
+				return fw, fh, fpix, true, nil, stats
 			}
-			return 0, 0, nil, false
+			return 0, 0, nil, false, nil, stats
 		}
 		if stats.SimpleFullImage() {
 			if fw, fh, fpix, fok := pageFullImage(pdf, pageDict); fok {
-				return fw, fh, fpix, true
+				return fw, fh, fpix, true, nil, stats
 			}
 		}
 		pg, rerr := raster.RenderPage(pdf, pageDict, raster.Options{DPI: opts.renderDPI, Context: pdf.Context()})
 		if rerr == nil && pg != nil && pg.Image != nil {
 			*w, *h = pg.PageW, pg.PageH
 			*pgSize = Page{Width: pg.PageW, Height: pg.PageH}
-			return pg.Width, pg.Height, rgbaToRGB3(pg.Image), true
+			return pg.Width, pg.Height, rgbaToRGB3(pg.Image), true, pg.Warnings, stats
 		}
 	}
 	if fw, fh, fpix, fok := pageFullImage(pdf, pageDict); fok {
-		return fw, fh, fpix, true
+		return fw, fh, fpix, true, nil, stats
 	}
-	return 0, 0, nil, false
+	return 0, 0, nil, false, nil, stats
+}
+
+// boxToPageRect maps a pixel-coordinate layout box (x1,y1,x2,y2 in the OCR
+// image) to a page-local pt rectangle (top-left origin, y down), matching the
+// OCR table projection math.
+func boxToPageRect(box [4]float64, sx, sy float64, pageH float64) *Rect {
+	return &Rect{
+		X0: box[0] * sx,
+		X1: box[2] * sx,
+		Y0: pageH - box[3]*sy,
+		Y1: pageH - box[1]*sy,
+	}
 }
 
 // rgbaToRGB3 converts an opaque RGBA bitmap to the OCR layout (row-major HxWx3 RGB).
@@ -858,7 +872,7 @@ type scoredRegionRecognizer interface {
 // keeps the original text, so the fallback cannot fire when OCR is absent,
 // wrong or unsure. Like applyDigitalLayout this is an enhancement path: render
 // or recognition failures keep the original assembly.
-func applySelectiveOCRFallback(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions, lines []assemble.Line, pw, ph float64) []assemble.Line {
+func applySelectiveOCRFallback(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions, pageNum int, lines []assemble.Line, pw, ph float64) []assemble.Line {
 	tr, ok := opts.ocr.(TextRegionRecognizer)
 	if !ok {
 		return lines
@@ -884,6 +898,7 @@ func applySelectiveOCRFallback(pdf *syntax.Document, pageDict *syntax.Dict, opts
 	rgb := rgbaToRGB3(pg.Image)
 	sx, sy := float64(iw)/pw, float64(ih)/ph
 	dbg := os.Getenv("OWL_OCR_DEBUG") != ""
+	rescued := 0
 	for _, i := range idx {
 		ln := &lines[i]
 		text, score, reason := ocrFallbackLine(tr, sr, hasScore, iw, ih, rgb, sx, sy, *ln)
@@ -897,6 +912,11 @@ func applySelectiveOCRFallback(pdf *syntax.Document, pageDict *syntax.Dict, opts
 			fmt.Printf("[dbg] ocr fallback: %q -> %q (score %.3f)\n", ln.Text, text, score)
 		}
 		ln.Text = text
+		rescued++
+	}
+	if rescued > 0 {
+		opts.diags.addCount("pdf.ocr.line_fallback", SeverityInfo, pageNum, rescued,
+			"spans with unreliable text-layer mappings re-recognized by OCR")
 	}
 	return lines
 }

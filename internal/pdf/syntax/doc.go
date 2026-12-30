@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 )
 
 // ErrEncrypted indicates an encrypted file was opened without a password.
@@ -21,11 +22,19 @@ type Document struct {
 	encDictNum  int                 // encryption dictionary object number (skipped when decrypting)
 	ctx         context.Context     // time budget (G4); nil means never cancelled
 	objstmPairs map[int]map[int]int // ObjStm pair table cache: objstm number -> embedded object number -> in-stream offset
+	repairs     []string            // recovery actions taken at open time, for parse diagnostics
 }
 
 // Context returns the time budget injected at open time (G4); shared by content-stream
 // interpreter checkpoints and the page loop. Always non-nil.
 func (d *Document) Context() context.Context { return d.ctx }
+
+// RepairNotes returns the recovery actions taken at open time (empty for a
+// file whose cross-reference structures parsed cleanly).
+func (d *Document) RepairNotes() []string { return d.repairs }
+
+// noteRepair records one recovery action.
+func (d *Document) noteRepair(what string) { d.repairs = append(d.repairs, what) }
 
 // Open parses PDF bytes (empty password; when an encrypted file returns ErrEncrypted,
 // use OpenWithPassword instead).
@@ -60,6 +69,9 @@ func OpenWithContext(ctx context.Context, data []byte, limits Limits, password s
 	walked := doc.trailer != nil
 	if doc.trailer == nil {
 		doc.trailer = recoverTrailers(data)
+		if doc.trailer != nil {
+			doc.noteRepair("startxref chain failed; trailer recovered by byte scan")
+		}
 	}
 	if doc.trailer != nil && doc.trailer.Has("Encrypt") {
 		encRef := doc.trailer.Get("Encrypt")
@@ -74,6 +86,7 @@ func OpenWithContext(ctx context.Context, data []byte, limits Limits, password s
 				}
 			}
 			doc.cache = map[int]Object{}
+			doc.noteRepair("encryption dictionary unresolvable; object table rebuilt by scan")
 		}
 		encDict, ok := doc.Resolve(encRef).(*Dict)
 		if !ok {
@@ -133,6 +146,7 @@ func OpenWithContext(ctx context.Context, data []byte, limits Limits, password s
 		if len(doc.xref) == 0 {
 			return nil, errf("cross-reference parsing failed and repair found no objects")
 		}
+		doc.noteRepair("cross-reference missing; object table rebuilt by scan")
 		if doc.trailer == nil {
 			doc.trailer = NewDict()
 		}
@@ -167,6 +181,7 @@ func OpenWithContext(ctx context.Context, data []byte, limits Limits, password s
 		}
 		if merged > 0 {
 			doc.cache = map[int]Object{}
+			doc.noteRepair(fmt.Sprintf("object table merged %d scanned entries", merged))
 		}
 		// Fallback (same as pdf.js issue18986): if the document catalog is still unusable
 		// after recovery and merge repair (missing, or Root points to a non-Catalog), scan
@@ -176,6 +191,7 @@ func OpenWithContext(ctx context.Context, data []byte, limits Limits, password s
 				doc.trailer = NewDict()
 				doc.trailer.Set("Root", Ref{Num: rootNum})
 				doc.cache = map[int]Object{}
+				doc.noteRepair("document catalog recovered by object scan")
 			}
 		}
 		// Fallback: if Root -> Pages is still unreachable, an object stream's own pair table is
@@ -184,6 +200,7 @@ func OpenWithContext(ctx context.Context, data []byte, limits Limits, password s
 		if !pagesReachable(doc) {
 			if n := doc.reloadObjstmTables(); n > 0 {
 				doc.cache = map[int]Object{}
+				doc.noteRepair(fmt.Sprintf("object-stream pair tables reloaded (%d streams)", n))
 			}
 		}
 	}

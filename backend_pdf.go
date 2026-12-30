@@ -12,6 +12,7 @@ import (
 	"github.com/3th1nk/owl/internal/pdf/assemble"
 	"github.com/3th1nk/owl/internal/pdf/font"
 	"github.com/3th1nk/owl/internal/pdf/interpret"
+	"github.com/3th1nk/owl/internal/pdf/raster"
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
@@ -25,6 +26,9 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	pdf, err := syntax.OpenWithContext(ctx, data, syntax.DefaultLimits(), opts.password)
 	if err != nil {
 		return err
+	}
+	if notes := pdf.RepairNotes(); len(notes) > 0 {
+		opts.diags.add("pdf.xref.recovered", SeverityWarning, 0, strings.Join(notes, "; "))
 	}
 	root := pdf.Root()
 	if root == nil {
@@ -158,13 +162,13 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		w, h := pageBox(pdf, pageDict)
 		pageSizes[pi] = Page{Width: w, Height: h}
 		fonts := pageFonts(pdf, pageDict, opts)
-		glyphs, paths, ts := pageGlyphs(pdf, pageDict, fonts, opts, structData != nil, spOf, propsOf, altHook(pi), mediaHook(pi))
+		glyphs, paths, ts := pageGlyphs(pdf, pageDict, fonts, opts, pageNums[pi], structData != nil, spOf, propsOf, altHook(pi), mediaHook(pi))
 		pageTextStats[pi] = ts
 		// /ActualText replacement text is applied before annotation glyphs are merged (annotation glyphs carry no marks).
 		if structData != nil && len(structData.ActualTexts) > 0 {
 			applyActualText(glyphs, structData.ActualTexts)
 		}
-		annotTexts[pi], ag = pageAnnotations(pdf, pageDict, fonts, opts)
+		annotTexts[pi], ag = pageAnnotations(pdf, pageDict, fonts, opts, pageNums[pi])
 		glyphs = append(glyphs, ag...)
 		// OCR: scanned pages without a text layer (enabled when WithOCR is injected),
 		// plus pages whose text-layer decode is broken at page scale (WithOCR
@@ -173,16 +177,28 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		// A single full-page image takes the native pixel fast path (existing
 		// behavior); multi-image/mixed text-image/Form-wrapped image/JBIG2/JPX/
 		// rotated or cropped pages are first rasterized as a full page, then OCR'd.
-		routed := false
-		if opts.ocr != nil && len(glyphs) > 0 {
-			var reason string
-			routed, reason = pageTextLayerBroken(glyphs, pageTextStats[pi])
+		var routed bool
+		var routeReason string
+		hadText := len(glyphs) > 0
+		if opts.ocr != nil && hadText {
+			routed, routeReason = pageTextLayerBroken(glyphs, pageTextStats[pi])
 			if routed && os.Getenv("OWL_OCR_DEBUG") != "" {
-				fmt.Printf("[dbg] page routing: %s text layer (page %d, stats %+v)\n", reason, pageNums[pi], pageTextStats[pi])
+				fmt.Printf("[dbg] page routing: %s text layer (page %d, stats %+v)\n", routeReason, pageNums[pi], pageTextStats[pi])
 			}
 		}
 		if (len(glyphs) == 0 || routed) && opts.ocr != nil {
-			iw, ih, rgb, ok := selectOCRPageImage(pdf, pageDict, opts, &w, &h, &pageSizes[pi])
+			iw, ih, rgb, ok, warns, stats := selectOCRPageImage(pdf, pageDict, opts, &w, &h, &pageSizes[pi])
+			for k, n := range warns {
+				opts.diags.addCount("pdf.render.degraded", SeverityWarning, pageNums[pi], n, "rendering degradation: "+k)
+			}
+			if !hadText && !ok && stats != nil {
+				// Textless page whose pixels cannot be acquired: distinguish blank from scan.
+				if stats.Images == 0 && stats.PathPaints == 0 && stats.Annotations == 0 {
+					opts.diags.add("pdf.page.blank", SeverityInfo, pageNums[pi], "page draws no text, image or path content")
+				} else if stats.Images > 0 {
+					opts.diags.add("pdf.page.scan_no_ocr", SeverityWarning, pageNums[pi], "image content could not be rasterized for OCR")
+				}
+			}
 			// Routing requires real raster content (selectOCRPageImage): pages
 			// whose pixels would come only from substitute-font rendering are
 			// measured net-negative for recognition (corpus A/B, 3/3 worse than
@@ -205,6 +221,14 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			// no-ops exactly as it does for glyphless pages.
 			if routed && (!ok || !ocrReplacementViable(ols, glyphVisibleChars(glyphs))) {
 				routed = false
+				if !ok {
+					opts.diags.add("pdf.page.ocr_reverted", SeverityWarning, pageNums[pi],
+						"routed page has no raster content; kept native text")
+				} else {
+					opts.diags.add("pdf.page.ocr_reverted", SeverityWarning, pageNums[pi],
+						fmt.Sprintf("OCR coverage below the replacement gate (native=%d produced=%d); kept native text",
+							glyphVisibleChars(glyphs), ocrProducedChars(ols)))
+				}
 				if os.Getenv("OWL_OCR_DEBUG") != "" {
 					fmt.Printf("[dbg] page routing: kept native text (page %d, native=%d produced=%d)\n", pageNums[pi], glyphVisibleChars(glyphs), ocrProducedChars(ols))
 				}
@@ -214,6 +238,11 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 				}
 				if routed {
 					glyphs, paths = nil, nil
+					opts.diags.add("pdf.page.ocr_routed", SeverityInfo, pageNums[pi],
+						"broken text layer ("+routeReason+") replaced by whole-page OCR")
+				} else if !hadText {
+					opts.diags.add("pdf.page.ocr_scan", SeverityInfo, pageNums[pi],
+						"page has no text layer; content recognized by OCR")
 				}
 				// Layout model (WithLayout injected): region routing and reading order
 				var regions []LayoutRegion
@@ -241,6 +270,8 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 							fmt.Println("[dbg] table recognize cells", len(cells), "err", err)
 						}
 						if err != nil || len(cells) == 0 {
+							opts.diags.addLoc("pdf.table.recognition_failed", SeverityWarning, pageNums[pi],
+								boxToPageRect(r.Box, sx0, sy0, h), fmt.Sprintf("layout table region produced no grid: %v", err))
 							continue
 						}
 						rows, cols := 0, 0
@@ -307,7 +338,10 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 							fmt.Println("[dbg] formula recognize", err, len(latex), latexShort)
 						}
 						if err != nil || latex == "" {
-							continue // recognition failed: region lines stay as body fallback
+							// recognition failed: region lines stay as body fallback
+							opts.diags.addLoc("pdf.formula.recognition_failed", SeverityWarning, pageNums[pi],
+								boxToPageRect(r.Box, w/float64(iw), h/float64(ih), h), fmt.Sprintf("display formula region not recognized: %v", err))
+							continue
 						}
 						// Compatibility guard: the formula model hallucinates LaTeX unrelated to the
 						// image on too-small/truncated crops (observed "BC" -> "\frac{12}{5}=...");
@@ -318,6 +352,8 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 									if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
 										fmt.Println("[dbg] formula rejected visual:", ftext, "| recognized:", latex)
 									}
+									opts.diags.addLoc("pdf.formula.recognition_failed", SeverityWarning, pageNums[pi],
+										boxToPageRect(r.Box, w/float64(iw), h/float64(ih), h), "formula rejected by visual consistency guard; region text stays in the body flow")
 									continue
 								}
 							}
@@ -353,6 +389,17 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 				}
 			}
 		}
+		// Textless page without OCR: distinguish a blank page from a scan that
+		// needs OCR (analyze-only page walk; no bitmap produced).
+		if len(glyphs) == 0 && opts.ocr == nil {
+			if stats, aerr := raster.AnalyzePage(pdf, pageDict); aerr == nil && stats != nil {
+				if stats.Images == 0 && stats.PathPaints == 0 && stats.Annotations == 0 {
+					opts.diags.add("pdf.page.blank", SeverityInfo, pageNums[pi], "page draws no text, image or path content")
+				} else if stats.Images > 0 {
+					opts.diags.add("pdf.page.scan_no_ocr", SeverityWarning, pageNums[pi], "page has no text layer and image content; enable OCR to extract it")
+				}
+			}
+		}
 		// Routed pages reach here with nil glyph facts (OCR input secured);
 		// native assembly then no-ops exactly as it does for glyphless pages.
 		lines := assemble.GroupLinesOrdered(glyphs, pageNums[pi], w, h)
@@ -361,7 +408,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		// re-recognized from the rendered page, one crop per line; every gate
 		// keeps the original text on doubt (see applySelectiveOCRFallback).
 		if opts.ocr != nil && len(lines) > 0 {
-			lines = applySelectiveOCRFallback(pdf, pageDict, opts, lines, w, h)
+			lines = applySelectiveOCRFallback(pdf, pageDict, opts, pageNums[pi], lines, w, h)
 		}
 		// Structure-tree table lines are claimed first (>= half coverage): excluded from ruled-table detection and text flow.
 		var unclaimed []assemble.Line
@@ -1399,10 +1446,12 @@ func parseFontEncoding(pdf *syntax.Document, fd *syntax.Dict) (string, map[byte]
 // entry automatically switches by FormProvider object identity). Single-page
 // fault isolation: an interpreter panic (triggered by bad corpus content)
 // degrades to an empty page instead of failing the whole document.
-func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions, track bool, spOf func(any) int, propsOf func(any, string) *syntax.Dict, altHook func(refNum int, bbox [4]float64), mediaHook func(refNum int, bbox [4]float64)) (glyphs []interpret.Glyph, paths []interpret.Seg, ts interpret.TextStats) {
+func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions, pageNum int, track bool, spOf func(any) int, propsOf func(any, string) *syntax.Dict, altHook func(refNum int, bbox [4]float64), mediaHook func(refNum int, bbox [4]float64)) (glyphs []interpret.Glyph, paths []interpret.Seg, ts interpret.TextStats) {
 	defer func() {
 		if recover() != nil {
 			glyphs, paths, ts = nil, nil, interpret.TextStats{}
+			opts.diags.add("pdf.page.content_recovered", SeverityWarning, pageNum,
+				"content stream interpreter panic; page text degraded to empty")
 		}
 	}()
 	var content []byte
@@ -1570,7 +1619,7 @@ func xobjectProvider(pdf *syntax.Document, xoDict *syntax.Dict, pageFonts interp
 // interpreter), falling back to /Contents when there is no appearance stream.
 // If the appearance stream yields no text, fall back to /Contents (matching
 // poppler's annotation-layer extraction).
-func pageAnnotations(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions) ([]string, []interpret.Glyph) {
+func pageAnnotations(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions, pageNum int) ([]string, []interpret.Glyph) {
 	annots, ok := pdf.Resolve(pageDict.Get("Annots")).(syntax.Array)
 	if !ok {
 		return nil, nil
@@ -1588,7 +1637,7 @@ func pageAnnotations(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpre
 		case "Popup", "Link":
 			continue
 		}
-		if glyphs := annotGlyphsCTM(pdf, ann, fonts, opts); len(glyphs) > 0 {
+		if glyphs := annotGlyphsCTM(pdf, ann, fonts, opts, pageNum); len(glyphs) > 0 {
 			// AP appearance stream glyphs (already transformed to page coordinates) merge
 			// into the page geometry stream and participate by position in unified
 			// grouping and reading sort (issue16500: separate blocks prepended wrongly
@@ -1596,7 +1645,7 @@ func pageAnnotations(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpre
 			annotGlyphs = append(annotGlyphs, glyphs...)
 			continue
 		}
-		text := annotationText(pdf, ann, fonts, opts)
+		text := annotationText(pdf, ann, fonts, opts, pageNum)
 		if strings.TrimSpace(text) != "" {
 			out = append(out, text)
 		}
@@ -1607,7 +1656,7 @@ func pageAnnotations(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpre
 // annotGlyphsCTM extracts AP/N appearance stream glyphs and transforms them to
 // page coordinates (ISO 32000 12.5.5: map BBox to /Rect, including Form
 // /Matrix premultiplication).
-func annotGlyphsCTM(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.FontResolver, opts parseOptions) []interpret.Glyph {
+func annotGlyphsCTM(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.FontResolver, opts parseOptions, pageNum int) []interpret.Glyph {
 	ap, ok := pdf.Resolve(ann.Get("AP")).(*syntax.Dict)
 	if !ok {
 		return nil
@@ -1642,17 +1691,17 @@ func annotGlyphsCTM(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.Font
 			m[4]*ctm[1] + m[5]*ctm[3] + ctm[5],
 		}
 	}
-	glyphs, _ := pageGlyphsStream(pdf, n, resources, fonts, ctm)
+	glyphs, _ := pageGlyphsStream(pdf, n, resources, fonts, ctm, opts, pageNum)
 	return glyphs
 }
 
 // annotationText extracts the text of one annotation: /AP/N appearance stream first, /Contents fallback.
-func annotationText(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.FontResolver, opts parseOptions) string {
+func annotationText(pdf *syntax.Document, ann *syntax.Dict, fonts interpret.FontResolver, opts parseOptions, pageNum int) string {
 	if ap, ok := pdf.Resolve(ann.Get("AP")).(*syntax.Dict); ok {
 		n, ok := pdf.Resolve(ap.Get("N")).(*syntax.Stream)
 		if ok && n.Subtype() == "Form" {
 			resources := annResources(pdf, n, opts)
-			glyphs, _ := pageGlyphsStream(pdf, n, resources, fonts, [6]float64{1, 0, 0, 1, 0, 0})
+			glyphs, _ := pageGlyphsStream(pdf, n, resources, fonts, [6]float64{1, 0, 0, 1, 0, 0}, opts, pageNum)
 			var lines []string
 			for _, g := range glyphs {
 				if strings.TrimSpace(g.Text) != "" {
@@ -1807,11 +1856,13 @@ func parseWArray(pdf *syntax.Document, v syntax.Object) []font.WidthEntry {
 }
 
 // pageGlyphsStream interprets an arbitrary Form XObject stream.
-func pageGlyphsStream(pdf *syntax.Document, stm *syntax.Stream, resources interpret.FontResolver, fallback interpret.FontResolver, initialCTM [6]float64) (glyphs []interpret.Glyph, paths []interpret.Seg) {
+func pageGlyphsStream(pdf *syntax.Document, stm *syntax.Stream, resources interpret.FontResolver, fallback interpret.FontResolver, initialCTM [6]float64, opts parseOptions, pageNum int) (glyphs []interpret.Glyph, paths []interpret.Seg) {
 	// Same as pageGlyphs: single-page fault isolation for appearance stream interpretation.
 	defer func() {
 		if recover() != nil {
 			glyphs, paths = nil, nil
+			opts.diags.add("pdf.page.xobject_recovered", SeverityWarning, pageNum,
+				"form XObject interpreter panic; its text degraded to empty")
 		}
 	}()
 	content := pdf.ReadStreamData(stm)

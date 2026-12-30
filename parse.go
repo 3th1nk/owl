@@ -28,6 +28,7 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	for _, opt := range opts {
 		opt(&o)
 	}
+	o.diags = &diagnosticSink{}
 	// Media root (WithMediaDir): the library manages per-document isolated
 	// subdirectories. An explicit WithResourceStore takes precedence (advanced
 	// escape hatch; naming is the implementer's responsibility).
@@ -108,6 +109,7 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	if err != nil {
 		return nil, err
 	}
+	doc.Diagnostics = o.diags.list()
 	return doc, nil
 }
 

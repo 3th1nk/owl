@@ -139,6 +139,38 @@ shapes carry `page` + `bbox` from their `a:xfrm` (mapped through enclosing
 group child-space transforms; placeholder geometry inherited from the
 layout/master is not resolved, and rotation is not applied).
 
+## Diagnostics
+
+`Document.Diagnostics` holds observable parse events: skipped content,
+recovery attempts, OCR use, and partial failures. They describe the parse
+process, are kept separate from the node tree, and never appear in content
+exports (`text`, `md`, `html`, `content_list`, `jsonl`). The field is omitted
+when a parse produced no events (clean digital documents emit nothing).
+Event-based by design: scores or confidence values are out of scope.
+
+Each event carries `code` (stable dotted identifier below), `severity`
+(`info` — observable outcome with complete extraction; `warning` —
+degradation, recovery, or potentially incomplete content), `page` (1-based,
+omitted for document-level events), optional `loc` (page-local pt rectangle,
+top-left origin), optional `count` (aggregate size, e.g. rescued spans), and
+a human-readable English `message`. The code set is additive-only: new codes
+may appear at any time, existing codes are not repurposed.
+
+| Code | Severity | Meaning |
+|---|---|---|
+| `pdf.xref.recovered` | warning | Cross-reference damage was repaired at open time (byte-scan rebuild, entry merge, catalog recovery) |
+| `pdf.page.content_recovered` | warning | Content-stream interpreter panic; the page's text degraded to empty |
+| `pdf.page.xobject_recovered` | warning | Form XObject (appearance stream) interpreter panic; its text degraded to empty |
+| `pdf.page.blank` | info | Page draws no text, image, or path content |
+| `pdf.page.scan_no_ocr` | warning | Textless page with image content and no usable pixels for OCR (OCR disabled, or rasterization failed) |
+| `pdf.page.ocr_scan` | info | Textless page recognized by OCR |
+| `pdf.page.ocr_routed` | info | Demonstrably broken text layer replaced by whole-page OCR (message carries the decode-layer evidence class) |
+| `pdf.page.ocr_reverted` | warning | Routed page kept its native text (no raster content, or recognition below the replacement gate) |
+| `pdf.ocr.line_fallback` | info | Per-page aggregate: spans with unreliable Unicode mappings re-recognized by selective OCR (`count` = spans) |
+| `pdf.table.recognition_failed` | warning | Layout-model table region produced no grid; region text stays in the body flow |
+| `pdf.formula.recognition_failed` | warning | Display formula region not recognized (or rejected by the visual consistency guard); region text stays in the body flow |
+| `pdf.render.degraded` | warning | Rasterization degraded an item while rendering for OCR (`count` = occurrences; message names the item) |
+
 ## Attrs key space
 
 `Attrs` is `map[string]any` with dotted namespaced keys; **the key namespace
