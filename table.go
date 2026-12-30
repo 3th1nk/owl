@@ -6,6 +6,12 @@ type TableData struct {
 	Rows  int      `json:"rows"` // logical row count (including header)
 	Cols  int      `json:"cols"` // logical column count
 	Cells [][]Cell `json:"cells"`
+	// ColX holds the column boundary x positions in page-local pt (ascending,
+	// len = Cols+1) for digital paths that know their geometry (ruled and
+	// borderless detection). It feeds cross-page continuation alignment
+	// checks; paths without column geometry (OCR structure recognition,
+	// structure trees) leave it nil.
+	ColX []float64 `json:"colx,omitempty"`
 }
 
 // Border is a single edge border of a cell; line styles align with OOXML

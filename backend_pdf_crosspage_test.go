@@ -269,3 +269,36 @@ func TestCrossPageTableMerge(t *testing.T) {
 		t.Errorf("orphan nodes remain: walk %d vs pool %d", count, len(doc.Nodes))
 	}
 }
+
+// TestCrossPageTableColXGuard: continued tables with aligned column
+// boundaries merge; boundary misalignment beyond 3pt rejects the merge (two
+// independent same-column-count tables must not fuse).
+func TestCrossPageTableColXGuard(t *testing.T) {
+	doc := &Document{Schema: SchemaVersion, Root: 0, Pages: []Page{{Width: 612, Height: 792}, {Width: 612, Height: 792}}}
+	doc.newRoot()
+	build := func(colx []float64, page int) NodeID {
+		t.Helper()
+		n := doc.NewNode()
+		doc.Node(n).Type = LabelTable
+		doc.Node(n).Layer = LayerBody
+		doc.Node(n).Table = &TableData{
+			Rows: 2, Cols: 2, ColX: colx,
+			Cells: [][]Cell{{{Text: "A1"}, {Text: "B1"}}, {{Text: "A2"}, {Text: "B2"}}},
+		}
+		doc.Node(n).Prov = []Provenance{{Page: page}}
+		doc.AddChild(doc.Root, n)
+		return n
+	}
+	// Lead page 1, next page 2 with aligned boundaries: merges.
+	lead := build([]float64{72, 300, 528}, 1)
+	next := build([]float64{72, 300.5, 528}, 2)
+	if !mergeContinuedTable(doc.Node(lead), doc.Node(next)) {
+		t.Errorf("aligned continuation rejected")
+	}
+	// Fresh pair with misaligned internal boundary: rejected.
+	lead2 := build([]float64{72, 300, 528}, 1)
+	next2 := build([]float64{72, 380, 528}, 2)
+	if mergeContinuedTable(doc.Node(lead2), doc.Node(next2)) {
+		t.Errorf("misaligned columns merged")
+	}
+}

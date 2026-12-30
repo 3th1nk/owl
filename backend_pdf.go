@@ -1172,6 +1172,7 @@ func stripSpacerCols(td *TableData) {
 // table projects a ruled table: grid text is filled in order with coordinates flipped to top-left origin.
 func (p *pdfProjector) table(tb *assemble.Table) {
 	td := tableData(tb.Cells)
+	td.ColX = append([]float64(nil), tb.ColX...)
 	id := p.doc.NewNode()
 	n := p.doc.Node(id)
 	n.Layer = LayerBody

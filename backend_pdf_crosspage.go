@@ -7,6 +7,7 @@ package owl
 // project LabelText body nodes with per-node provenance).
 
 import (
+	"math"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -164,6 +165,11 @@ func hasLetter(text string) bool {
 // like one continued table: same column count and uninterrupted adjacency. A
 // repeated header row (cells equal to the leading table's first row) is
 // dropped, and the appended cells' stale source coordinates are cleared.
+// colAlignTol is the column-boundary alignment tolerance for cross-page
+// table continuation: continued tables render at the same margins, so their
+// internal column boundaries should coincide within a few points.
+const colAlignTol = 3.0
+
 func mergeContinuedTable(lead, next *Node) bool {
 	if lead == nil || next == nil || !tableCandidate(lead) || !tableCandidate(next) {
 		return false
@@ -171,6 +177,16 @@ func mergeContinuedTable(lead, next *Node) bool {
 	at, bt := lead.Table, next.Table
 	if at.Cols == 0 || at.Cols != bt.Cols {
 		return false
+	}
+	// Column-geometry alignment: a continued table renders at the same
+	// margins, so internal column boundaries must line up within 3pt. Paths
+	// without column geometry (nil ColX) skip this check.
+	if len(at.ColX) == at.Cols+1 && len(bt.ColX) == bt.Cols+1 {
+		for c := 1; c < at.Cols; c++ {
+			if math.Abs(at.ColX[c]-bt.ColX[c]) > colAlignTol {
+				return false
+			}
+		}
 	}
 	rows := bt.Cells
 	if len(rows) > 0 && firstRowRepeated(at.Cells[0], rows[0]) {

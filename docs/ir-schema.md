@@ -121,6 +121,15 @@ content). In the IR JSON projection a cell whose format record is shared
 carries `style_ref` instead of the inline `style`/`number_format` pair —
 see [Styles dictionary](#styles-dictionary).
 
+`ColX` (optional) holds the column boundary x positions in page-local pt
+(ascending, len = Cols+1) for digital paths that know their geometry (ruled
+and borderless detection); it feeds cross-page continuation alignment checks.
+Header flags: the structure-tree path marks /TH cells; XLSX, DOCX, HTML,
+CSV and Markdown use the first-row/repeat-header conventions; digital PDF
+tables (ruled and borderless) mark leading rows by the first-row-text rule
+(all non-empty first-row cells textual) extended by consecutive
+bold-majority rows.
+
 ## Media and MediaRef
 
 `Media` holds metadata only: `ref` (external storage location returned by a
