@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/3th1nk/owl/internal/pdf/assemble"
 )
 
 // buildHeadingSignalsPDF builds a single page with an 18pt big title (font-size
@@ -95,5 +97,20 @@ func TestPDFHeadingSignals(t *testing.T) {
 	})
 	if titleNode == nil || titleNode.Text != "Big Title" {
 		t.Errorf("document title should be Big Title; got: %+v", titleNode)
+	}
+}
+
+// lineHasHeadingMark gates struct-tree heading lines out of table input
+// (heading marks survive table consumption; tagged-corpus batch).
+func TestLineHasHeadingMark(t *testing.T) {
+	marks := map[int64]bool{1<<32 | 7: true, 2<<32 | 3: true}
+	if !lineHasHeadingMark(assemble.Line{Marks: map[int64]int{1<<32 | 7: 5, 1<<32 | 9: 2}}, marks) {
+		t.Errorf("heading mark not detected")
+	}
+	if lineHasHeadingMark(assemble.Line{Marks: map[int64]int{1<<32 | 9: 7}}, marks) {
+		t.Errorf("non-heading mark misdetected")
+	}
+	if lineHasHeadingMark(assemble.Line{}, marks) {
+		t.Errorf("empty marks misdetected")
 	}
 }

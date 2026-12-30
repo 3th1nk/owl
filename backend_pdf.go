@@ -132,6 +132,19 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			}
 		}
 	}
+	// Structure-tree heading marks: lines carrying an H-role key stay out of
+	// ruled/stream table input and in the text flow (mirroring the struct-table
+	// row exclusion: heading node + table without its heading row), so
+	// ApplyStructLevels can promote them instead of losing them to table
+	// detection (arXiv/LO tagged corpus: contract-table headings were consumed
+	// by ruled tables and never reached classification).
+	var headingMarks map[int64]bool
+	if structData != nil && len(structData.Headings) > 0 {
+		headingMarks = make(map[int64]bool, len(structData.Headings))
+		for k := range structData.Headings {
+			headingMarks[k] = true
+		}
+	}
 
 	// First pass: interpret content streams page by page, group line facts, and detect ruled tables.
 	var allLines [][]assemble.Line
@@ -429,7 +442,27 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		} else {
 			unclaimed = lines
 		}
-		pageTables[pi], consumed[pi] = assemble.DetectTables(paths, glyphs, unclaimed, w, h)
+		detect := unclaimed
+		var detectIdx []int
+		if headingMarks != nil {
+			detect = make([]assemble.Line, 0, len(unclaimed))
+			detectIdx = make([]int, 0, len(unclaimed))
+			for i, ln := range unclaimed {
+				if lineHasHeadingMark(ln, headingMarks) {
+					continue
+				}
+				detectIdx = append(detectIdx, i)
+				detect = append(detect, ln)
+			}
+		}
+		pageTables[pi], consumed[pi] = assemble.DetectTables(paths, glyphs, detect, w, h)
+		if detectIdx != nil {
+			mapped := make(map[int]bool, len(unclaimed))
+			for i, c := range consumed[pi] {
+				mapped[detectIdx[i]] = c
+			}
+			consumed[pi] = mapped
+		}
 		// Borderless tables (stream alignment): run column-alignment detection on lines
 		// not consumed by ruled tables (conservative guards in assemble/tables_stream.go;
 		// semantic changes are batched).
@@ -680,6 +713,17 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	// produced picture nodes) and table titles (always on; metadata only, body flow unchanged).
 	associateCaptions(doc)
 	return nil
+}
+
+// lineHasHeadingMark reports whether any of the line's marks carries a
+// structure-tree heading level.
+func lineHasHeadingMark(ln assemble.Line, headingMarks map[int64]bool) bool {
+	for k := range ln.Marks {
+		if headingMarks[k] {
+			return true
+		}
+	}
+	return false
 }
 
 // parsePageSpec parses a page selection expression "1,3-5" (1-based original
