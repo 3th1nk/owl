@@ -14,107 +14,99 @@ known boundaries and evaluation methodology live in
 - Competitor-informed, spec-backed behavior; measured results over claims.
 - Minimal public API: the root package plus the optional `ocr` subpackage.
 
-## Proposed milestones
+## Progress through December 2026
 
-The first two milestones prioritize a common workflow for Go applications and
-CLI users. A caller should be able to tell what was extracted, split it into
-useful passages and trace each passage back to the source. The order reflects
-dependencies. Work on parsing quality can continue throughout.
+The first roadmap covered five areas. See [formats](docs/formats.md),
+[IR contracts](docs/ir-schema.md) and [RAG examples](docs/rag.md) for usage.
 
-### 1. Make incomplete extraction visible
+| Area | Delivered | Remaining work |
+|---|---|---|
+| Reliability | Diagnostics, inspection, offline PDF debug view, region extraction, JSONL, CSV/TSV and optional GFM | Exercise combinations across backends |
+| Retrieval | Heading-aware chunks, configurable counting, overlap, repeated table headers, oversized markers and block-level Markdown source maps | Measure retrieval and citation accuracy |
+| Document quality | Heading improvements, digital table evaluation, header recognition, cross-page checks and OCR region crops | Improve precision, complex layouts and forms |
+| Collections | MSG and ZIP input, opt-in attachment recursion, XLSX export with merged cells and images | Incremental processing, batch execution and more attachment sources |
+| Integrations | CLI distribution, retrieval examples and structural evaluation | Compatibility fixtures and public API review |
 
-- Report skipped content, recovery attempts, OCR use and partial failures with
-  machine-readable reason codes and locations. Distinguish a blank page from
-  a scan that needs OCR. Start with observable events before considering scores.
-- Add an offline PDF debug view showing block boundaries, reading order, table
-  cells, captions and warnings over the rendered page. Support extraction by
-  page region using the same coordinates.
-- Offer lightweight inspection of format, metadata, encryption, attachments and
-  page, sheet or slide counts where available without full parsing or OCR.
-- Complement whole-document `json` and `content_list` with JSONL so large
-  exports can be consumed one record at a time. Reuse the line framing from
-  the `owl-table` evaluation sink. Add CSV/TSV for individual tables.
-- Document why Markdown embeds all tables as HTML, including simple tables.
-  Evaluate opt-in GFM only where it preserves table semantics.
+## Next milestones
 
-**Acceptance check.** On a mixed PDF with a blank page, a scan and a damaged
-page, verify the extracted text and each page's reported outcome with OCR both
-enabled and disabled. Check that diagnostics stay separate from exported content.
+Start with shared correctness checks. Performance, extraction and retrieval
+experiments can then proceed independently. These priorities favor validating
+existing workflows before expanding the public API.
 
-### 2. Make passages traceable to the source
+### A. Validate the IR across workflows
 
-Before implementation, compare API alternatives
-for chunking and source mapping. Record the smallest public surface that
-supports both workflows and the trade-offs behind that choice.
+- Build a test-only validator for node identity, reachability, acyclic trees,
+  reciprocal links, media indexes, cell spans and source locations. Run it on
+  parsed, sliced and JSON round-tripped documents.
+- Check actual content across workflows. Trace a quoted PDF passage through
+  Markdown and chunking, compare spreadsheet cells after slicing and verify
+  image placement in XLSX exported from a PDF table.
+- Exercise cancellation and shared resource limits across document collections.
+  Check mixed PDFs with and without OCR, including blank, scanned and damaged
+  pages. Keep diagnostics separate from content exports.
 
-- Build retrieval chunks from the [IR](docs/ir-schema.md). Keep sheet and slide
-  slices for lazy loading. Respect section boundaries, carry heading paths and
-  keep captions with their figures or tables. Support character budgets and
-  caller-supplied token counting.
-- Split oversized tables at row boundaries and repeat headers. Define how to
-  report a single row that exceeds the budget. Preserve original node references
-  and distinguish repeated context from source content.
-- Map Markdown output ranges and chunks to all contributing source locations.
-  Use page rectangles, sheet ranges, document anchors, DOM paths or line ranges
-  where available. Document offset units and gaps in backend coverage.
+### B. Measure performance and scale on Linux
 
-**Acceptance check.** Trace a paragraph spanning two PDF pages to both regions,
-an exported spreadsheet value to its cell and a split table row to its original
-header. Verify that removing repeated context reconstructs the source rows in
-order without omissions or duplicates.
+- Establish reproducible baselines for digital and scanned PDFs, large Office
+  files, archives and concurrent batches. Measure elapsed and CPU time, peak
+  RSS, allocations, GC cycles, time to first result, throughput and cancellation
+  latency. Separate OCR model startup from reuse.
+- Use memory profiles to prioritize incremental XLSX row or PDF page processing.
+  JSONL supports sequential consumption while parsing still reads the input
+  in full. Compare incremental output with whole-document results and document
+  lookahead for cross-page merges.
+- Evaluate bounded batch concurrency and progress reporting under load.
 
-### 3. Improve complex document extraction
+### C. Improve extraction quality
 
-- Prioritize heading recall and reading order around columns, figures and
-  captions. Adjudicate disagreements between extractors against annotated pages.
-- Evaluate borderless tables, multi-level headers and cross-page continuations
-  separately for digital and scanned inputs. Check cell text and header
-  associations alongside structural similarity.
-- Extract explicit form fields and checkbox states first. Evaluate inferred
+- On the [heading benchmarks](docs/benchmarks.md), the new arXiv sample met
+  both targets at 87.6% coverage and 99.3% exact-level agreement. The original
+  sample differs. On the same 113 re-rendered tagged PDFs, F1 rose from 80.4
+  to 81.0 with 87.7% recall and 75.3% precision. Target F1 of 85 by improving
+  precision while monitoring recall.
+- Publish a digital PDF table baseline separate from scans. Cover ruled,
+  borderless, multi-level, illustrated and continued tables. Measure detection,
+  content and structure TEDS, header accuracy, cell assignment, spans and
+  continuation accuracy. Verify exported XLSX values and image associations.
+- Adjudicate reading order around columns, captions and figures on annotated
+  pages. Evaluate orientation and deskew separately. Compare inline and
+  display formula errors, CPU latency and peak memory across model profiles.
+- Start with explicit PDF form fields and checkbox states. Evaluate inferred
   key-value pairs separately on labeled forms.
-- Measure orientation correction and deskewing independently. For the existing
-  optional formula profile, analyze inline and display errors, CPU latency and
-  peak memory alongside formula accuracy.
 
-**Candidate targets.** On the [published heading corpora](docs/benchmarks.md),
-raise arXiv heading coverage without a layout model from 76.4% to at least 85%
-while retaining at least 98% exact-level agreement (baseline 98.8%). Aim for
-tagged-PDF heading F1 of 85 or higher from 71.7. These targets are unvalidated.
-(2026-12-30 first batch on a fresh arXiv sample: coverage 87.6% / exact-level
-agreement 99.3% — both arXiv targets met on that sample; tagged F1 80.4 from
-75.3 on the re-rendered corpus, 85 still open. See the refreshed rows in
-benchmarks.md.)
+### D. Measure retrieval and conversion quality
 
-### 4. Handle document collections and large inputs
+- Extend structural checks in `tools/rag-eval` with an offline retrieval
+  experiment. Compare fixed-size, recursive, heading-based and structure-aware
+  chunking with identical source content, queries and retrieval settings.
+  Keep embeddings and indexing in evaluation tools or consuming applications.
+- Report Recall@5 and @10, MRR, nDCG, citation accuracy, split answers and
+  table-answer completeness. Verify that repeated context can be removed
+  without losing source rows. Use the results to decide whether finer-grained
+  source maps justify new API surface.
+- Check content fidelity after export and reparse. Track text, table structure,
+  ambiguous identifiers and media separately. XLSX currently writes cell text
+  verbatim and retains source references in the IR.
 
-- Extend attachment listing to opt-in recursive extraction for email, PDF and
-  embedded Office documents. Preserve parent paths and share depth, file-count,
-  expanded-byte and time limits across the entire task. Prioritize MSG and ZIP
-  when expanding container support.
-- Explore incremental page, sheet and row processing with cancellation, progress
-  and bounded batch concurrency. Document how much lookahead cross-page merges
-  need and which results require the whole document.
-- Export extracted tables to XLSX with headers, spans and source references.
-  Preserve ambiguous numbers and identifiers as text. (Shipped 2026-12-30 as a
-  data-layer projection: one sheet per table, cell text verbatim as inline
-  strings, span merges, wrapText for multi-line cells, deterministic bytes —
-  source references stay in the IR, and numbers are never coerced. Ruled-PDF
-  cell media places images back into their cells via the new `Cell.Media`
-  attribution. Numeric typing, styling and nested-table serialization stay
-  out, matching the CSV caliber.)
+### E. Extend conversion and attachment support
 
-**Acceptance check.** Test nested attachments against shared limits, including
-early cancellation. Measure peak memory and time to first output on Linux as
-input size grows. Compare incremental content with full-document extraction.
+- Evaluate searchable PDF export for scans using the original page image and
+  an invisible text layer. Verify visual fidelity, selection geometry, search
+  and copy order on rotated and multilingual pages.
+- Extend opt-in recursive parsing to PDF embedded files and Office packages.
+  Preserve source paths and apply shared task budgets.
+- Explore chart data, revision views, Markdown front matter and self-contained
+  HTML where representative documents demonstrate a need.
 
-### 5. Stabilize integrations for v1.0
+### F. Prepare for v1.0
 
-- Publish compatibility expectations for IR JSON, CLI output, diagnostics and
-  exit codes. Verify them with fixtures from earlier releases.
-- Provide examples for filtering the IR, exporting sections and preparing
-  retrieval data. Evaluate Python, Node.js and agent integrations through the
-  CLI before expanding the Go API. Keep embeddings, indexing and model-driven
-  summarization in consuming applications.
+- Review exported symbols and document compatibility for IR JSON, CLI output,
+  diagnostics and exit codes. Test fixtures from earlier releases.
+- Document OCR model lifetime, reuse and concurrency. Publish Linux resource
+  baselines and end-to-end examples for major formats, including IR filtering
+  and section export.
+- Evaluate Python, Node.js and agent workflows through the CLI before adding
+  bindings. Keep the root package and optional OCR package small.
 
 ## Current focus
 

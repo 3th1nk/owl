@@ -113,9 +113,6 @@ func writeCFB(t *testing.T, rootChildren []cfbNode) []byte {
 	}
 	dirStart := alloc(dirData)
 	entries[0].start = dirStart // the root's stream is the directory chain
-	if len(dirData) >= 128 {
-		t.Logf("dir[0] hex: % x", dirData[:128])
-	}
 
 	D := 0 // total sectors: each run contributes its own count
 	for _, r := range runs {
