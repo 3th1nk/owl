@@ -52,7 +52,7 @@ fresh corpora:
 | Corpus | Metric | owl | Note |
 |---|---|---|---|
 | arXiv, NEW 150-paper sample (2026-12-30 fetch) / 3346 bookmark-truth headings | coverage / exact-level agreement | **87.6% / 99.3%** | different sample than the 76.4% row above (the sampler takes most-recent submissions); includes the tagged-PDF/heading fixes |
-| LibreOffice tagged PDFs, re-rendered 113 docs, DOCX-source GT (138 headings) | recall / precision / F1 | **87.7% / 74.2% / 80.4** | DOCX-source GT identical to the 111-doc row; LO render regenerated (version drift), so recall movement reflects owl changes plus render drift |
+| LibreOffice tagged PDFs, re-rendered 113 docs, DOCX-source GT (138 headings) | recall / precision / F1 | **87.7% / 75.3% / 81.0** | DOCX-source GT identical to the 111-doc row; LO render regenerated (version drift), so recall movement reflects owl changes plus render drift. 2026-12-31: orphan-ordinal guard (bare "1."/"2." lines are clause numbers, not headings; precision 74.2 -> 75.3, F1 80.4 -> 81.0; arXiv coverage unchanged 87.6%) |
 | pdf.js full corpus, 1133 files / 341 bookmark-truth headings | coverage / exact-level agreement | **51.4% / 100%** | new regression guard; misses concentrate in image-bound chapter pages (no-OCR arm), exact agreement 100% |
 
 Batch notes: the outlier-boundary fix restored level pairing for split
