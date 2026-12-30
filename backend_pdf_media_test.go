@@ -486,6 +486,16 @@ func TestParsePDFMediaFormImage(t *testing.T) {
 // same object exercises Media sharing; extra >= maxObjectPlacementsPerPage
 // exercises the tiled-watermark collapse.
 func buildCellMediaPDF(t *testing.T, extra int) []byte {
+	mats := []string{"40 0 0 30 262 645"}
+	for i := 0; i < extra; i++ {
+		mats = append(mats, fmt.Sprintf("40 0 0 30 %d 100", 30+i*38))
+	}
+	return buildTableImagePDF(t, mats)
+}
+
+// buildTableImagePDF builds the ruled-table page with the given image
+// placement matrices (cm operands for the single /Im0 object).
+func buildTableImagePDF(t *testing.T, mats []string) []byte {
 	t.Helper()
 	jpegBytes := buildTinyJPEG(t)
 
@@ -498,11 +508,8 @@ func buildCellMediaPDF(t *testing.T, extra int) []byte {
 	content.WriteString("252 600 2 80 re f\n") // middle vertical line
 	content.WriteString("BT /F2 12 Tf 82 650 Td (Name Value) Tj ET\n")
 	content.WriteString("BT /F2 12 Tf 82 610 Td (alpha beta) Tj ET\n")
-	// First placement: inside cell (row 0, col 1) -- x 262-302 in (252,432), y 645-675 in (640,680).
-	content.WriteString("q 40 0 0 30 262 645 cm /Im0 Do Q\n")
-	// Extra placements: strip below the table, distinct x positions.
-	for i := 0; i < extra; i++ {
-		fmt.Fprintf(&content, "q 40 0 0 30 %d 100 cm /Im0 Do Q\n", 30+i*38)
+	for _, m := range mats {
+		content.WriteString("q " + m + " cm /Im0 Do Q\n")
 	}
 
 	var comp bytes.Buffer
@@ -683,6 +690,56 @@ func pictureCount(t *testing.T, data []byte) int {
 		return true
 	})
 	return n
+}
+
+// TestParsePDFCellMediaOversizeSkipped: an image larger than its holder cell
+// (span-extended) crosses cells or the table edge -- the center cell must not
+// own it, so no Cell.Media attribution happens while the picture node stays.
+func TestParsePDFCellMediaOversizeSkipped(t *testing.T) {
+	store := &mapStore{}
+	// 260x50 placement at (240,645)-(500,695): center (370,670) falls in cell
+	// (row 0, col 1) (180x40), but both dimensions exceed the cell.
+	doc, err := Parse(t.Context(), NewSource("oversize.pdf", bytes.NewReader(buildTableImagePDF(t, []string{"260 0 0 50 240 645"}))),
+		WithResourceStore(store), WithPDFMedia(true))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	var table *Node
+	var pics int
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelPicture {
+			pics++
+		}
+		if n.Type == LabelTable {
+			table = n
+		}
+		return true
+	})
+	if pics != 1 || table == nil {
+		t.Fatalf("pics = %d, table found = %v; want picture kept and table detected", pics, table != nil)
+	}
+	for r, row := range table.Table.Cells {
+		for c, cell := range row {
+			if len(cell.Media) != 0 {
+				t.Errorf("oversize image attributed to cell (%d,%d): %v", r, c, cell.Media)
+			}
+		}
+	}
+	// An image that fits its cell still attributes (guard is size-only).
+	doc2, err := Parse(t.Context(), NewSource("fit.pdf", bytes.NewReader(buildTableImagePDF(t, []string{"60 0 0 30 300 645"}))),
+		WithResourceStore(&mapStore{}), WithPDFMedia(true))
+	if err != nil {
+		t.Fatalf("Parse fit: %v", err)
+	}
+	Walk(doc2, func(n *Node) bool {
+		if n.Type != LabelTable {
+			return true
+		}
+		if got := n.Table.Cells[0][1].Media; len(got) != 1 {
+			t.Errorf("fitting image not attributed to cell (0,1): %v", got)
+		}
+		return false
+	})
 }
 
 // TestParsePDFWatermarkTransparencyCollapse: semi-transparent placements are

@@ -1196,10 +1196,14 @@ func (p *pdfProjector) table(tb *assemble.Table, media []mediaNode) {
 // attachCellMedia records picture placements that fall inside ruled-table
 // cells: a placement whose center lies in the table bbox maps to its cell
 // (spans resolve to the holder cell) and the media index lands in Cell.Media,
-// giving downstream consumers the cell anchor (XLSX export). Only ruled tables
-// carry row/column geometry; structure-tree and scanned tables are skipped.
-// Placement bboxes are top-origin while the table is in bottom-left user
-// space, so the center is flipped back before the grid lookup.
+// giving downstream consumers the cell anchor (XLSX export). A placement
+// larger than its holder cell (span-extended rectangle) is skipped: it crosses
+// cells or sticks out of the table, and the center cell must not own it
+// (pasted photos and signatures fit inside their cell; oversized images are
+// watermarks, banners or decorations). Only ruled tables carry row/column
+// geometry; structure-tree and scanned tables are skipped. Placement bboxes
+// are top-origin while the table is in bottom-left user space, so the center
+// is flipped back before the grid lookup.
 func attachCellMedia(td *TableData, tb *assemble.Table, media []mediaNode, pageH float64) {
 	if len(media) == 0 || len(tb.RowY) < 2 || len(tb.ColX) < 2 || len(td.Cells) != len(tb.RowY)-1 {
 		return
@@ -1228,6 +1232,25 @@ func attachCellMedia(td *TableData, tb *assemble.Table, media []mediaNode, pageH
 		}
 		hr, hc := holderCell(tb.Cells, r, c)
 		if hr < 0 || hr >= len(td.Cells) || hc >= len(td.Cells[hr]) {
+			continue
+		}
+		// Oversize guard: the image must fit its holder cell's span rectangle,
+		// else it crosses cells or sticks out of the table and the center cell
+		// must not own it (pasted photos and signatures fit their cell;
+		// oversized ones are watermarks, banners or decorations). Cell height
+		// comes straight from the descending RowY (user space, bottom-left
+		// origin); the image bbox is top-origin but its extents are
+		// orientation-free.
+		rs, cs := tb.Cells[hr][hc].RowSpan, tb.Cells[hr][hc].ColSpan
+		if rs < 1 {
+			rs = 1
+		}
+		if cs < 1 {
+			cs = 1
+		}
+		cellW := tb.ColX[min(hc+cs, len(tb.ColX)-1)] - tb.ColX[hc]
+		cellH := tb.RowY[hr] - tb.RowY[min(hr+rs, len(tb.RowY)-1)]
+		if mn.bbox.X1-mn.bbox.X0 > cellW || mn.bbox.Y1-mn.bbox.Y0 > cellH {
 			continue
 		}
 		cell := &td.Cells[hr][hc]
