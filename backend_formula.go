@@ -10,7 +10,6 @@ package owl
 
 import (
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -80,7 +79,7 @@ func ocrInlineFormula(c inlineFormulaCtx) int {
 			continue
 		}
 		if !formulaConsistent(ftext, latex) {
-			if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+			if layoutDebugEnabled {
 				fmt.Println("[dbg] inline formula rejected visual:", ftext, "| recognized:", latex)
 			}
 			continue

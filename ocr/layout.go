@@ -25,6 +25,14 @@ import (
 	"github.com/3th1nk/owl/internal/ocr/infer"
 )
 
+// Debug environment switches, read once at package init (same rationale as
+// the root package's switches: process-wide decision, one initialization
+// read instead of per-call lookups).
+var (
+	layoutDebugEnabled = os.Getenv("OWL_LAYOUT_DEBUG") != ""
+	layoutDumpPath     = os.Getenv("OWL_LAYOUT_DUMP")
+)
+
 // layout lazily compiles the layout model (loaded from external directory).
 func (e *Engine) layout() (*infer.Exec, error) {
 	e.mu.Lock()
@@ -84,7 +92,8 @@ func (e *Engine) RecognizeLayout(w, h int, rgb []uint8) ([]owl.LayoutRegion, err
 	}
 	imShape := []float32{float32(side), float32(side)}
 	scale := []float32{float32(side) / float32(im.H), float32(side) / float32(im.W)}
-	if p := os.Getenv("OWL_LAYOUT_DUMP"); p != "" {
+	if layoutDumpPath != "" {
+		p := layoutDumpPath
 		os.WriteFile(p+"_rgb.raw", im.RGB, 0644)
 		b := make([]byte, len(arr)*4)
 		for i, v := range arr {
@@ -115,7 +124,7 @@ func (e *Engine) RecognizeLayout(w, h int, rgb []uint8) ([]owl.LayoutRegion, err
 		}
 		regions = parseLayoutRows(dets, prof)
 	}
-	if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+	if layoutDebugEnabled {
 		for _, r := range regions {
 			fmt.Printf("[dbg-region] %s %.2f box=%v\n", r.Class, r.Score, r.Box)
 		}
@@ -185,7 +194,7 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 		}
 		cropLines = append(cropLines, Line{Poly: poly, Text: ol.Text})
 	}
-	if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+	if layoutDebugEnabled {
 		fmt.Fprintf(os.Stderr, "[dbg] table region %v lines=%d vertical=%d sumV=%.0f sumH=%.0f\n", box, len(cropLines), countVerticalLines(cropLines), sumV, sumH)
 	}
 	// Rotated tables and wire-less table fallbacks are handled uniformly by RecognizeTableCrop
@@ -242,7 +251,7 @@ func (e *Engine) RecognizeTableCrop(w, h int, rgb []uint8, lines []Line) (*Table
 				res, bestScore = r2, dbgScores[di]
 			}
 		}
-		if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+		if layoutDebugEnabled {
 			fmt.Fprintf(os.Stderr, "[dbg] rotation trial cw=%d ccw=%d\n", dbgScores[0], dbgScores[1])
 		}
 		return res, nil

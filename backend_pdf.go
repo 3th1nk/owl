@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -195,7 +194,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		hadText := len(glyphs) > 0
 		if opts.ocr != nil && hadText {
 			routed, routeReason = pageTextLayerBroken(glyphs, pageTextStats[pi])
-			if routed && os.Getenv("OWL_OCR_DEBUG") != "" {
+			if routed && ocrDebugEnabled {
 				fmt.Printf("[dbg] page routing: %s text layer (page %d, stats %+v)\n", routeReason, pageNums[pi], pageTextStats[pi])
 			}
 		}
@@ -242,11 +241,11 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 						fmt.Sprintf("OCR coverage below the replacement gate (native=%d produced=%d); kept native text",
 							glyphVisibleChars(glyphs), ocrProducedChars(ols)))
 				}
-				if os.Getenv("OWL_OCR_DEBUG") != "" {
+				if ocrDebugEnabled {
 					fmt.Printf("[dbg] page routing: kept native text (page %d, native=%d produced=%d)\n", pageNums[pi], glyphVisibleChars(glyphs), ocrProducedChars(ols))
 				}
 			} else if ok {
-				if routed && os.Getenv("OWL_OCR_DEBUG") != "" {
+				if routed && ocrDebugEnabled {
 					fmt.Printf("[dbg] page routing: replaced (page %d, native=%d produced=%d)\n", pageNums[pi], glyphVisibleChars(glyphs), ocrProducedChars(ols))
 				}
 				if routed {
@@ -275,11 +274,11 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 						if r.Class != "table" || r.Box[2]-r.Box[0] < 80 || r.Box[3]-r.Box[1] < 80 {
 							continue
 						}
-						if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+						if layoutDebugEnabled {
 							fmt.Println("[dbg] table region triggered", r.Box, "ols", len(ols))
 						}
 						cells, err := tr.RecognizeTableRegion(iw, ih, rgb, r.Box, ols)
-						if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+						if layoutDebugEnabled {
 							fmt.Println("[dbg] table recognize cells", len(cells), "err", err)
 						}
 						if err != nil || len(cells) == 0 {
@@ -332,7 +331,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 					fSkip := make([]bool, len(ocrLines[pi]))
 					anyF := false
 					for ri, r := range regions {
-						if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+						if layoutDebugEnabled {
 							fmt.Println("[dbg] formula candidate", r.Class, r.Score, r.Box)
 						}
 						if r.Class != "display_formula" || r.Score < 0.4 {
@@ -343,7 +342,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 							continue
 						}
 						latex, err := opts.formula.RecognizeFormulaRegion(iw, ih, rgb, r.Box)
-						if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+						if layoutDebugEnabled {
 							latexShort := latex
 							if len(latexShort) > 60 {
 								latexShort = latexShort[:60] + ".."
@@ -362,7 +361,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 						if tr, ok := opts.ocr.(TextRegionRecognizer); ok {
 							if ftext, terr := tr.RecognizeTextRegion(iw, ih, rgb, r.Box); terr == nil && ftext != "" {
 								if !formulaConsistent(ftext, latex) {
-									if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+									if layoutDebugEnabled {
 										fmt.Println("[dbg] formula rejected visual:", ftext, "| recognized:", latex)
 									}
 									opts.diags.addLoc("pdf.formula.recognition_failed", SeverityWarning, pageNums[pi],
@@ -395,7 +394,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 							regions: regions, w: iw, h: ih, rgb: rgb,
 							formula: opts.formula, text: tr,
 						})
-						if os.Getenv("OWL_LAYOUT_DEBUG") != "" && n > 0 {
+						if layoutDebugEnabled && n > 0 {
 							fmt.Println("[dbg] inline formula rewritten lines", n)
 						}
 					}

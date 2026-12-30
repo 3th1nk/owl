@@ -14,7 +14,6 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"math"
-	"os"
 	"sort"
 	"strings"
 	"unicode"
@@ -421,7 +420,7 @@ func (p *pdfProjector) ocrLine(ln assemble.Line, class string) {
 func ocrAssembleRegions(ols []OCRLine, regions []LayoutRegion, pw, ph float64, iw, ih int, page int) ([]assemble.Line, []string, []int, []int) {
 	lines, olsIdx := ocrLinesToAssembly(ols, pw, ph, iw, ih, page)
 	classes, regionIdx, orderA, orderB, covered := ocrRouteRegions(ols, olsIdx, regions)
-	if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+	if layoutDebugEnabled {
 		fmt.Printf("[dbg] layout coverage: %d/%d lines\n", covered, len(lines))
 	}
 	out, outClass, outRegion, outIdx := ocrOrderLines(lines, classes, regionIdx, olsIdx, orderA, orderB)
@@ -534,7 +533,7 @@ func pointInQuad(q [4][2]float64, x, y float64) bool {
 func applyDigitalLayout(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions, lines []assemble.Line, pw, ph float64) ([]assemble.Line, []string) {
 	pg, err := raster.RenderPage(pdf, pageDict, raster.Options{DPI: opts.renderDPI, Context: pdf.Context()})
 	if err != nil || pg == nil || pg.Image == nil {
-		if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+		if layoutDebugEnabled {
 			fmt.Println("[dbg] digital layout: page render failed:", err)
 		}
 		return lines, nil
@@ -543,7 +542,7 @@ func applyDigitalLayout(pdf *syntax.Document, pageDict *syntax.Dict, opts parseO
 	rgb := rgbaToRGB3(pg.Image)
 	regions, err := opts.layout.RecognizeLayoutPage(iw, ih, rgb)
 	if err != nil {
-		if os.Getenv("OWL_LAYOUT_DEBUG") != "" {
+		if layoutDebugEnabled {
 			fmt.Println("[dbg] digital layout: region detect failed:", err)
 		}
 		return lines, nil
@@ -889,7 +888,7 @@ func applySelectiveOCRFallback(pdf *syntax.Document, pageDict *syntax.Dict, opts
 	}
 	pg, err := raster.RenderPage(pdf, pageDict, raster.Options{DPI: opts.renderDPI, Context: pdf.Context()})
 	if err != nil || pg == nil || pg.Image == nil {
-		if os.Getenv("OWL_OCR_DEBUG") != "" {
+		if ocrDebugEnabled {
 			fmt.Println("[dbg] ocr fallback: page render failed:", err)
 		}
 		return lines
@@ -897,7 +896,7 @@ func applySelectiveOCRFallback(pdf *syntax.Document, pageDict *syntax.Dict, opts
 	iw, ih := pg.Width, pg.Height
 	rgb := rgbaToRGB3(pg.Image)
 	sx, sy := float64(iw)/pw, float64(ih)/ph
-	dbg := os.Getenv("OWL_OCR_DEBUG") != ""
+	dbg := ocrDebugEnabled
 	rescued := 0
 	for _, i := range idx {
 		ln := &lines[i]
@@ -1012,7 +1011,7 @@ func ocrFallbackLine(tr TextRegionRecognizer, sr scoredRegionRecognizer, hasScor
 	scan := float64(ln.Chars) * ln.Size * sx
 	x0, x1 = inkExtent(rgb, iw, int(y0), int(y1), x0-scan, x1+scan)
 	box := [4]float64{x0, y0, x1, y1}
-	if os.Getenv("OWL_OCR_DEBUG") != "" {
+	if ocrDebugEnabled {
 		fmt.Printf("[dbg] ocr fallback crop: %v (image %dx%d) chars=%d size=%.2f x=[%.1f %.1f] for %q\n", box, iw, ih, ln.Chars, ln.Size, ln.X0, ln.X1, ln.Text)
 	}
 	if hasScore {
