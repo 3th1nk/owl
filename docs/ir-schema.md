@@ -115,7 +115,9 @@ same agreement rule across their host paragraphs.
 header row) and `Cells[row][col]`. `Cell` carries text plus optional
 structure: source `row`/`column` (1-based, when available), `rowspan`/
 `colspan`, `header`, style, vertical alignment, wrap, background, borders,
-formula and raw value, number format, links, comments, and `nested_tables`
+formula and raw value, number format, links, comments, `media` (media
+indexes of images anchored to the cell; filled by the ruled PDF table path,
+consumed by XLSX export), and `nested_tables`
 (true nesting; the cell owns child tables, its `Text` excludes their
 content). In the IR JSON projection a cell whose format record is shared
 carries `style_ref` instead of the inline `style`/`number_format` pair —

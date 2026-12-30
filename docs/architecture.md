@@ -32,7 +32,7 @@ input bytes ──► format detection (magic bytes, extension fallback)
                    │                                        layout, table, formula) ───┘
                    │
                    └─► exports: Markdown · HTML · Text · ContentList JSON · IR JSON
-                                DOCX · EPUB · PDF · page rendering (image.RGBA)
+                                DOCX · XLSX · EPUB · PDF · page rendering (image.RGBA)
 ```
 
 ### Format detection

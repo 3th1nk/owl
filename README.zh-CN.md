@@ -5,7 +5,7 @@
 # owl
 
 **纯 Go 通用文档解析库。** 将主流文档格式解析为统一的树形中间表示（IR），再投影或导出为
-Markdown、HTML、JSON、DOCX、EPUB 与 PDF——内置纯 Go OCR 管线处理扫描件。
+Markdown、HTML、JSON、DOCX、XLSX、EPUB 与 PDF——内置纯 Go OCR 管线处理扫描件。
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/3th1nk/owl.svg)](https://pkg.go.dev/github.com/3th1nk/owl)
 [![Go Version](https://img.shields.io/badge/go-1.27%2B-00ADD8?logo=go)](go.mod)
@@ -25,7 +25,7 @@ Markdown、HTML、JSON、DOCX、EPUB 与 PDF——内置纯 Go OCR 管线处理�
 - **内置 OCR 与模型**：可选 `ocr` 子包内嵌 PP-OCRv6 small + SLANet-plus 权重（纯 Go 推理，
   支持 SIMD CPU 加速与可选纯 Go `mps`/`cuda` 后端）；版面、公式与多语言识别模型可按需经选项接入。
 - **解析 → 编辑 → 导出闭环**：Markdown、HTML、MinerU 兼容 `content_list` JSON、IR JSON，
-  以及确定性输出的 DOCX、EPUB 3、PDF 写出器与逐页 PDF 渲染。
+  以及确定性输出的 DOCX、XLSX、EPUB 3、PDF 写出器与逐页 PDF 渲染。
 - **安全默认**：支持 `context` 取消；对嵌套深度、解压体积、内容流操作数、归档体积设硬上限；
   不执行文档内脚本与宏；未提供媒体存储时不落盘。
 
@@ -149,11 +149,15 @@ CLI 封装同一 API:`owl -format json-slices -o outdir input.xlsx` 生成 `outd
 
 `Parse`、`RenderPage` 与各导出器是包级函数,没有共享可变状态:对不同文档的并发调用是安全的(有 `-race` 测试覆盖)。`*Document` 在 `Parse` 返回后只读——同一文档的并发导出已在 `-race` 下验证。OCR 引擎是唯一有状态的对象:用 `ocr.New` 构造一次、跨文档复用,必要时可从多个 goroutine 调用(默认 CPU 后端已验证;峰值内存随在途调用数增长,GPU 后端未做并发验证)。用完 `Close`。
 
-### 导出为 DOCX、EPUB 或 PDF
+### 导出为 DOCX、XLSX、EPUB 或 PDF
 
 ```go
 var buf bytes.Buffer
 if err := owl.DOCX(doc, &buf); err != nil { // 内容保真 DOCX
+	panic(err)
+}
+
+if err := owl.XLSX(doc, &buf); err != nil { // 表格分表导出,单元格图片一并入格
 	panic(err)
 }
 
@@ -182,7 +186,7 @@ owl models use layout-v4                     # 在 ~/.owl/config.json 中登记�
 owl upgrade                                  # 自更新到最新 GitHub release
 ```
 
-常用 flag：`-format text|md|html|epub|docx|pdf|content_list|json|jsonl|csv|tsv|info|debug|chunks`、
+常用 flag：`-format text|md|html|epub|docx|xlsx|pdf|content_list|json|jsonl|csv|tsv|info|debug|chunks`、
 `-ocr`、`-layout-model-dir`、`-formula-model-dir`、`-ocr-rec-model-dir`、
 `-render-dpi`、`-pages`、`-password`、`-media-dir`、`-pdf-font`、`-deskew`、
 `-gfm-tables`（Markdown 简单表格输出 GFM 管道表）、`-region page:x0,y0,x1,y1`
@@ -212,7 +216,7 @@ HTML 调试视图（页面位图叠加内容块、阅读顺序与表格网格,�
 | 输出 | 格式 |
 |---|---|
 | 投影 | Markdown（表格为 HTML-in-Markdown）、HTML、纯文本、MinerU 兼容 `content_list` JSON、IR JSON |
-| 文档 | DOCX、EPUB 3、PDF（按版面保真或 reflow）、PDF 页面渲染（`RenderPage`） |
+| 文档 | DOCX、XLSX、EPUB 3、PDF（按版面保真或 reflow）、PDF 页面渲染（`RenderPage`） |
 
 各格式的详细能力与明确边界见 [docs/formats.md](docs/formats.md)。
 
@@ -224,7 +228,7 @@ HTML 调试视图（页面位图叠加内容块、阅读顺序与表格网格,�
                               └─ 可选模型（OCR / 版面 /      └─► 导出：
                                  表格 / 公式）                    Markdown · HTML · Text
                                                                    ContentList · IR JSON
-                                                                   DOCX · EPUB · PDF · RenderPage
+                                                                   DOCX · XLSX · EPUB · PDF · RenderPage
 ```
 
 根包承载全部公共 API；格式实现下沉在 `internal/`，包括

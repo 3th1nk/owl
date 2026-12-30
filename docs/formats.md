@@ -67,6 +67,7 @@ the layout model; tables and formulas are recognized when their options are conf
 | `Tables(doc)` / `CSVTable` / `TSVTable` | Tables in document order; CSV with RFC 4180 quoting, TSV with tab/newline folding; cell text kept verbatim, span-covered grid slots become empty cells |
 | `MarshalJSON(doc)` / `UnmarshalJSON` | Full IR JSON, round-trippable |
 | `DOCX(doc, w)` | Content-faithful DOCX: styles, numbering, tables (spans/header rows/nested), inline images, formulas as native OMML, page breaks |
+| `XLSX(doc, w)` | Tables as one sheet each: cell text verbatim as inline strings, span merges, wrapText for multi-line cells, no other styling; images anchored to their cells (`Cell.Media`, filled by the ruled PDF table path) embed as oneCellAnchor drawings at natural pixel size; errors on a table-less document |
 | `EPUB(doc, w)` | Valid EPUB 3 container: navigation from top-level headings, CSS, embedded media, deterministic output |
 | `PDF(doc, w)` | Layout-preserving placement when the document has page geometry, otherwise automatic reflow pagination with each deck slide (PPTX/ODP/PPT) starting a fresh page; real ruled tables, images (JPEG passthrough with native color space, PNG with alpha via SMask), embedded CJK subset font (`WithPDFFont`, optional bold variant `WithPDFFontBold`), hierarchical bookmarks from heading levels, URI link annotations, paragraph and table-cell alignment rendering in reflow, Tagged PDF structure tree (headings/tables/lists/figures with Alt text, ParentTree + MarkedContent MCIDs), compressed content streams |
 | `RenderPage(ctx, data, page)` | PDF page to `*image.RGBA` plus page width/height in pt and rotation |
@@ -83,7 +84,7 @@ blank-vs-scan pages, skipped or partially failed content) in
 content exports above.
 
 All writers are deterministic for identical input and options. Media bytes in EPUB,
-DOCX and PDF exports are read through `WithMediaSource` (default: from disk paths).
+DOCX, XLSX and PDF exports are read through `WithMediaSource` (default: from disk paths).
 
 ## Deliberate boundaries
 

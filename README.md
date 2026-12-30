@@ -6,7 +6,7 @@
 
 **Pure-Go universal document parsing library.** Parse mainstream document formats into a
 unified, tree-shaped intermediate representation (IR), then project or export it to
-Markdown, HTML, JSON, DOCX, EPUB and PDF — with a built-in pure-Go OCR pipeline for
+Markdown, HTML, JSON, DOCX, XLSX, EPUB and PDF — with a built-in pure-Go OCR pipeline for
 scanned documents.
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/3th1nk/owl.svg)](https://pkg.go.dev/github.com/3th1nk/owl)
@@ -32,7 +32,7 @@ English | [简体中文](README.zh-CN.md)
   pure-Go `mps`/`cuda` backends). Optional layout, formula and multilingual recognition
   models plug in through options.
 - **Parse → edit → export closed loop**: Markdown, HTML, MinerU-compatible `content_list`
-  JSON, IR JSON, plus deterministic DOCX, EPUB 3 and PDF writers, and page-by-page PDF
+  JSON, IR JSON, plus deterministic DOCX, XLSX, EPUB 3 and PDF writers, and page-by-page PDF
   rendering.
 - **Safe by construction**: `context` cancellation, hard limits on nesting depth,
   decompression size, content-stream operands and archive sizes; no scripts or macros
@@ -168,11 +168,15 @@ across documents, and call it from multiple goroutines if needed (validated on
 the default CPU backend; peak memory grows with the number of in-flight calls,
 GPU backends are not validated for concurrent use). Close it when done.
 
-### Export to DOCX, EPUB or PDF
+### Export to DOCX, XLSX, EPUB or PDF
 
 ```go
 var buf bytes.Buffer
 if err := owl.DOCX(doc, &buf); err != nil { // content-faithful DOCX
+	panic(err)
+}
+
+if err := owl.XLSX(doc, &buf); err != nil { // tables as sheets, cell images included
 	panic(err)
 }
 
@@ -202,7 +206,7 @@ owl models use layout-v4            # register as the default in ~/.owl/config.j
 owl upgrade                         # self-update to the latest GitHub release
 ```
 
-Useful flags: `-format text|md|html|epub|docx|pdf|content_list|json|jsonl|csv|tsv|info|debug|chunks`,
+Useful flags: `-format text|md|html|epub|docx|xlsx|pdf|content_list|json|jsonl|csv|tsv|info|debug|chunks`,
 `-ocr`, `-layout-model-dir`, `-formula-model-dir`, `-ocr-rec-model-dir`,
 `-render-dpi`, `-pages`, `-password`, `-media-dir`, `-pdf-font`, `-deskew`,
 `-gfm-tables` (Markdown simple tables as GFM pipe tables), `-region
@@ -239,7 +243,7 @@ writes this file.
 | Output | Formats |
 |---|---|
 | Projection | Markdown (HTML-in-Markdown tables), HTML, plain text, MinerU-compatible `content_list` JSON, IR JSON |
-| Documents | DOCX, EPUB 3, PDF (layout-preserving or reflow), PDF page rendering (`RenderPage`) |
+| Documents | DOCX, XLSX, EPUB 3, PDF (layout-preserving or reflow), PDF page rendering (`RenderPage`) |
 
 Detailed capabilities and deliberate boundaries per format:
 [docs/formats.md](docs/formats.md).
@@ -252,7 +256,7 @@ input bytes ─► detect ─► format backend ─► page/element facts ─►
                                         └─ optional models (OCR / layout /   └─► exports:
                                            table / formula)                      Markdown · HTML · Text
                                                                                  ContentList · IR JSON
-                                                                                 DOCX · EPUB · PDF · RenderPage
+                                                                                 DOCX · XLSX · EPUB · PDF · RenderPage
 ```
 
 The root package holds the entire public API; format implementations live under
