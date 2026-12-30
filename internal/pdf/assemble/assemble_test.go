@@ -1,6 +1,7 @@
 package assemble
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/3th1nk/owl/internal/pdf/interpret"
@@ -239,4 +240,58 @@ func TestDotlessNumberedBodySize(t *testing.T) {
 			t.Errorf("noise line %d (%q) became a title: %+v", i, noise[i][0].Text, lines[0])
 		}
 	}
+}
+
+// TestFontTieDeterministic: the per-line font share and the document-level
+// mode computations break ties deterministically (map iteration order must
+// not decide BaseFontSize, dominantBodyFont, or Line.FontName -- all three
+// feed the heading style signal). A line mixing two fonts 5:5 keeps one
+// attributed font across parses, and a size-mode tie keeps one base size.
+func TestFontTieDeterministic(t *testing.T) {
+	pages := [][]Line{
+		{
+			mixFontLine("Courier-Bold", "Times-Roman"),
+			{Text: "body sentence one here", X0: 50, X1: 180, Y: 300, Size: 10, Page: 1, PageHeight: 792, FontName: "Times-Roman"},
+			{Text: "body sentence two here", X0: 50, X1: 180, Y: 286, Size: 10, Page: 1, PageHeight: 792, FontName: "Times-Roman"},
+		},
+	}
+	sig := func() string {
+		s := ""
+		for _, lines := range Classify(pages) {
+			for _, cl := range lines {
+				s += fmt.Sprintf("%d.%d.%q;", cl.Kind, cl.Level, cl.FontName)
+			}
+		}
+		return s
+	}
+	first := sig()
+	for i := 0; i < 8; i++ {
+		if again := sig(); again != first {
+			t.Errorf("classification flickered on tie input (iteration %d)", i)
+		}
+	}
+	if bs := BaseFontSize(pages); bs != 10 {
+		t.Errorf("base size = %v, want 10 (smaller key wins ties)", bs)
+	}
+	// The 5:5 tie line attributes Courier-Bold (lexicographically smallest
+	// share winner) — the deterministic regression point.
+	out := Classify(pages)
+	if got := out[0][0].FontName; got != "Courier-Bold" {
+		t.Errorf("tie line font = %q, want Courier-Bold", got)
+	}
+}
+
+// mixFontLine builds one line whose characters split 5:5 across two fonts
+// (the ZapfDingbats sample-row shape that exposed the map-order flicker).
+func mixFontLine(fontA, fontB string) Line {
+	text := "abcde.fghi"
+	glyphs := make([]interpret.Glyph, 0, len([]rune(text)))
+	for i, r := range []rune(text) {
+		font := fontA
+		if i >= 5 {
+			font = fontB
+		}
+		glyphs = append(glyphs, interpret.Glyph{X: 50 + float64(i)*5, X1: 55 + float64(i)*5, Y: 400, Size: 10, Text: string(r), FontName: font})
+	}
+	return buildLine(glyphs, 1, 612, 792)
 }

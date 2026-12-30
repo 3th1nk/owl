@@ -325,7 +325,12 @@ func BaseFontSize(pages [][]Line) float64 {
 	}
 	bestKey, bestN := 0, -1
 	for k, n := range count {
-		if n > bestN {
+		// Ties break to the smaller quantized size (the denser text tier):
+		// map iteration order must not decide the base size -- a flipped
+		// base moves the titleRatio gate and flickered headings run to run
+		// (ZapfDingbats measured: a sample table row appeared as a heading in
+		// one parse and vanished in the next).
+		if n > bestN || (n == bestN && k < bestKey) {
 			bestKey, bestN = k, n
 		}
 	}
@@ -522,7 +527,11 @@ func dominantBodyFont(pages [][]Line, baseSize float64) string {
 	}
 	best, bestN := "", 0
 	for n, c := range count {
-		if c > bestN {
+		// Ties break to the lexicographically smallest name: map iteration
+		// order must not decide the dominant font -- a flipped bodyFont
+		// neutralizes different fonts and flickers the styledOK heading
+		// signal run to run (ZapfDingbats measured).
+		if c > bestN || (c == bestN && (best == "" || n < best)) {
 			best, bestN = n, c
 		}
 	}

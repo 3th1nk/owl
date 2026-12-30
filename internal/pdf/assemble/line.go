@@ -379,7 +379,12 @@ func buildLine(cur []interpret.Glyph, pageNum int, pageWidth, pageHeight float64
 	fontName := ""
 	best := 0
 	for name, n := range fontCounts {
-		if n > best {
+		// Ties break to the lexicographically smallest name: map iteration
+		// order must not decide the line's base font -- a flipped font name
+		// flickers the styled heading signal run to run (ZapfDingbats
+		// measured: sample rows mixing two fonts 5:5 flipped between body
+		// and level-2 titles).
+		if n > best || (n == best && name < fontName) {
 			fontName, best = name, n
 		}
 	}
