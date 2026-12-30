@@ -89,7 +89,6 @@ func parseAttachmentDocument(ctx context.Context, doc *Document, parent NodeID, 
 	childSrc := &Source{Name: path}
 	child, err := parseSniffed(ctx, childSrc, data, childO)
 	if err != nil {
-		rs.depth++
 		o.diags.add("container.attachment_failed", SeverityWarning, 0,
 			fmt.Sprintf("attachment parse failed, kept as media: %s: %v", path, err))
 		return false
@@ -132,7 +131,11 @@ func mergeAttachmentDocument(doc *Document, parent NodeID, child *Document, path
 		idMap[cn.ID] = doc.NewNode()
 	}
 	anchor := Locator{Kind: LocatorAnchor, Value: fmt.Sprintf(attachmentGroupFmt, path)}
-	// Second pass: copy payloads and remap links.
+	// Second pass: copy payloads; AddChild rebuilds the tree (Children lists
+	// and Parent links), so they are reset here — setting Children explicitly
+	// AND calling AddChild duplicates every entry. Top-level child nodes hang
+	// off the attachment group (not the document root), so the group truly
+	// contains the attachment content.
 	for _, cn := range child.Nodes {
 		nid, ok := idMap[cn.ID]
 		if !ok {
@@ -142,15 +145,7 @@ func mergeAttachmentDocument(doc *Document, parent NodeID, child *Document, path
 		*n = *cn
 		n.ID = nid
 		n.Parent = 0
-		if len(n.Children) > 0 {
-			kids := make([]NodeID, 0, len(n.Children))
-			for _, cid := range n.Children {
-				if mapped, ok := idMap[cid]; ok {
-					kids = append(kids, mapped)
-				}
-			}
-			n.Children = kids
-		}
+		n.Children = nil
 		// Media references shift by the parent's media offset.
 		if n.Media != nil && n.Media.Index >= 0 {
 			n.Media.Index += mediaOffset
@@ -164,8 +159,7 @@ func mergeAttachmentDocument(doc *Document, parent NodeID, child *Document, path
 			}
 			n.Prov[i].Locators = append([]Locator{anchor}, n.Prov[i].Locators...)
 		}
-		// Re-attach under the mapped parent (attachment group for top level).
-		pid := parent
+		pid := groupID
 		if cn.Parent != child.Root && cn.Parent != 0 {
 			if mapped, ok := idMap[cn.Parent]; ok {
 				pid = mapped

@@ -53,8 +53,9 @@ var (
 
 // List marker patterns.
 var (
-	bulletRe  = regexp.MustCompile(`^[-–—•●◦‣▪·○*]\s+`)
-	numItemRe = regexp.MustCompile(`^\d{1,3}[.、)]\s+`)
+	bulletRe        = regexp.MustCompile(`^[-–—•●◦‣▪·○*]\s+`)
+	numItemRe       = regexp.MustCompile(`^\d{1,3}[.、)]\s+`)
+	orphanOrdinalRe = regexp.MustCompile(`^\d{1,3}[.)]?$`)
 	// Dot-form alpha markers count only in lowercase: an uppercase single
 	// letter + dot is a person's initial or a heading abbreviation far more
 	// often than a list marker (measured: "D. Tardon (RedHat)" credit lines
@@ -255,14 +256,24 @@ func Classify(pages [][]Line) [][]ClassifiedLine {
 					continue
 				}
 			}
-			if nl, ok := numbered[[2]int{pi, li}]; ok {
+			// An ordinal-only line ("1.", "2.", "3.") is a clause/list ordinal
+			// rather than a heading: legal-contract documents number every
+			// paragraph and the font band alone cannot tell them from section
+			// numbers (bug65649 measured: orphan ordinals are part of the FP
+			// set on tagged/arxiv; removal is F1-positive on all corpora).
+			// The guard sits at emission, not candidate collection: dropping
+			// candidates here would reshuffle the font-size bands and cascade
+			// level assignments for unrelated lines (pdfjs measured F1 61.8 ->
+			// 43.4 from that cascade alone).
+			orphan := orphanOrdinalRe.MatchString(strings.TrimSpace(ln.Text))
+			if nl, ok := numbered[[2]int{pi, li}]; ok && !orphan {
 				cl.Kind = KindTitle
 				cl.Level = nl + numberShift
 				out[pi][li] = cl
 				prevList = false
 				continue
 			}
-			if lvl, ok := levels[[2]int{pi, li}]; ok {
+			if lvl, ok := levels[[2]int{pi, li}]; ok && !orphan {
 				cl.Kind = KindTitle
 				cl.Level = lvl + 1
 				if lvl == 0 && !titleAssigned {

@@ -125,7 +125,9 @@ func parseSniffed(ctx context.Context, src *Source, data []byte, o options) (*Do
 	if err != nil {
 		return nil, err
 	}
-	doc.Diagnostics = o.diags.list()
+	// Append, not assign: recursive attachment merges may already have folded
+	// child diagnostics into doc.Diagnostics.
+	doc.Diagnostics = append(doc.Diagnostics, o.diags.list()...)
 	return doc, nil
 }
 

@@ -175,3 +175,122 @@ func TestRecursionZIPNested(t *testing.T) {
 		t.Errorf("nested zip content not merged at depth 2")
 	}
 }
+
+// TestRecursionDepthNotInflatedByFailure: a failed attachment parse consumes
+// its depth attempt exactly once — a later sibling must not inherit extra
+// budget (Codex-reported: an explicit depth++ on the failure path plus the
+// deferred restore granted +1 per failure).
+func TestRecursionDepthNotInflatedByFailure(t *testing.T) {
+	inner := buildZIP(t, map[string][]byte{"inner.txt": []byte("inner content")})
+	base := buildZIP(t, map[string][]byte{"nested/inner.zip": inner})
+	withBroken := buildZIP(t, map[string][]byte{
+		"broken.pdf":       []byte("%PDF-1.7 garbage not a real pdf"),
+		"nested/inner.zip": inner,
+	})
+	parse := func(data []byte) int {
+		doc, err := Parse(t.Context(), NewSource("outer.zip", bytes.NewReader(data)), WithRecursion(1))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		n := 0
+		Walk(doc, func(x *Node) bool {
+			if x.Type == LabelText && strings.Contains(x.Text, "inner content") {
+				n++
+			}
+			return true
+		})
+		return n
+	}
+	if got := parse(base); got != 0 {
+		t.Errorf("clean case at depth 1: inner content merges = %d, want 0", got)
+	}
+	if got := parse(withBroken); got != 0 {
+		t.Errorf("failed sibling inflated the depth budget: inner content merges = %d, want 0 (same as clean case)", got)
+	}
+}
+
+// TestRecursionGroupContainsContentAndTree: the attachment group actually
+// contains the merged content (not an empty shell beside it), and no node's
+// Children list carries duplicates (Codex-reported: explicit Children remap
+// plus AddChild appended every merged child twice, and top-level content
+// landed on the document root instead of the group).
+func TestRecursionGroupContainsContentAndTree(t *testing.T) {
+	xlsx, _ := osReadFile("testdata/xlsx/sample-xlsx-multisheet.xlsx")
+	eml := buildEMLWithAttachments(t, map[string][]byte{"quotes.xlsx": xlsx})
+	doc, err := Parse(t.Context(), NewSource("mail.eml", bytes.NewReader(eml)), WithRecursion(2))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	var group *Node
+	dups := 0
+	Walk(doc, func(n *Node) bool {
+		seen := map[NodeID]bool{}
+		for _, c := range n.Children {
+			if seen[c] {
+				dups++
+			}
+			seen[c] = true
+		}
+		if n.Type == LabelGroup && n.Group != nil && n.Group.Kind == GroupAttachment {
+			group = n
+		}
+		return true
+	})
+	if dups != 0 {
+		t.Errorf("%d duplicated child entries in Children lists", dups)
+	}
+	if group == nil {
+		t.Fatal("attachment group missing")
+	}
+	if len(group.Children) == 0 {
+		t.Fatal("attachment group is empty — merged content landed outside it")
+	}
+	// The merged tables must be descendants of the group.
+	under := 0
+	var cnt func(id NodeID)
+	cnt = func(id NodeID) {
+		n := doc.Node(id)
+		if n.Type == LabelTable {
+			under++
+		}
+		for _, c := range n.Children {
+			cnt(c)
+		}
+	}
+	for _, c := range group.Children {
+		cnt(c)
+	}
+	if under == 0 {
+		t.Errorf("attachment group contains no tables (content attached elsewhere)")
+	}
+}
+
+// TestRecursionChildDiagnosticsKept: child-container diagnostics (e.g. the
+// nested zip's budget-exceeded event) must survive the parent's final
+// diagnostics assignment (Codex-reported: parseSniffed assigned instead of
+// appending, wiping merged child diagnostics).
+func TestRecursionChildDiagnosticsKept(t *testing.T) {
+	xlsx, _ := osReadFile("testdata/xlsx/sample-xlsx-multisheet.xlsx")
+	inner := buildZIP(t, map[string][]byte{"inner.txt": []byte("inner content")})
+	outer := buildZIP(t, map[string][]byte{
+		"报价单.xlsx":         xlsx,
+		"nested/inner.zip": inner,
+	})
+	doc, err := Parse(t.Context(), NewSource("outer.zip", bytes.NewReader(outer)), WithRecursion(2))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	// The nested zip's own sink emits the inner.txt skip event; only the child
+	// document's diagnostics carry it (the outer sink's events name the zip
+	// entry itself). If parseSniffed assigns instead of appends, the merged
+	// child diagnostics are wiped.
+	found := false
+	for _, d := range doc.Diagnostics {
+		if strings.Contains(d.Message, "inner.txt") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("child-container diagnostics lost (inner.txt skip event missing): %d diagnostics", len(doc.Diagnostics))
+	}
+}
