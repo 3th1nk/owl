@@ -120,14 +120,18 @@ func buildChunkTableDoc(t *testing.T) (*Document, NodeID) {
 
 func TestChunksTableSplitReconstructs(t *testing.T) {
 	doc, _ := buildChunkTableDoc(t)
-	chunks := Chunks(doc, ChunkOptions{Budget: 20})
+	chunks := Chunks(doc, ChunkOptions{Budget: 60})
 	if len(chunks) < 2 {
 		t.Fatalf("table split produced %d chunks, want >= 2", len(chunks))
 	}
 	var rebuilt []string
 	for i, c := range chunks {
-		if c.Context != "Item\tQty" {
-			t.Errorf("chunk %d context = %q, want repeated header", i, c.Context)
+		// Context is the repeated GFM header block; Text rows are pipe lines.
+		if c.Context != "| Item | Qty |\n| --- | --- |" {
+			t.Errorf("chunk %d context = %q, want repeated GFM header block", i, c.Context)
+		}
+		if !strings.HasPrefix(c.Text, "| ") {
+			t.Errorf("chunk %d text not GFM pipe rows: %q", i, c.Text)
 		}
 		if !equalStrings(c.HeadingPath, []string{"Sales"}) {
 			t.Errorf("chunk %d heading path = %v, want the sheet label", i, c.HeadingPath)
@@ -136,7 +140,7 @@ func TestChunksTableSplitReconstructs(t *testing.T) {
 	}
 	// Removing the repeated context reconstructs the source data rows in
 	// order, without omissions or duplicates (the header stays in Context).
-	want := []string{"A\t1", "B\t1", "C\t1", "D\t1", "E\t1", "F\t1"}
+	want := []string{"| A | 1 |", "| B | 1 |", "| C | 1 |", "| D | 1 |", "| E | 1 |", "| F | 1 |"}
 	if !equalStrings(rebuilt, want) {
 		t.Errorf("reconstruction mismatch:\ngot  %v\nwant %v", rebuilt, want)
 	}
@@ -167,7 +171,7 @@ func TestChunksTableSplitReconstructs(t *testing.T) {
 func TestChunksOversizedRow(t *testing.T) {
 	doc, tbl := buildChunkTableDoc(t)
 	doc.Node(tbl).Table.Cells[3] = []Cell{{Text: strings.Repeat("wide ", 60)}, {Text: "9"}} // row C exceeds any budget
-	chunks := Chunks(doc, ChunkOptions{Budget: 30})
+	chunks := Chunks(doc, ChunkOptions{Budget: 60})
 	oversized := 0
 	for _, c := range chunks {
 		if c.Oversized {
@@ -179,6 +183,91 @@ func TestChunksOversizedRow(t *testing.T) {
 	}
 	if oversized != 1 {
 		t.Errorf("oversized rows = %d, want 1", oversized)
+	}
+}
+
+func TestChunksComplexTableStaysWhole(t *testing.T) {
+	// A span table keeps HTML and never splits, even when oversized.
+	doc := buildSpanTableDoc(t)
+	chunks := Chunks(doc, ChunkOptions{Budget: 10})
+	if len(chunks) != 1 || !chunks[0].Oversized {
+		t.Fatalf("complex table split instead of staying whole: %+v", chunks)
+	}
+	if !strings.Contains(chunks[0].Text, "<table>") {
+		t.Errorf("complex table not rendered as HTML: %q", chunks[0].Text[:40])
+	}
+}
+
+func TestChunksWholeTableIsGFM(t *testing.T) {
+	doc, _ := buildChunkTableDoc(t)
+	chunks := Chunks(doc, ChunkOptions{})
+	if len(chunks) != 1 {
+		t.Fatalf("unbudgeted table = %d chunks, want 1", len(chunks))
+	}
+	for _, want := range []string{"| Item | Qty |", "| --- | --- |", "| A | 1 |", "| F | 1 |"} {
+		if !strings.Contains(chunks[0].Text, want) {
+			t.Errorf("whole-table chunk missing %q:\n%s", want, chunks[0].Text)
+		}
+	}
+}
+
+func TestChunksOverlap(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("# Doc\n\n")
+	for i := 0; i < 6; i++ {
+		b.WriteString(strings.Repeat("word ", 2) + "\n\n") // six ~10-char paragraphs
+	}
+	doc := parseSource(t, "doc.md", b.String())
+	chunks := Chunks(doc, ChunkOptions{Budget: 30, Overlap: 15})
+	if len(chunks) < 3 {
+		t.Fatalf("overlap produced %d chunks, want >= 3", len(chunks))
+	}
+	// Adjacent chunks share the carried trailing line: the last line of one
+	// chunk starts the next, and the carry stays within the overlap budget.
+	shares := 0
+	for i := 1; i < len(chunks); i++ {
+		prev := strings.Split(chunks[i-1].Text, "\n")
+		cur := strings.Split(chunks[i].Text, "\n")
+		if cur[0] == prev[len(prev)-1] {
+			shares++
+		}
+	}
+	if shares == 0 {
+		t.Errorf("no overlap between adjacent chunks:\n%q", chunkTexts(chunks))
+	}
+	// Section boundaries do not overlap: a heading starts a fresh chunk.
+	doc2 := parseSource(t, "doc2.md", "# A\n\n"+strings.Repeat("word ", 2)+"\n\n"+strings.Repeat("word ", 2)+"\n\n# B\n\n"+strings.Repeat("word ", 2)+"\n")
+	chunks2 := Chunks(doc2, ChunkOptions{Budget: 30, Overlap: 15})
+	for i := 1; i < len(chunks2); i++ {
+		if !equalStrings(chunks2[i].HeadingPath, chunks2[i-1].HeadingPath) {
+			if strings.HasPrefix(chunks2[i].Text, chunks2[i-1].Text) {
+				t.Errorf("content leaked across the section boundary:\n%q -> %q", chunks2[i-1].Text, chunks2[i].Text)
+			}
+		}
+	}
+}
+
+func TestSectionText(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("# Alpha\n\nalpha one\n\nalpha two\n\nalpha three\n\n## Beta\n\nbeta body\n")
+	doc := parseSource(t, "doc.md", b.String())
+	small := Chunks(doc, ChunkOptions{Budget: 15})
+	if len(small) < 4 {
+		t.Fatalf("budget chunks = %d, want >= 4", len(small))
+	}
+	// Expanding any Alpha-section hit returns the whole Alpha section,
+	// rendered like chunking would render it.
+	big := SectionText(doc, small[0])
+	if big != "alpha one\nalpha two\nalpha three" {
+		t.Errorf("SectionText = %q", big)
+	}
+	beta := SectionText(doc, small[len(small)-1])
+	if beta != "beta body" {
+		t.Errorf("Beta SectionText = %q", beta)
+	}
+	// A chunk from another document matches nothing.
+	if got := SectionText(parseSource(t, "other.md", "# X\n\nother\n"), small[0]); got != "" {
+		t.Errorf("foreign chunk SectionText = %q, want empty", got)
 	}
 }
 

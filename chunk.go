@@ -8,14 +8,16 @@ import (
 // Chunk is one retrieval passage built from the IR: a section-bounded group
 // of body content that traces back to its source locations.
 type Chunk struct {
-	// Text is the source content of the passage (tab-joined table rows,
-	// newline-joined blocks). Repeated context (repeated table headers from
-	// row splitting) is NOT part of Text.
+	// Text is the source content of the passage (blocks newline-joined,
+	// tables as GFM pipe tables or HTML for span/nested structure). Repeated
+	// context (repeated table headers from row splitting) is NOT part of
+	// Text.
 	Text string `json:"text"`
-	// Context carries context repeated across split chunks (the table header
-	// rows repeated above each data-row group). Removing Context and
-	// concatenating the Text of a split table reconstructs its source rows in
-	// order without omissions or duplicates.
+	// Context carries context repeated across split chunks (the GFM header
+	// block repeated above each data-row group of a split table). Context +
+	// "\n" + Text forms a complete table; removing Context and concatenating
+	// the Text rows reconstructs the source rows in order without omissions
+	// or duplicates.
 	Context string `json:"context,omitempty"`
 	// HeadingPath is the chain of headings (and sheet/slide group labels)
 	// governing the passage, outermost first, including the heading directly
@@ -28,8 +30,8 @@ type Chunk struct {
 	// spreadsheet row groups.
 	Prov []Provenance `json:"prov,omitempty"`
 	// Oversized marks a passage whose single source element (one table row,
-	// one paragraph) exceeds the budget: it is kept whole, larger than the
-	// budget, rather than split mid-element.
+	// one paragraph, an unsplittable complex table) exceeds the budget: it is
+	// kept whole, larger than the budget, rather than split mid-element.
 	Oversized bool `json:"oversized,omitempty"`
 }
 
@@ -43,12 +45,28 @@ type ChunkOptions struct {
 	// Count measures a text piece in the budget's unit when Budget > 0
 	// (caller-supplied token counting; nil = rune count).
 	Count func(string) int
+	// Overlap carries trailing blocks from a finished passage into the next
+	// one (same unit as Budget), so answers cut near a boundary stay
+	// retrievable from both sides. Overlap applies only to block-boundary
+	// splits within one section: section boundaries do not overlap (the
+	// heading path changes), and split tables repeat their header instead
+	// (the header is the table's context). Zero disables overlap.
+	Overlap int
 }
 
 // headingEntry is one segment of the heading path stack.
 type headingEntry struct {
 	level int // heading level (1-based); 0 for sheet/slide group labels
 	text  string
+}
+
+// chunkLine is one block accumulated into the current passage.
+type chunkLine struct {
+	text      string
+	node      NodeID
+	prov      []Provenance
+	size      int // measured size of text
+	oversized bool
 }
 
 // chunker accumulates passages during one tree walk.
@@ -58,20 +76,17 @@ type chunker struct {
 	stack []headingEntry // heading path stack (outermost first)
 	sheet string         // nearest GroupSheet label, for range synthesis
 
-	lines     []string
-	oversized bool
-	nodes     []NodeID
-	prov      []Provenance
-	size      int // running measured size of lines joined by "\n"
+	lines []chunkLine
 }
 
 // Chunks splits a parsed document into retrieval passages: body-layer content
 // grouped by section boundaries (a heading starts a new passage), each
 // carrying its heading path and every source location it was built from.
-// Character budgets split passages at block boundaries; oversized tables split
-// at row boundaries with their header rows repeated into Context. Sheet and
-// slide slices for lazy loading (Slice/SliceJSON) are unaffected: chunks walk
-// the same tree the slices shard.
+// Character or token budgets split passages at block boundaries (with
+// optional overlap); oversized tables split at row boundaries with their
+// header repeated into Context. Sheet and slide slices for lazy loading
+// (Slice/SliceJSON) are unaffected: chunks walk the same tree the slices
+// shard.
 func Chunks(doc *Document, opts ChunkOptions) []Chunk {
 	c := &chunker{opts: opts}
 	c.walk(doc, doc.Root)
@@ -96,43 +111,90 @@ func (c *chunker) pathSnapshot() []string {
 	return out
 }
 
-// flush emits the accumulated passage (if any) and resets the accumulator.
-func (c *chunker) flush() {
-	if len(c.lines) == 0 {
-		c.oversized = false
+// emit appends one chunk from the given lines.
+func (c *chunker) emit(lines []chunkLine, path []string) {
+	if len(lines) == 0 {
 		return
 	}
+	texts := make([]string, len(lines))
+	var nodes []NodeID
+	var prov []Provenance
+	oversized := false
+	for i, l := range lines {
+		texts[i] = l.text
+		nodes = append(nodes, l.node)
+		prov = append(prov, l.prov...)
+		if l.oversized {
+			oversized = true
+		}
+	}
 	c.out = append(c.out, Chunk{
-		Text:        strings.Join(c.lines, "\n"),
-		HeadingPath: c.pathSnapshot(),
-		NodeIDs:     c.nodes,
-		Prov:        dedupProv(c.prov),
-		Oversized:   c.oversized,
+		Text:        strings.Join(texts, "\n"),
+		HeadingPath: path,
+		NodeIDs:     nodes,
+		Prov:        dedupProv(prov),
+		Oversized:   oversized,
 	})
-	c.lines, c.nodes, c.prov = nil, nil, nil
-	c.size, c.oversized = 0, false
 }
 
-// addLine appends one text line to the current passage, splitting at the
-// budget when the passage already has content. A single oversized line is
+// flush emits the accumulated passage (if any) and empties the accumulator.
+func (c *chunker) flush() {
+	c.emit(c.lines, c.pathSnapshot())
+	c.lines = nil
+}
+
+// flushCarry emits the accumulated passage, then re-seeds the accumulator
+// with a trailing overlap window (at most Overlap measured units, and never
+// the whole passage). No-op without Overlap or single-line passages.
+func (c *chunker) flushCarry() {
+	if c.opts.Overlap <= 0 || len(c.lines) <= 1 {
+		c.flush()
+		return
+	}
+	carrySize := 0
+	start := len(c.lines)
+	for i := len(c.lines) - 1; i >= 1; i-- {
+		sz := c.lines[i].size + 1 // + join newline
+		if carrySize+sz > c.opts.Overlap {
+			break
+		}
+		carrySize += sz
+		start = i
+	}
+	if start >= len(c.lines) {
+		c.flush()
+		return
+	}
+	carry := append([]chunkLine(nil), c.lines[start:]...)
+	c.emit(c.lines, c.pathSnapshot())
+	c.lines = carry
+}
+
+// totalSize is the measured size of the accumulator joined by newlines.
+func (c *chunker) totalSize() int {
+	size := 0
+	for i, l := range c.lines {
+		if i > 0 {
+			size++
+		}
+		size += l.size
+	}
+	return size
+}
+
+// addLine appends one text block to the current passage, splitting at the
+// budget when the passage already has content. A single oversized block is
 // kept whole and flagged.
 func (c *chunker) addLine(n *Node, text string) {
 	sz := c.measure(text)
-	if c.opts.Budget > 0 && len(c.lines) > 0 && c.size+1+sz > c.opts.Budget {
-		c.flush()
+	if c.opts.Budget > 0 && len(c.lines) > 0 && c.totalSize()+1+sz > c.opts.Budget {
+		c.flushCarry()
 	}
 	oversized := c.opts.Budget > 0 && sz > c.opts.Budget
 	if oversized {
 		c.flush()
-		c.oversized = true
 	}
-	if len(c.lines) > 0 {
-		c.size++
-	}
-	c.lines = append(c.lines, text)
-	c.size += sz
-	c.nodes = append(c.nodes, n.ID)
-	c.prov = append(c.prov, n.Prov...)
+	c.lines = append(c.lines, chunkLine{text: text, node: n.ID, prov: n.Prov, size: sz, oversized: oversized})
 	if oversized {
 		c.flush()
 	}
@@ -219,30 +281,35 @@ func (c *chunker) walk(doc *Document, id NodeID) {
 	}
 }
 
-// addTable adds a table to the passage flow: whole when it fits, split at
-// data-row boundaries with repeated headers when it exceeds the budget.
+// addTable adds a table to the passage flow. Tables render as GFM pipe
+// tables; span/nested structure keeps HTML and never splits (a whole
+// oversized complex table is flagged instead). Plain oversized tables split
+// at data-row boundaries with the header block repeated into Context.
 func (c *chunker) addTable(n *Node) {
 	td := n.Table
 	if td == nil || len(td.Cells) == 0 {
+		return
+	}
+	if !gfmPlainTable(td) {
+		// Span/nested tables lose semantics when split: keep whole.
+		c.addLine(n, tableHTML(td))
+		return
+	}
+	full := tableGFM(td)
+	if c.opts.Budget <= 0 || c.measure(full) <= c.opts.Budget {
+		c.addLine(n, full)
 		return
 	}
 	header := 0
 	for header < len(td.Cells) && rowHasHeader(td.Cells[header]) {
 		header++
 	}
-	full := tableText(td)
-	if c.opts.Budget <= 0 || c.measure(full) <= c.opts.Budget {
-		c.addLine(n, full)
-		return
-	}
-	// Split at data-row boundaries: header rows repeat as Context, data rows
-	// group greedily under the budget. Removing Context and concatenating the
-	// Text values reconstructs the source rows in order.
+	// Split at data-row boundaries: the GFM header block repeats as Context,
+	// data rows serialize as pipe lines so Context + "\n" + Text is a
+	// complete table and removing Context reconstructs the source rows in
+	// order.
 	c.flush()
-	ctx := ""
-	if header > 0 {
-		ctx = strings.TrimRight(tableHeaderText(td, header), "\n")
-	}
+	ctx := gfmHeaderBlock(td, header)
 	ctxSize := c.measure(ctx)
 	sheet := c.sheetName(n)
 	split := func(r1, r2 int, text string, oversized bool) {
@@ -259,7 +326,7 @@ func (c *chunker) addTable(n *Node) {
 	groupSize := 0
 	rStart, rEnd := 0, 0
 	for r := header; r < len(td.Cells); r++ {
-		row := tableRowText(td.Cells[r])
+		row := gfmPipeRow(td.Cells[r])
 		sz := c.measure(row)
 		if sz+ctxSize > c.opts.Budget {
 			// Single row exceeding the budget (header included): keep it
@@ -287,23 +354,33 @@ func (c *chunker) addTable(n *Node) {
 	}
 }
 
-// tableHeaderText serializes the leading header rows.
-func tableHeaderText(td *TableData, header int) string {
-	var b strings.Builder
-	for r := 0; r < header && r < len(td.Cells); r++ {
-		b.WriteString(tableRowText(td.Cells[r]) + "\n")
+// gfmHeaderBlock serializes the leading header rows as a GFM block: first
+// header row, separator, then any remaining header rows.
+func gfmHeaderBlock(td *TableData, header int) string {
+	if header <= 0 {
+		return ""
 	}
-	return b.String()
+	var b strings.Builder
+	b.WriteString(gfmPipeRow(td.Cells[0]) + "\n")
+	b.WriteString("|")
+	for range td.Cells[0] {
+		b.WriteString(" --- |")
+	}
+	b.WriteString("\n")
+	for r := 1; r < header; r++ {
+		b.WriteString(gfmPipeRow(td.Cells[r]) + "\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
-// tableRowText renders one grid row tab-joined (newlines folded, matching
-// tableText).
-func tableRowText(row []Cell) string {
-	cells := make([]string, len(row))
-	for j, c := range row {
-		cells[j] = strings.ReplaceAll(c.Text, "\n", " ")
+// gfmPipeRow renders one grid row as a GFM pipe line.
+func gfmPipeRow(row []Cell) string {
+	var b strings.Builder
+	b.WriteString("|")
+	for _, c := range row {
+		b.WriteString(" " + gfmCellText(c.Text) + " |")
 	}
-	return strings.Join(cells, "\t")
+	return b.String()
 }
 
 // sheetName resolves the spreadsheet name for synthesized range locators:
@@ -400,6 +477,42 @@ func provEqual(a, b Provenance) bool {
 	}
 	for i, l := range a.Locators {
 		if l != b.Locators[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// SectionText returns the full text of the section containing chunk c — the
+// "big" side of small-to-big retrieval: index the budget-split chunks, then
+// expand a retrieval hit to its whole section with one call. It re-chunks the
+// document without a budget (deterministic, same rendering) and returns the
+// passage whose heading path matches c's and whose nodes contain any of c's
+// nodes; "" when c does not belong to this document (or the section is empty).
+func SectionText(doc *Document, c Chunk) string {
+	sections := Chunks(doc, ChunkOptions{})
+	for _, s := range sections {
+		if !sameStrings(s.HeadingPath, c.HeadingPath) {
+			continue
+		}
+		for _, id := range c.NodeIDs {
+			for _, sid := range s.NodeIDs {
+				if sid == id {
+					return s.Text
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// sameStrings compares two string slices element-wise.
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
 			return false
 		}
 	}

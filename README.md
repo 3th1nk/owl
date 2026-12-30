@@ -207,8 +207,10 @@ Useful flags: `-format text|md|html|epub|docx|pdf|content_list|json|jsonl|csv|ts
 `-render-dpi`, `-pages`, `-password`, `-media-dir`, `-pdf-font`, `-deskew`,
 `-gfm-tables` (Markdown simple tables as GFM pipe tables), `-region
 page:x0,y0,x1,y1` (pt, top-left origin; export only the content intersecting
-that page region), `-chunk-budget` (retrieval passage size for `-format
-chunks`; heading paths and source provenance ride on every chunk).
+that page region), `-chunk-budget` and `-chunk-overlap` (retrieval passage
+size and trailing overlap for `-format chunks`; heading paths and source
+provenance ride on every chunk, tables render as GFM, and `owl.SectionText`
+expands a hit to its whole section).
 `-format info` reports format, metadata, encryption, counts and attachment
 names without parsing content; `-format debug` writes a self-contained HTML
 debug view (page bitmaps with block, reading-order and table-grid overlays

@@ -186,8 +186,8 @@ owl upgrade                                  # 自更新到最新 GitHub release
 `-ocr`、`-layout-model-dir`、`-formula-model-dir`、`-ocr-rec-model-dir`、
 `-render-dpi`、`-pages`、`-password`、`-media-dir`、`-pdf-font`、`-deskew`、
 `-gfm-tables`（Markdown 简单表格输出 GFM 管道表）、`-region page:x0,y0,x1,y1`
-（pt,左上原点;只导出与该页面区域相交的内容）、`-chunk-budget`（`-format chunks`
-的检索片段预算;每块自带标题路径与源溯源）。`-format info` 不解析正文,
+（pt,左上原点;只导出与该页面区域相交的内容）、`-chunk-budget` 与 `-chunk-overlap`（`-format chunks` 的检索片段预算与回看重叠;
+每块自带标题路径与源溯源,表格渲染为 GFM,`owl.SectionText` 可把命中块扩展回整节）。`-format info` 不解析正文,
 只报告格式、元数据、加密状态、页/表/片计数与附件名;`-format debug` 生成自包含的
 HTML 调试视图（页面位图叠加内容块、阅读顺序与表格网格,附诊断信息）。
 
