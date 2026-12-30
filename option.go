@@ -31,6 +31,16 @@ type options struct {
 	mediaSource     func(ref string) ([]byte, error) // export direction: fetch media bytes by Media.Ref; nil = read from disk path
 	pdfFontPath     string                           // CJK embedded font for PDF export (TrueType path)
 	pdfFontBoldPath string                           // CJK bold variant for PDF export (empty = bold CJK falls back to the regular font)
+	gfmTables       bool                             // export direction: Markdown simple tables render as GFM pipe tables (default: HTML-in-Markdown)
+}
+
+// WithGFMTables renders Markdown tables as GFM pipe tables when the table is
+// plain (no spans, no nested tables); complex tables keep the HTML-in-Markdown
+// form. Off by default: pipe tables force a synthetic header on headerless
+// tables and escape cell text, which measurably lowers table TEDS against the
+// HTML convention; opt in when Markdown readability outweighs fidelity.
+func WithGFMTables(enabled bool) Option {
+	return func(o *options) { o.gfmTables = enabled }
 }
 
 // LayoutRegion is a region detected by the layout model. Box is in source-image

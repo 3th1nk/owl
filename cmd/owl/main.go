@@ -38,7 +38,7 @@ func main() {
 
 func runParse(args []string) {
 	fs := flag.NewFlagSet("owl", flag.ExitOnError)
-	format := fs.String("format", "text", "export format: text | md | html | epub | docx | pdf | content_list | json | json-slices")
+	format := fs.String("format", "text", "export format: text | md | html | epub | docx | pdf | content_list | json | json-slices | jsonl | csv | tsv")
 	out := fs.String("o", "", "output file (default stdout)")
 	password := fs.String("password", "", "password for encrypted documents (PDF, OOXML and legacy Office encryption)")
 	rtlDst := fs.String("rtl-dst", "visual", "RTL ligature dst order: visual (reverse like poppler) | logical (emit spec logical order, fixes lam-alef reversal)")
@@ -54,9 +54,10 @@ func runParse(args []string) {
 	deskew := fs.Bool("deskew", false, "deskew small-angle scanned pages (projection method, detects within ±5°, rotates only above 0.3°)")
 	pages := fs.String("pages", "", "PDF page selection (e.g. 1,3-5, 1-based original page numbers; only selected pages are parsed, IR page numbers are not reordered)")
 	pdfFont := fs.String("pdf-font", "", "CJK font for PDF export (TrueType path; required when the document contains non-Latin text; embedded as a glyph subset on export)")
+	gfmTables := fs.Bool("gfm-tables", false, "md export: render simple tables (no spans/nested tables) as GFM pipe tables instead of HTML-in-Markdown; complex tables keep HTML")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	fs.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json|json-slices] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nModel management:\n  owl models download|use|ls|rm    optional OCR/layout/formula model profiles (see 'owl models -h' and docs/models.md)\n\nUpgrade:\n  owl upgrade                  self-update the CLI to the latest GitHub release\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n  json-slices   IR sharded into a directory (manifest.json + slice-N.json; -o is the output directory; workbooks slice per worksheet, slide decks per slide, flow documents a single slice)\n")
+		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json|json-slices|jsonl|csv|tsv] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nModel management:\n  owl models download|use|ls|rm    optional OCR/layout/formula model profiles (see 'owl models -h' and docs/models.md)\n\nUpgrade:\n  owl upgrade                  self-update the CLI to the latest GitHub release\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n  json-slices   IR sharded into a directory (manifest.json + slice-N.json; -o is the output directory; workbooks slice per worksheet, slide decks per slide, flow documents a single slice)\n  jsonl         newline-delimited content blocks (ContentList entries, one per line, for streaming consumers)\n  csv           extracted tables as CSV (RFC 4180), blank-line separated\n  tsv           extracted tables as tab-separated values, blank-line separated\n")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
@@ -198,7 +199,11 @@ func runParse(args []string) {
 	case "text":
 		data = []byte(owl.Text(doc))
 	case "md":
-		data = []byte(owl.Markdown(doc))
+		if *gfmTables {
+			data = []byte(owl.Markdown(doc, owl.WithGFMTables(true)))
+		} else {
+			data = []byte(owl.Markdown(doc))
+		}
 	case "html":
 		data = []byte(owl.HTML(doc))
 	case "pdf":
@@ -228,6 +233,27 @@ func runParse(args []string) {
 			fmt.Fprintf(os.Stderr, "owl: content_list serialization: %v\n", err)
 			os.Exit(1)
 		}
+	case "jsonl":
+		var buf bytes.Buffer
+		if err := owl.JSONL(doc, &buf); err != nil {
+			fmt.Fprintf(os.Stderr, "owl: JSONL serialization: %v\n", err)
+			os.Exit(1)
+		}
+		data = buf.Bytes()
+	case "csv", "tsv":
+		// Tables in document order, blank-line separated in one stream.
+		var buf bytes.Buffer
+		for i, td := range owl.Tables(doc) {
+			if i > 0 {
+				buf.WriteString("\n")
+			}
+			if *format == "csv" {
+				buf.Write(owl.CSVTable(td))
+			} else {
+				buf.Write(owl.TSVTable(td))
+			}
+		}
+		data = buf.Bytes()
 	case "json":
 		data, err = owl.MarshalJSON(doc)
 		if err != nil {
@@ -246,7 +272,7 @@ func runParse(args []string) {
 			}
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "owl: unknown format %q (choose text|md|html|epub|docx|pdf|content_list|json)\n", *format)
+		fmt.Fprintf(os.Stderr, "owl: unknown format %q (choose text|md|html|epub|docx|pdf|content_list|json|jsonl|csv|tsv)\n", *format)
 		os.Exit(2)
 	}
 
