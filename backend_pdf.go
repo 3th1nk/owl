@@ -88,19 +88,19 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		}
 	}
 	// PDF embedded image extraction (enabled with WithPDFMedia + ResourceStore):
-	// image Do placements (object number -> bbox) are collected per page; the
-	// second pass extracts and stores them and emits picture nodes in reading
-	// order. Every placement is kept here: repeated photos/signatures pasted
-	// into several table cells need their per-placement anchors, and the
-	// tiled-watermark collapse is extractPageMedia's job
-	// (maxObjectPlacementsPerPage).
+	// image Do placements (object number -> bbox + watermark signals) are
+	// collected per page; the second pass extracts and stores them and emits
+	// picture nodes in reading order. Every placement is kept here: repeated
+	// photos/signatures pasted into several table cells need their
+	// per-placement anchors, and the watermark collapse is extractPageMedia's
+	// job (transparency, rotation repetition, degenerate-stream guard).
 	pageMediaPlacements := make([][]mediaPlacement, len(pages))
-	mediaHook := func(pi int) func(int, [4]float64) {
+	mediaHook := func(pi int) func(int, [4]float64, interpret.ImagePlacementState) {
 		if !opts.pdfMedia || opts.store == nil {
 			return nil
 		}
-		return func(refNum int, bbox [4]float64) {
-			pageMediaPlacements[pi] = append(pageMediaPlacements[pi], mediaPlacement{refNum: refNum, bbox: bbox})
+		return func(refNum int, bbox [4]float64, st interpret.ImagePlacementState) {
+			pageMediaPlacements[pi] = append(pageMediaPlacements[pi], mediaPlacement{refNum: refNum, bbox: bbox, alpha: st.Alpha, rotated: st.Rotated})
 		}
 	}
 	// Structure-tree table filter: 1x1 single-cell and multi-column single-content
@@ -1559,7 +1559,7 @@ func parseFontEncoding(pdf *syntax.Document, fd *syntax.Dict) (string, map[byte]
 // entry automatically switches by FormProvider object identity). Single-page
 // fault isolation: an interpreter panic (triggered by bad corpus content)
 // degrades to an empty page instead of failing the whole document.
-func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions, pageNum int, track bool, spOf func(any) int, propsOf func(any, string) *syntax.Dict, altHook func(refNum int, bbox [4]float64), mediaHook func(refNum int, bbox [4]float64)) (glyphs []interpret.Glyph, paths []interpret.Seg, ts interpret.TextStats) {
+func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.FontResolver, opts parseOptions, pageNum int, track bool, spOf func(any) int, propsOf func(any, string) *syntax.Dict, altHook func(refNum int, bbox [4]float64), mediaHook func(refNum int, bbox [4]float64, st interpret.ImagePlacementState)) (glyphs []interpret.Glyph, paths []interpret.Seg, ts interpret.TextStats) {
 	defer func() {
 		if recover() != nil {
 			glyphs, paths, ts = nil, nil, interpret.TextStats{}
@@ -1599,13 +1599,20 @@ func pageGlyphs(pdf *syntax.Document, pageDict *syntax.Dict, fonts interpret.Fon
 					return r, ok
 				})
 			}
+			// ExtGState lookup for the gs operator (page-level dict; the alpha
+			// feeds media extraction's watermark signal).
+			if gsDict, ok := pdf.Resolve(res.Get("ExtGState")).(*syntax.Dict); ok {
+				in.SetExtGStates(func(n string) syntax.Object {
+					return gsDict.Get(n)
+				})
+			}
 		}
-		in.SetImagePlacement(func(name string, bbox [4]float64, ref syntax.Ref) {
+		in.SetImagePlacement(func(name string, bbox [4]float64, ref syntax.Ref, st interpret.ImagePlacementState) {
 			if altHook != nil {
 				altHook(ref.Num, bbox)
 			}
 			if mediaHook != nil {
-				mediaHook(ref.Num, bbox)
+				mediaHook(ref.Num, bbox, st)
 			}
 		})
 	}

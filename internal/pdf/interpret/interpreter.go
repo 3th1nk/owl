@@ -82,6 +82,13 @@ type pathPoint struct {
 // It is structurally identical to FontProvider; the alias is kept for existing call sites.
 type FontResolver = FontProvider
 
+// ImagePlacementState is the drawing state in effect at an image Do placement:
+// the media extraction's watermark signals (ISO 32000 8.7.5.2 / 8.3.2).
+type ImagePlacementState struct {
+	Alpha   float64 // ExtGState /ca non-stroking alpha (1 = opaque; <1 = watermark-shaped)
+	Rotated bool    // CTM carries rotation/skew (b or c beyond epsilon; tiled watermarks rotate, pasted content is axis-aligned)
+}
+
 // FormProvider returns, by resource name, a Form XObject's content stream,
 // transform matrix, local font table, object identity (id is used for cycle
 // detection and must be stable per object, e.g. the *Stream pointer in the
@@ -91,6 +98,13 @@ type FontResolver = FontProvider
 // fetches streams by it; nil keeps the outer one). ok is false when the
 // reference is missing (Do skips).
 type FormProvider func(name string) (content []byte, matrix [6]float64, fonts FontProvider, child FormProvider, xoRef func(name string) (syntax.Ref, bool), id any, ok bool)
+
+// gsState is the saved graphics state for q/Q (ISO 32000 8.2): the subset of
+// state the interpreter tracks beyond its scalar fields.
+type gsState struct {
+	ctm   [6]float64
+	alpha float64 // ExtGState /ca non-stroking alpha in effect (1 = opaque)
+}
 
 // Interpreter interprets a single page's content stream (may be several concatenated streams).
 type Interpreter struct {
@@ -102,7 +116,8 @@ type Interpreter struct {
 	err         error           // interruption reason (ctx cancelled); Run checks it and exits early
 	activeForms map[any]bool    // active Form object identities: cycle pruning (depth limit does not bound breadth)
 	ctm         [6]float64      // current transformation matrix
-	stack       [][6]float64
+	alpha       float64         // current non-stroking alpha from gs (ISO 32000 8.7.5.2); 1 (opaque) until a gs sets it
+	stack       []gsState
 	tmSet       bool
 	tm          [6]float64 // text matrix
 	tlm         [6]float64 // text line matrix
@@ -116,15 +131,16 @@ type Interpreter struct {
 	depth       int // Form nesting depth
 	maxOut      int
 
-	spResolver     func(id any) int                                   // object identity -> /StructParents; nil disables marked-content tracking
-	propsRes       func(id any, name string) *syntax.Dict             // /Properties resource lookup (DP and named BDC)
-	xoRef          func(name string) (syntax.Ref, bool)               // current stream XObject name -> object number; nil disables resolution
-	imagePlacement func(name string, bbox [4]float64, ref syntax.Ref) // image placement callback; nil disables tracking
-	curID          any                                                // object identity of the current content stream (page dict or Form stream)
-	sp             int                                                // current stream /StructParents; -1 if untagged
-	mcid           int                                                // active MCID (innermost BDC with an MCID); -1 if none
-	mcidPrev       []int                                              // marked-content nesting stack: BDC pushes the old value, EMC pops
-	mcActual       []*mcActualText                                    // marked-content ActualText stack: BDC pushes per level, EMC pops
+	spResolver     func(id any) int                                                           // object identity -> /StructParents; nil disables marked-content tracking
+	propsRes       func(id any, name string) *syntax.Dict                                     // /Properties resource lookup (DP and named BDC)
+	xoRef          func(name string) (syntax.Ref, bool)                                       // current stream XObject name -> object number; nil disables resolution
+	gsRes          func(name string) syntax.Object                                            // current stream ExtGState name -> gs dict object (resolved by the caller's resolve); nil disables gs
+	imagePlacement func(name string, bbox [4]float64, ref syntax.Ref, st ImagePlacementState) // image placement callback; nil disables tracking
+	curID          any                                                                        // object identity of the current content stream (page dict or Form stream)
+	sp             int                                                                        // current stream /StructParents; -1 if untagged
+	mcid           int                                                                        // active MCID (innermost BDC with an MCID); -1 if none
+	mcidPrev       []int                                                                      // marked-content nesting stack: BDC pushes the old value, EMC pops
+	mcActual       []*mcActualText                                                            // marked-content ActualText stack: BDC pushes per level, EMC pops
 
 	path      []pathPoint // current path points (under construction)
 	stats     TextStats   // decode workload vs production (TextStats)
@@ -163,7 +179,7 @@ func New(initialCTM [6]float64, fonts FontProvider, maxGlyphs int) *Interpreter 
 	if fonts == nil {
 		fonts = func(string) *font.Font { return nil }
 	}
-	return &Interpreter{ctm: initialCTM, fonts: fonts, tz: 100, maxOut: maxGlyphs, activeForms: map[any]bool{}, sp: -1, mcid: -1}
+	return &Interpreter{ctm: initialCTM, alpha: 1, fonts: fonts, tz: 100, maxOut: maxGlyphs, activeForms: map[any]bool{}, sp: -1, mcid: -1}
 }
 
 // SetStructParents enables marked-content tracking: a callback mapping object
@@ -188,19 +204,28 @@ func (in *Interpreter) SetIdentity(id any) {
 // SetImagePlacement registers the image placement callback: when a Do XObject
 // is not resolved as a Form (i.e. an image/non-Form object) and its object
 // number resolves in the current stream's resources, invoke with the resource
-// name and the page bounding box of the unit square transformed by CTM
-// (Tagged PDF /Alt linked to an image via OBJR /Obj can participate in reading
-// order by geometry; Media extraction fetches the stream by object number).
+// name, the page bounding box of the unit square transformed by CTM, and the
+// drawing state in effect at the Do (media extraction uses it as the watermark
+// signal -- semi-transparent or rotated placements are watermark-shaped).
+// Tagged PDF /Alt linked to an image via OBJR /Obj can participate in reading
+// order by geometry; Media extraction fetches the stream by object number.
 // Images inside Form XObjects also trigger it after runForm swaps in the child
 // provider -- their names live in the Form's own resource dict, which the
 // page-level dict cannot resolve.
-func (in *Interpreter) SetImagePlacement(fn func(name string, bbox [4]float64, ref syntax.Ref)) {
+func (in *Interpreter) SetImagePlacement(fn func(name string, bbox [4]float64, ref syntax.Ref, st ImagePlacementState)) {
 	in.imagePlacement = fn
 }
 
 // SetXObjectRefs sets page-level XObject resource name -> object number
 // resolution; runForm swaps it for the Form's /Resources/XObject resolution on entry.
 func (in *Interpreter) SetXObjectRefs(fn func(name string) (syntax.Ref, bool)) { in.xoRef = fn }
+
+// SetExtGStates sets the current stream's ExtGState resource name -> gs dict
+// object lookup (the object may be an indirect reference; the caller resolves
+// it in Run's resolve). nil disables the gs operator. Form-level ExtGState
+// tables are not swapped: a gs inside a Form keeps the inherited alpha (the
+// dominant watermark shape sets gs at page level before the Form/image Do).
+func (in *Interpreter) SetExtGStates(fn func(name string) syntax.Object) { in.gsRes = fn }
 
 // SetContext injects a time budget: Run/Do loops check for cancellation and
 // exit early while retaining collected Glyph/Paths (page degradation keeping
@@ -290,16 +315,30 @@ func (in *Interpreter) apply(op string, operands []syntax.Object, resolve func(s
 	switch op {
 	case "q": // save graphics state
 		if len(in.stack) < maxDepth {
-			in.stack = append(in.stack, in.ctm)
+			in.stack = append(in.stack, gsState{ctm: in.ctm, alpha: in.alpha})
 		}
 	case "Q": // restore
 		if len(in.stack) > 0 {
-			in.ctm = in.stack[len(in.stack)-1]
+			s := in.stack[len(in.stack)-1]
+			in.ctm, in.alpha = s.ctm, s.alpha
 			in.stack = in.stack[:len(in.stack)-1]
 		}
 	case "cm":
 		if m := nums(6); len(m) == 6 {
 			in.ctm = mul([6]float64(m), in.ctm)
+		}
+	case "gs": // set graphics state from an ExtGState dict (ISO 32000 8.7.5.2)
+		// Only /ca (non-stroking alpha) is consumed: media extraction uses it as
+		// the watermark signal. Missing dict, name or value leaves the current
+		// state; values are clamped to [0,1].
+		if name, ok := operands[0].(syntax.Name); ok && in.gsRes != nil {
+			if d, _ := resolve(in.gsRes(string(name))).(*syntax.Dict); d != nil {
+				if v, ok := d.Get("ca").(syntax.Int); ok {
+					in.alpha = clamp01(float64(v))
+				} else if v, ok := d.Get("ca").(syntax.Real); ok {
+					in.alpha = clamp01(float64(v))
+				}
+			}
 		}
 	case "BT":
 		in.tmSet = false
@@ -462,7 +501,8 @@ func (in *Interpreter) apply(op string, operands []syntax.Object, resolve func(s
 					maxY := math.Max(math.Max(a.y, b.y), math.Max(c.y, d.y))
 					if in.xoRef != nil {
 						if ref, ok := in.xoRef(string(name)); ok {
-							in.imagePlacement(string(name), [4]float64{minX, minY, maxX, maxY}, ref)
+							st := ImagePlacementState{Alpha: in.alpha, Rotated: in.rotatedCTM()}
+							in.imagePlacement(string(name), [4]float64{minX, minY, maxX, maxY}, ref, st)
 						}
 					}
 				}
@@ -599,8 +639,8 @@ func (in *Interpreter) runForm(name string) bool {
 		}
 	}
 	defer func() { in.forms, in.xoRef = savedForms, savedXO }()
-	// Save current state: CTM, text matrices, font, marked-content state.
-	savedCTM, savedTM, savedTLM, savedTmSet := in.ctm, in.tm, in.tlm, in.tmSet
+	// Save current state: CTM, alpha, text matrices, font, marked-content state.
+	savedCTM, savedAlpha, savedTM, savedTLM, savedTmSet := in.ctm, in.alpha, in.tm, in.tlm, in.tmSet
 	savedTF, savedTFSize, savedFonts := in.tf, in.tfSize, in.fonts
 	savedID, savedSP, savedMCID, savedPrev := in.curID, in.sp, in.mcid, in.mcidPrev
 
@@ -621,10 +661,33 @@ func (in *Interpreter) runForm(name string) bool {
 	in.Run(content, nil)
 	in.depth--
 
-	in.ctm, in.tm, in.tlm, in.tmSet = savedCTM, savedTM, savedTLM, savedTmSet
+	in.ctm, in.alpha, in.tm, in.tlm, in.tmSet = savedCTM, savedAlpha, savedTM, savedTLM, savedTmSet
 	in.tf, in.tfSize, in.fonts = savedTF, savedTFSize, savedFonts
 	in.curID, in.sp, in.mcid, in.mcidPrev = savedID, savedSP, savedMCID, savedPrev
 	return true
+}
+
+// clamp01 clamps a value to [0,1] (ExtGState alpha range).
+func clamp01(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+// rotateEps is the CTM b/c magnitude above which a placement counts as
+// rotated/skewed (sin(0.06 deg) scale; rounding artifacts like 1e-15 do not
+// trigger it, watermarks rotate by degrees).
+const rotateEps = 1e-3
+
+// rotatedCTM reports whether the current CTM's linear part carries rotation or
+// skew (b or c beyond epsilon). Pasted content (photos, signatures, seals in
+// table cells) is axis-aligned; tiled image watermarks typically rotate.
+func (in *Interpreter) rotatedCTM() bool {
+	return math.Abs(in.ctm[1]) > rotateEps || math.Abs(in.ctm[2]) > rotateEps
 }
 
 // resetTextLine initializes the text matrix for tolerant parsing of Tm without BT.

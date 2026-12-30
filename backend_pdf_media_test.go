@@ -607,37 +607,125 @@ func TestParsePDFCellMediaAttribution(t *testing.T) {
 	}
 }
 
-// TestParsePDFTiledWatermarkCollapse: more than maxObjectPlacementsPerPage
-// placements of one object on one page collapse to the first placement, while
-// the in-table anchor and its attribution survive.
-func TestParsePDFTiledWatermarkCollapse(t *testing.T) {
-	store := &mapStore{}
-	doc, err := Parse(t.Context(), NewSource("wm.pdf", bytes.NewReader(buildCellMediaPDF(t, maxObjectPlacementsPerPage))),
-		WithResourceStore(store), WithPDFMedia(true))
+// buildPlacedPDF builds a one-page PDF (612x792) drawing one JPEG object at
+// the given cm matrices (content-stream operands verbatim). alpha < 1 adds a
+// /GS0 ExtGState (/ca alpha) applied before every Do; alpha >= 1 draws opaque
+// with no ExtGState resource at all. No table, no text: pure placement counts.
+func buildPlacedPDF(t *testing.T, alpha float64, mats []string) []byte {
+	t.Helper()
+	jpegBytes := buildTinyJPEG(t)
+
+	var content strings.Builder
+	for _, m := range mats {
+		if alpha < 1 {
+			content.WriteString("q /GS0 gs " + m + " cm /Im0 Do Q\n")
+		} else {
+			content.WriteString("q " + m + " cm /Im0 Do Q\n")
+		}
+	}
+
+	var comp bytes.Buffer
+	zw := zlib.NewWriter(&comp)
+	zw.Write([]byte(content.String()))
+	zw.Close()
+
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.7\n")
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	extGS := ""
+	if alpha < 1 {
+		extGS = fmt.Sprintf(" /ExtGState << /GS0 << /Type /ExtGState /ca %g >> >>", alpha)
+	}
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
+	writeObj(3, fmt.Sprintf(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 5 0 R >>%s >> /Contents 7 0 R >>`, extGS))
+	offsets[5] = buf.Len()
+	fmt.Fprintf(&buf, "5 0 obj\n<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n", len(jpegBytes))
+	buf.Write(jpegBytes)
+	buf.WriteString("\nendstream\nendobj\n")
+	offsets[7] = buf.Len()
+	fmt.Fprintf(&buf, "7 0 obj\n<< /Length %d /Filter /FlateDecode >>\nstream\n", comp.Len())
+	buf.Write(comp.Bytes())
+	buf.WriteString("\nendstream\nendobj\n")
+
+	xref := buf.Len()
+	buf.WriteString("xref\n0 8\n0000000000 65535 f\r\n")
+	for n := 1; n <= 7; n++ {
+		if off, ok := offsets[n]; ok {
+			fmt.Fprintf(&buf, "%010d 00000 n\r\n", off)
+		} else {
+			buf.WriteString("0000000000 65535 f\r\n")
+		}
+	}
+	buf.WriteString("trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
+	return buf.Bytes()
+}
+
+// pictureCount parses a built PDF with media extraction and returns the number
+// of picture nodes.
+func pictureCount(t *testing.T, data []byte) int {
+	t.Helper()
+	doc, err := Parse(t.Context(), NewSource("placed.pdf", bytes.NewReader(data)),
+		WithResourceStore(&mapStore{}), WithPDFMedia(true))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	var pics []*Node
-	var table *Node
-	Walk(doc, func(n *Node) bool {
-		if n.Type == LabelPicture {
-			pics = append(pics, n)
-		}
-		if n.Type == LabelTable {
-			table = n
+	n := 0
+	Walk(doc, func(nd *Node) bool {
+		if nd.Type == LabelPicture {
+			n++
 		}
 		return true
 	})
-	if len(pics) != 1 {
-		t.Fatalf("picture nodes = %d, want 1 (tiled watermark collapse)", len(pics))
+	return n
+}
+
+// TestParsePDFWatermarkTransparencyCollapse: semi-transparent placements are
+// watermark-shaped and collapse to the first per object, regardless of count
+// (3 tiles are far below any repetition threshold).
+func TestParsePDFWatermarkTransparencyCollapse(t *testing.T) {
+	mats := []string{"40 0 0 30 30 700", "40 0 0 30 200 500", "40 0 0 30 380 300"}
+	if got := pictureCount(t, buildPlacedPDF(t, 0.25, mats)); got != 1 {
+		t.Errorf("transparent tiles: picture nodes = %d, want 1 (collapsed)", got)
 	}
-	if bb := pics[0].Prov[0].BBox; bb.X0 != 262 || bb.Y0 != 117 {
-		t.Errorf("kept node is not the first (in-cell) placement: %+v", bb)
+	// The same placements drawn opaque are content-shaped: all kept.
+	if got := pictureCount(t, buildPlacedPDF(t, 1, mats)); got != 3 {
+		t.Errorf("opaque tiles: picture nodes = %d, want 3 (kept)", got)
 	}
-	if table == nil {
-		t.Fatal("ruled table not detected")
+}
+
+// TestParsePDFRotatedTilingCollapse: 3+ rotated placements of one object are
+// tiling; one or two rotated placements stay (a stamp pasted into a table row
+// may legitimately be rotated).
+func TestParsePDFRotatedTilingCollapse(t *testing.T) {
+	rot := []string{"34.64 20 -15 25.98 100 400", "34.64 20 -15 25.98 300 300", "34.64 20 -15 25.98 450 550"}
+	if got := pictureCount(t, buildPlacedPDF(t, 1, rot)); got != 1 {
+		t.Errorf("3 rotated tiles: picture nodes = %d, want 1 (tiled watermark)", got)
 	}
-	if got := table.Table.Cells[0][1].Media; len(got) != 1 {
-		t.Fatalf("in-cell attribution lost under collapse: %v", got)
+	if got := pictureCount(t, buildPlacedPDF(t, 1, rot[:2])); got != 2 {
+		t.Errorf("2 rotated placements: picture nodes = %d, want 2 (kept)", got)
+	}
+}
+
+// TestParsePDFPlacementFloodGuard: beyond maxObjectPlacementsPerPage
+// axis-aligned placements of one object the page is pathological; only the
+// first placement is recorded.
+func TestParsePDFPlacementFloodGuard(t *testing.T) {
+	var mats []string
+	for row := 0; row < 5; row++ {
+		for col := 0; col < 13; col++ {
+			mats = append(mats, fmt.Sprintf("40 0 0 30 %d %d", 30+col*44, 100+row*130))
+		}
+	}
+	if len(mats) <= maxObjectPlacementsPerPage {
+		t.Fatalf("fixture must exceed the guard: %d", len(mats))
+	}
+	if got := pictureCount(t, buildPlacedPDF(t, 1, mats)); got != 1 {
+		t.Errorf("flood: picture nodes = %d, want 1 (guard)", got)
 	}
 }

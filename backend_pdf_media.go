@@ -23,8 +23,10 @@ import (
 // mediaPlacement is an image placement collected within a page: object number
 // and user-space bbox (origin bottom-left).
 type mediaPlacement struct {
-	refNum int
-	bbox   [4]float64
+	refNum  int
+	bbox    [4]float64
+	alpha   float64 // non-stroking alpha (ExtGState /ca) in effect at the Do; 1 = opaque
+	rotated bool    // CTM carries rotation/skew at the Do
 }
 
 // mediaNode is the pending picture node payload: index into doc.Media, page
@@ -35,12 +37,25 @@ type mediaNode struct {
 	bbox     Rect
 }
 
-// maxObjectPlacementsPerPage caps the kept placements of one image object on
-// one page: more repeats than this is a tiled watermark (dozens of tiles
-// covering the page), and only the first placement is recorded. Photos and
-// signatures pasted into table cells stay far below the cap and keep every
-// anchor.
-const maxObjectPlacementsPerPage = 12
+// Watermark collapse signals for image placements (digital PDFs have no
+// semantic watermark concept; these read the drawing conventions document
+// watermarks follow). Photos, signatures and seals pasted into table cells are
+// opaque and axis-aligned, which is what the thresholds protect:
+//
+//   - watermarkAlpha: drawing alpha below this (ExtGState /ca < 1) is
+//     watermark-shaped. Primary signal, count-independent: semi-transparent
+//     placements collapse to the first per object however few there are.
+//   - rotation repetition: 3+ rotated (CTM skew/rotation) placements of one
+//     object on one page is tiling, not content -- rotated stamps/signatures
+//     pasted into cells appear once or twice per row, so fewer are kept whole.
+//   - maxObjectPlacementsPerPage: degenerate-stream guard (not a watermark
+//     signal): beyond this many placements of one object the page is
+//     pathological (a flood of one XObject) and only the first is recorded.
+const watermarkAlpha = 0.99
+
+const rotatedTilingMin = 3
+
+const maxObjectPlacementsPerPage = 64
 
 // extractPageMedia extracts image placements collected for one page:
 // decode/pass through, write to store, register in doc.Media, and return
@@ -52,17 +67,40 @@ func extractPageMedia(doc *Document, pdf *syntax.Document, ctx context.Context, 
 	if store == nil || len(placements) == 0 {
 		return nil
 	}
-	counts := make(map[int]int, len(placements))
+	rotatedCounts := make(map[int]int, len(placements))
+	axisCounts := make(map[int]int, len(placements))
 	for _, mp := range placements {
-		counts[mp.refNum]++
+		if mp.alpha >= watermarkAlpha {
+			if mp.rotated {
+				rotatedCounts[mp.refNum]++
+			} else {
+				axisCounts[mp.refNum]++
+			}
+		}
 	}
 	var out []mediaNode
-	first := map[int]bool{}
+	firstOpaque := map[int]bool{}
+	firstTransparent := map[int]bool{}
 	for _, mp := range placements {
-		if counts[mp.refNum] > maxObjectPlacementsPerPage && first[mp.refNum] {
+		if mp.alpha < watermarkAlpha {
+			// Semi-transparent placement: keep the first per object, drop the
+			// rest -- however few there are.
+			if firstTransparent[mp.refNum] {
+				continue
+			}
+			firstTransparent[mp.refNum] = true
+		} else if mp.rotated {
+			// Opaque but rotated: repetition marks tiling, not content.
+			if rotatedCounts[mp.refNum] >= rotatedTilingMin && firstOpaque[mp.refNum] {
+				continue
+			}
+			firstOpaque[mp.refNum] = true
+		} else if axisCounts[mp.refNum] > maxObjectPlacementsPerPage && firstOpaque[mp.refNum] {
+			// Degenerate flood of one axis-aligned XObject.
 			continue
+		} else {
+			firstOpaque[mp.refNum] = true
 		}
-		first[mp.refNum] = true
 		if mn, ok := shared[mp.refNum]; ok {
 			cp := mn
 			cp.pageNum, cp.bbox = pageNum, flipBBox(mp.bbox, pageH)

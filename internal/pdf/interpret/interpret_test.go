@@ -495,7 +495,7 @@ func TestFormImagePlacement(t *testing.T) {
 		return syntax.Ref{}, false
 	})
 	var got []string
-	in.SetImagePlacement(func(name string, _ [4]float64, ref syntax.Ref) {
+	in.SetImagePlacement(func(name string, _ [4]float64, ref syntax.Ref, _ ImagePlacementState) {
 		got = append(got, name, string(rune('0'+ref.Num)))
 	})
 	in.Run([]byte("/ImPage Do q 1 0 0 1 10 0 cm /Fm0 Do Q"), nil)
