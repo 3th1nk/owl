@@ -323,6 +323,8 @@ func (op *odfParse) odtBlocks(n *ooxml.TreeNode, parent NodeID) {
 				node.Layer = LayerBody
 				node.Type = LabelTable
 				node.Table = td
+				op.block++
+				node.Prov = op.odfProv()
 				op.doc.AddChild(parent, id)
 				// Images anchored in table cells are not attached to Cell; they are preserved after the table node.
 				for _, href := range op.collectODFImages(c) {
@@ -369,6 +371,8 @@ func (op *odfParse) odtAddTextNode(parent NodeID, text string, level int, style 
 	}
 	n.Text = text
 	n.Style = style
+	op.block++
+	n.Prov = op.odfProv()
 	op.doc.AddChild(parent, id)
 	return id
 }
@@ -442,6 +446,8 @@ func (op *odfParse) odtList(n *ooxml.TreeNode, parent NodeID) {
 		it.Type = LabelListItem
 		it.Text = strings.Join(paras, "\n")
 		it.Style = style
+		op.block++
+		it.Prov = op.odfProv()
 		op.doc.AddChild(id, itemID)
 		if len(links) > 0 {
 			it.Links = dedupeStrings(links)
@@ -676,6 +682,12 @@ func (op *odfParse) odsSheets(sheet *ooxml.TreeNode) error {
 		t.Layer = LayerBody
 		t.Type = LabelTable
 		t.Table = td
+		if td.Rows > 0 && td.Cols > 0 {
+			t.Prov = []Provenance{{Locators: []Locator{
+				{Kind: LocatorSheet, Value: name},
+				{Kind: LocatorRange, Value: "A1:" + colName(td.Cols) + strconv.Itoa(td.Rows)},
+			}}}
+		}
 		op.doc.AddChild(groupID, tableID)
 		op.odsCellCharts(tbl, groupID)
 		for _, shapes := range tbl.ChildrenOf("shapes") {
@@ -703,6 +715,7 @@ func (op *odfParse) odpSlides(pres *ooxml.TreeNode) error {
 			return err
 		}
 		idx++
+		op.slide = idx
 		label := page.Attr("name")
 		if label == "" {
 			label = "slide-" + strconv.Itoa(idx)
@@ -870,6 +883,8 @@ func (op *odfParse) odpFrame(frame *ooxml.TreeNode, parent NodeID, class string)
 		}
 		node.Text = t.text
 		node.Style = t.style
+		op.block++
+		node.Prov = op.odfProv()
 		op.doc.AddChild(parent, id)
 		addODFLinks(op.doc, id, t.links)
 	}
@@ -902,6 +917,8 @@ func (op *odfParse) odpTextContainer(n *ooxml.TreeNode, parent NodeID, class str
 		node.Type = LabelText
 		node.Text = item.text
 		node.Style = item.style
+		op.block++
+		node.Prov = op.odfProv()
 		op.doc.AddChild(parent, id)
 		addODFLinks(op.doc, id, item.links)
 		return
@@ -920,6 +937,8 @@ func (op *odfParse) odpTextContainer(n *ooxml.TreeNode, parent NodeID, class str
 		node.Type = LabelText
 		node.Text = t.text
 		node.Style = t.style
+		op.block++
+		node.Prov = op.odfProv()
 		op.doc.AddChild(parent, id)
 		addODFLinks(op.doc, id, t.links)
 	}
@@ -934,6 +953,8 @@ func (op *odfParse) odpTextContainer(n *ooxml.TreeNode, parent NodeID, class str
 				tn.Layer = LayerBody
 				tn.Type = LabelTable
 				tn.Table = td
+				op.block++
+				tn.Prov = op.odfProv()
 				op.doc.AddChild(parent, id)
 			}
 		}

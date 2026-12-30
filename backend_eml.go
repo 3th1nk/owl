@@ -41,6 +41,7 @@ func parseEML(ctx context.Context, doc *Document, data []byte, o parseOptions) e
 			n.Type = LabelTitle
 			n.Level = 1
 			n.Text = val
+			n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: "header:Subject"}}}}
 			doc.AddChild(doc.Root, id)
 		}
 	}
@@ -93,6 +94,7 @@ func parseEML(ctx context.Context, doc *Document, data []byte, o parseOptions) e
 		n.Text = name
 		n.Media = &MediaRef{Index: idx}
 		n.Attrs = Attrs{"eml.part": "attachment"}
+		n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: "attachment:" + name}}}}
 		doc.AddChild(doc.Root, id)
 	}
 

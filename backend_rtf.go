@@ -25,6 +25,11 @@ func parseRTF(ctx context.Context, doc *Document, data []byte, store ResourceSto
 		}
 	}
 	var list NodeID
+	blockSeq := 0
+	rtfAnchor := func(n *Node) {
+		blockSeq++
+		n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: "block:" + strconv.Itoa(blockSeq)}}}}
+	}
 	for _, b := range blocks {
 		if err := ctxErr(ctx); err != nil {
 			return err
@@ -37,6 +42,7 @@ func parseRTF(ctx context.Context, doc *Document, data []byte, store ResourceSto
 			n.Layer = LayerBody
 			n.Type = LabelTable
 			n.Table = rtfRowsTableData(b.Rows)
+			rtfAnchor(n)
 			doc.AddChild(doc.Root, id)
 
 		case rtf.Formula:
@@ -46,6 +52,7 @@ func parseRTF(ctx context.Context, doc *Document, data []byte, store ResourceSto
 			n.Layer = LayerBody
 			n.Type = LabelFormula
 			n.Text = strings.TrimSpace(b.Text)
+			rtfAnchor(n)
 			doc.AddChild(doc.Root, id)
 
 		case rtf.Paragraph:
@@ -68,6 +75,7 @@ func parseRTF(ctx context.Context, doc *Document, data []byte, store ResourceSto
 				}
 				n.Type = LabelText
 				n.Text = text
+				rtfAnchor(n)
 				doc.AddChild(doc.Root, id)
 				continue
 			}
@@ -84,6 +92,7 @@ func parseRTF(ctx context.Context, doc *Document, data []byte, store ResourceSto
 				n.Level = b.Level
 				n.Text = text
 				n.Style = style
+				rtfAnchor(n)
 				doc.AddChild(doc.Root, id)
 				attachRTFExtras(doc, ctx, store, id, b)
 				continue
@@ -109,6 +118,7 @@ func parseRTF(ctx context.Context, doc *Document, data []byte, store ResourceSto
 				if b.Marker != "" {
 					n.Attrs = Attrs{"rtf.marker": b.Marker}
 				}
+				rtfAnchor(n)
 				doc.AddChild(list, id)
 				attachRTFExtras(doc, ctx, store, id, b)
 				continue
@@ -120,6 +130,7 @@ func parseRTF(ctx context.Context, doc *Document, data []byte, store ResourceSto
 			n.Type = LabelText
 			n.Text = text
 			n.Style = style
+			rtfAnchor(n)
 			doc.AddChild(doc.Root, id)
 			attachRTFExtras(doc, ctx, store, id, b)
 		}

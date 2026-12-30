@@ -105,7 +105,19 @@ func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 		table := doc.Node(tableID)
 		table.Layer = LayerBody
 		table.Type = LabelTable
-		table.Table = buildSheetTable(sh, styles)
+		td := buildSheetTable(sh, styles)
+		table.Table = td
+		// Provenance: sheet name plus the covered cell range (the whole grid;
+		// per-cell coordinates stay in Cell.Row/Column). An empty grid still
+		// locates to its sheet.
+		if td.Rows > 0 && td.Cols > 0 {
+			table.Prov = []Provenance{{Locators: []Locator{
+				{Kind: LocatorSheet, Value: entry.Name},
+				{Kind: LocatorRange, Value: "A1:" + colName(td.Cols) + strconv.Itoa(td.Rows)},
+			}}}
+		} else {
+			table.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorSheet, Value: entry.Name}}}}
+		}
 		if len(sh.Tables) > 0 {
 			tablesMeta := make([]map[string]any, 0, len(sh.Tables))
 			for _, tp := range sh.Tables {

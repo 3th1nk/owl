@@ -90,6 +90,7 @@ func parseHTMLWith(ctx context.Context, doc *Document, data []byte, parent NodeI
 			n.Type = LabelTitle
 			n.Level = 1
 			n.Text = s
+			n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorDOM, Value: "html/head/title"}}}}
 			doc.AddChild(parent, id)
 		}
 	}

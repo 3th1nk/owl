@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/3th1nk/owl/internal/cfb"
@@ -85,6 +86,11 @@ func parseDOC(ctx context.Context, doc *Document, data []byte, password string, 
 // projectDOCResult projects internal parse results as IR nodes.
 func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result, store ResourceStore) error {
 	var curList NodeID
+	blockSeq := 0
+	docAnchor := func(n *Node) {
+		blockSeq++
+		n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: "block:" + strconv.Itoa(blockSeq)}}}}
+	}
 	resetList := func() { curList = 0 }
 	for _, b := range res.Blocks {
 		if err := ctxErr(ctx); err != nil {
@@ -105,6 +111,7 @@ func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result, st
 			n.Layer = LayerBody
 			n.Type = LabelTable
 			n.Table = td
+			docAnchor(n)
 			doc.AddChild(doc.Root, id)
 			if err := docProjectImages(ctx, doc, store, doc.Root, b.Images); err != nil {
 				return err
@@ -154,6 +161,7 @@ func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result, st
 					n.Style = &Style{Align: a}
 				}
 			}
+			docAnchor(n)
 			doc.AddChild(curList, id)
 			if err := docProjectImages(ctx, doc, store, id, b.Images); err != nil {
 				return err
@@ -188,6 +196,7 @@ func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result, st
 				n.Style = &Style{Align: a}
 			}
 		}
+		docAnchor(n)
 		doc.AddChild(doc.Root, id)
 		if err := docProjectImages(ctx, doc, store, id, b.Images); err != nil {
 			return err
@@ -206,6 +215,7 @@ func projectDOCResult(ctx context.Context, doc *Document, res *docbin.Result, st
 		n.Type = LabelText
 		n.Text = text
 		n.Attrs = Attrs{"doc.part": "footnote"}
+		docAnchor(n)
 		doc.AddChild(doc.Root, id)
 	}
 	if len(res.Revisions) > 0 {
@@ -308,5 +318,6 @@ func docFurniture(doc *Document, text, kind string) {
 	n.Type = LabelText
 	n.Text = text
 	n.Attrs = Attrs{"doc.part": kind}
+	n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: kind + ":" + text}}}}
 	doc.AddChild(doc.Root, id)
 }

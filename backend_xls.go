@@ -94,6 +94,7 @@ func parseXLS(ctx context.Context, doc *Document, data []byte, password string, 
 			t.Layer = LayerBody
 			t.Type = LabelTable
 			t.Table = td
+			t.Prov = xlsSheetProv(sh.Name, 1, 1, td.Cols, td.Rows)
 			doc.AddChild(groupID, tableID)
 		}
 		for _, chart := range sh.Charts {
@@ -114,6 +115,7 @@ func parseXLS(ctx context.Context, doc *Document, data []byte, password string, 
 			n.Type = LabelTable
 			n.Table = ct
 			n.Attrs = Attrs{"xls.part": "chart", "xls.row": chart.Row, "xls.col": chart.Col}
+			n.Prov = xlsSheetProv(sh.Name, chart.Col+1, chart.Row+1, chart.Col+chart.NumCols, chart.Row+chart.NumRows)
 			doc.AddChild(groupID, id)
 		}
 		for _, img := range sh.Images {
@@ -135,8 +137,21 @@ func parseXLS(ctx context.Context, doc *Document, data []byte, password string, 
 			n.Type = LabelPicture
 			n.Media = &MediaRef{Index: idx}
 			n.Attrs = Attrs{"xls.row": img.Row, "xls.col": img.Col}
+			n.Prov = xlsSheetProv(sh.Name, img.Col+1, img.Row+1, img.Col+1, img.Row+1)
 			doc.AddChild(groupID, id)
 		}
 	}
 	return nil
+}
+
+// xlsSheetProv locates an object to its sheet and covered cell range
+// (1-based inclusive bounds).
+func xlsSheetProv(sheet string, colLo, rowLo, colHi, rowHi int) []Provenance {
+	if sheet == "" || colHi < colLo || rowHi < rowLo {
+		return nil
+	}
+	return []Provenance{{Locators: []Locator{
+		{Kind: LocatorSheet, Value: sheet},
+		{Kind: LocatorRange, Value: colName(colLo) + strconv.Itoa(rowLo) + ":" + colName(colHi) + strconv.Itoa(rowHi)},
+	}}}
 }

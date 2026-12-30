@@ -21,6 +21,20 @@ type odfParse struct {
 	styleLevels map[string]int
 	media       map[string]int  // package path -> Media index (shared entry when the same image is referenced multiple times)
 	masters     []odfMasterPage // master pages in document order (page geometry)
+	block       int             // running content-block ordinal (anchor provenance)
+	slide       int             // current ODP slide number (0 = not a slide)
+	sheet       string          // current ODS sheet name (table provenance)
+}
+
+// odfProv locates an ODF content node: slides anchor to the slide number plus
+// block ordinal, other content to the block ordinal alone.
+func (op *odfParse) odfProv() []Provenance {
+	if op.slide > 0 {
+		return []Provenance{{Locators: []Locator{{Kind: LocatorAnchor,
+			Value: "slide:" + strconv.Itoa(op.slide) + ":block:" + strconv.Itoa(op.block)}}}}
+	}
+	return []Provenance{{Locators: []Locator{{Kind: LocatorAnchor,
+		Value: "block:" + strconv.Itoa(op.block)}}}}
 }
 
 // odfTextProps are inheritable paragraph/text style properties (tri-state: Set flags explicit declaration).

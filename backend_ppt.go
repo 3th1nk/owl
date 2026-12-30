@@ -73,6 +73,7 @@ func parsePPT(ctx context.Context, doc *Document, data []byte, password string, 
 		lastItem NodeID
 	}
 	var listStack []listFrame
+	slideNo := 0 // current slide number: child nodes anchor to it (set per slide below)
 	var addBlock func(groupID NodeID, b ppt.Block)
 	addBlock = func(groupID NodeID, b ppt.Block) {
 		if b.List {
@@ -113,6 +114,7 @@ func parsePPT(ctx context.Context, doc *Document, data []byte, password string, 
 			n.Type = LabelListItem
 			n.Text = b.Text
 			applyBlockStyle(n, b)
+			n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: "slide:" + strconv.Itoa(slideNo)}}}}
 			doc.AddChild(listStack[depth].id, id)
 			listStack[depth].lastItem = id
 			return
@@ -129,6 +131,7 @@ func parsePPT(ctx context.Context, doc *Document, data []byte, password string, 
 		}
 		n.Text = b.Text
 		applyBlockStyle(n, b)
+		n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: "slide:" + strconv.Itoa(slideNo)}}}}
 		doc.AddChild(groupID, id)
 	}
 	addPicture := func(groupID NodeID, img *ppt.Image) error {
@@ -156,6 +159,7 @@ func parsePPT(ctx context.Context, doc *Document, data []byte, password string, 
 		if err := ctxErr(ctx); err != nil {
 			return err
 		}
+		slideNo = i + 1
 		listStack = listStack[:0]
 		groupID := doc.NewNode()
 		g := doc.Node(groupID)
@@ -237,6 +241,7 @@ func parsePPT(ctx context.Context, doc *Document, data []byte, password string, 
 			n.Type = LabelText
 			n.Text = note
 			n.Attrs = Attrs{"ppt.notes": true}
+			n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: "slide:" + strconv.Itoa(slideNo) + ":notes"}}}}
 			doc.AddChild(groupID, id)
 		}
 	}
