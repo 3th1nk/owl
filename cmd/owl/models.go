@@ -18,9 +18,30 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"text/tabwriter"
 )
+
+// recPacksInstalled lists immediate subdirectories of root containing
+// rec.onnx (the layout accepted by ocr.WithRecModelRoot), sorted by name.
+func recPacksInstalled(root string) []string {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	var packs []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if fi, err := os.Stat(filepath.Join(root, e.Name(), "rec.onnx")); err == nil && !fi.IsDir() {
+			packs = append(packs, e.Name())
+		}
+	}
+	sort.Strings(packs)
+	return packs
+}
 
 func runModels(args []string) {
 	if len(args) == 0 {
@@ -70,7 +91,10 @@ func modelsUsage() {
 
 Download, register, inspect or remove the optional model profiles listed in
 docs/models.md. The root defaults to $OWL_HOME/models (~/.owl/models); 'owl
-models ls' lists the profile names.
+models ls' lists the profile names. 'owl models use rec-root' enables automatic
+script routing across every installed recognition pack under the models root
+(config key ocr-rec-model-root); use a rec-* profile for single-model
+recognition instead (config key ocr-rec-model-dir).
 `)
 }
 
@@ -124,6 +148,13 @@ func modelsDownload(args []string, m modelsManifest) error {
 		fmt.Printf("profile %s ready at %s\n", name, pdir)
 		fmt.Printf("  use with: owl -%s %q ...\n", capabilityKeys[p.Capability], pdir)
 		fmt.Printf("  or set as default: %s\n", useHint)
+		if p.Capability == "rec" {
+			rootHint := "owl models use rec-root"
+			if *dir != "" {
+				rootHint = "owl models use -dir " + root + " rec-root"
+			}
+			fmt.Printf("  automatic script routing across installed rec-* packs: %s\n", rootHint)
+		}
 	}
 	if failed {
 		return fmt.Errorf("download failed for one or more profiles")
@@ -299,7 +330,7 @@ func modelsUse(args []string, m modelsManifest) error {
 			}
 			key, ok := capabilityKeys[capName]
 			if !ok {
-				return fmt.Errorf("unknown capability %q (ocr, rec, layout, formula, backend)", capName)
+				return fmt.Errorf("unknown capability %q (ocr, rec, rec-root, layout, formula, backend)", capName)
 			}
 			cfg.set(key, "")
 			fmt.Printf("%s unset\n", key)
@@ -314,11 +345,28 @@ func modelsUse(args []string, m modelsManifest) error {
 		return err
 	}
 	// Verify every profile before mutating the config (all-or-nothing).
+	wantRoot := false
+	for _, name := range fs.Args() {
+		if name == "rec-root" {
+			wantRoot = true
+		}
+	}
 	dirs := make([]struct{ key, dir string }, 0, len(fs.Args()))
 	for _, name := range fs.Args() {
+		if name == "rec-root" {
+			packs := recPacksInstalled(root)
+			if len(packs) == 0 {
+				return fmt.Errorf("rec-root: no installed recognition packs with rec.onnx under %s (run 'owl models download rec-...')", root)
+			}
+			dirs = append(dirs, struct{ key, dir string }{capabilityKeys["rec-root"], root})
+			continue
+		}
 		p := m.find(name)
 		if p == nil {
 			return fmt.Errorf("unknown profile %q (see 'owl models ls')", name)
+		}
+		if p.Capability == "rec" && wantRoot {
+			return fmt.Errorf("rec-root cannot be combined with single recognition profile %q", name)
 		}
 		pdir := filepath.Join(root, p.Name)
 		for i := range p.Files {
@@ -331,6 +379,18 @@ func modelsUse(args []string, m modelsManifest) error {
 	}
 	for _, d := range dirs {
 		cfg.set(d.key, d.dir)
+		switch d.key {
+		case "ocr-rec-model-root":
+			if cfg.OCRRecModelDir != "" {
+				cfg.set("ocr-rec-model-dir", "")
+				fmt.Println("ocr-rec-model-dir unset (script routing enabled)")
+			}
+		case "ocr-rec-model-dir":
+			if cfg.OCRRecModelRoot != "" {
+				cfg.set("ocr-rec-model-root", "")
+				fmt.Println("ocr-rec-model-root unset (single recognition model selected)")
+			}
+		}
 		fmt.Printf("%s = %s\n", d.key, d.dir)
 	}
 	if _, err := saveConfig(cfg); err != nil {
@@ -367,7 +427,17 @@ func modelsLs(args []string, m modelsManifest) error {
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", p.Name, p.Capability, installedStatus(root, p), configVal)
 	}
-	return tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if cfg.OCRRecModelRoot != "" {
+		packs := recPacksInstalled(cfg.OCRRecModelRoot)
+		if len(packs) == 0 {
+			packs = []string{"none"}
+		}
+		fmt.Printf("\nscript routing: ocr-rec-model-root = %s (%d packs: %s)\n", cfg.OCRRecModelRoot, len(recPacksInstalled(cfg.OCRRecModelRoot)), strings.Join(packs, ", "))
+	}
+	return nil
 }
 
 func modelsRm(args []string, m modelsManifest) error {
@@ -413,6 +483,11 @@ func modelsRm(args []string, m modelsManifest) error {
 			continue
 		}
 		fmt.Printf("removed %s\n", pdir)
+	}
+	if cfg.OCRRecModelRoot != "" && len(recPacksInstalled(cfg.OCRRecModelRoot)) == 0 {
+		cfg.set("ocr-rec-model-root", "")
+		changed = true
+		fmt.Println("config: unset ocr-rec-model-root (no recognition packs remain)")
 	}
 	if failed {
 		return fmt.Errorf("remove failed for one or more profiles")

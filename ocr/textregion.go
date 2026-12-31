@@ -57,6 +57,9 @@ func (e *Engine) recognizeCrops(crops []*imops.Image) ([]string, []float64, erro
 	if len(crops) == 0 {
 		return texts, scores, nil
 	}
+	if len(e.recLangs) > 0 {
+		return e.recognizeCropsRouted(crops)
+	}
 	for _, group := range pipeline.PlanRecBatches(crops, e.opts.RecBatchSize) {
 		batchTexts, batchScores, err := e.runRecBatch(crops, group)
 		if err != nil {

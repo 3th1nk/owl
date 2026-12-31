@@ -21,6 +21,7 @@ import (
 type owlConfig struct {
 	OCRModelDir     string `json:"ocr-model-dir,omitempty"`
 	OCRRecModelDir  string `json:"ocr-rec-model-dir,omitempty"`
+	OCRRecModelRoot string `json:"ocr-rec-model-root,omitempty"`
 	OCRBackend      string `json:"ocr-backend,omitempty"`
 	LayoutModelDir  string `json:"layout-model-dir,omitempty"`
 	FormulaModelDir string `json:"formula-model-dir,omitempty"`
@@ -33,6 +34,8 @@ func (c *owlConfig) set(key, val string) bool {
 		c.OCRModelDir = val
 	case "ocr-rec-model-dir":
 		c.OCRRecModelDir = val
+	case "ocr-rec-model-root":
+		c.OCRRecModelRoot = val
 	case "ocr-backend":
 		c.OCRBackend = val
 	case "layout-model-dir":
@@ -52,6 +55,8 @@ func (c *owlConfig) get(key string) string {
 		return c.OCRModelDir
 	case "ocr-rec-model-dir":
 		return c.OCRRecModelDir
+	case "ocr-rec-model-root":
+		return c.OCRRecModelRoot
 	case "ocr-backend":
 		return c.OCRBackend
 	case "layout-model-dir":
@@ -63,11 +68,14 @@ func (c *owlConfig) get(key string) string {
 }
 
 // capabilityKeys maps manifest capabilities to the config key they fill.
+// rec-root is a virtual capability: it points the config at the models root
+// so all installed rec packs participate in automatic script routing.
 var capabilityKeys = map[string]string{
-	"ocr":     "ocr-model-dir",
-	"rec":     "ocr-rec-model-dir",
-	"layout":  "layout-model-dir",
-	"formula": "formula-model-dir",
+	"ocr":      "ocr-model-dir",
+	"rec":      "ocr-rec-model-dir",
+	"rec-root": "ocr-rec-model-root",
+	"layout":   "layout-model-dir",
+	"formula":  "formula-model-dir",
 }
 
 // owlHome resolves the persistent root: $OWL_HOME if set (absolute), else
@@ -170,7 +178,7 @@ func saveConfig(cfg owlConfig) (string, error) {
 }
 
 func configKeys() []string {
-	return []string{"ocr-model-dir", "ocr-rec-model-dir", "ocr-backend", "layout-model-dir", "formula-model-dir"}
+	return []string{"ocr-model-dir", "ocr-rec-model-dir", "ocr-rec-model-root", "ocr-backend", "layout-model-dir", "formula-model-dir"}
 }
 
 // applyModelConfig fills unset flags from the config (flag > config

@@ -188,6 +188,7 @@ owl upgrade                                  # 自更新到最新 GitHub release
 
 常用 flag：`-format text|md|html|epub|docx|xlsx|pdf|content_list|json|jsonl|csv|tsv|info|debug|chunks`、
 `-ocr`、`-layout-model-dir`、`-formula-model-dir`、`-ocr-rec-model-dir`、
+`-ocr-rec-model-root`（按页面/行自动路由多语种识别模型包）、
 `-render-dpi`、`-pages`、`-password`、`-media-dir`、`-pdf-font`、`-deskew`、
 `-gfm-tables`（Markdown 简单表格输出 GFM 管道表）、`-region page:x0,y0,x1,y1`
 （pt,左上原点;只导出与该页面区域相交的内容）、`-chunk-budget` 与 `-chunk-overlap`（`-format chunks` 的检索片段预算与回看重叠;

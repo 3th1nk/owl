@@ -151,12 +151,34 @@ them (verified on Korean/Cyrillic/Arabic/Thai samples). Detection and classifica
 keep using the embedded weights; the character table is read from the model metadata, so
 no separate `dict.txt` is needed.
 
+For automatic script routing, put the language packs in one root directory (one
+subdirectory per language/script, each with `rec.onnx`) and pass
+`ocr.WithRecModelRoot(root)` / CLI `-ocr-rec-model-root`. The engine derives each pack's
+target script from its character table (distinctive scripts beyond the shared Latin/Greek
+base; directory names such as `arabic`, `cyrillic`, `korean`, `latin`, `thai` are used as
+a fallback), picks the page's pack by script-fit majority over up to four longest lines,
+recognizes the page with that pack, and retries individual lines whose result does not fit
+the page pack with the other packs. Per-line orientation compares the raw and 180°-flipped
+results by script fit; when the raw result already matches Korean/Thai/Devanagari/Telugu
+text it ignores a classifier flip, neutralizing the known upstream
+`PP-LCNet_x1_0/x0_25_textline_ori` false-positive bug (PaddleOCR issue #18531). RTL
+visual-to-logical normalization still applies to the final text. Verified 2026-12-31 on
+Korean/Cyrillic/Arabic/Thai samples and a mixed four-script page (all lines recognized
+correctly; each pack ~8–13 MB). `WithRecModelRoot` and `WithRecModelDir` are mutually
+exclusive; an empty root or a pack without a valid `rec.onnx` fails at engine construction.
+CLI model management: `owl models download rec-arabic rec-korean rec-thai ...` installs
+packs under the models root; `owl models use rec-root` sets `ocr-rec-model-root` to that
+root so every installed `rec-*` pack participates in routing (clearing a previous single
+`rec` selection); `owl models use rec-arabic` keeps the single-pack behavior and clears
+`ocr-rec-model-root`. `owl models ls` reports the routing root and installed pack count;
+`owl models rm` clears the root setting when the last recognition pack is removed.
+
 | Field | Value |
 |---|---|
 | Source | ModelScope `RapidAI/RapidOCR`, directory `onnx/PP-OCRv5/rec/` (tag `v3.10.0`; the same files as master @ `7d078161` fetched 2026-12-17 — every SHA-256 below matches its `default_models.yaml`) |
 | URL template | `https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/<filename>` |
-| Expected layout | one directory per language, model renamed to `rec.onnx` |
-| Loading | `ocr.WithRecModelDir(dir)` / CLI `-ocr-rec-model-dir` (takes precedence over the rec model in `-ocr-model-dir`) |
+| Expected layout | one directory per language, model renamed to `rec.onnx`; `WithRecModelDir(dir)` loads one pack, `WithRecModelRoot(root)` loads every immediate subdirectory containing `rec.onnx` |
+| Loading | `ocr.WithRecModelDir(dir)` / CLI `-ocr-rec-model-dir` (takes precedence over the rec model in `-ocr-model-dir`); `ocr.WithRecModelRoot(root)` / CLI `-ocr-rec-model-root` for automatic script routing |
 | License | Apache-2.0 (PaddleOCR / RapidOCR) |
 
 | Language | File | Size (B) | SHA-256 |

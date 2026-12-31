@@ -19,6 +19,13 @@ type Options struct {
 	// the model has no metadata.
 	RecModelDir string
 
+	// RecModelRoot is a directory whose immediate subdirectories each contain a
+	// recognition model (rec.onnx) for one script/language pack. When set, the
+	// engine routes each page to the best-matching pack by script fit and
+	// overrides individual lines that fit another pack; mutually exclusive with
+	// RecModelDir.
+	RecModelRoot string
+
 	// LayoutModelDir is the directory containing the layout model (official
 	// PP-DocLayoutV2 ONNX, 204MB, not embedded), file name layout.onnx. When
 	// set, the engine implements owl.LayoutEngine.
@@ -118,6 +125,17 @@ func WithRecModelDir(dir string) Option {
 	return func(o *Options) { o.RecModelDir = dir }
 }
 
+// WithRecModelRoot sets a root directory of multilingual recognition packs:
+// each immediate subdirectory containing rec.onnx is one script/language pack
+// (for example arabic/, cyrillic/, korean/, latin/, thai/). The engine picks a
+// per-page pack by overall script fit and overrides individual lines whose
+// result fits another pack better; detection and orientation classification
+// still use the det/cls weights from ModelDir (or embedded). Mutually exclusive
+// with WithRecModelDir.
+func WithRecModelRoot(dir string) Option {
+	return func(o *Options) { o.RecModelRoot = dir }
+}
+
 // WithTextlineOrientation toggles text-line orientation classification (official use_textline_orientation).
 func WithTextlineOrientation(v bool) Option {
 	return func(o *Options) { o.TextlineOrientation = v }
@@ -210,6 +228,9 @@ func WithBackend(name string) Option {
 }
 
 func (o *Options) validate() error {
+	if o.RecModelRoot != "" && o.RecModelDir != "" {
+		return errInvalid("RecModelRoot and RecModelDir are mutually exclusive")
+	}
 	if o.DetLimitSideLen <= 0 {
 		return errInvalid("DetLimitSideLen must be positive")
 	}

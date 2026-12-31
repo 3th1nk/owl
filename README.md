@@ -208,6 +208,7 @@ owl upgrade                         # self-update to the latest GitHub release
 
 Useful flags: `-format text|md|html|epub|docx|xlsx|pdf|content_list|json|jsonl|csv|tsv|info|debug|chunks`,
 `-ocr`, `-layout-model-dir`, `-formula-model-dir`, `-ocr-rec-model-dir`,
+`-ocr-rec-model-root` (automatic per-page/per-line script routing across language packs),
 `-render-dpi`, `-pages`, `-password`, `-media-dir`, `-pdf-font`, `-deskew`,
 `-gfm-tables` (Markdown simple tables as GFM pipe tables), `-region
 page:x0,y0,x1,y1` (pt, top-left origin; export only the content intersecting

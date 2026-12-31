@@ -45,11 +45,18 @@ type Line struct {
 const recCacheMax = 8
 
 // recCacheEntry is a cached per-width recognition Exec with an in-use lease
-// count: an entry evicted while leased is finalized by its last release.
+// count; an entry evicted while leased is finalized by its last release.
 type recCacheEntry struct {
 	exec    *infer.Exec
 	refs    int
 	evicted bool
+}
+
+// recCacheKey identifies a compiled recognition Exec by pack index and width
+// (pack 0 is the single/default recognition model).
+type recCacheKey struct {
+	model int
+	width int
 }
 
 // idempotent.
@@ -63,12 +70,15 @@ type Engine struct {
 	// New, or the embedded one loaded lazily), parsed once and reused for the
 	// character table and per-width compilation.
 	recModel *infer.Model
+	// recLangs holds the multilingual recognition packs when RecModelRoot is
+	// set; recognition then routes per page with per-line overrides.
+	recLangs []recLanguage
 
 	mu          sync.Mutex
 	detModel    *infer.Model
 	detCache    map[[2]int]*infer.Exec
-	recCache    map[int]*recCacheEntry
-	recOrder    []int // rec width buckets, least-recently-used first
+	recCache    map[recCacheKey]*recCacheEntry
+	recOrder    []recCacheKey // rec width buckets, least-recently-used first
 	clsModel    *infer.Model
 	clsExec     *infer.Exec
 	tableModel  *infer.Model
@@ -100,7 +110,7 @@ func New(opts ...Option) (*Engine, error) {
 	e := &Engine{
 		opts:     o,
 		detCache: map[[2]int]*infer.Exec{},
-		recCache: map[int]*recCacheEntry{},
+		recCache: map[recCacheKey]*recCacheEntry{},
 	}
 	e.lifeCond = sync.NewCond(&e.lifeMu)
 	name := backendName(o.Backend)
@@ -126,7 +136,14 @@ func New(opts ...Option) (*Engine, error) {
 	// An external recognition model (multilingual) carries its own character
 	// table and takes precedence: users only need to ship the onnx, and
 	// model/dict mismatch is avoided; fall back to dict.txt without metadata.
-	if dir := o.recDir(); dir != "" {
+	if o.RecModelRoot != "" {
+		langs, err := loadRecLanguages(o.RecModelRoot)
+		if err != nil {
+			e.Close()
+			return nil, err
+		}
+		e.recLangs = langs
+	} else if dir := o.recDir(); dir != "" {
 		recData, err := readModel(dir, "rec.onnx")
 		if err != nil {
 			e.Close()
@@ -148,7 +165,7 @@ func New(opts ...Option) (*Engine, error) {
 			e.chars = append(e.chars, " ")
 		}
 	}
-	if len(e.chars) == 0 {
+	if len(e.recLangs) == 0 && len(e.chars) == 0 {
 		dictData, err := o.readDict()
 		if err != nil {
 			e.Close()
@@ -321,71 +338,55 @@ func (e *Engine) recognize(ctx context.Context, w, h int, rgb []uint8) ([]Line, 
 		keep = append(keep, poly)
 	}
 
-	// Orientation classification
-	if e.opts.TextlineOrientation && len(crops) > 0 {
-		angles := make([]int, 0, len(crops))
-		bs := e.opts.ClsBatchSize
-		for s := 0; s < len(crops); s += bs {
-			if err := pollCtx(ctx); err != nil {
-				return nil, err
-			}
-			t := s + bs
-			if t > len(crops) {
-				t = len(crops)
-			}
-			data := pipeline.ClsPreprocess(crops[s:t])
-			inT := tensors.FromFlatDataAndDimensions(data, t-s, pipeline.CLS_H, pipeline.CLS_W, 3)
-			out := e.clsExec.MustRun(inT)[0]
-			_ = inT.FinalizeAll()
-			f, err := flatF32(out)
-			if err != nil {
-				_ = out.FinalizeAll()
-				return nil, err
-			}
-			n := t - s
-			steps := len(f) / n
-			for k := 0; k < n; k++ {
-				best, bi := float32(-1), 0
-				for c2 := 0; c2 < 2; c2++ {
-					if v := f[k*steps+c2]; v > best {
-						best, bi = v, c2
-					}
-				}
-				angles = append(angles, bi)
-			}
-			_ = out.FinalizeAll()
-		}
-		for i := range crops {
-			if angles[i] == 1 {
-				crops[i] = imops.Rot180(crops[i])
-			}
-		}
+	angles, err := e.classifyCrops(ctx, crops)
+	if err != nil {
+		return nil, err
 	}
-
-	// Recognition: plan batches without touching pixels, then materialize, run,
-	// decode and release one batch at a time so the page's normalized float
-	// inputs are never all live at once.
 	texts := make([]string, len(crops))
 	scores := make([]float64, len(crops))
-	for _, group := range pipeline.PlanRecBatches(crops, e.opts.RecBatchSize) {
-		if err := pollCtx(ctx); err != nil {
-			return nil, err
-		}
-		batchTexts, batchScores, err := e.runRecBatch(crops, group)
+	if len(e.recLangs) > 0 {
+		texts, scores, err = e.recognizeRouted(ctx, crops, angles)
 		if err != nil {
 			return nil, err
 		}
-		for k, idx := range group.Indices {
-			if batchScores[k] >= e.opts.RecScoreThresh {
+		for i := range texts {
+			if scores[i] >= e.opts.RecScoreThresh {
 				// RTL scripts (Arabic/Hebrew etc.): the recognition model outputs
 				// visual order; reverse the line back to logical order (non-RTL
 				// lines are returned unchanged, see rtl.go).
-				texts[idx] = rtlNormalize(batchTexts[k])
-				scores[idx] = batchScores[k]
+				texts[i] = rtlNormalize(texts[i])
+			} else {
+				texts[i], scores[i] = "", 0
 			}
 		}
-		for _, i := range group.Indices {
-			crops[i] = nil // release the consumed crop for GC
+	} else {
+		if angles != nil {
+			for i := range crops {
+				if angles[i] == 1 {
+					crops[i] = imops.Rot180(crops[i])
+				}
+			}
+		}
+		// Recognition: plan batches without touching pixels, then materialize, run,
+		// decode and release one batch at a time so the page's normalized float
+		// inputs are never all live at once.
+		for _, group := range pipeline.PlanRecBatches(crops, e.opts.RecBatchSize) {
+			if err := pollCtx(ctx); err != nil {
+				return nil, err
+			}
+			batchTexts, batchScores, err := e.runRecBatch(crops, group)
+			if err != nil {
+				return nil, err
+			}
+			for k, idx := range group.Indices {
+				if batchScores[k] >= e.opts.RecScoreThresh {
+					texts[idx] = rtlNormalize(batchTexts[k])
+					scores[idx] = batchScores[k]
+				}
+			}
+			for _, i := range group.Indices {
+				crops[i] = nil // release the consumed crop for GC
+			}
 		}
 	}
 
@@ -397,6 +398,48 @@ func (e *Engine) recognize(ctx context.Context, w, h int, rgb []uint8) ([]Line, 
 		lines = append(lines, Line{Poly: poly, Text: texts[i], Score: scores[i]})
 	}
 	return lines, nil
+}
+
+// classifyCrops runs text-line orientation classification and returns 0
+// (upright) or 1 (180°) per crop without rotating the crops. Returns nil when
+// classification is disabled or there are no crops.
+func (e *Engine) classifyCrops(ctx context.Context, crops []*imops.Image) ([]int, error) {
+	if !e.opts.TextlineOrientation || len(crops) == 0 {
+		return nil, nil
+	}
+	angles := make([]int, 0, len(crops))
+	bs := e.opts.ClsBatchSize
+	for s := 0; s < len(crops); s += bs {
+		if err := pollCtx(ctx); err != nil {
+			return nil, err
+		}
+		t := s + bs
+		if t > len(crops) {
+			t = len(crops)
+		}
+		data := pipeline.ClsPreprocess(crops[s:t])
+		inT := tensors.FromFlatDataAndDimensions(data, t-s, pipeline.CLS_H, pipeline.CLS_W, 3)
+		out := e.clsExec.MustRun(inT)[0]
+		_ = inT.FinalizeAll()
+		f, err := flatF32(out)
+		if err != nil {
+			_ = out.FinalizeAll()
+			return nil, err
+		}
+		n := t - s
+		steps := len(f) / n
+		for k := 0; k < n; k++ {
+			best, bi := float32(-1), 0
+			for c2 := 0; c2 < 2; c2++ {
+				if v := f[k*steps+c2]; v > best {
+					best, bi = v, c2
+				}
+			}
+			angles = append(angles, bi)
+		}
+		_ = out.FinalizeAll()
+	}
+	return angles, nil
 }
 
 // enter registers an in-flight engine call. Once Close starts, new calls are
@@ -461,7 +504,7 @@ func (e *Engine) releaseResources() {
 		e.clsExec.Finalize()
 	}
 	e.detCache = map[[2]int]*infer.Exec{}
-	e.recCache = map[int]*recCacheEntry{}
+	e.recCache = map[recCacheKey]*recCacheEntry{}
 	e.recOrder = nil
 	e.clsExec = nil
 	e.closeTable()
@@ -472,6 +515,12 @@ func (e *Engine) releaseResources() {
 			m.Finalize()
 		}
 	}
+	for _, l := range e.recLangs {
+		if l.model != nil {
+			l.model.Finalize()
+		}
+	}
+	e.recLangs = nil
 	e.detModel, e.clsModel, e.recModel, e.tableModel, e.layoutModel = nil, nil, nil, nil, nil
 	if e.backend != nil {
 		e.backend.Finalize()
@@ -493,40 +542,56 @@ func (e *Engine) detExec(size [2]int) (*infer.Exec, error) {
 	return c, nil
 }
 
-// recExecLease acquires the compiled recognition Exec for width and returns a
-// release function that must be called after the batch finishes. Evicted
-// entries that still have in-use leases are finalized by their last release,
-// so concurrent eviction cannot finalize an executor mid-execution.
-func (e *Engine) recExecLease(width int) (*infer.Exec, func(), error) {
+// recExecLease acquires the compiled recognition Exec for pack modelIdx and
+// width and returns a release function that must be called after the batch
+// finishes. Evicted entries that still have in-use leases are finalized by
+// their last release, so concurrent eviction cannot finalize an executor
+// mid-execution.
+func (e *Engine) recExecLease(modelIdx, width int) (*infer.Exec, func(), error) {
+	key := recCacheKey{model: modelIdx, width: width}
 	e.mu.Lock()
-	if entry, ok := e.recCache[width]; ok {
-		e.recTouch(width)
+	if entry, ok := e.recCache[key]; ok {
+		e.recTouch(key)
 		entry.refs++
 		exec := entry.exec
 		e.mu.Unlock()
 		return exec, e.releaseRecExec(entry), nil
 	}
-	if e.recModel == nil {
-		data, err := readModel(e.opts.ModelDir, "rec.onnx")
-		if err != nil {
+	var model *infer.Model
+	if len(e.recLangs) > 0 {
+		if modelIdx < 0 || modelIdx >= len(e.recLangs) {
 			e.mu.Unlock()
-			return nil, nil, fmt.Errorf("ocr: rec model: %w", err)
+			return nil, nil, fmt.Errorf("ocr: rec model index %d out of range", modelIdx)
 		}
-		m, err := infer.Load(data)
-		if err != nil {
+		model = e.recLangs[modelIdx].model
+	} else {
+		if modelIdx != 0 {
 			e.mu.Unlock()
-			return nil, nil, fmt.Errorf("ocr: rec model: %w", err)
+			return nil, nil, fmt.Errorf("ocr: rec model index %d out of range", modelIdx)
 		}
-		e.recModel = m
+		if e.recModel == nil {
+			data, err := readModel(e.opts.ModelDir, "rec.onnx")
+			if err != nil {
+				e.mu.Unlock()
+				return nil, nil, fmt.Errorf("ocr: rec model: %w", err)
+			}
+			m, err := infer.Load(data)
+			if err != nil {
+				e.mu.Unlock()
+				return nil, nil, fmt.Errorf("ocr: rec model: %w", err)
+			}
+			e.recModel = m
+		}
+		model = e.recModel
 	}
-	c, err := e.recModel.Compile(e.backend, []int{e.opts.RecBatchSize, pipeline.REC_H, width, 3})
+	c, err := model.Compile(e.backend, []int{e.opts.RecBatchSize, pipeline.REC_H, width, 3})
 	if err != nil {
 		e.mu.Unlock()
 		return nil, nil, fmt.Errorf("ocr: rec model: %w", err)
 	}
 	entry := &recCacheEntry{exec: c, refs: 1}
-	e.recCache[width] = entry
-	e.recOrder = append(e.recOrder, width)
+	e.recCache[key] = entry
+	e.recOrder = append(e.recOrder, key)
 	// Each cached Exec retains its weight copies and activation buffers, so an
 	// unbounded per-width cache accumulates GBs across dense pages (every new
 	// width bucket pins one more instance). Cap it LRU-style: evicted buckets
@@ -565,10 +630,10 @@ func (e *Engine) releaseRecExec(entry *recCacheEntry) func() {
 }
 
 // recTouch moves a width bucket to the most-recently-used end.
-func (e *Engine) recTouch(width int) {
-	for i, w := range e.recOrder {
-		if w == width {
-			e.recOrder = append(append(e.recOrder[:i:i], e.recOrder[i+1:]...), width)
+func (e *Engine) recTouch(key recCacheKey) {
+	for i, k := range e.recOrder {
+		if k == key {
+			e.recOrder = append(append(e.recOrder[:i:i], e.recOrder[i+1:]...), key)
 			return
 		}
 	}
@@ -609,13 +674,28 @@ func parseDict(data []byte) ([]string, error) {
 	return chars, sc.Err()
 }
 
-// runRecBatch executes one recognition batch. It leases the width's executor
-// (deferred finalization-safe eviction), fills the input tensor directly from
-// the crop images (shared backend memory when available, no intermediate batch
-// slice), decodes CTC in group.Indices order, and finalizes the input and
-// output tensors before returning. Results align with group.Indices.
+// recChars returns the character table for pack modelIdx.
+func (e *Engine) recChars(modelIdx int) []string {
+	if len(e.recLangs) > 0 {
+		return e.recLangs[modelIdx].chars
+	}
+	return e.chars
+}
+
+// runRecBatch executes one recognition batch with the default recognition
+// model (or the single configured model).
 func (e *Engine) runRecBatch(imgs []*imops.Image, group pipeline.RecBatchGroup) ([]string, []float64, error) {
-	rec, release, err := e.recExecLease(group.W)
+	return e.runRecBatchFor(0, imgs, group)
+}
+
+// runRecBatchFor executes one recognition batch with pack modelIdx. It leases
+// the pack/width executor (deferred finalization-safe eviction), fills the
+// input tensor directly from the crop images (shared backend memory when
+// available, no intermediate batch slice), decodes CTC in group.Indices order,
+// and finalizes the input and output tensors before returning. Results align
+// with group.Indices.
+func (e *Engine) runRecBatchFor(modelIdx int, imgs []*imops.Image, group pipeline.RecBatchGroup) ([]string, []float64, error) {
+	rec, release, err := e.recExecLease(modelIdx, group.W)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -639,13 +719,14 @@ func (e *Engine) runRecBatch(imgs []*imops.Image, group pipeline.RecBatchGroup) 
 	}
 	dims := out.Shape().Dimensions
 	steps, classes := dims[1], dims[2]
-	if classes != len(e.chars) {
-		return nil, nil, fmt.Errorf("ocr: rec output class count %d != character table %d (model and dictionary mismatch)", classes, len(e.chars))
+	chars := e.recChars(modelIdx)
+	if classes != len(chars) {
+		return nil, nil, fmt.Errorf("ocr: rec output class count %d != character table %d (model and dictionary mismatch)", classes, len(chars))
 	}
 	texts := make([]string, len(group.Indices))
 	scores := make([]float64, len(group.Indices))
 	for k := range group.Indices {
-		text, score := pipeline.CTCDecode(f[k*steps*classes:(k+1)*steps*classes], steps, classes, e.chars)
+		text, score := pipeline.CTCDecode(f[k*steps*classes:(k+1)*steps*classes], steps, classes, chars)
 		texts[k], scores[k] = text, score
 	}
 	return texts, scores, nil

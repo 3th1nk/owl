@@ -222,6 +222,77 @@ func TestInstalledStatus(t *testing.T) {
 	}
 }
 
+// TestModelsUseRecRoot checks the virtual rec-root capability: it points
+// ocr-rec-model-root at the models root, clears a single rec-model selection,
+// and switches back cleanly; single rec profiles stay mutually exclusive.
+func TestModelsUseRecRoot(t *testing.T) {
+	home := testHome(t)
+	root := modelsRoot(home)
+	content := []byte("recognition weights")
+	m := modelsManifest{Version: 1, Profiles: []modelProfile{
+		{Name: "rec-a", Capability: "rec", Files: []modelFile{{Name: "rec.onnx", URL: "https://example/rec.onnx", SHA256: shaOf(content), Size: int64(len(content))}}},
+		{Name: "rec-b", Capability: "rec", Files: []modelFile{{Name: "rec.onnx", URL: "https://example/rec.onnx", SHA256: shaOf(content), Size: int64(len(content))}}},
+	}}
+	// No packs installed under a fresh root: rec-root errors before mutating config.
+	if err := modelsUse([]string{"rec-root"}, m); err == nil || !strings.Contains(err.Error(), "no installed recognition packs") {
+		t.Fatalf("rec-root without packs: %v", err)
+	}
+	for _, name := range []string{"rec-a", "rec-b"} {
+		pdir := filepath.Join(root, name)
+		if err := os.MkdirAll(pdir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(pdir, "rec.onnx"), content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := modelsUse([]string{"rec-a"}, m); err != nil {
+		t.Fatalf("single rec use: %v", err)
+	}
+	if err := modelsUse([]string{"rec-root"}, m); err != nil {
+		t.Fatalf("rec-root use: %v", err)
+	}
+	cfg, _, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.OCRRecModelRoot != root || cfg.OCRRecModelDir != "" {
+		t.Fatalf("rec-root config = %+v, want root %q and single dir empty", cfg, root)
+	}
+	if err := modelsUse([]string{"rec-a"}, m); err != nil {
+		t.Fatalf("switch back to single rec: %v", err)
+	}
+	cfg, _, _ = loadConfig()
+	if cfg.OCRRecModelDir != filepath.Join(root, "rec-a") || cfg.OCRRecModelRoot != "" {
+		t.Fatalf("single rec config = %+v, want single dir and root empty", cfg)
+	}
+	if err := modelsUse([]string{"rec-root", "rec-a"}, m); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+		t.Fatalf("rec-root + rec profile: %v", err)
+	}
+	if err := modelsUse([]string{"rec-root"}, m); err != nil {
+		t.Fatalf("rec-root again: %v", err)
+	}
+	if err := modelsUse([]string{"--unset", "rec-root"}, m); err != nil {
+		t.Fatalf("unset rec-root: %v", err)
+	}
+	cfg, _, _ = loadConfig()
+	if cfg.OCRRecModelRoot != "" {
+		t.Fatalf("unset rec-root left %+v", cfg)
+	}
+	// Removing the last recognition pack clears a rec-root pointing at no packs.
+	if err := modelsUse([]string{"rec-root"}, m); err != nil {
+		t.Fatalf("rec-root before rm: %v", err)
+	}
+	if err := modelsRm([]string{"rec-a", "rec-b"}, m); err != nil {
+		t.Fatalf("rm packs: %v", err)
+	}
+	cfg, _, _ = loadConfig()
+	if cfg.OCRRecModelRoot != "" {
+		t.Fatalf("rm last pack left rec-root %+v", cfg)
+	}
+}
+
 // parseModelsManifestLayoutOnly decodes a standalone layout.json (the file
 // written by downloadProfile) with the same strictness as the ocr reader:
 // unknown fields rejected, all required keys present.

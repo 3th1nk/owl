@@ -73,6 +73,7 @@ func runParse(args []string) {
 	renderDPI := fs.Int("render-dpi", 0, "rasterization DPI for scanned-page OCR (default 200; only applies to mixed/multi-image pages needing full-page rendering)")
 	ocrModelDir := fs.String("ocr-model-dir", "", "OCR model directory (det.onnx/rec.onnx/cls.onnx/dict.txt; default uses embedded small weights)")
 	ocrRecModelDir := fs.String("ocr-rec-model-dir", "", "recognition model directory (rec.onnx; for multilingual recognition, takes precedence over the rec.onnx in -ocr-model-dir; the model carries its own character table so no dict.txt is needed; det/cls keep embedded weights)")
+	ocrRecModelRoot := fs.String("ocr-rec-model-root", "", "root directory of multilingual recognition packs (one subdirectory per language/script containing rec.onnx); routes each page by script fit with per-line overrides; mutually exclusive with -ocr-rec-model-dir")
 	ocrBackend := fs.String("ocr-backend", "", "OCR inference backend (compute registered name, e.g. mps, cuda; default go=gobackend CPU)")
 	layoutModelDir := fs.String("layout-model-dir", "", "layout model directory (layout.onnx, official PP-DocLayoutV2 ONNX; when set, scanned pages/images are assembled by layout region: region routing, heading promotion, reading order)")
 	formulaModelDir := fs.String("formula-model-dir", "", "formula model directory (formula.onnx + tokenizer.json, PP-FormulaNet_plus-M; requires -layout-model-dir; display_formula regions emit LaTeX blocks, inline_formula regions are written back into the line text)")
@@ -114,11 +115,12 @@ func runParse(args []string) {
 		os.Exit(1)
 	}
 	applyModelConfig(cfg, cfgPath, map[string]*string{
-		"ocr-model-dir":     ocrModelDir,
-		"ocr-rec-model-dir": ocrRecModelDir,
-		"ocr-backend":       ocrBackend,
-		"layout-model-dir":  layoutModelDir,
-		"formula-model-dir": formulaModelDir,
+		"ocr-model-dir":      ocrModelDir,
+		"ocr-rec-model-dir":  ocrRecModelDir,
+		"ocr-rec-model-root": ocrRecModelRoot,
+		"ocr-backend":        ocrBackend,
+		"layout-model-dir":   layoutModelDir,
+		"formula-model-dir":  formulaModelDir,
 	})
 
 	f, err := os.Open(input)
@@ -136,6 +138,9 @@ func runParse(args []string) {
 		}
 		if *ocrRecModelDir != "" {
 			engOpts = append(engOpts, ocr.WithRecModelDir(*ocrRecModelDir))
+		}
+		if *ocrRecModelRoot != "" {
+			engOpts = append(engOpts, ocr.WithRecModelRoot(*ocrRecModelRoot))
 		}
 		if *ocrBackend != "" {
 			engOpts = append(engOpts, ocr.WithBackend(*ocrBackend))
