@@ -3,6 +3,7 @@ package archive
 import (
 	"archive/zip"
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 )
@@ -69,5 +70,59 @@ func TestReadEntryChecks(t *testing.T) {
 	}
 	if _, _, err := ReadEntry([]byte("%PDF-1.7\nnope"), 1, 1<<20); err == nil || !strings.Contains(err.Error(), "zip: open") {
 		t.Errorf("non-zip error = %v", err)
+	}
+}
+
+func TestPackageOpenPart(t *testing.T) {
+	data := buildStoredZip(t, []Entry{
+		{Name: "content.xml", Size: 64},
+		{Name: "empty.txt", Size: 0},
+	})
+	pkg, err := OpenPackage(data, 10, 64, 128)
+	if err != nil {
+		t.Fatalf("OpenPackage: %v", err)
+	}
+	rc, err := pkg.OpenPart("content.xml")
+	if err != nil {
+		t.Fatalf("OpenPart: %v", err)
+	}
+	buf := make([]byte, 64)
+	n, err := io.ReadFull(rc, buf)
+	if err != nil || n != 64 {
+		t.Fatalf("exact-cap stream read = %d, %v; want 64, nil", n, err)
+	}
+	if _, err := rc.Read(buf[:1]); err != io.EOF {
+		t.Fatalf("EOF read = %v, want io.EOF", err)
+	}
+	rc.Close()
+	// Per-entry cap overflow reports the shared size-cap error.
+	pkg2, err := OpenPackage(data, 10, 32, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc2, err := pkg2.OpenPart("content.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(rc2); err == nil || !strings.Contains(err.Error(), "size cap") {
+		t.Fatalf("overflow = %v, want size cap error", err)
+	}
+	rc2.Close()
+	// Missing entry and cumulative cap.
+	if _, err := pkg.OpenPart("missing.xml"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("missing = %v, want not found", err)
+	}
+	pkg3, err := OpenPackage(data, 10, 64, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc3, err := pkg3.OpenPart("content.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, rc3)
+	rc3.Close()
+	if _, err := pkg3.Read("content.xml"); err == nil {
+		t.Fatalf("cumulative cap not enforced")
 	}
 }

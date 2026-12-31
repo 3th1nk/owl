@@ -110,6 +110,71 @@ func (z *Package) Read(name string) ([]byte, error) {
 	return data, nil
 }
 
+// OpenPart opens an entry as a bounded streaming reader without buffering the
+// decompressed bytes in memory. MaxPart bounds the bytes delivered by one
+// stream; MaxTotal is shared with Read and charged as bytes are consumed. The
+// caller must close the returned reader.
+func (z *Package) OpenPart(name string) (io.ReadCloser, error) {
+	f := z.lookup(name)
+	if f == nil {
+		return nil, fmt.Errorf("zip: entry not found: %s", name)
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return nil, fmt.Errorf("zip: open entry %s: %w", name, err)
+	}
+	limit := z.maxPart
+	if remain := z.maxTotal - z.read; remain < limit {
+		limit = remain
+	}
+	if limit < 0 {
+		limit = 0
+	}
+	return &entryStream{z: z, rc: rc, name: name, limit: limit}, nil
+}
+
+// entryStream bounds an OpenPart read by the per-entry and cumulative caps.
+type entryStream struct {
+	z     *Package
+	rc    io.ReadCloser
+	name  string
+	limit int64
+	read  int64
+}
+
+func (s *entryStream) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if s.read >= s.limit {
+		var probe [1]byte
+		for {
+			n, err := s.rc.Read(probe[:])
+			if n > 0 {
+				return 0, fmt.Errorf("zip: entry exceeds size cap: %s", s.name)
+			}
+			if err == io.EOF {
+				return 0, io.EOF
+			}
+			if err != nil {
+				return 0, err
+			}
+		}
+	}
+	buf := p
+	if remain := s.limit - s.read; int64(len(buf)) > remain {
+		buf = buf[:remain]
+	}
+	n, err := s.rc.Read(buf)
+	if n > 0 {
+		s.read += int64(n)
+		s.z.read += int64(n)
+	}
+	return n, err
+}
+
+func (s *entryStream) Close() error { return s.rc.Close() }
+
 // Names returns the normalized entry name list.
 func (z *Package) Names() []string { return z.order }
 

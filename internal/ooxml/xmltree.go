@@ -50,8 +50,7 @@ const parseTreeCtxInterval = 8192
 // this is where context cancellation becomes responsive for DOCX-class
 // formats.
 func ParseTreeCtx(ctx context.Context, data []byte) (*TreeNode, error) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
-	dec.Strict = false
+	dec := NewXMLDecoder(bytes.NewReader(data))
 	sentinel := &TreeNode{}
 	root := sentinel
 	cur := sentinel
@@ -74,28 +73,7 @@ func ParseTreeCtx(ctx context.Context, data []byte) (*TreeNode, error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			node := &TreeNode{
-				Name:   t.Name.Local,
-				Parent: cur,
-			}
-			// Attrs stays nil for the many attribute-less elements (w:p, w:r,
-			// w:t, ...): nil maps read as absent, so only allocate when the
-			// element actually carries attributes.
-			if len(t.Attr) > 0 {
-				node.Attrs = make(map[string]string, len(t.Attr))
-				for _, a := range t.Attr {
-					if _, dup := node.Attrs[a.Name.Local]; dup && a.Name.Space != "" {
-						// Same Local-name conflict (e.g. bare id and r:id on sldId):
-						// the namespace-prefixed attribute wins, as relationship
-						// attributes are needed more often.
-						node.Attrs[a.Name.Local] = a.Value
-						continue
-					}
-					if _, dup := node.Attrs[a.Name.Local]; !dup {
-						node.Attrs[a.Name.Local] = a.Value
-					}
-				}
-			}
+			node := buildTreeNode(t, cur)
 			cur.Children = append(cur.Children, node)
 			cur.Content = append(cur.Content, TreeNodeContent{Node: node})
 			cur = node
@@ -107,14 +85,98 @@ func ParseTreeCtx(ctx context.Context, data []byte) (*TreeNode, error) {
 				cur = cur.Parent
 			}
 		case xml.CharData:
-			cur.Text.Write(t)
-			if len(t) > 0 {
-				cur.Content = append(cur.Content, TreeNodeContent{Text: string(t)})
-			}
+			appendTreeNodeText(cur, t)
 		}
 	}
 	root.Parent = nil // detach sentinel; root is the tree top
 	return root, nil
+}
+
+// NewXMLDecoder returns the lenient XML decoder configuration shared by tree
+// and streaming part readers.
+func NewXMLDecoder(r io.Reader) *xml.Decoder {
+	dec := xml.NewDecoder(r)
+	dec.Strict = false
+	return dec
+}
+
+// NewTreeNode builds a tree node from a start element (the streaming caller
+// reads the element body separately).
+func NewTreeNode(t xml.StartElement) *TreeNode {
+	return buildTreeNode(t, nil)
+}
+
+// buildTreeNode creates a tree node for a start element with the shared
+// attribute-local-name collision rule.
+func buildTreeNode(t xml.StartElement, parent *TreeNode) *TreeNode {
+	node := &TreeNode{Name: t.Name.Local, Parent: parent}
+	// Attrs stays nil for the many attribute-less elements (w:p, w:r, w:t,
+	// ...): nil maps read as absent, so only allocate when the element
+	// actually carries attributes.
+	if len(t.Attr) > 0 {
+		node.Attrs = make(map[string]string, len(t.Attr))
+		for _, a := range t.Attr {
+			if _, dup := node.Attrs[a.Name.Local]; dup && a.Name.Space != "" {
+				// Same Local-name conflict (e.g. bare id and r:id on sldId):
+				// the namespace-prefixed attribute wins, as relationship
+				// attributes are needed more often.
+				node.Attrs[a.Name.Local] = a.Value
+				continue
+			}
+			if _, dup := node.Attrs[a.Name.Local]; !dup {
+				node.Attrs[a.Name.Local] = a.Value
+			}
+		}
+	}
+	return node
+}
+
+// appendTreeNodeText records character data on a tree node.
+func appendTreeNodeText(cur *TreeNode, t xml.CharData) {
+	cur.Text.Write(t)
+	if len(t) > 0 {
+		cur.Content = append(cur.Content, TreeNodeContent{Text: string(t)})
+	}
+}
+
+// ReadSubtreeCtx consumes tokens from dec through the end element matching
+// start (already consumed by the caller) and returns the built subtree. It is
+// the streaming counterpart of ParseTreeCtx for one element and polls ctx
+// every parseTreeCtxInterval tokens.
+func ReadSubtreeCtx(ctx context.Context, dec *xml.Decoder, start xml.StartElement) (*TreeNode, error) {
+	root := buildTreeNode(start, nil)
+	cur := root
+	tokens := 0
+	for {
+		if ctx != nil {
+			if tokens++; tokens&parseTreeCtxInterval == 0 {
+				if err := ctx.Err(); err != nil {
+					return root, fmt.Errorf("ooxml: xml parse aborted: %w", err)
+				}
+			}
+		}
+		tok, err := dec.Token()
+		if err != nil {
+			if err == io.EOF {
+				return root, nil
+			}
+			return root, fmt.Errorf("ooxml: xml parse aborted: %w", err)
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			node := buildTreeNode(t, cur)
+			cur.Children = append(cur.Children, node)
+			cur.Content = append(cur.Content, TreeNodeContent{Node: node})
+			cur = node
+		case xml.EndElement:
+			if cur == root {
+				return root, nil
+			}
+			cur = cur.Parent
+		case xml.CharData:
+			appendTreeNodeText(cur, t)
+		}
+	}
 }
 
 // Child returns the first child element with the given name, or nil.

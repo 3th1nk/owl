@@ -2,6 +2,7 @@ package docx
 
 import (
 	"context"
+	"encoding/xml"
 	"fmt"
 	"strings"
 
@@ -81,38 +82,136 @@ type Document struct {
 // may be nil; when set, the tree build and the block walk poll it
 // periodically so cancellation stays responsive on large parts.
 func Read(ctx context.Context, p *ooxml.Package) (*Document, *Styles, error) {
+	var blocks []Block
+	doc, styles, err := ReadStream(ctx, p, func(_ int, b Block, _ *Styles) error {
+		blocks = append(blocks, b)
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	doc.Blocks = blocks
+	return doc, styles, nil
+}
+
+// ReadStream parses the DOCX main part incrementally: it walks document.xml
+// token by token, materializes one top-level body child (w:p, w:tbl, ...) at
+// a time and calls yield with each body block, its 0-based block index
+// (matching Document.Blocks produced by Read) and the parsed styles. The
+// returned Document holds the auxiliary parts (Headers/Footers/Comments/
+// Footnotes); Blocks stays nil. yield returning a non-nil error stops the read
+// and is returned unchanged.
+func ReadStream(ctx context.Context, p *ooxml.Package, yield func(index int, b Block, styles *Styles) error) (*Document, *Styles, error) {
+	main := mainPartName(p)
+	rc, err := p.OpenPart(main)
+	if err != nil {
+		return nil, nil, fmt.Errorf("docx: %w", err)
+	}
+	defer rc.Close()
+	styles := ReadStyles(p, main)
+	rels := p.RelsOf(main)
+	r := &docReader{num: ReadNumbering(p, main), styles: styles, ctx: ctx}
+
+	dec := ooxml.NewXMLDecoder(rc)
+	bodyFound := false
+	for !bodyFound {
+		tok, err := dec.Token()
+		if err != nil {
+			if ctx != nil && ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
+			return nil, nil, fmt.Errorf("docx: missing w:body")
+		}
+		if se, ok := tok.(xml.StartElement); ok && se.Name.Local == "body" {
+			bodyFound = true
+		}
+	}
+
+	var sects []*ooxml.TreeNode
+	index := 0
+	stop := false
+	for !stop {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
+		}
+		tok, err := dec.Token()
+		if err != nil {
+			if ctx != nil && ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
+			break // tolerate truncation like ParseTreeCtx: keep the blocks read so far
+		}
+		switch t := tok.(type) {
+		case xml.EndElement:
+			stop = true
+		case xml.StartElement:
+			node, subErr := ooxml.ReadSubtreeCtx(ctx, dec, t)
+			if ctx != nil && ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
+			if node.Name == "sectPr" {
+				sects = append(sects, node)
+			} else {
+				sects = append(sects, node.Descendants("sectPr")...)
+			}
+			for _, b := range bodyChildBlocks(node, rels, r) {
+				if err := yield(index, b, styles); err != nil {
+					return nil, nil, err
+				}
+				index++
+			}
+			if subErr != nil {
+				stop = true
+			}
+		}
+	}
+	doc := readAuxiliaryParts(p, rels, sects)
+	return doc, styles, nil
+}
+
+// mainPartName resolves the main document part from the package root rels.
+func mainPartName(p *ooxml.Package) string {
 	main := "word/document.xml"
 	if target, ok := p.ByKind(p.RootRels(), "officeDocument"); ok {
 		main = target
 	}
-	data, err := p.Part(main)
-	if err != nil {
-		return nil, nil, fmt.Errorf("docx: %w", err)
-	}
-	root, _ := ooxml.ParseTreeCtx(ctx, data)
-	body := root.Child("body")
-	if body == nil {
-		return nil, nil, fmt.Errorf("docx: missing w:body")
-	}
+	return main
+}
 
-	styles := ReadStyles(p, main)
-	rels := p.RelsOf(main)
-
-	doc := &Document{}
-	r := &docReader{num: ReadNumbering(p, main), styles: styles, ctx: ctx}
-	doc.Blocks = readBlocks(body, rels, 0, r)
-	// The block walk exits early on cancellation; report it instead of
-	// returning a truncated block list.
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+// bodyChildBlocks parses one top-level w:body child into blocks (mirroring the
+// cases readBlocks handles).
+func bodyChildBlocks(c *ooxml.TreeNode, rels ooxml.Rels, r *docReader) []Block {
+	switch c.Name {
+	case "p":
+		return paraBlocks(c, rels, 0, r)
+	case "oMathPara", "oMath":
+		if latex := ommlToLatex(c); latex != "" {
+			return []Block{{Para: &Para{Text: latex, NumID: -1, Formula: true}}}
 		}
+	case "tbl":
+		if t := readTable(c, rels, 0, r); t != nil {
+			return []Block{{Table: t}}
+		}
+	case "sdt":
+		if content := c.Child("sdtContent"); content != nil {
+			return readBlocks(content, rels, 0, r)
+		}
+	case "ins", "moveTo":
+		return readBlocks(c, rels, 0, r)
 	}
+	return nil
+}
 
+// readAuxiliaryParts reads headers, footers, comments and footnotes referenced
+// by the document body sections.
+func readAuxiliaryParts(p *ooxml.Package, rels ooxml.Rels, sects []*ooxml.TreeNode) *Document {
+	doc := &Document{}
 	// Headers/footers: collect headerReference/footerReference from all
 	// sectPr elements, deduplicate by part path, and read their text.
 	seen := map[string]bool{}
-	for _, sect := range body.Descendants("sectPr") {
+	for _, sect := range sects {
 		for _, ref := range sect.Children {
 			kind := ""
 			switch ref.Name {
@@ -152,7 +251,7 @@ func Read(ctx context.Context, p *ooxml.Package) (*Document, *Styles, error) {
 			doc.Footnotes = collectNotes(data, "footnote")
 		}
 	}
-	return doc, styles, nil
+	return doc
 }
 
 // collectNotes extracts text from a comments/footnotes part (one entry per
