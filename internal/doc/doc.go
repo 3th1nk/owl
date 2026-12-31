@@ -81,6 +81,37 @@ func Parse(wordDoc, table, data []byte) (*Result, error) {
 // ctx every 64k characters; a cancel never yields a truncated Result — it
 // returns an error.
 func ParseCtx(ctx context.Context, wordDoc, table, data []byte) (*Result, error) {
+	s, err := setupParse(wordDoc, table, data)
+	if err != nil {
+		return nil, err
+	}
+	mainParas := scanParas(ctx, s.raw, s.pieces, s.runs, s.charRuns, s.styleLevels, s.styleProps, 0, s.ccpText, s.lists, true, s.data)
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	res := &Result{Blocks: buildMainBlocks(mainParas, floatingPictures(wordDoc, table))}
+	s.fillMeta(ctx, res)
+	return res, nil
+}
+
+// parsedSetup is the document structure parsed before the paragraph scan
+// (shared by ParseCtx and Streamer).
+type parsedSetup struct {
+	wordDoc, table, data []byte
+	raw                  string
+	pieces               []piece
+	runs                 []papxRun
+	charRuns             []charRun
+	styleLevels          map[int]int
+	styleProps           map[int]papxRun
+	lists                *listTables
+	ccpText              int
+	ccpFtn, ccpHdd       int
+	ccpMcr, ccpAtn       int
+	ccpEdn               int
+}
+
+func setupParse(wordDoc, table, data []byte) (*parsedSetup, error) {
 	if len(wordDoc) < 0x1AA {
 		return nil, errors.New("doc: WordDocument stream too short")
 	}
@@ -90,12 +121,13 @@ func ParseCtx(ctx context.Context, wordDoc, table, data []byte) (*Result, error)
 	if flags := binary.LittleEndian.Uint16(wordDoc[0x0A:]); flags&0x0100 != 0 {
 		return nil, errors.New("doc: encrypted documents not supported yet")
 	}
-	ccpText := int(binary.LittleEndian.Uint32(wordDoc[0x4C:]))
-	ccpFtn := int(binary.LittleEndian.Uint32(wordDoc[0x50:]))
-	ccpHdd := int(binary.LittleEndian.Uint32(wordDoc[0x54:]))
-	ccpMcr := int(binary.LittleEndian.Uint32(wordDoc[0x58:]))
-	ccpAtn := int(binary.LittleEndian.Uint32(wordDoc[0x5C:]))
-	ccpEdn := int(binary.LittleEndian.Uint32(wordDoc[0x60:]))
+	s := &parsedSetup{wordDoc: wordDoc, table: table, data: data}
+	s.ccpText = int(binary.LittleEndian.Uint32(wordDoc[0x4C:]))
+	s.ccpFtn = int(binary.LittleEndian.Uint32(wordDoc[0x50:]))
+	s.ccpHdd = int(binary.LittleEndian.Uint32(wordDoc[0x54:]))
+	s.ccpMcr = int(binary.LittleEndian.Uint32(wordDoc[0x58:]))
+	s.ccpAtn = int(binary.LittleEndian.Uint32(wordDoc[0x5C:]))
+	s.ccpEdn = int(binary.LittleEndian.Uint32(wordDoc[0x60:]))
 	totalCP := 0
 	for off := 0x4C; off <= 0x68; off += 4 {
 		totalCP += int(binary.LittleEndian.Uint32(wordDoc[off:]))
@@ -109,36 +141,232 @@ func ParseCtx(ctx context.Context, wordDoc, table, data []byte) (*Result, error)
 	if err != nil {
 		return nil, err
 	}
+	s.raw, s.pieces = raw, pieces
 	defs := parseStyleDefs(wordDoc, table)
-	styleLevels := resolveStyleLevels(defs)
-	styleProps := resolveStyleRuns(defs)
-	runs := parsePapxRuns(wordDoc, table)
-	charRuns := parseChpxRuns(wordDoc, table)
-	lists := parseListTables(wordDoc, table)
-	res := &Result{}
-	mainParas := scanParas(ctx, raw, pieces, runs, charRuns, styleLevels, styleProps, 0, ccpText, lists, true, data)
-	if ctx != nil && ctx.Err() != nil {
-		return nil, ctx.Err()
+	s.styleLevels = resolveStyleLevels(defs)
+	s.styleProps = resolveStyleRuns(defs)
+	s.runs = parsePapxRuns(wordDoc, table)
+	s.charRuns = parseChpxRuns(wordDoc, table)
+	s.lists = parseListTables(wordDoc, table)
+	return s, nil
+}
+
+// fillMeta reads footnotes, endnotes, headers/footers and tracked revisions
+// into res.
+func (s *parsedSetup) fillMeta(ctx context.Context, res *Result) {
+	if s.ccpFtn > 0 {
+		res.Footnotes = noteTexts(ctx, s.raw, s.pieces, s.wordDoc, s.table, 3, s.ccpText, s.ccpFtn)
 	}
-	res.Blocks = buildMainBlocks(mainParas, floatingPictures(wordDoc, table))
-	if ccpFtn > 0 {
-		res.Footnotes = noteTexts(ctx, raw, pieces, wordDoc, table, 3, ccpText, ccpFtn)
-	}
-	if ccpEdn > 0 {
-		endnoteBase := ccpText + ccpFtn + ccpHdd + ccpMcr + ccpAtn
-		if notes := noteTexts(ctx, raw, pieces, wordDoc, table, 47, endnoteBase, ccpEdn); len(notes) > 0 {
+	if s.ccpEdn > 0 {
+		endnoteBase := s.ccpText + s.ccpFtn + s.ccpHdd + s.ccpMcr + s.ccpAtn
+		if notes := noteTexts(ctx, s.raw, s.pieces, s.wordDoc, s.table, 47, endnoteBase, s.ccpEdn); len(notes) > 0 {
 			res.Footnotes = append(res.Footnotes, notes...)
 		}
 	}
-	if ccpHdd > 0 {
-		base := ccpText + ccpFtn
-		res.Headers, res.Footers = headerFooterTexts(ctx, raw, pieces, wordDoc, table, base, ccpHdd)
+	if s.ccpHdd > 0 {
+		base := s.ccpText + s.ccpFtn
+		res.Headers, res.Footers = headerFooterTexts(ctx, s.raw, s.pieces, s.wordDoc, s.table, base, s.ccpHdd)
 	}
-	if fc, lcb := fibPair(wordDoc, 51); lcb > 0 && fc >= 0 && fc+lcb <= len(table) {
-		authors := sttbStrings(table[fc : fc+lcb])
-		res.Revisions = revisionSpans(wordDoc, pieces, charRuns, ccpText, authors)
+	if fc, lcb := fibPair(s.wordDoc, 51); lcb > 0 && fc >= 0 && fc+lcb <= len(s.table) {
+		authors := sttbStrings(s.table[fc : fc+lcb])
+		res.Revisions = revisionSpans(s.wordDoc, s.pieces, s.charRuns, s.ccpText, authors)
 	}
-	return res, nil
+}
+
+// Streamer parses the main-document paragraph stream incrementally:
+// NewStreamer performs the FIB/table/style setup and reads the auxiliary
+// story metadata; Run scans paragraphs and calls yield for each body block in
+// document order, grouping tables and attaching floating images like
+// buildMainBlocks.
+type Streamer struct {
+	setup    *parsedSetup
+	ctx      context.Context
+	floating []positionedImage
+}
+
+// NewStreamer prepares a streaming parse and returns the auxiliary metadata
+// (footnotes, headers/footers, revisions); Blocks stays nil.
+func NewStreamer(ctx context.Context, wordDoc, table, data []byte) (*Streamer, *Result, error) {
+	s, err := setupParse(wordDoc, table, data)
+	if err != nil {
+		return nil, nil, err
+	}
+	meta := &Result{}
+	s.fillMeta(ctx, meta)
+	if ctx != nil && ctx.Err() != nil {
+		return nil, nil, ctx.Err()
+	}
+	return &Streamer{setup: s, ctx: ctx, floating: floatingPictures(wordDoc, table)}, meta, nil
+}
+
+// Run scans the main-document paragraphs and yields blocks in document order.
+func (st *Streamer) Run(yield func(Block) error) error {
+	b := &docBlockBuilder{floating: st.floating, assigned: make([]bool, len(st.floating)), yield: yield}
+	err := scanParasEach(st.ctx, st.setup.raw, st.setup.pieces, st.setup.runs, st.setup.charRuns, st.setup.styleLevels, st.setup.styleProps, 0, st.setup.ccpText, st.setup.lists, true, st.setup.data, b.addPara)
+	if err != nil {
+		return err
+	}
+	if st.ctx != nil && st.ctx.Err() != nil {
+		return st.ctx.Err()
+	}
+	return b.finish()
+}
+
+// StreamSimple parses a Word 6/95 body stream incrementally (one text block per
+// paragraph).
+func StreamSimple(ctx context.Context, wordDoc []byte, yield func(Block) error) error {
+	if len(wordDoc) < 0x20 {
+		return errors.New("doc: WordDocument stream too short")
+	}
+	fcMin := int(binary.LittleEndian.Uint32(wordDoc[0x18:]))
+	fcMac := int(binary.LittleEndian.Uint32(wordDoc[0x1C:]))
+	if fcMin < 0 || fcMac < fcMin || fcMac > len(wordDoc) {
+		return fmt.Errorf("doc: invalid Word 6 text range (fcMin=%d fcMac=%d)", fcMin, fcMac)
+	}
+	lid := int(binary.LittleEndian.Uint16(wordDoc[6:]))
+	raw := decodeLegacyBytes(wordDoc[fcMin:fcMac], lid)
+	return scanParasEach(ctx, raw, nil, nil, nil, nil, nil, 0, len(raw)+1, nil, false, nil, func(p para) error {
+		return yield(Block{Text: p.text})
+	})
+}
+
+// docBlockBuilder assembles streamed paragraphs into blocks, buffering one
+// table at a time; when floating pictures exist it keeps the previous
+// non-table block pending until the next block's CP bounds its image anchors
+// (matching buildMainBlocks' nearest-preceding-CP assignment).
+type docBlockBuilder struct {
+	floating []positionedImage
+	assigned []bool
+	yield    func(Block) error
+	table    []para
+	pending  *Block
+	queued   []Block
+}
+
+func (b *docBlockBuilder) addPara(p para) error {
+	if p.inTable && p.tableDepth > 0 {
+		b.table = append(b.table, p)
+		return nil
+	}
+	if len(b.table) > 0 {
+		if err := b.flushTable(); err != nil {
+			return err
+		}
+	}
+	if p.text == "" && len(p.images) == 0 {
+		return nil
+	}
+	blk := Block{
+		Text: p.text, Level: p.level, Bold: p.bold, Italic: p.italic,
+		List: p.list, Links: append([]string(nil), p.links...),
+		Images: append([]Image(nil), p.images...),
+		Align:  docJCToken(p.jc),
+	}
+	return b.addBlock(blk, p.cpStart, true)
+}
+
+func (b *docBlockBuilder) flushTable() error {
+	if len(b.table) == 0 {
+		return nil
+	}
+	buf := b.table
+	b.table = nil
+	var imgs []Image
+	tbl, _ := parseDocTable(buf, 0, 1, &imgs)
+	if tbl == nil {
+		return nil
+	}
+	return b.addBlock(Block{Table: tbl, Images: imgs}, -1, false)
+}
+
+// addBlock routes one finished block either directly (no floating pictures) or
+// through the pending queue that carries floating image anchors.
+func (b *docBlockBuilder) addBlock(blk Block, cp int, isTarget bool) error {
+	if len(b.floating) == 0 {
+		return b.yield(blk)
+	}
+	if !isTarget {
+		if b.pending != nil {
+			b.queued = append(b.queued, blk)
+			return nil
+		}
+		return b.yield(blk)
+	}
+	if b.pending == nil {
+		b.pending = &blk
+		return nil
+	}
+	if err := b.finalizePending(false, cp); err != nil {
+		return err
+	}
+	if err := b.emitPending(); err != nil {
+		return err
+	}
+	b.pending = &blk
+	return nil
+}
+
+// finalizePending attaches the unassigned floating pictures targeting the
+// pending block: with final all remaining anchors; otherwise anchors cp < limit.
+func (b *docBlockBuilder) finalizePending(final bool, limit int) error {
+	if b.pending == nil {
+		return nil
+	}
+	for i := range b.floating {
+		if b.assigned[i] {
+			continue
+		}
+		if final || b.floating[i].cp < limit {
+			b.pending.Images = append(b.pending.Images, b.floating[i].img)
+			b.assigned[i] = true
+		}
+	}
+	return nil
+}
+
+func (b *docBlockBuilder) emitPending() error {
+	if b.pending == nil {
+		return nil
+	}
+	blk := *b.pending
+	b.pending = nil
+	if err := b.yield(blk); err != nil {
+		return err
+	}
+	for len(b.queued) > 0 {
+		q := b.queued[0]
+		b.queued = b.queued[1:]
+		if err := b.yield(q); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *docBlockBuilder) finish() error {
+	if len(b.table) > 0 {
+		if err := b.flushTable(); err != nil {
+			return err
+		}
+	}
+	if b.pending != nil {
+		if err := b.finalizePending(true, 0); err != nil {
+			return err
+		}
+		return b.emitPending()
+	}
+	if len(b.floating) > 0 {
+		for i := range b.floating {
+			if b.assigned[i] {
+				continue
+			}
+			b.assigned[i] = true
+			if err := b.yield(Block{Images: []Image{b.floating[i].img}}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // ParseSimple parses Word 6/95 documents (no 0Table/1Table stream): the body

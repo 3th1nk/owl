@@ -384,8 +384,18 @@ type docField struct {
 // cancellation it returns the paragraphs scanned so far — the caller must
 // check ctx before using the result.
 func scanParas(ctx context.Context, raw string, pieces []piece, runs []papxRun, charRuns []charRun, styleLevels map[int]int, styleProps map[int]papxRun, startCP, endCP int, lists *listTables, main bool, data []byte) []para {
+	var out []para
+	_ = scanParasEach(ctx, raw, pieces, runs, charRuns, styleLevels, styleProps, startCP, endCP, lists, main, data, func(p para) error {
+		out = append(out, p)
+		return nil
+	})
+	return out
+}
+
+// scanParasEach is scanParas with a per-paragraph callback; a callback error
+// stops the scan and is returned unchanged (cancellation returns ctx.Err()).
+func scanParasEach(ctx context.Context, raw string, pieces []piece, runs []papxRun, charRuns []charRun, styleLevels map[int]int, styleProps map[int]papxRun, startCP, endCP int, lists *listTables, main bool, data []byte, emit func(para) error) error {
 	var (
-		out         []para
 		cur         strings.Builder
 		curLinks    []string
 		curImages   []Image
@@ -423,7 +433,7 @@ func scanParas(ctx context.Context, raw string, pieces []piece, runs []papxRun, 
 		props, _ := lookupCharRun(charRuns, fc)
 		return props
 	}
-	finish := func(term rune) {
+	finish := func(term rune) error {
 		text := strings.TrimSpace(cur.String())
 		cur.Reset()
 		p := para{text: text, cpStart: paraStart}
@@ -502,23 +512,24 @@ func scanParas(ctx context.Context, raw string, pieces []piece, runs []papxRun, 
 		}
 		if !main {
 			if text != "" {
-				out = append(out, p)
+				return emit(p)
 			}
-			return
+			return nil
 		}
 		if merged.ilfo != 0 && lists != nil && (text != "" || p.inTable) {
 			p.list = lists.info(merged.ilfo, merged.ilvl)
 		}
 		if text != "" || p.inTable || len(p.images) > 0 {
-			out = append(out, p)
+			return emit(p)
 		}
+		return nil
 	}
 	ticks := 0
 	for _, r := range raw {
 		if ctx != nil {
 			if ticks++; ticks&65535 == 0 {
 				if err := ctx.Err(); err != nil {
-					return out
+					return err
 				}
 			}
 		}
@@ -563,7 +574,9 @@ func scanParas(ctx context.Context, raw string, pieces []piece, runs []papxRun, 
 				}
 			}
 		case 0x0D, 0x0C, 0x07: // paragraph / page break / cell and row marks: end paragraph
-			finish(r)
+			if err := finish(r); err != nil {
+				return err
+			}
 			cp = nextCP
 			paraStart = cp
 			continue
@@ -629,9 +642,11 @@ func scanParas(ctx context.Context, raw string, pieces []piece, runs []papxRun, 
 		cp = nextCP
 	}
 	if cur.Len() > 0 {
-		finish(0)
+		if err := finish(0); err != nil {
+			return err
+		}
 	}
-	return out
+	return nil
 }
 
 // fieldHyperlinkTarget parses the link target (URL and optional \l bookmark)

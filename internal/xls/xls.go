@@ -198,6 +198,114 @@ func pollXlsCtx(ctx context.Context, ticks *int) error {
 // of records in the globals and per-sheet walks so cancellation stays
 // responsive on large workbooks. ctx may be nil.
 func ParseCtx(ctx context.Context, workbook []byte, password string) ([]Sheet, error) {
+	g, err := parseGlobals(ctx, workbook, password)
+	if err != nil {
+		return nil, err
+	}
+	workbook = g.workbook
+	sheets := g.sheets
+	sst := g.sst
+	xfFmts := g.xfFmts
+	formats := g.formats
+	date1904 := g.date1904
+	biff8 := g.biff8
+	codepage := g.codepage
+	bstore := g.bstore
+	externSheets := g.externSheets
+	xfFonts := g.xfFonts
+	xfAligns := g.xfAligns
+	fonts := g.fonts
+	out := make([]Sheet, 0, len(sheets))
+	sheetOutByIndex := map[int]int{}
+	pendingCharts := map[int][]xlsChartSpec{}
+	type pendingChartSheet struct {
+		outIdx int
+		sel    chartSelection
+		ok     bool
+	}
+	var pendingChartSheets []pendingChartSheet
+	for idx, bs := range sheets {
+		if bs.sheetType == 0x02 {
+			// Standalone chart sheet: parse the BRAI source range of its chart
+			// substream; the data table is filled in after all sheets are built.
+			outIdx := len(out)
+			out = append(out, Sheet{Name: bs.name, Hidden: bs.hidden})
+			records := readChartStreamFrom(workbook, bs.offset)
+			sel, ok := chartSourceSelection(records, idx, externSheets)
+			pendingChartSheets = append(pendingChartSheets, pendingChartSheet{outIdx: outIdx, sel: sel, ok: ok})
+			continue
+		}
+		if bs.sheetType != 0x00 {
+			continue
+		}
+		if bs.offset < 0 || bs.offset+4 > len(workbook) {
+			continue
+		}
+		sb := &sheetBuilder{cells: map[int]map[int]rawCell{}, links: map[[2]int]string{}}
+		if err := parseSheet(ctx, workbook, bs.offset, sb, sst, xfFmts, formats, date1904, biff8, codepage, bstore, idx, externSheets); err != nil {
+			// One failed sheet must not fail the whole workbook — but a
+			// cancellation is not a sheet failure and must abort.
+			if ctx != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			continue
+		}
+		sh := sb.build(bs.name, bs.hidden, xfFonts, xfAligns, fonts, biff8)
+		outIdx := len(out)
+		sheetOutByIndex[idx] = outIdx
+		out = append(out, sh)
+		if len(sb.charts) > 0 {
+			pendingCharts[outIdx] = sb.charts
+		}
+	}
+	for outIdx, specs := range pendingCharts {
+		for _, spec := range specs {
+			srcOut, ok := sheetOutByIndex[spec.sourceSheet]
+			if !ok {
+				continue
+			}
+			ct := chartTableFromSheet(&out[srcOut], spec.rows, spec.cols, spec.row, spec.col)
+			out[outIdx].Charts = append(out[outIdx].Charts, ct)
+		}
+	}
+	for _, ps := range pendingChartSheets {
+		if !ps.ok {
+			continue
+		}
+		srcOut, ok := sheetOutByIndex[ps.sel.sheetIndex]
+		if !ok {
+			continue
+		}
+		ct := chartTableFromSheet(&out[srcOut], ps.sel.rows, ps.sel.cols, 0, 0)
+		out[ps.outIdx].Charts = append(out[ps.outIdx].Charts, ct)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("xls: no sheets parsed")
+	}
+	return out, nil
+}
+
+// xlsGlobals is the parsed workbook-level state shared by ParseCtx and
+// StreamCtx.
+type xlsGlobals struct {
+	workbook     []byte
+	sheets       []boundSheet
+	sst          []sharedString
+	xfFmts       []int
+	formats      map[int]string
+	date1904     bool
+	biff8        bool
+	codepage     int
+	bstore       map[int]Image
+	externSheets []int
+	xfFonts      []int
+	xfAligns     []string
+	fonts        []Font
+}
+
+// parseGlobals decrypts the workbook when needed and parses the globals
+// substream (SST, formats, fonts, XFs, BOUNDSHEET entries, drawing BStore).
+func parseGlobals(ctx context.Context, workbook []byte, password string) (*xlsGlobals, error) {
 	if len(workbook) < 8 {
 		return nil, errors.New("xls: stream too short")
 	}
@@ -340,76 +448,21 @@ func ParseCtx(ctx context.Context, workbook []byte, password string) ([]Sheet, e
 	for _, seg := range drawingGroup {
 		groupData = append(groupData, seg...)
 	}
-	bstore := decodeExcelBStore(groupData)
-	externSheets := buildExternSheets(internalSupbook, externPayloads)
-	out := make([]Sheet, 0, len(sheets))
-	sheetOutByIndex := map[int]int{}
-	pendingCharts := map[int][]xlsChartSpec{}
-	type pendingChartSheet struct {
-		outIdx int
-		sel    chartSelection
-		ok     bool
-	}
-	var pendingChartSheets []pendingChartSheet
-	for idx, bs := range sheets {
-		if bs.sheetType == 0x02 {
-			// Standalone chart sheet: parse the BRAI source range of its chart
-			// substream; the data table is filled in after all sheets are built.
-			outIdx := len(out)
-			out = append(out, Sheet{Name: bs.name, Hidden: bs.hidden})
-			records := readChartStreamFrom(workbook, bs.offset)
-			sel, ok := chartSourceSelection(records, idx, externSheets)
-			pendingChartSheets = append(pendingChartSheets, pendingChartSheet{outIdx: outIdx, sel: sel, ok: ok})
-			continue
-		}
-		if bs.sheetType != 0x00 {
-			continue
-		}
-		if bs.offset < 0 || bs.offset+4 > len(workbook) {
-			continue
-		}
-		sb := &sheetBuilder{cells: map[int]map[int]rawCell{}, links: map[[2]int]string{}}
-		if err := parseSheet(ctx, workbook, bs.offset, sb, sst, xfFmts, formats, date1904, biff8, codepage, bstore, idx, externSheets); err != nil {
-			// One failed sheet must not fail the whole workbook — but a
-			// cancellation is not a sheet failure and must abort.
-			if ctx != nil && ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			continue
-		}
-		sh := sb.build(bs.name, bs.hidden, xfFonts, xfAligns, fonts, biff8)
-		outIdx := len(out)
-		sheetOutByIndex[idx] = outIdx
-		out = append(out, sh)
-		if len(sb.charts) > 0 {
-			pendingCharts[outIdx] = sb.charts
-		}
-	}
-	for outIdx, specs := range pendingCharts {
-		for _, spec := range specs {
-			srcOut, ok := sheetOutByIndex[spec.sourceSheet]
-			if !ok {
-				continue
-			}
-			ct := chartTableFromSheet(&out[srcOut], spec.rows, spec.cols, spec.row, spec.col)
-			out[outIdx].Charts = append(out[outIdx].Charts, ct)
-		}
-	}
-	for _, ps := range pendingChartSheets {
-		if !ps.ok {
-			continue
-		}
-		srcOut, ok := sheetOutByIndex[ps.sel.sheetIndex]
-		if !ok {
-			continue
-		}
-		ct := chartTableFromSheet(&out[srcOut], ps.sel.rows, ps.sel.cols, 0, 0)
-		out[ps.outIdx].Charts = append(out[ps.outIdx].Charts, ct)
-	}
-	if len(out) == 0 {
-		return nil, errors.New("xls: no sheets parsed")
-	}
-	return out, nil
+	return &xlsGlobals{
+		workbook:     workbook,
+		sheets:       sheets,
+		sst:          sst,
+		xfFmts:       xfFmts,
+		formats:      formats,
+		date1904:     date1904,
+		biff8:        biff8,
+		codepage:     codepage,
+		bstore:       decodeExcelBStore(groupData),
+		externSheets: buildExternSheets(internalSupbook, externPayloads),
+		xfFonts:      xfFonts,
+		xfAligns:     xfAligns,
+		fonts:        fonts,
+	}, nil
 }
 
 func parseBoundSheet(data []byte, biff8 bool, codepage int) (boundSheet, bool) {

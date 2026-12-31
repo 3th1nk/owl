@@ -490,67 +490,6 @@ type odfCellInfo struct {
 // paragraph's text style.
 func (op *odfParse) odfTable(tbl *ooxml.TreeNode, ods bool) *TableData {
 	var rows [][]odfCellInfo
-	addRow := func(rowNode *ooxml.TreeNode, headerRow bool) {
-		var row []odfCellInfo
-		pendingEmpty := 0
-		flushEmpty := func() {
-			if pendingEmpty > 0 && len(row) < 4096 {
-				if len(row)+pendingEmpty > 4096 {
-					pendingEmpty = 4096 - len(row)
-				}
-				for i := 0; i < pendingEmpty; i++ {
-					row = append(row, odfCellInfo{})
-				}
-			}
-			pendingEmpty = 0
-		}
-		for _, cellNode := range rowNode.Children {
-			if cellNode.Name != "table-cell" && cellNode.Name != "covered-table-cell" {
-				continue
-			}
-			rep := 1
-			if v, err := strconv.Atoi(cellNode.Attr("number-columns-repeated")); err == nil && v > 0 {
-				rep = v
-			}
-			if cellNode.Name == "covered-table-cell" {
-				// Covered cell: explicit zero-value placeholder (grid alignment); repeated covered cells are filled too.
-				flushEmpty()
-				for k := 0; k < rep && len(row) < 4096; k++ {
-					row = append(row, odfCellInfo{})
-				}
-				continue
-			}
-			text := odfCellText(cellNode)
-			colSpan := 1
-			if v, err := strconv.Atoi(cellNode.Attr("number-columns-spanned")); err == nil && v > 1 {
-				colSpan = v
-			}
-			rowSpan := 0
-			if v, err := strconv.Atoi(cellNode.Attr("number-rows-spanned")); err == nil && v > 1 {
-				rowSpan = v
-			}
-			vt := strings.ToLower(cellNode.Attr("value-type"))
-			isValue := odtIsValueType(vt)
-			header := headerRow || odtCellHeadingStyle(cellNode)
-			if text == "" && colSpan == 1 && rowSpan == 0 && !header {
-				pendingEmpty += rep
-				continue
-			}
-			style := op.styles.cellStyle(cellNode)
-			var cellLinks []string
-			if links := odfLinks(cellNode); len(links) > 0 {
-				cellLinks = dedupeStrings(links)
-			}
-			flushEmpty()
-			for k := 0; k < rep && len(row) < 4096; k++ {
-				c := Cell{Text: text, ColSpan: colSpan, RowSpan: rowSpan, Header: header, Style: style, Links: cellLinks}
-				row = append(row, odfCellInfo{cell: c, isValue: isValue})
-			}
-		}
-		if len(row) > 0 {
-			rows = append(rows, row)
-		}
-	}
 	var walkRows func(*ooxml.TreeNode, bool)
 	walkRows = func(n *ooxml.TreeNode, header bool) {
 		for _, c := range n.Children {
@@ -561,7 +500,9 @@ func (op *odfParse) odfTable(tbl *ooxml.TreeNode, ods bool) *TableData {
 					rep = v
 				}
 				before := len(rows)
-				addRow(c, header)
+				if row := op.odfParseTableRow(c, header); len(row) > 0 {
+					rows = append(rows, row)
+				}
 				if len(rows) > before && rep > 1 {
 					// Repeated rows: keep content rows (capped to prevent pathological expansion).
 					if rep > 1024 {
@@ -616,6 +557,69 @@ func (op *odfParse) odfTable(tbl *ooxml.TreeNode, ods bool) *TableData {
 		}
 	}
 	return td
+}
+
+// odfParseTableRow projects one table-row's cell children into a cell row
+// (repeated cells expanded, trailing empty cells dropped; shared by Parse and
+// StreamODS).
+func (op *odfParse) odfParseTableRow(rowNode *ooxml.TreeNode, headerRow bool) []odfCellInfo {
+	var row []odfCellInfo
+	pendingEmpty := 0
+	flushEmpty := func() {
+		if pendingEmpty > 0 && len(row) < 4096 {
+			if len(row)+pendingEmpty > 4096 {
+				pendingEmpty = 4096 - len(row)
+			}
+			for i := 0; i < pendingEmpty; i++ {
+				row = append(row, odfCellInfo{})
+			}
+		}
+		pendingEmpty = 0
+	}
+	for _, cellNode := range rowNode.Children {
+		if cellNode.Name != "table-cell" && cellNode.Name != "covered-table-cell" {
+			continue
+		}
+		rep := 1
+		if v, err := strconv.Atoi(cellNode.Attr("number-columns-repeated")); err == nil && v > 0 {
+			rep = v
+		}
+		if cellNode.Name == "covered-table-cell" {
+			// Covered cell: explicit zero-value placeholder (grid alignment); repeated covered cells are filled too.
+			flushEmpty()
+			for k := 0; k < rep && len(row) < 4096; k++ {
+				row = append(row, odfCellInfo{})
+			}
+			continue
+		}
+		text := odfCellText(cellNode)
+		colSpan := 1
+		if v, err := strconv.Atoi(cellNode.Attr("number-columns-spanned")); err == nil && v > 1 {
+			colSpan = v
+		}
+		rowSpan := 0
+		if v, err := strconv.Atoi(cellNode.Attr("number-rows-spanned")); err == nil && v > 1 {
+			rowSpan = v
+		}
+		vt := strings.ToLower(cellNode.Attr("value-type"))
+		isValue := odtIsValueType(vt)
+		header := headerRow || odtCellHeadingStyle(cellNode)
+		if text == "" && colSpan == 1 && rowSpan == 0 && !header {
+			pendingEmpty += rep
+			continue
+		}
+		style := op.styles.cellStyle(cellNode)
+		var cellLinks []string
+		if links := odfLinks(cellNode); len(links) > 0 {
+			cellLinks = dedupeStrings(links)
+		}
+		flushEmpty()
+		for k := 0; k < rep && len(row) < 4096; k++ {
+			c := Cell{Text: text, ColSpan: colSpan, RowSpan: rowSpan, Header: header, Style: style, Links: cellLinks}
+			row = append(row, odfCellInfo{cell: c, isValue: isValue})
+		}
+	}
+	return row
 }
 
 func odtIsValueType(vt string) bool {

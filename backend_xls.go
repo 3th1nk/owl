@@ -16,17 +16,9 @@ func parseXLS(ctx context.Context, doc *Document, data []byte, password string, 
 	if err := ctxErr(ctx); err != nil {
 		return err
 	}
-	f, err := cfb.Open(data)
+	stream, err := openXLSStream(data)
 	if err != nil {
 		return err
-	}
-	stream, err := f.Stream("Workbook")
-	if err != nil {
-		if b, err2 := f.Stream("Book"); err2 == nil {
-			stream = b
-		} else {
-			return fmt.Errorf("xls: %w", err)
-		}
 	}
 	sheets, err := xls.ParseCtx(ctx, stream, password)
 	if err != nil {
@@ -50,41 +42,11 @@ func parseXLS(ctx context.Context, doc *Document, data []byte, password string, 
 		}
 		doc.AddChild(doc.Root, groupID)
 
-		toCell := func(c xls.Cell) Cell {
-			oc := Cell{Text: c.Text, RowSpan: c.RowSpan, ColSpan: c.ColSpan, Header: c.Header}
-			if c.Style != nil {
-				oc.Style = &Style{FontName: c.Style.Name, FontSize: c.Style.Size, Bold: c.Style.Bold, Italic: c.Style.Italic}
-			}
-			if a := alignStyle(c.Align); a != "" {
-				if oc.Style != nil {
-					oc.Style.Align = a
-				} else {
-					oc.Style = &Style{Align: a}
-				}
-			}
-			if c.Link != "" {
-				oc.Links = []string{c.Link}
-			}
-			oc.Comment = c.Comment
-			oc.CommentAuthor = c.CommentAuthor
-			if len(c.Runs) > 0 {
-				runs := make([]map[string]any, 0, len(c.Runs))
-				for _, r := range c.Runs {
-					if f := r.Font; f != nil {
-						runs = append(runs, richRunEntry(r.Start, f.Name, f.Size, f.Bold, f.Italic))
-					} else {
-						runs = append(runs, richRunEntry(r.Start, "", 0, false, false))
-					}
-				}
-				oc.Attrs = Attrs{"xls.rich_runs": runs}
-			}
-			return oc
-		}
 		td := &TableData{Rows: sh.Rows, Cols: sh.Cols, Cells: make([][]Cell, len(sh.Cells))}
 		for i, row := range sh.Cells {
 			cells := make([]Cell, len(row))
 			for j, c := range row {
-				cells[j] = toCell(c)
+				cells[j] = xlsCellToIR(c)
 			}
 			td.Cells[i] = cells
 		}
@@ -105,7 +67,7 @@ func parseXLS(ctx context.Context, doc *Document, data []byte, password string, 
 			for i, row := range chart.Cells {
 				cells := make([]Cell, len(row))
 				for j, c := range row {
-					cells[j] = toCell(c)
+					cells[j] = xlsCellToIR(c)
 				}
 				ct.Cells[i] = cells
 			}
@@ -142,6 +104,54 @@ func parseXLS(ctx context.Context, doc *Document, data []byte, password string, 
 		}
 	}
 	return nil
+}
+
+// openXLSStream opens the CFB Workbook stream (or BIFF5 Book stream).
+func openXLSStream(data []byte) ([]byte, error) {
+	f, err := cfb.Open(data)
+	if err != nil {
+		return nil, err
+	}
+	stream, err := f.Stream("Workbook")
+	if err != nil {
+		if b, err2 := f.Stream("Book"); err2 == nil {
+			return b, nil
+		}
+		return nil, fmt.Errorf("xls: %w", err)
+	}
+	return stream, nil
+}
+
+// xlsCellToIR maps one internal XLS cell to the IR cell shape.
+func xlsCellToIR(c xls.Cell) Cell {
+	oc := Cell{Text: c.Text, RowSpan: c.RowSpan, ColSpan: c.ColSpan, Header: c.Header}
+	if c.Style != nil {
+		oc.Style = &Style{FontName: c.Style.Name, FontSize: c.Style.Size, Bold: c.Style.Bold, Italic: c.Style.Italic}
+	}
+	if a := alignStyle(c.Align); a != "" {
+		if oc.Style != nil {
+			oc.Style.Align = a
+		} else {
+			oc.Style = &Style{Align: a}
+		}
+	}
+	if c.Link != "" {
+		oc.Links = []string{c.Link}
+	}
+	oc.Comment = c.Comment
+	oc.CommentAuthor = c.CommentAuthor
+	if len(c.Runs) > 0 {
+		runs := make([]map[string]any, 0, len(c.Runs))
+		for _, r := range c.Runs {
+			if f := r.Font; f != nil {
+				runs = append(runs, richRunEntry(r.Start, f.Name, f.Size, f.Bold, f.Italic))
+			} else {
+				runs = append(runs, richRunEntry(r.Start, "", 0, false, false))
+			}
+		}
+		oc.Attrs = Attrs{"xls.rich_runs": runs}
+	}
+	return oc
 }
 
 // xlsSheetProv locates an object to its sheet and covered cell range
