@@ -117,4 +117,8 @@ type Node struct {
 	StyleRef *int         `json:"style_ref,omitempty"`
 	Prov     []Provenance `json:"prov,omitempty"`  // provenance, filled per backend capability
 	Attrs    Attrs        `json:"attrs,omitempty"` // format-specific supplemental info
+
+	// structTableOwner identifies segments split from one PDF structure-tree
+	// table so cross-page merging can rejoin them unambiguously (0 = none).
+	structTableOwner int
 }

@@ -154,31 +154,71 @@ func buildTaggedCrossPagePDF(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// TestPDFStructCrossPageTable checks a continued cross-page table: rows split
-// into segments by glyph page, one segment on page 1 (1 row), one on page 2
-// (2 rows), preserving row order within a segment.
+// TestPDFStructCrossPageTable checks a continued cross-page table: one
+// structure-tree /Table whose rows span pages 1 and 2 merges back into a
+// single table with multi-page provenance, and keeps the first-row-text
+// header convention when the producer emitted no /TH.
 func TestPDFStructCrossPageTable(t *testing.T) {
 	doc := parseSourceBytes(t, "tagged-crosspage.pdf", buildTaggedCrossPagePDF(t))
 	var tables []*TableData
-	var pages []int
+	var provs [][]Provenance
 	Walk(doc, func(n *Node) bool {
 		if n.Type == LabelTable {
 			tables = append(tables, n.Table)
-			pages = append(pages, n.Prov[0].Page)
+			provs = append(provs, n.Prov)
 		}
 		return true
 	})
-	if len(tables) != 2 {
-		t.Fatalf("table count = %d, want 2 (split by page)", len(tables))
+	if len(tables) != 1 {
+		t.Fatalf("table count = %d, want 1 (merged across pages)", len(tables))
 	}
-	if pages[0] != 1 || pages[1] != 2 {
-		t.Errorf("segment pages = %v, want [1 2]", pages)
+	if tables[0].Rows != 3 || tables[0].Cols != 1 {
+		t.Fatalf("merged table = %dx%d, want 3x1", tables[0].Rows, tables[0].Cols)
 	}
-	if tables[0].Rows != 1 || tables[0].Cells[0][0].Text != "P1 cell" {
-		t.Errorf("page 1 segment = %v, want 1x1 [P1 cell]", tables[0])
+	for i, want := range []string{"P1 cell", "P2 first", "P2 second"} {
+		if got := tables[0].Cells[i][0].Text; got != want {
+			t.Errorf("row %d = %q, want %q", i, got, want)
+		}
 	}
-	if tables[1].Rows != 2 || tables[1].Cells[0][0].Text != "P2 first" || tables[1].Cells[1][0].Text != "P2 second" {
-		t.Errorf("page 2 segment = %v, want 2x1 [P2 first P2 second]", tables[1])
+	if !tables[0].Cells[0][0].Header {
+		t.Errorf("first row not marked as header by the first-row-text convention")
+	}
+	if len(provs[0]) != 2 || provs[0][0].Page != 1 || provs[0][1].Page != 2 {
+		t.Errorf("provenance pages = %+v, want pages 1 and 2", provs[0])
+	}
+}
+
+// TestMarkStructHeader checks the structure-tree header fallback: first-row
+// textual cells become header cells, numeric first rows stay body, and
+// explicit /TH headers are left untouched.
+func TestMarkStructHeader(t *testing.T) {
+	mk := func(first ...string) *TableData {
+		td := &TableData{Rows: 2, Cols: len(first)}
+		td.Cells = [][]Cell{
+			make([]Cell, len(first)),
+			make([]Cell, len(first)),
+		}
+		for i, s := range first {
+			td.Cells[0][i].Text = s
+			td.Cells[1][i].Text = "body"
+		}
+		return td
+	}
+	textTD := mk("Name", "Age")
+	markStructHeader(textTD)
+	if !textTD.Cells[0][0].Header || !textTD.Cells[0][1].Header || textTD.Cells[1][0].Header {
+		t.Errorf("textual first row not marked as header: %+v", textTD.Cells)
+	}
+	numTD := mk("1", "2")
+	markStructHeader(numTD)
+	if numTD.Cells[0][0].Header || numTD.Cells[0][1].Header {
+		t.Errorf("numeric first row marked as header: %+v", numTD.Cells)
+	}
+	explicit := mk("1", "2")
+	explicit.Cells[0][0].Header = true
+	markStructHeader(explicit)
+	if !explicit.Cells[0][0].Header || explicit.Cells[0][1].Header {
+		t.Errorf("explicit /TH header modified: %+v", explicit.Cells)
 	}
 }
 

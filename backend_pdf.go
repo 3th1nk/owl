@@ -667,7 +667,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 				ti++
 			}
 			for sti < len(pageStructTables[pi]) && pageStructTables[pi][sti].bbox.Y0 <= lineTop {
-				proj.dataTable(pageStructTables[pi][sti].td, pageStructTables[pi][sti].bbox)
+				proj.dataTable(pageStructTables[pi][sti].td, pageStructTables[pi][sti].bbox, pageStructTables[pi][sti].owner)
 				sti++
 			}
 			alts := pageAltNodes[pi]
@@ -697,7 +697,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			proj.table(tb[ti], pageMediaNodes[pi]) // tables whose top edge is below the last line
 		}
 		for sti < len(pageStructTables[pi]) {
-			proj.dataTable(pageStructTables[pi][sti].td, pageStructTables[pi][sti].bbox)
+			proj.dataTable(pageStructTables[pi][sti].td, pageStructTables[pi][sti].bbox, pageStructTables[pi][sti].owner)
 			sti++
 		}
 		// Picture node tail fallback (images whose top edge is below the last line).
@@ -876,8 +876,9 @@ func (p *pdfProjector) listItem(cl assemble.ClassifiedLine) {
 
 // structTableOut is a structure-tree table ready for projection.
 type structTableOut struct {
-	td   *TableData
-	bbox Rect
+	td    *TableData
+	bbox  Rect
+	owner int // 1-based source structure-tree table identity for cross-page merging
 }
 
 // tableIsLayoutLike detects layout tables: a 1x1 single cell, or a multi-column
@@ -956,7 +957,7 @@ func applyActualText(glyphs []interpret.Glyph, ats map[int64]string) {
 // are dropped (LO layout-spacing empty TRs).
 func buildStructTablesAll(pageMarks []map[int64][]interpret.Glyph, tables []*syntax.StructTable, sizes []Page) [][]structTableOut {
 	out := make([][]structTableOut, len(pageMarks))
-	for _, tbl := range tables {
+	for ti, tbl := range tables {
 		type seg struct {
 			page int
 			rows []*syntax.StructTR
@@ -995,7 +996,7 @@ func buildStructTablesAll(pageMarks []map[int64][]interpret.Glyph, tables []*syn
 		for _, sg := range segs {
 			w, h := sizes[sg.page].Width, sizes[sg.page].Height
 			if td, bbox, ok := structTableGrid(pageMarks[sg.page], sg.rows, sg.page+1, w, h); ok {
-				out[sg.page] = append(out[sg.page], structTableOut{td: td, bbox: bbox})
+				out[sg.page] = append(out[sg.page], structTableOut{td: td, bbox: bbox, owner: ti + 1})
 			}
 		}
 	}
@@ -1316,14 +1317,16 @@ func (p *pdfProjector) altText(text string, pageNum int, bbox *Rect) {
 
 // dataTable projects a structure-tree table: the grid already contains spans
 // and header flags, and the bbox is accumulated from cell glyphs (used by
-// callers in page order).
-func (p *pdfProjector) dataTable(td *TableData, bbox Rect) {
+// callers in page order). owner carries the source Table identity so
+// cross-page segments merge unambiguously.
+func (p *pdfProjector) dataTable(td *TableData, bbox Rect, owner int) {
 	id := p.doc.NewNode()
 	n := p.doc.Node(id)
 	n.Layer = LayerBody
 	n.Type = LabelTable
 	n.Table = td
 	n.Prov = []Provenance{{Page: p.pageNum, BBox: &bbox}}
+	n.structTableOwner = owner
 	p.doc.AddChild(p.doc.Root, id)
 }
 

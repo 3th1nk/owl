@@ -27,12 +27,12 @@ func mergeCrossPage(doc *Document) {
 	if root == nil {
 		return
 	}
+	merged := mergeStructTableSegments(doc, root)
 	var (
 		keep     []NodeID
 		lastID   NodeID
 		lastPage int
 		lastKind int // 0 none, 1 text, 2 table
-		merged   int
 	)
 	absorb := func() { merged++ } // absorbed nodes are dropped from keep
 	for _, id := range root.Children {
@@ -161,6 +161,54 @@ func hasLetter(text string) bool {
 	return false
 }
 
+// mergeStructTableSegments rejoins segments split from one structure-tree
+// /Table across pages (same owner identity), regardless of intervening page
+// furniture or text nodes. Segments that cannot be appended (column-count
+// mismatch) stay separate. Structure-tree tables without explicit /TH header
+// markers then get the project-wide first-row-text convention (markHeaderRow).
+func mergeStructTableSegments(doc *Document, root *Node) int {
+	leads := map[int]NodeID{}
+	keep := make([]NodeID, 0, len(root.Children))
+	merged := 0
+	for _, id := range root.Children {
+		n := doc.Node(id)
+		if n != nil && n.Type == LabelTable && n.Table != nil && n.structTableOwner != 0 {
+			if leadID, ok := leads[n.structTableOwner]; ok {
+				if lead := doc.Node(leadID); lead != nil && lead.Table != nil && appendTableRows(lead.Table, n.Table) {
+					lead.Prov = append(lead.Prov, n.Prov...)
+					merged++
+					continue
+				}
+			} else {
+				leads[n.structTableOwner] = id
+			}
+		}
+		keep = append(keep, id)
+	}
+	root.Children = keep
+	for _, id := range keep {
+		n := doc.Node(id)
+		if n != nil && n.Type == LabelTable && n.Table != nil && n.structTableOwner != 0 {
+			markStructHeader(n.Table)
+		}
+	}
+	return merged
+}
+
+// markStructHeader applies the first-row-text header convention to a
+// structure-tree table only when the producer supplied no explicit /TH
+// header cells.
+func markStructHeader(td *TableData) {
+	for _, row := range td.Cells {
+		for _, c := range row {
+			if c.Header {
+				return
+			}
+		}
+	}
+	markHeaderRow(td)
+}
+
 // mergeContinuedTable appends next's rows to lead's grid when the tables look
 // like one continued table: same column count and uninterrupted adjacency. A
 // repeated header row (cells equal to the leading table's first row) is
@@ -188,8 +236,17 @@ func mergeContinuedTable(lead, next *Node) bool {
 			}
 		}
 	}
+	return appendTableRows(at, bt)
+}
+
+// appendTableRows appends bt's rows to at, dropping a repeated first row and
+// clearing stale source coordinates.
+func appendTableRows(at, bt *TableData) bool {
+	if at == nil || bt == nil || at.Cols == 0 || at.Cols != bt.Cols {
+		return false
+	}
 	rows := bt.Cells
-	if len(rows) > 0 && firstRowRepeated(at.Cells[0], rows[0]) {
+	if len(rows) > 0 && len(at.Cells) > 0 && firstRowRepeated(at.Cells[0], rows[0]) {
 		rows = rows[1:]
 	}
 	if len(rows) == 0 {
