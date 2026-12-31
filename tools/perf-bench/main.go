@@ -501,42 +501,79 @@ func runGen(args []string) {
 	xlsxRows := fs.String("xlsx", "10000,100000,1000000", "synthetic XLSX files: row counts")
 	docxMB := fs.String("docx-mb", "", "synthetic DOCX files: compressed size targets in MB")
 	zipEntries := fs.String("zip", "200,1000", "synthetic ZIP archives: entry counts")
+	odtParas := fs.String("odt-paras", "", "synthetic ODT: paragraph counts")
+	odsRows := fs.String("ods-rows", "", "synthetic ODS: row counts")
+	odpPages := fs.String("odp-pages", "", "synthetic ODP: page counts")
+	pptxSlides := fs.String("pptx-slides", "", "synthetic PPTX: slide counts (100 paragraphs per slide)")
+	ofdPages := fs.String("ofd-pages", "", "synthetic OFD: page counts (10 text objects per page)")
+	csvLines := fs.String("csv-lines", "", "synthetic CSV: line counts")
+	rtfParas := fs.String("rtf-paras", "", "synthetic RTF: paragraph counts")
+	txtLines := fs.String("txt-lines", "", "synthetic TXT: line counts")
 	fs.Parse(args)
 
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		fatal("mkdir: %v", err)
 	}
+	type genJob struct {
+		path string
+		fn   func(string) error
+		desc string
+	}
+	var jobs []genJob
 	for _, p := range ints(*pdfPages) {
-		path := filepath.Join(*out, fmt.Sprintf("pdf_%d.pdf", p))
-		t0 := time.Now()
-		if err := genPDF(path, p); err != nil {
-			fatal("gen pdf %d: %v", p, err)
-		}
-		fmt.Fprintf(os.Stderr, "perf-bench: %s (%d pages) done in %.1fs\n", path, p, time.Since(t0).Seconds())
+		p := p
+		jobs = append(jobs, genJob{filepath.Join(*out, fmt.Sprintf("pdf_%d.pdf", p)), func(s string) error { return genPDF(s, p) }, fmt.Sprintf("%d pages", p)})
 	}
 	for _, r := range ints(*xlsxRows) {
-		path := filepath.Join(*out, fmt.Sprintf("xlsx_%d.xlsx", r))
-		t0 := time.Now()
-		if err := genXLSX(path, r); err != nil {
-			fatal("gen xlsx %d: %v", r, err)
-		}
-		fmt.Fprintf(os.Stderr, "perf-bench: %s (%d rows) done in %.1fs\n", path, r, time.Since(t0).Seconds())
+		r := r
+		jobs = append(jobs, genJob{filepath.Join(*out, fmt.Sprintf("xlsx_%d.xlsx", r)), func(s string) error { return genXLSX(s, r) }, fmt.Sprintf("%d rows", r)})
 	}
 	for _, mb := range ints(*docxMB) {
-		path := filepath.Join(*out, fmt.Sprintf("docx_%dmb.docx", mb))
-		t0 := time.Now()
-		if err := genDOCX(path, int64(mb)<<20); err != nil {
-			fatal("gen docx %dmb: %v", mb, err)
-		}
-		fmt.Fprintf(os.Stderr, "perf-bench: %s (%d MB target) done in %.1fs\n", path, mb, time.Since(t0).Seconds())
+		mb := mb
+		jobs = append(jobs, genJob{filepath.Join(*out, fmt.Sprintf("docx_%dmb.docx", mb)), func(s string) error { return genDOCX(s, int64(mb)<<20) }, fmt.Sprintf("%d MB target", mb)})
 	}
 	for _, n := range ints(*zipEntries) {
-		path := filepath.Join(*out, fmt.Sprintf("zip_%d.zip", n))
+		n := n
+		jobs = append(jobs, genJob{filepath.Join(*out, fmt.Sprintf("zip_%d.zip", n)), func(s string) error { return genZIP(s, n) }, fmt.Sprintf("%d entries", n)})
+	}
+	for _, n := range ints(*odtParas) {
+		n := n
+		jobs = append(jobs, genJob{filepath.Join(*out, fmt.Sprintf("odt_%d.odt", n)), func(s string) error { return genODT(s, n) }, fmt.Sprintf("%d paragraphs", n)})
+	}
+	for _, n := range ints(*odsRows) {
+		n := n
+		jobs = append(jobs, genJob{filepath.Join(*out, fmt.Sprintf("ods_%d.ods", n)), func(s string) error { return genODS(s, n) }, fmt.Sprintf("%d rows", n)})
+	}
+	for _, n := range ints(*odpPages) {
+		n := n
+		jobs = append(jobs, genJob{filepath.Join(*out, fmt.Sprintf("odp_%d.odp", n)), func(s string) error { return genODP(s, n) }, fmt.Sprintf("%d pages", n)})
+	}
+	for _, n := range ints(*pptxSlides) {
+		n := n
+		jobs = append(jobs, genJob{filepath.Join(*out, fmt.Sprintf("pptx_%d.pptx", n)), func(s string) error { return genPPTX(s, n) }, fmt.Sprintf("%d slides", n)})
+	}
+	for _, n := range ints(*ofdPages) {
+		n := n
+		jobs = append(jobs, genJob{filepath.Join(*out, fmt.Sprintf("ofd_%d.ofd", n)), func(s string) error { return genOFD(s, n) }, fmt.Sprintf("%d pages", n)})
+	}
+	for _, n := range ints(*csvLines) {
+		n := n
+		jobs = append(jobs, genJob{filepath.Join(*out, fmt.Sprintf("csv_%d.csv", n)), func(s string) error { return genCSV(s, n) }, fmt.Sprintf("%d lines", n)})
+	}
+	for _, n := range ints(*rtfParas) {
+		n := n
+		jobs = append(jobs, genJob{filepath.Join(*out, fmt.Sprintf("rtf_%d.rtf", n)), func(s string) error { return genRTF(s, n) }, fmt.Sprintf("%d paragraphs", n)})
+	}
+	for _, n := range ints(*txtLines) {
+		n := n
+		jobs = append(jobs, genJob{filepath.Join(*out, fmt.Sprintf("txt_%d.txt", n)), func(s string) error { return genTXT(s, n) }, fmt.Sprintf("%d lines", n)})
+	}
+	for _, j := range jobs {
 		t0 := time.Now()
-		if err := genZIP(path, n); err != nil {
-			fatal("gen zip %d: %v", n, err)
+		if err := j.fn(j.path); err != nil {
+			fatal("gen %s: %v", j.path, err)
 		}
-		fmt.Fprintf(os.Stderr, "perf-bench: %s (%d entries) done in %.1fs\n", path, n, time.Since(t0).Seconds())
+		fmt.Fprintf(os.Stderr, "perf-bench: %s (%s) done in %.1fs\n", j.path, j.desc, time.Since(t0).Seconds())
 	}
 }
 
@@ -806,6 +843,256 @@ func (c *countingWriter) Flush() error {
 		return f.Sync()
 	}
 	return nil
+}
+
+// ---------------------------------------------------------------- XML-family
+
+type zipPart struct {
+	Name   string
+	Body   func(w *bufio.Writer) error // streamed bodies for big parts
+	Static string                      // or a literal body
+	Stored bool
+}
+
+// genODT writes a minimal OpenDocument text with `paras` paragraphs.
+func genODT(path string, paras int) error {
+	parts := []zipPart{
+		{Name: "mimetype", Static: "application/vnd.oasis.opendocument.text", Stored: true},
+		{Name: "META-INF/manifest.xml", Static: `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>`},
+		{Name: "content.xml", Body: func(w *bufio.Writer) error {
+			if _, err := io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text>`); err != nil {
+				return err
+			}
+			for i := 0; i < paras; i++ {
+				if _, err := fmt.Fprintf(w, `<text:p>baseline measurement paragraph %d document parsing resource extraction</text:p>`, i); err != nil {
+					return err
+				}
+			}
+			_, err := io.WriteString(w, `</office:text></office:body></office:document-content>`)
+			return err
+		}},
+	}
+	return writeZipPartsStream(path, parts)
+}
+
+// genODS writes a minimal OpenDocument spreadsheet with `rows` rows of five cells.
+func genODS(path string, rows int) error {
+	parts := []zipPart{
+		{Name: "mimetype", Static: "application/vnd.oasis.opendocument.spreadsheet", Stored: true},
+		{Name: "META-INF/manifest.xml", Static: `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/></manifest:manifest>`},
+		{Name: "content.xml", Body: func(w *bufio.Writer) error {
+			if _, err := io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="Data">`); err != nil {
+				return err
+			}
+			for i := 0; i < rows; i++ {
+				if _, err := fmt.Fprintf(w, `<table:table-row><table:table-cell office:value-type="string"><text:p>row-%d</text:p></table:table-cell>`, i); err != nil {
+					return err
+				}
+				for c := 0; c < 4; c++ {
+					if _, err := fmt.Fprintf(w, `<table:table-cell office:value-type="float" office:value="%d"><text:p>%d</text:p></table:table-cell>`, i*(c+2), i*(c+2)); err != nil {
+						return err
+					}
+				}
+				if _, err := io.WriteString(w, `</table:table-row>`); err != nil {
+					return err
+				}
+			}
+			_, err := io.WriteString(w, `</table:table></office:spreadsheet></office:body></office:document-content>`)
+			return err
+		}},
+	}
+	return writeZipPartsStream(path, parts)
+}
+
+// genODP writes a minimal OpenDocument presentation with `pages` draw pages.
+func genODP(path string, pages int) error {
+	parts := []zipPart{
+		{Name: "mimetype", Static: "application/vnd.oasis.opendocument.presentation", Stored: true},
+		{Name: "META-INF/manifest.xml", Static: `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.presentation"/></manifest:manifest>`},
+		{Name: "content.xml", Body: func(w *bufio.Writer) error {
+			if _, err := io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"><office:body><office:presentation>`); err != nil {
+				return err
+			}
+			for i := 0; i < pages; i++ {
+				if _, err := fmt.Fprintf(w, `<draw:page draw:name="page%d"><draw:frame svg:width="20cm" svg:height="3cm" svg:x="2cm" svg:y="2cm"><draw:text-box><text:p>slide %d title content</text:p><text:p>baseline measurement body line for this page</text:p></draw:text-box></draw:frame></draw:page>`, i, i); err != nil {
+					return err
+				}
+			}
+			_, err := io.WriteString(w, `</office:presentation></office:body></office:document-content>`)
+			return err
+		}},
+	}
+	return writeZipPartsStream(path, parts)
+}
+
+// genPPTX writes a minimal PPTX with `slides` slides of 100 paragraphs each
+// (part structure mirrors the reader's expectations: presentation.xml sldIdLst,
+// relationship targets, per-slide p:sp text bodies).
+func genPPTX(path string, slides int) error {
+	var ct bytes.Buffer
+	ct.WriteString(`<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>`)
+	var presRels bytes.Buffer
+	presRels.WriteString(`<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rP" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`)
+	var sldLst, slideRels bytes.Buffer
+	sldLst.WriteString(`<?xml version="1.0" encoding="UTF-8"?><p:presentation xmlns:p="urn:p" xmlns:r="urn:r"><p:sldIdLst>`)
+	slideRels.WriteString(`<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`)
+	for i := 0; i < slides; i++ {
+		fmt.Fprintf(&ct, `<Override PartName="/ppt/slides/slide%d.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`, i+1)
+		fmt.Fprintf(&sldLst, `<p:sldId id="%d" r:id="rS%d"/>`, 256+i, i+1)
+		fmt.Fprintf(&slideRels, `<Relationship Id="rS%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide%d.xml"/>`, i+1, i+1)
+	}
+	sldLst.WriteString(`</p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`)
+	slideRels.WriteString(`</Relationships>`)
+
+	parts := []zipPart{
+		{Name: "[Content_Types].xml", Static: ct.String()},
+		{Name: "_rels/.rels", Static: presRels.String()},
+		{Name: "ppt/presentation.xml", Static: sldLst.String()},
+		{Name: "ppt/_rels/presentation.xml.rels", Static: slideRels.String()},
+	}
+	for i := 0; i < slides; i++ {
+		i := i
+		parts = append(parts, zipPart{Name: fmt.Sprintf("ppt/slides/slide%d.xml", i+1), Body: func(w *bufio.Writer) error {
+			if _, err := io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="urn:p" xmlns:a="urn:a"><p:cSld><p:spTree>`); err != nil {
+				return err
+			}
+			for k := 0; k < 100; k++ {
+				if _, err := fmt.Fprintf(w, `<p:sp><p:txBody><a:p><a:r><a:t>slide %d line %d baseline measurement body text</a:t></a:r></a:p></p:txBody></p:sp>`, i+1, k); err != nil {
+					return err
+				}
+			}
+			_, err := io.WriteString(w, `</p:spTree></p:cSld></p:sld>`)
+			return err
+		}})
+	}
+	return writeZipPartsStream(path, parts)
+}
+
+// genOFD writes a minimal OFD with `pages` pages of 10 text objects each.
+func genOFD(path string, pages int) error {
+	var docPages bytes.Buffer
+	docPages.WriteString(`<?xml version="1.0" encoding="UTF-8"?><ofd:Document xmlns:ofd="http://www.ofdspec.org/2016"><ofd:CommonData><ofd:PageArea><ofd:PhysicalBox>0 0 210 297</ofd:PhysicalBox></ofd:PageArea></ofd:CommonData><ofd:Pages>`)
+	for i := 0; i < pages; i++ {
+		fmt.Fprintf(&docPages, `<ofd:Page ID="%d" BaseLoc="Pages/Page_%d/Content.xml"/>`, i+1, i)
+	}
+	docPages.WriteString(`</ofd:Pages></ofd:Document>`)
+
+	parts := []zipPart{
+		{Name: "OFD.xml", Static: `<?xml version="1.0" encoding="UTF-8"?><ofd:OFD xmlns:ofd="http://www.ofdspec.org/2016" Version="1.0" DocType="OFD"><ofd:DocBody><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>`},
+		{Name: "Doc_0/Document.xml", Static: docPages.String()},
+	}
+	for i := 0; i < pages; i++ {
+		i := i
+		parts = append(parts, zipPart{Name: fmt.Sprintf("Doc_0/Pages/Page_%d/Content.xml", i), Body: func(w *bufio.Writer) error {
+			if _, err := io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><ofd:Page xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Content>`); err != nil {
+				return err
+			}
+			for k := 0; k < 10; k++ {
+				if _, err := fmt.Fprintf(w, `<ofd:TextObject Boundary="%d %d 100 8"><ofd:TextCode>page %d line %d baseline measurement</ofd:TextCode></ofd:TextObject>`, 20+k*15, 20+(k*20)%250, i+1, k); err != nil {
+					return err
+				}
+			}
+			_, err := io.WriteString(w, `</ofd:Content></ofd:Page>`)
+			return err
+		}})
+	}
+	return writeZipPartsStream(path, parts)
+}
+
+// writeZipPartsStream assembles parts with optional streamed bodies.
+func writeZipPartsStream(path string, parts []zipPart) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	zw := zip.NewWriter(f)
+	for _, p := range parts {
+		var w io.Writer
+		if p.Stored {
+			w, err = zw.CreateHeader(&zip.FileHeader{Name: p.Name, Method: zip.Store})
+		} else {
+			w, err = zw.Create(p.Name)
+		}
+		if err != nil {
+			return err
+		}
+		if p.Body != nil {
+			bw := bufio.NewWriterSize(w, 1<<20)
+			if err := p.Body(bw); err != nil {
+				return err
+			}
+			if err := bw.Flush(); err != nil {
+				return err
+			}
+		} else if _, err := w.Write([]byte(p.Static)); err != nil {
+			return err
+		}
+	}
+	return zw.Close()
+}
+
+// genCSV writes `lines` lines of four comma-separated fields.
+func genCSV(path string, lines int) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := bufio.NewWriterSize(f, 1<<20)
+	for i := 0; i < lines; i++ {
+		if _, err := fmt.Fprintf(w, "value-a-%d,value-b-%d,value-c-%d,value-d-%d\n", i, i, i, i); err != nil {
+			return err
+		}
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+// genRTF writes a minimal RTF with `paras` paragraphs.
+func genRTF(path string, paras int) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := bufio.NewWriterSize(f, 1<<20)
+	if _, err := io.WriteString(w, "{\\rtf1\\ansi\\deff0"); err != nil {
+		return err
+	}
+	for i := 0; i < paras; i++ {
+		if _, err := fmt.Fprintf(w, "baseline measurement paragraph %d text\\par\n", i); err != nil {
+			return err
+		}
+	}
+	if _, err := io.WriteString(w, "}"); err != nil {
+		return err
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+// genTXT writes `lines` plain text lines (control: per-paragraph checks exist).
+func genTXT(path string, lines int) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := bufio.NewWriterSize(f, 1<<20)
+	for i := 0; i < lines; i++ {
+		if _, err := fmt.Fprintf(w, "baseline measurement line %d document parsing resource\n", i); err != nil {
+			return err
+		}
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	return f.Sync()
 }
 
 // ------------------------------------------------------------- aggregation
