@@ -3,6 +3,8 @@ package ooxml
 import (
 	"archive/zip"
 	"bytes"
+	"io"
+	"strings"
 	"testing"
 )
 
@@ -112,6 +114,43 @@ func TestLimits(t *testing.T) {
 	}
 	if _, err := p2.Part("big.xml"); err == nil {
 		t.Error("part exceeding MaxPart should fail")
+	}
+}
+
+func TestOpenPartStreams(t *testing.T) {
+	body := strings_Repeat(100)
+	big := buildZip(t, map[string]string{"big.xml": body})
+	p2, err := Open(big, Limits{MaxEntries: 10, MaxPart: 1000, MaxTotal: 100})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	for pass := 0; pass < 2; pass++ {
+		rc, err := p2.OpenPart("big.xml")
+		if err != nil {
+			t.Fatalf("OpenPart pass %d: %v", pass, err)
+		}
+		got, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil || string(got) != body {
+			t.Fatalf("OpenPart pass %d = %d bytes, %v; want %d bytes", pass, len(got), err, len(body))
+		}
+	}
+	// Exceeding MaxPart reports a size-cap error from the read.
+	p3, err := Open(big, Limits{MaxEntries: 10, MaxPart: 10, MaxTotal: 1 << 20})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	rc, err := p3.OpenPart("big.xml")
+	if err != nil {
+		t.Fatalf("OpenPart: %v", err)
+	}
+	_, err = io.ReadAll(rc)
+	rc.Close()
+	if err == nil || !strings.Contains(err.Error(), "exceeds size cap") {
+		t.Fatalf("over-cap OpenPart error = %v, want a size cap error", err)
+	}
+	if _, err := p3.OpenPart("missing.xml"); err == nil || !strings.Contains(err.Error(), "part not found") {
+		t.Fatalf("missing OpenPart error = %v", err)
 	}
 }
 

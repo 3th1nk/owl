@@ -31,45 +31,54 @@ func parsePPTX(ctx context.Context, doc *Document, data []byte, opts parseOption
 
 	seenNotes := map[string]bool{} // shared notesSlide attaches only to the first page seen
 	for i, path := range paths {
-		if err := ctxErr(ctx); err != nil {
+		if err := projectPPTXSlide(ctx, doc, pkg, path, i+1, opts, seenNotes); err != nil {
 			return err
 		}
-		groupID := doc.NewNode()
-		group := doc.Node(groupID)
-		group.Layer = LayerBody
-		group.Type = LabelGroup
-		group.Group = &Group{Kind: GroupSlide, Label: "slide-" + strconv.Itoa(i+1)}
-		group.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: "slide:" + strconv.Itoa(i+1)}}}}
-		doc.AddChild(doc.Root, groupID)
+	}
+	return nil
+}
 
-		slide := pptx.ReadSlide(pkg, path)
-		proj := pptxProjector{doc: doc, parent: groupID, ctx: ctx, store: opts.store, pkg: pkg, media: map[string]int{}, slide: i + 1}
-		titleDone := false
-		for _, sh := range slide.Shapes {
-			proj.box = sh.Box
-			switch {
-			case sh.Image != "":
-				proj.picture(sh.Image)
-			case sh.Table != nil:
-				proj.table(sh.Table)
-			case sh.Chart != nil:
-				proj.chart(sh.Chart)
-			default:
-				proj.textShape(sh, &titleDone)
-			}
+// projectPPTXSlide projects one slide (path, 1-based slideNum) into doc as a
+// GroupSlide root child. Shared by parsePPTX and StreamPPTX.
+func projectPPTXSlide(ctx context.Context, doc *Document, pkg *ooxml.Package, path string, slideNum int, opts parseOptions, seenNotes map[string]bool) error {
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
+	groupID := doc.NewNode()
+	group := doc.Node(groupID)
+	group.Layer = LayerBody
+	group.Type = LabelGroup
+	group.Group = &Group{Kind: GroupSlide, Label: "slide-" + strconv.Itoa(slideNum)}
+	group.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: "slide:" + strconv.Itoa(slideNum)}}}}
+	doc.AddChild(doc.Root, groupID)
+
+	slide := pptx.ReadSlide(pkg, path)
+	proj := pptxProjector{doc: doc, parent: groupID, ctx: ctx, store: opts.store, pkg: pkg, media: map[string]int{}, slide: slideNum}
+	titleDone := false
+	for _, sh := range slide.Shapes {
+		proj.box = sh.Box
+		switch {
+		case sh.Image != "":
+			proj.picture(sh.Image)
+		case sh.Table != nil:
+			proj.table(sh.Table)
+		case sh.Chart != nil:
+			proj.chart(sh.Chart)
+		default:
+			proj.textShape(sh, &titleDone)
 		}
-		// Notes: when the same notesSlide part is referenced by multiple slides,
-		// attach it only to the first page seen.
-		if slide.Notes != "" && !seenNotes[normalizeNotePath(pkg, path)] {
-			seenNotes[normalizeNotePath(pkg, path)] = true
-			notesID := doc.NewNode()
-			n := doc.Node(notesID)
-			n.Layer = LayerNotes
-			n.Type = LabelText
-			n.Text = slide.Notes
-			n.Attrs = Attrs{"pptx.notes": true}
-			doc.AddChild(groupID, notesID)
-		}
+	}
+	// Notes: when the same notesSlide part is referenced by multiple slides,
+	// attach it only to the first page seen.
+	if slide.Notes != "" && !seenNotes[normalizeNotePath(pkg, path)] {
+		seenNotes[normalizeNotePath(pkg, path)] = true
+		notesID := doc.NewNode()
+		n := doc.Node(notesID)
+		n.Layer = LayerNotes
+		n.Type = LabelText
+		n.Text = slide.Notes
+		n.Attrs = Attrs{"pptx.notes": true}
+		doc.AddChild(groupID, notesID)
 	}
 	return nil
 }

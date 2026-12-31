@@ -344,10 +344,10 @@ Competitor rows (measured 2026-12-30 on the same Xeon Silver 4110 machine, full 
 
 | Workload | Full `Parse` | `StreamXLSX` |
 |---|---:|---:|
-| 100k rows × 5 cells (500k cells) | 297 MB peak RSS, 0.72 s | **60 MB**, 0.42 s |
-| 1M rows × 5 cells (5M cells) | hits the IR path's 4M-cell sheet cap (sheet skipped after 1.58 GB, 3.87 s) | **506 MB**, 4.24 s (1M rows / 5M cells) |
+| 100k rows × 5 cells (500k cells) | 297 MB peak RSS, 0.72 s | **21 MB**, 0.46 s |
+| 1M rows × 5 cells (5M cells) | hits the IR path's 4M-cell sheet cap (sheet skipped after 1.58 GB, 3.87 s) | **91 MB**, 4.64 s (1M rows / 5M cells) |
 
-Streaming output is verified cell-for-cell (values, styles, formulas, links, rich runs, merged spans, headers) against the IR projection on fixtures; rows are not padded to sheet-wide width. Residual streaming memory is dominated by the decompressed worksheet XML part buffer (`ooxml.Package.Part`); a streaming zip-part reader is the next memory lever. `StreamXLSX` supports XLSX (including password-encrypted OOXML) only; XLSB remains Parse-only.
+Streaming output is verified cell-for-cell (values, styles, formulas, links, rich runs, merged spans, headers) against the IR projection on fixtures; rows are not padded to sheet-wide width. The worksheet XML part is no longer buffered decompressed: `ooxml.Package.OpenPart` streams the zip entry through a bounded reader; plain sheets take a byte-level marker scan plus the row pass, and sheets with merges/table parts/hyperlinks add a metadata token pass. Compared with the first measurement (same machine/corpus: 100k 60 MB / 0.42 s; 1M 506 MB / 4.24 s), peak RSS fell 506 → 91 MB for 1M rows at ~9% extra wall time. Residual streaming memory is the input archive bytes (`Source.ReadAll`) and callback/row state. `StreamXLSX` supports XLSX (including password-encrypted OOXML) only; XLSB remains Parse-only. `StreamPPTX` (standalone single-slide IR documents matching Parse's slide subtrees) and `StreamCSV` / `StreamTSV` (record events) follow the same streaming contract; see docs/formats.md.
 
 ## Incremental PDF page streaming
 

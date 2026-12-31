@@ -206,10 +206,10 @@ HTML 调试视图（页面位图叠加内容块、阅读顺序与表格网格,�
 | 输入 | 格式 |
 |---|---|
 | PDF | 数字版文本路径（加密 R2–R6、xref 修复、字体/CMap、Tagged 结构树、表格、多栏阅读序）；扫描页走 OCR；`StreamPDF` 逐页流式输出单页 IR 文档 |
-| Office（OOXML） | DOCX、XLSX、XLSB（公式缓存值）、PPTX；加密 OOXML 经 `-password` / `WithPassword` 解密 |
+| Office（OOXML） | DOCX、XLSX、XLSB（公式缓存值）、PPTX；加密 OOXML 经 `-password` / `WithPassword` 解密；`StreamXLSX`（行流）与 `StreamPPTX`（单页幻灯片 IR 文档）流式读取 |
 | Office（旧版二进制） | DOC、XLS（BIFF5/BIFF8）、PPT；口令保护文件经 `-password` / `WithPassword` 解密 |
 | OpenDocument | ODT、ODS、ODP |
-| 标记 / 文本 | HTML（Readability + DOM 兜底）、Markdown、TXT、CSV、TSV、RTF |
+| 标记 / 文本 | HTML（Readability + DOM 兜底）、Markdown、TXT、CSV、TSV、RTF；`StreamCSV` / `StreamTSV` 按记录流式读取 |
 | 电子书 / 邮件 | EPUB、MHTML、EML、Outlook MSG |
 | 归档容器 | ZIP 容器(附件可经 `WithRecursion` / `-recurse-depth` 递归解析;单条目访问:`Inspect` 列出中央目录含条目 ID,`ParseEntry` / `-entry <id|路径>` 只解析选中条目;`OpenArchive` 复用已解析的目录提供 `Entries` / `ReadEntry` / `Parse`) |
 | 中文 OFD | OFD |

@@ -29,13 +29,14 @@ func DefaultLimits() Limits {
 // Package is an opened OPC package. Part names are compared per the OPC
 // convention: `\` treated as `/`, leading `/` stripped, ASCII case-insensitive.
 type Package struct {
-	files    map[string]*zip.File
-	names    []string // actual spellings in the package, in files insertion order
-	rootRels Rels
-	ct       *ContentTypes
-	rels     map[string]Rels // part relationships cache, keyed by normalized part name
-	read     int64
-	limits   Limits
+	files         map[string]*zip.File
+	names         []string // actual spellings in the package, in files insertion order
+	rootRels      Rels
+	ct            *ContentTypes
+	rels          map[string]Rels // part relationships cache, keyed by normalized part name
+	streamCharged map[string]bool // parts already charged to MaxTotal via OpenPart
+	read          int64
+	limits        Limits
 }
 
 // Open parses OPC package bytes. Rejects immediately if entry count exceeds the cap.
@@ -119,6 +120,102 @@ func (p *Package) Part(name string) ([]byte, error) {
 	return data, nil
 }
 
+// OpenPart opens a named part as a bounded stream without buffering it in
+// memory. MaxPart bounds the bytes delivered by one stream; MaxTotal is
+// charged once per part name (repeated streams of the same part — a metadata
+// pre-pass followed by the parse pass — do not charge the budget twice). The
+// caller must close the returned reader; the read error reports "part exceeds
+// size cap" when the stream crosses its limit.
+func (p *Package) OpenPart(name string) (io.ReadCloser, error) {
+	key := NormalizeName(name)
+	f, ok := p.files[key]
+	if !ok {
+		return nil, fmt.Errorf("ooxml: part not found: %s", name)
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return nil, fmt.Errorf("ooxml: open part %s: %w", name, err)
+	}
+	charge := !p.streamCharged[key]
+	if charge {
+		if p.streamCharged == nil {
+			p.streamCharged = map[string]bool{}
+		}
+		p.streamCharged[key] = true
+	}
+	limit := p.limits.MaxPart
+	if charge {
+		if remain := p.limits.MaxTotal - p.read; remain < limit {
+			if remain < 0 {
+				limit = 0
+			} else {
+				limit = remain
+			}
+		}
+	}
+	return &partStream{rc: rc, p: p, name: name, limit: limit, charge: charge}, nil
+}
+
+// partStream bounds a streaming part read by MaxPart (and by the remaining
+// MaxTotal budget on the first open of a part), charging read bytes to the
+// package on EOF or error.
+type partStream struct {
+	rc     io.ReadCloser
+	p      *Package
+	name   string
+	limit  int64
+	read   int64
+	charge bool
+}
+
+func (s *partStream) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if s.limit >= 0 && s.read >= s.limit {
+		var probe [1]byte
+		for {
+			n, err := s.rc.Read(probe[:])
+			if n > 0 {
+				return 0, fmt.Errorf("ooxml: part exceeds size cap: %s", s.name)
+			}
+			if err == io.EOF {
+				return 0, io.EOF
+			}
+			if err != nil {
+				return 0, err
+			}
+		}
+	}
+	buf := p
+	if s.limit >= 0 {
+		remain := s.limit - s.read
+		if int64(len(buf)) > remain {
+			if remain < int64(len(buf)-1) {
+				buf = buf[:remain+1] // allow one byte past the limit to detect overflow
+			}
+		}
+	}
+	n, err := s.rc.Read(buf)
+	if n > 0 {
+		if s.limit >= 0 && s.read+int64(n) > s.limit {
+			allowed := int(s.limit - s.read)
+			s.read += int64(allowed)
+			if s.charge {
+				s.p.read += int64(allowed)
+			}
+			return allowed, fmt.Errorf("ooxml: part exceeds size cap: %s", s.name)
+		}
+		s.read += int64(n)
+		if s.charge {
+			s.p.read += int64(n)
+		}
+	}
+	return n, err
+}
+
+func (s *partStream) Close() error { return s.rc.Close() }
+
 // RootRels returns the package root relationships (_rels/.rels).
 func (p *Package) RootRels() Rels { return p.rootRels }
 
@@ -155,7 +252,12 @@ func (p *Package) XMLPart(name string) ([]byte, error) {
 // DecodeXMLTokenize is shared by subpackages: feeds XML bytes to a callback
 // token by token. Errors are returned; callers tolerate truncation as needed.
 func DecodeXMLTokenize(data []byte, each func(*xml.Decoder, xml.Token) error) error {
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	return DecodeXMLTokenizeReader(bytes.NewReader(data), each)
+}
+
+// DecodeXMLTokenizeReader is DecodeXMLTokenize over a streaming reader.
+func DecodeXMLTokenizeReader(r io.Reader, each func(*xml.Decoder, xml.Token) error) error {
+	dec := xml.NewDecoder(r)
 	dec.Strict = false // OOXML generators commonly have malformed entities; parse leniently
 	for {
 		tok, err := dec.Token()

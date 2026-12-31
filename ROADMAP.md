@@ -70,8 +70,15 @@ existing workflows before expanding the public API.
   output matches Parse's page projection on fixtures and `testdata/pdf`;
   1000-page synthetic text PDF measured on an Apple M4 development machine:
   77.3 MB / 170.7 ms full parse vs 44.4 MB / 174.2 ms stream with first page at
-  2.7 ms; document-global evidence from later pages can differ. Remaining:
-  optional streaming zip part reader to drop the decompressed XML buffer.)
+  2.7 ms; document-global evidence from later pages can differ. Streaming
+  zip-part reader shipped the same day (`ooxml.Package.OpenPart` bounded
+  reader; worksheet XML no longer buffered decompressed): 1M-row × 5-cell
+  StreamXLSX peak RSS 506 → 91 MB at 4.24 → 4.64 s on the M4 development
+  machine. More formats followed: `StreamPPTX` yields standalone single-slide
+  IR documents matching Parse's slide subtrees, and `StreamCSV` / `StreamTSV`
+  yield record events. Remaining: streaming for DOCX/ODT blocks, ODS/XLSB
+  rows, legacy Office, OFD/EPUB units; streaming-backed slice generation and
+  page/chapter slice kinds.)
 - Evaluate bounded batch concurrency and progress reporting under load, including a worker-per-core process pattern for OCR batch throughput where single-document parsing is single-threaded; publish throughput scaling with core count.
 - Evaluate overlapping table-structure recognition with text recognition inside a page and bounded concurrent page windows where memory allows, measuring real CPU speedup and peak RSS before adopting.
 

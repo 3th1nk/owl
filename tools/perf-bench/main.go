@@ -14,9 +14,9 @@
 //	perf-bench run -plan plan.json -o results.json [-timeout 15m]
 //	perf-bench child -plan-file FILE   (internal; one JSON line on stdout)
 //
-// Time-to-first-result is not measured: JSONL export exists but parsing
-// still reads the whole input today, so there is no incremental path to
-// observe yet (ROADMAP B revisits this after incremental processing).
+// Time-to-first-result is not measured here: this tool runs whole-parse
+// scenarios; incremental APIs (StreamXLSX, StreamPDF, StreamPPTX, StreamCSV)
+// are measured separately.
 package main
 
 import (

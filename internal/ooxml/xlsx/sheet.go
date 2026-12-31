@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 
@@ -78,28 +79,22 @@ type StreamMeta struct {
 // StreamSheet streams worksheet XML in record order. onMeta (optional) is
 // called before the first row with merged ranges, table parts and merge
 // support metadata; onRow (optional) receives each non-empty row and may stop
-// the stream by returning a non-nil error. ctx may be nil; when set, the
-// metadata/hyperlink pre-passes and the main token loop poll it periodically.
+// the stream by returning a non-nil error. The worksheet part is streamed
+// twice (a metadata/hyperlink pre-pass and the row pass) instead of being
+// buffered in memory. ctx may be nil; when set, both passes poll it
+// periodically.
 func StreamSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared []SharedString, styles *Styles, cellLimit int, onMeta func(*StreamMeta) error, onRow func(Row) error) error {
-	data, err := p.Part(entry.Path)
+	pre, err := scanSheetStream(ctx, p, entry.Path)
 	if err != nil {
-		return fmt.Errorf("xlsx: %w", err)
+		return fmt.Errorf("xlsx: scan worksheet metadata: %w", err)
 	}
-	meta := &StreamMeta{Name: entry.Name}
-	var tablePartIDs []string
-	if bytes.Contains(data, []byte("<mergeCell")) || bytes.Contains(data, []byte("<tablePart")) {
-		merges, ids, present, maxCol, serr := scanSheetMeta(ctx, data)
-		if serr != nil {
-			return fmt.Errorf("xlsx: scan worksheet metadata: %w", serr)
-		}
-		meta.Merges, tablePartIDs = merges, ids
-		if len(merges) > 0 {
-			meta.PresentRows, meta.MaxCol = present, maxCol
-		}
+	meta := &StreamMeta{Name: entry.Name, Merges: pre.merges}
+	if len(pre.merges) > 0 {
+		meta.PresentRows, meta.MaxCol = pre.present, pre.maxCol
 	}
-	if len(tablePartIDs) > 0 {
+	if len(pre.tablePartIDs) > 0 {
 		rels := p.RelsOf(entry.Path)
-		for _, rid := range tablePartIDs {
+		for _, rid := range pre.tablePartIDs {
 			if rel, ok := rels.ByID(rid); ok && !rel.External {
 				if tp := readTablePart(p, rel.Target); tp != nil {
 					meta.Tables = append(meta.Tables, *tp)
@@ -112,6 +107,7 @@ func StreamSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, share
 			return err
 		}
 	}
+	hyper := pre.hyperlinks
 
 	var row Row
 	var cell Cell
@@ -165,9 +161,13 @@ func StreamSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, share
 		return nil
 	}
 
-	hyper := hyperlinks(ctx, data, p, entry.Path)
+	rc, err := p.OpenPart(entry.Path)
+	if err != nil {
+		return fmt.Errorf("xlsx: %w", err)
+	}
+	defer rc.Close()
 	tokens := 0
-	err = ooxml.DecodeXMLTokenize(data, func(_ *xml.Decoder, tok xml.Token) error {
+	err = ooxml.DecodeXMLTokenizeReader(rc, func(_ *xml.Decoder, tok xml.Token) error {
 		if ctx != nil {
 			if tokens++; tokens&8191 == 0 {
 				if err := ctx.Err(); err != nil {
@@ -279,17 +279,93 @@ func StreamSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, share
 	return nil
 }
 
-// scanSheetMeta performs the metadata pre-pass for sheets that declare merges
-// or standalone table parts: collects merge refs, tablePart ids, the dense
-// index of each non-empty row and the maximum column number.
-func scanSheetMeta(ctx context.Context, data []byte) (merges []string, tablePartIDs []string, present map[int]int, maxCol int, err error) {
-	present = map[int]int{}
+// sheetPrepass is the streaming metadata pre-pass result: merges, table part
+// ids, dense row indexes, maximum column and hyperlink targets.
+type sheetPrepass struct {
+	merges       []string
+	tablePartIDs []string
+	present      map[int]int
+	maxCol       int
+	hyperlinks   map[string]string
+	hyperRefs    []sheetHyperRef
+}
+
+type sheetHyperRef struct {
+	ref string
+	id  string
+}
+
+// sheetMetaMarkers are the element names whose presence requires a full
+// metadata pre-pass (merges, standalone table parts, hyperlinks).
+var sheetMetaMarkers = [][]byte{
+	[]byte("<mergeCell"),
+	[]byte("<tablePart"),
+	[]byte("<hyperlink"),
+}
+
+// sheetMarkers scans the worksheet part once with a plain byte scan to check
+// whether any metadata marker element is present, without XML tokenization.
+func sheetMarkers(ctx context.Context, p *ooxml.Package, path string) (bool, error) {
+	rc, err := p.OpenPart(path)
+	if err != nil {
+		return false, err
+	}
+	defer rc.Close()
+	buf := make([]byte, 64<<10)
+	window := make([]byte, 0, len(buf)+16)
+	for {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+		}
+		n, rerr := rc.Read(buf)
+		if n > 0 {
+			window = append(window, buf[:n]...)
+			for _, needle := range sheetMetaMarkers {
+				if bytes.Contains(window, needle) {
+					return true, nil
+				}
+			}
+			keep := 16
+			if keep > len(window) {
+				keep = len(window)
+			}
+			copy(window, window[len(window)-keep:])
+			window = window[:keep]
+		}
+		if rerr != nil {
+			if rerr == io.EOF {
+				return false, nil
+			}
+			return false, rerr
+		}
+	}
+}
+
+// scanSheetStream collects worksheet metadata and hyperlink references
+// without buffering the part: a fast marker scan skips XML tokenization for
+// plain sheets; marker-bearing sheets get a full metadata token pass.
+func scanSheetStream(ctx context.Context, p *ooxml.Package, path string) (*sheetPrepass, error) {
+	has, err := sheetMarkers(ctx, p, path)
+	if err != nil {
+		return nil, err
+	}
+	if !has {
+		return &sheetPrepass{}, nil
+	}
+	rc, err := p.OpenPart(path)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	pre := &sheetPrepass{present: map[int]int{}}
 	rowNum := 0
 	hasCell := false
 	lastRow := 0
 	dense := 0
 	tokens := 0
-	err = ooxml.DecodeXMLTokenize(data, func(_ *xml.Decoder, tok xml.Token) error {
+	err = ooxml.DecodeXMLTokenizeReader(rc, func(_ *xml.Decoder, tok xml.Token) error {
 		if ctx != nil {
 			if tokens++; tokens&8191 == 0 {
 				if cerr := ctx.Err(); cerr != nil {
@@ -311,17 +387,23 @@ func scanSheetMeta(ctx context.Context, data []byte) (merges []string, tablePart
 			case "c":
 				hasCell = true
 				if ref := attrVal(t, "r"); ref != "" {
-					if col, _, ok := parseRef(ref); ok && col > maxCol {
-						maxCol = col
+					if col, _, ok := parseRef(ref); ok && col > pre.maxCol {
+						pre.maxCol = col
 					}
 				}
 			case "mergeCell":
 				if ref := attrVal(t, "ref"); ref != "" {
-					merges = append(merges, ref)
+					pre.merges = append(pre.merges, ref)
 				}
 			case "tablePart":
 				if rid := attrVal(t, "id"); rid != "" {
-					tablePartIDs = append(tablePartIDs, rid)
+					pre.tablePartIDs = append(pre.tablePartIDs, rid)
+				}
+			case "hyperlink":
+				if ref := attrVal(t, "ref"); ref != "" {
+					if rid := attrVal(t, "id"); rid != "" {
+						pre.hyperRefs = append(pre.hyperRefs, sheetHyperRef{ref: ref, id: rid})
+					}
 				}
 			}
 		case xml.EndElement:
@@ -331,7 +413,7 @@ func scanSheetMeta(ctx context.Context, data []byte) (merges []string, tablePart
 					if rn == 0 {
 						rn = lastRow + 1
 					}
-					present[rn] = dense
+					pre.present[rn] = dense
 					dense++
 					lastRow = rn
 				}
@@ -341,13 +423,28 @@ func scanSheetMeta(ctx context.Context, data []byte) (merges []string, tablePart
 		}
 		return nil
 	})
-	return merges, tablePartIDs, present, maxCol, err
+	if err != nil {
+		return nil, err
+	}
+	if len(pre.hyperRefs) > 0 {
+		rels := p.RelsOf(path)
+		pre.hyperlinks = map[string]string{}
+		for _, hr := range pre.hyperRefs {
+			rel, ok := rels.ByID(hr.id)
+			if !ok || !rel.External {
+				continue
+			}
+			if col, row, ok := parseRef(hr.ref); ok {
+				pre.hyperlinks[refKey(col, row)] = rel.Target
+			}
+		}
+	}
+	return pre, nil
 }
 
 // ReadSheet reads a worksheet: streams worksheet XML, keeping declared row and
-// cell indices. ctx may be nil; when set, the hyperlink pre-pass and the main
-// token loop poll it periodically so cancellation stays responsive on
-// million-row sheets.
+// cell indices. ctx may be nil; when set, both streaming passes poll it
+// periodically so cancellation stays responsive on million-row sheets.
 func ReadSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared []SharedString, styles *Styles) (*Sheet, error) {
 	sh := &Sheet{Name: entry.Name}
 	err := StreamSheet(ctx, p, entry, shared, styles, maxCells,
@@ -368,51 +465,6 @@ func ReadSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared 
 // refKey builds a cell reference key (column, row).
 func refKey(col, row int) string {
 	return strconv.Itoa(row) + ":" + strconv.Itoa(col)
-}
-
-// hyperlinks parses the worksheet's /hyperlinks (ref -> URL); r:id is resolved
-// to an external target via the sheet's own rels. ctx may be nil; when set it
-// is polled periodically (the pre-pass scans the full sheet bytes).
-func hyperlinks(ctx context.Context, data []byte, p *ooxml.Package, sheetPath string) map[string]string {
-	if !bytes.Contains(data, []byte("<hyperlink")) {
-		return nil
-	}
-	rels := p.RelsOf(sheetPath)
-	out := map[string]string{}
-	tokens := 0
-	_ = ooxml.DecodeXMLTokenize(data, func(_ *xml.Decoder, tok xml.Token) error {
-		if ctx != nil {
-			if tokens++; tokens&8191 == 0 {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-			}
-		}
-		se, ok := tok.(xml.StartElement)
-		if !ok || se.Name.Local != "hyperlink" {
-			return nil
-		}
-		ref := ""
-		target := ""
-		for _, a := range se.Attr {
-			switch a.Name.Local {
-			case "ref":
-				ref = a.Value
-			case "id":
-				if rel, ok := rels.ByID(a.Value); ok && rel.External {
-					target = rel.Target
-				}
-			}
-		}
-		if ref == "" || target == "" {
-			return nil
-		}
-		if col, row, ok := parseRef(ref); ok {
-			out[refKey(col, row)] = target
-		}
-		return nil
-	})
-	return out
 }
 
 // parseRef parses a cell reference: "B3" -> (column 2, row 3).
