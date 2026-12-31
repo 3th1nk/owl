@@ -33,29 +33,57 @@ type Entry struct {
 	Encrypted      bool
 }
 
-// Central lists the central directory without decompressing any payload.
-// Order is central-directory order.
-func Central(data []byte, maxEntries int) ([]Entry, error) {
+// Reader is a reusable central-directory index over zip bytes: Open parses the
+// directory once and Entries/ReadEntry reuse it without reparsing. Methods are
+// safe for concurrent use; data must stay valid for the Reader's lifetime.
+type Reader struct {
+	zr *zip.Reader
+}
+
+// Open parses the central directory. maxEntries <= 0 disables the entry-count
+// cap (ReadEntry's legacy stateless path); callers listing archives pass the
+// policy cap.
+func Open(data []byte, maxEntries int) (*Reader, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, fmt.Errorf("zip: open: %w", err)
 	}
-	if len(zr.File) > maxEntries {
+	if maxEntries > 0 && len(zr.File) > maxEntries {
 		return nil, fmt.Errorf("zip: entry count %d exceeds cap %d", len(zr.File), maxEntries)
 	}
-	out := make([]Entry, 0, len(zr.File))
-	for i, f := range zr.File {
-		out = append(out, Entry{
-			ID:             i + 1,
-			Name:           entryName(f),
-			IsDir:          strings.HasSuffix(f.Name, "/"),
-			Size:           int64(f.UncompressedSize64),
-			CompressedSize: int64(f.CompressedSize64),
-			Modified:       f.Modified,
-			Encrypted:      f.Flags&0x1 != 0,
-		})
+	return &Reader{zr: zr}, nil
+}
+
+// Entries lists the central directory without decompressing any payload.
+// Order is central-directory order.
+func (r *Reader) Entries() []Entry {
+	out := make([]Entry, 0, len(r.zr.File))
+	for i, f := range r.zr.File {
+		out = append(out, entryFromFile(i+1, f))
 	}
-	return out, nil
+	return out
+}
+
+func entryFromFile(id int, f *zip.File) Entry {
+	return Entry{
+		ID:             id,
+		Name:           entryName(f),
+		IsDir:          strings.HasSuffix(f.Name, "/"),
+		Size:           int64(f.UncompressedSize64),
+		CompressedSize: int64(f.CompressedSize64),
+		Modified:       f.Modified,
+		Encrypted:      f.Flags&0x1 != 0,
+	}
+}
+
+// Central lists the central directory without decompressing any payload.
+// Order is central-directory order.
+func Central(data []byte, maxEntries int) ([]Entry, error) {
+	r, err := Open(data, maxEntries)
+	if err != nil {
+		return nil, err
+	}
+	return r.Entries(), nil
 }
 
 // ReadEntry decompresses one entry selected by ID, bounded by limit; the CRC
@@ -63,14 +91,19 @@ func Central(data []byte, maxEntries int) ([]Entry, error) {
 // selections fail with distinct errors; the decoded entry name comes back
 // alongside the payload.
 func ReadEntry(data []byte, id int, limit int64) (string, []byte, error) {
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	r, err := Open(data, 0)
 	if err != nil {
-		return "", nil, fmt.Errorf("zip: open: %w", err)
+		return "", nil, err
 	}
-	if id < 1 || id > len(zr.File) {
-		return "", nil, fmt.Errorf("zip: entry id %d out of range (1..%d)", id, len(zr.File))
+	return r.ReadEntry(id, limit)
+}
+
+// ReadEntry decompresses entry id from the cached directory, bounded by limit.
+func (r *Reader) ReadEntry(id int, limit int64) (string, []byte, error) {
+	if id < 1 || id > len(r.zr.File) {
+		return "", nil, fmt.Errorf("zip: entry id %d out of range (1..%d)", id, len(r.zr.File))
 	}
-	f := zr.File[id-1]
+	f := r.zr.File[id-1]
 	name := entryName(f)
 	if strings.HasSuffix(f.Name, "/") {
 		return "", nil, fmt.Errorf("zip: entry %d is a directory: %s", id, name)

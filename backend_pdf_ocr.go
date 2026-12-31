@@ -593,28 +593,8 @@ func applyDigitalLayout(ctx context.Context, pdf *syntax.Document, pageDict *syn
 func applyLayoutClasses(classified [][]assemble.ClassifiedLine, digClasses [][]string) bool {
 	anchored := false
 	for pi := range classified {
-		classes := digClasses[pi]
-		if len(classes) == 0 || len(classes) != len(classified[pi]) {
-			continue
-		}
-		lines := classified[pi]
-		for i := range lines {
-			switch classes[i] {
-			case "doc_title":
-				lines[i].Kind, lines[i].Level = assemble.KindTitle, 1
-				anchored = true
-			case "paragraph_title":
-				lines[i].Kind, lines[i].Level = assemble.KindTitle, 2
-				anchored = true
-			case "header", "footer", "number", "aside_text", "header_image", "footer_image":
-				if lines[i].Kind == assemble.KindBody {
-					if classes[i] == "footer" {
-						lines[i].Kind = assemble.KindFooter
-					} else {
-						lines[i].Kind = assemble.KindHeader
-					}
-				}
-			}
+		if applyLayoutClassesPage(classified[pi], digClasses[pi]) {
+			anchored = true
 		}
 	}
 	if !anchored {
@@ -640,6 +620,34 @@ func applyLayoutClasses(classified [][]assemble.ClassifiedLine, digClasses [][]s
 		}
 	}
 	return true
+}
+
+// applyLayoutClassesPage applies layout region classes to one page's
+// classified lines and reports whether any title anchoring took effect.
+func applyLayoutClassesPage(lines []assemble.ClassifiedLine, classes []string) bool {
+	if len(classes) == 0 || len(classes) != len(lines) {
+		return false
+	}
+	anchored := false
+	for i := range lines {
+		switch classes[i] {
+		case "doc_title":
+			lines[i].Kind, lines[i].Level = assemble.KindTitle, 1
+			anchored = true
+		case "paragraph_title":
+			lines[i].Kind, lines[i].Level = assemble.KindTitle, 2
+			anchored = true
+		case "header", "footer", "number", "aside_text", "header_image", "footer_image":
+			if lines[i].Kind == assemble.KindBody {
+				if classes[i] == "footer" {
+					lines[i].Kind = assemble.KindFooter
+				} else {
+					lines[i].Kind = assemble.KindHeader
+				}
+			}
+		}
+	}
+	return anchored
 }
 
 // ocrOrderLines reorders lines by region reading-order pair: (orderA

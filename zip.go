@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/3th1nk/owl/internal/archive"
 	"github.com/3th1nk/owl/internal/detect"
@@ -26,6 +27,11 @@ const zipMaxEntries = 20000
 // zipEntryReadCap bounds one entry's decompressed size (the shared per-part
 // cap of the zip package readers).
 const zipEntryReadCap = 256 << 20
+
+// zipArchiveReadCap bounds the cumulative decompressed bytes an Archive
+// returns across ParseEntry-equivalent Parse and ReadEntry calls (the same
+// total budget the recursive zip backend applies per task).
+const zipArchiveReadCap = 512 << 20
 
 // zipListCap bounds the entry listing emitted for a container: a 20k-entry
 // archive would otherwise flood the text flow with filename noise.
@@ -82,6 +88,126 @@ func ParseEntry(ctx context.Context, src *Source, id int, opts ...Option) (*Docu
 	return parseSniffed(ctx, childSrc, payload, o)
 }
 
+// Archive is a reusable view of one ZIP archive: the central directory is
+// parsed once at OpenArchive and shared by Entries, ReadEntry and Parse, so
+// sequential previews of many entries do not reparse the directory or re-read
+// the archive bytes. Entry IDs and limits match Inspect/ParseEntry (one entry
+// bounded by 256 MiB, cumulative decompressed bytes across the Archive bounded
+// by 512 MiB). The archive bytes are retained for the Archive's lifetime;
+// Entries, ReadEntry and Parse are safe for concurrent use.
+type Archive struct {
+	reader  *archive.Reader
+	data    []byte
+	src     Source
+	entries []ArchiveEntry
+	mu      sync.Mutex
+	read    int64 // cumulative decompressed bytes returned so far
+}
+
+// OpenArchive opens a generic ZIP archive for repeated entry access. The
+// source bytes are read once and retained; the format must be a generic ZIP
+// archive (OOXML, EPUB and other document packages are not archive inputs).
+func OpenArchive(ctx context.Context, src *Source) (*Archive, error) {
+	if src == nil {
+		return nil, ErrEmptySource
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	data, err := src.ReadAll()
+	if err != nil {
+		return nil, err
+	}
+	if Format(detect.Sniff(src.Name, data)) != FormatZIP {
+		return nil, fmt.Errorf("%w: OpenArchive supports ZIP archives only", ErrUnsupported)
+	}
+	reader, err := archive.Open(data, zipMaxEntries)
+	if err != nil {
+		return nil, err
+	}
+	return &Archive{
+		reader:  reader,
+		data:    data,
+		src:     *src,
+		entries: archiveEntryList(reader.Entries()),
+	}, nil
+}
+
+// Entries returns a copy of the archive's central-directory listing in
+// central-directory order. IDs address entries in ReadEntry and Parse.
+func (a *Archive) Entries() []ArchiveEntry {
+	if a == nil {
+		return nil
+	}
+	return append([]ArchiveEntry(nil), a.entries...)
+}
+
+// ReadEntry decompresses one entry selected by its archive-scoped ID and
+// returns its raw bytes without format parsing (name comes from Entries). The
+// entry is bounded by the per-entry and cumulative archive budgets; corrupt
+// unrelated entries are never read.
+func (a *Archive) ReadEntry(ctx context.Context, id int) ([]byte, error) {
+	if a == nil {
+		return nil, ErrEmptySource
+	}
+	_, payload, err := a.readEntry(ctx, id)
+	return payload, err
+}
+
+// Parse parses one archive entry selected by its archive-scoped ID into a
+// standalone document, reusing the archive's cached directory. Options behave
+// as in ParseEntry (recursion, media, password); the output matches ParseEntry
+// on the same entry.
+func (a *Archive) Parse(ctx context.Context, id int, opts ...Option) (*Document, error) {
+	if a == nil {
+		return nil, ErrEmptySource
+	}
+	name, payload, err := a.readEntry(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if o.store == nil && o.mediaDir != "" {
+		o.store = &DirStore{Dir: filepath.Join(o.mediaDir, mediaScope(&a.src))}
+	}
+	if len(payload) == 0 {
+		return nil, ErrEmptySource
+	}
+	childSrc := &Source{Name: name}
+	return parseSniffed(ctx, childSrc, payload, o)
+}
+
+// readEntry decompresses one entry under the cumulative archive budget.
+func (a *Archive) readEntry(ctx context.Context, id int) (string, []byte, error) {
+	if err := ctxErr(ctx); err != nil {
+		return "", nil, err
+	}
+	a.mu.Lock()
+	if a.read >= zipArchiveReadCap {
+		a.mu.Unlock()
+		return "", nil, fmt.Errorf("zip: archive read cap exceeded (%d bytes)", zipArchiveReadCap)
+	}
+	a.mu.Unlock()
+	name, payload, err := a.reader.ReadEntry(id, zipEntryReadCap)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := ctxErr(ctx); err != nil {
+		return "", nil, err
+	}
+	a.mu.Lock()
+	if a.read+int64(len(payload)) > zipArchiveReadCap {
+		a.mu.Unlock()
+		return "", nil, fmt.Errorf("zip: archive read cap exceeded (%d bytes)", zipArchiveReadCap)
+	}
+	a.read += int64(len(payload))
+	a.mu.Unlock()
+	return name, payload, nil
+}
+
 // zipCentralEntries maps the internal central-directory listing to the public
 // ArchiveEntry shape.
 func zipCentralEntries(data []byte, maxEntries int) ([]ArchiveEntry, error) {
@@ -89,6 +215,10 @@ func zipCentralEntries(data []byte, maxEntries int) ([]ArchiveEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	return archiveEntryList(entries), nil
+}
+
+func archiveEntryList(entries []archive.Entry) []ArchiveEntry {
 	out := make([]ArchiveEntry, 0, len(entries))
 	for _, e := range entries {
 		a := ArchiveEntry{
@@ -104,7 +234,7 @@ func zipCentralEntries(data []byte, maxEntries int) ([]ArchiveEntry, error) {
 		}
 		out = append(out, a)
 	}
-	return out, nil
+	return out
 }
 
 func parseZIP(ctx context.Context, doc *Document, data []byte, o parseOptions) error {

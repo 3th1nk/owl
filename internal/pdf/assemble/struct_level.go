@@ -34,7 +34,38 @@ func ApplyStructLevels(classified [][]ClassifiedLine, levels map[int64]int) bool
 		return false
 	}
 	applied := 0
+	minLvl := 1 << 30
 	for _, lines := range classified {
+		a, min := ApplyStructLevelsPage(lines, levels)
+		applied += a
+		if min > 0 && min < minLvl {
+			minLvl = min
+		}
+	}
+	if applied == 0 {
+		return false
+	}
+	assigned := false
+	for _, lines := range classified {
+		for li := range lines {
+			cl := &lines[li]
+			cl.DocTitle = false
+			if !assigned && cl.Kind == KindTitle && cl.Level == minLvl {
+				cl.DocTitle = true
+				assigned = true
+			}
+		}
+	}
+	return true
+}
+
+// ApplyStructLevelsPage applies structure-tree heading levels to one page's
+// classified lines. It returns how many lines were reclassified and the
+// smallest title level present on the page after applying (0 when the page has
+// no title); it is the page-local half of ApplyStructLevels for streaming
+// callers.
+func ApplyStructLevelsPage(lines []ClassifiedLine, levels map[int64]int) (applied int, minLvl int) {
+	if len(levels) > 0 {
 		for li := range lines {
 			cl := &lines[li]
 			if cl.Kind == KindHeader || cl.Kind == KindFooter || len(cl.Marks) == 0 {
@@ -67,29 +98,16 @@ func ApplyStructLevels(classified [][]ClassifiedLine, levels map[int64]int) bool
 			}
 		}
 	}
-	if applied == 0 {
-		return false
-	}
-	minLvl := 1 << 30
-	for _, lines := range classified {
-		for _, cl := range lines {
-			if cl.Kind == KindTitle && cl.Level > 0 && cl.Level < minLvl {
-				minLvl = cl.Level
-			}
+	minLvl = 1 << 30
+	for _, cl := range lines {
+		if cl.Kind == KindTitle && cl.Level > 0 && cl.Level < minLvl {
+			minLvl = cl.Level
 		}
 	}
-	assigned := false
-	for _, lines := range classified {
-		for li := range lines {
-			cl := &lines[li]
-			cl.DocTitle = false
-			if !assigned && cl.Kind == KindTitle && cl.Level == minLvl {
-				cl.DocTitle = true
-				assigned = true
-			}
-		}
+	if minLvl == 1<<30 {
+		minLvl = 0
 	}
-	return true
+	return applied, minLvl
 }
 
 // ApplyStructLists reclassifies body lines using structure-tree list context

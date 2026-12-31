@@ -349,9 +349,32 @@ Competitor rows (measured 2026-12-30 on the same Xeon Silver 4110 machine, full 
 
 Streaming output is verified cell-for-cell (values, styles, formulas, links, rich runs, merged spans, headers) against the IR projection on fixtures; rows are not padded to sheet-wide width. Residual streaming memory is dominated by the decompressed worksheet XML part buffer (`ooxml.Package.Part`); a streaming zip-part reader is the next memory lever. `StreamXLSX` supports XLSX (including password-encrypted OOXML) only; XLSB remains Parse-only.
 
+## Incremental PDF page streaming
+
+`StreamPDF(ctx, src, yield, opts...)` yields a standalone single-page IR document per page (`PDFPage{Number, Width, Height, Document}`) without building the whole-document IR; it uses one page of lookahead so cross-page paragraph/table continuation merges and structure-tree table segment merges match Parse's adjacent-page rules. Measured 2026-12-31 on an Apple M4 development machine (`/usr/bin/time -l` maximum resident set size, fresh process per arm, synthetic base14-text PDFs with 40 text lines per page):
+
+| Workload | Full `Parse` | `StreamPDF` |
+|---|---:|---:|
+| 100 pages | 19.6 MB peak RSS, 18.4 ms | 17.8 MB, 19.3 ms, first page 0.99 ms |
+| 1000 pages | 77.3 MB peak RSS, 170.7 ms | **44.4 MB**, 174.2 ms, first page **2.7 ms** |
+
+Per-page output is verified against Parse's page projection (root nodes, text, tables, media metadata, diagnostics) on synthetic fixtures and `testdata/pdf`; streaming wall time is within noise of Parse while peak RSS drops and time-to-first-page falls from the full parse time to one page (plus the lookahead page). Document-global evidence that appears only on later pages (a title size band introduced later, a running header whose second occurrence is more than one page away, structure-tree table segments spanning three or more pages or non-adjacent segments) can differ from Parse's whole-document result; see docs/formats.md. Input bytes are still read in full.
+
+## ZIP archive directory reuse
+
+Sequential entry previews with the stateless API reparse the central directory per `ParseEntry` call and re-read the archive bytes when a fresh `Source` is passed. Measured 2026-12-31 on an Apple M4 development machine on synthetic archives of 500-byte deflated text entries (100 random entries per arm, per entry):
+
+| Archive entries | Central directory parse (`archive.Central`) | `ParseEntry` (reused `Source`) | `ParseEntry` (fresh `Source`) | Cached directory entry read (`OpenArchive` shape) |
+|---:|---:|---:|---:|---:|
+| 200 | 27.0 µs / 78 KB | 25.9 µs / 69 KB | 48.4 µs / 160 KB | 0.66 µs / 1.2 KB |
+| 1000 | 122.3 µs / 368 KB | 114.2 µs / 298 KB | 204.1 µs / 657 KB | 0.62 µs / 1.2 KB |
+| 5000 | 581.1 µs / 1.81 MB | 503.5 µs / 1.44 MB | 902.5 µs / 3.48 MB | 0.77 µs / 1.2 KB |
+
+Directory reparse dominates small-entry reads, so `OpenArchive(ctx, src)` was added as the reusable view (central directory parsed once; `Entries()`, `ReadEntry(ctx, id)`, `Parse(ctx, id, opts...)`; same IDs and 256 MiB per-entry cap, 512 MiB cumulative decompressed budget per Archive, concurrent-safe). The stateless `Inspect` / `ParseEntry` API remains for single-entry access.
+
 ## Linux performance baselines
 
-Parse-side resource baselines from `tools/perf-bench` (milestone B), measured 2026-12-31 on the Xeon Silver 4110 machine (8C/16T, AVX-512, Kylin V10, glibc 2.28, 29 GB RAM, Go 1.27.5, `CGO_ENABLED=0 GOEXPERIMENT=simd`). Every iteration runs in a fresh child process, so peak RSS is a per-run high-water mark (VmHWM) and allocation counters are uncontaminated; reported values are medians. Synthetic corpus is deterministic (`perf-bench gen`): base14-text PDFs (8/100/1000 pages), single-sheet XLSX (10k/100k/1M rows), paragraph-stream DOCX (10/25 MB compressed ≈ 100/250 MB document.xml), ZIP archives (200/1000 text entries). OCR scenario: 10 full-resolution scanned page images (books + newspapers) through the embedded PP-OCRv6 small tier. Time-to-first-result is not measured — JSONL export exists but parsing still reads the whole input, so there is no incremental path to observe yet.
+Parse-side resource baselines from `tools/perf-bench` (milestone B), measured 2026-12-31 on the Xeon Silver 4110 machine (8C/16T, AVX-512, Kylin V10, glibc 2.28, 29 GB RAM, Go 1.27.5, `CGO_ENABLED=0 GOEXPERIMENT=simd`). Every iteration runs in a fresh child process, so peak RSS is a per-run high-water mark (VmHWM) and allocation counters are uncontaminated; reported values are medians. Synthetic corpus is deterministic (`perf-bench gen`): base14-text PDFs (8/100/1000 pages), single-sheet XLSX (10k/100k/1M rows), paragraph-stream DOCX (10/25 MB compressed ≈ 100/250 MB document.xml), ZIP archives (200/1000 text entries). OCR scenario: 10 full-resolution scanned page images (books + newspapers) through the embedded PP-OCRv6 small tier. Time-to-first-result is not measured in this parse-side table; the incremental streaming APIs (`StreamXLSX`, `StreamPDF`) are measured separately above.
 
 | Scenario | Wall (median) | CPU | Peak RSS | Allocations | GC |
 |---|---:|---:|---:|---:|---:|

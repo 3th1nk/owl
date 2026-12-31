@@ -16,7 +16,9 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -668,5 +670,161 @@ func TestParseEntryCancellation(t *testing.T) {
 	cancel()
 	if _, err := ParseEntry(ctx, NewSource("arch.zip", bytes.NewReader(data)), 1); !errors.Is(err, context.Canceled) {
 		t.Errorf("canceled error = %v, want context.Canceled", err)
+	}
+}
+
+func TestOpenArchiveReuse(t *testing.T) {
+	var fixtures []zipFixture
+	for i := 0; i < 205; i++ {
+		fixtures = append(fixtures, zipFixture{fmt.Sprintf("d%d/f%03d.txt", i%5, i), []byte(fmt.Sprintf("content-%03d", i))})
+	}
+	data := buildZIPOrdered(t, fixtures)
+	info, err := Inspect(t.Context(), NewSource("arch.zip", bytes.NewReader(data)))
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	a, err := OpenArchive(t.Context(), NewSource("arch.zip", bytes.NewReader(data)))
+	if err != nil {
+		t.Fatalf("OpenArchive: %v", err)
+	}
+	list := a.Entries()
+	if !reflect.DeepEqual(list, info.Entries) {
+		t.Fatalf("Entries mismatch: archive=%d inspect=%d", len(list), len(info.Entries))
+	}
+	// Entries returns a copy; mutating it must not change the archive.
+	list[0].Name = "mutated"
+	if a.Entries()[0].Name != "d0/f000.txt" {
+		t.Errorf("Entries returned an aliased slice")
+	}
+	// Raw entry bytes and parsed document match the stateless API.
+	raw, err := a.ReadEntry(t.Context(), 201)
+	if err != nil {
+		t.Fatalf("ReadEntry(201): %v", err)
+	}
+	if string(raw) != "content-200" {
+		t.Errorf("ReadEntry(201) = %q", raw)
+	}
+	docA, err := a.Parse(t.Context(), 201)
+	if err != nil {
+		t.Fatalf("Archive.Parse(201): %v", err)
+	}
+	docP, err := ParseEntry(t.Context(), NewSource("arch.zip", bytes.NewReader(data)), 201)
+	if err != nil {
+		t.Fatalf("ParseEntry(201): %v", err)
+	}
+	if Text(docA) != Text(docP) || !strings.Contains(Text(docA), "content-200") {
+		t.Errorf("Archive.Parse text = %q, ParseEntry text = %q", Text(docA), Text(docP))
+	}
+	requireIR(t, docA)
+	// Invalid IDs, cancellation and non-ZIP rejection.
+	if _, err := a.ReadEntry(t.Context(), 999); err == nil || !strings.Contains(err.Error(), "out of range") {
+		t.Errorf("out-of-range ReadEntry error = %v", err)
+	}
+	if _, err := a.Parse(t.Context(), 0); err == nil || !strings.Contains(err.Error(), "out of range") {
+		t.Errorf("out-of-range Parse error = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := a.ReadEntry(ctx, 1); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled ReadEntry error = %v, want context.Canceled", err)
+	}
+	if _, err := a.Parse(ctx, 1); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled Parse error = %v, want context.Canceled", err)
+	}
+	var nilArchive *Archive
+	if _, err := nilArchive.ReadEntry(t.Context(), 1); !errors.Is(err, ErrEmptySource) {
+		t.Errorf("nil archive ReadEntry error = %v, want ErrEmptySource", err)
+	}
+	if _, err := OpenArchive(t.Context(), nil); !errors.Is(err, ErrEmptySource) {
+		t.Errorf("nil source OpenArchive error = %v, want ErrEmptySource", err)
+	}
+	if _, err := OpenArchive(t.Context(), NewSource("x.pdf", bytes.NewReader([]byte("%PDF-1.7\n")))); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("non-zip OpenArchive error = %v, want ErrUnsupported", err)
+	}
+}
+
+func TestOpenArchiveCorruptUnrelated(t *testing.T) {
+	offs := make([]int64, 3)
+	data := craftZIP(t, []craftedEntry{
+		{name: []byte("a.txt"), data: []byte("first"), dataOff: &offs[0]},
+		{name: []byte("broken.bin"), data: []byte("middle"), dataOff: &offs[1]},
+		{name: []byte("c.txt"), data: []byte("third"), dataOff: &offs[2]},
+	})
+	data[offs[1]+1] ^= 0xFF // corrupt only the middle payload
+	a, err := OpenArchive(t.Context(), NewSource("arch.zip", bytes.NewReader(data)))
+	if err != nil {
+		t.Fatalf("OpenArchive: %v", err)
+	}
+	if len(a.Entries()) != 3 {
+		t.Fatalf("entries = %d, want 3", len(a.Entries()))
+	}
+	raw, err := a.ReadEntry(t.Context(), 1)
+	if err != nil || string(raw) != "first" {
+		t.Fatalf("ReadEntry(1) = %q, %v", raw, err)
+	}
+	doc, err := a.Parse(t.Context(), 3)
+	if err != nil {
+		t.Fatalf("Parse(3): %v", err)
+	}
+	if got := collectText(doc); !strings.Contains(got, "third") {
+		t.Errorf("Parse(3) text = %q", got)
+	}
+	if _, err := a.ReadEntry(t.Context(), 2); err == nil {
+		t.Errorf("corrupt entry read without error")
+	}
+}
+
+func TestOpenArchiveConcurrent(t *testing.T) {
+	var fixtures []zipFixture
+	for i := 0; i < 16; i++ {
+		fixtures = append(fixtures, zipFixture{fmt.Sprintf("f%02d.txt", i), []byte(fmt.Sprintf("content-%02d", i))})
+	}
+	data := buildZIPOrdered(t, fixtures)
+	a, err := OpenArchive(t.Context(), NewSource("arch.zip", bytes.NewReader(data)))
+	if err != nil {
+		t.Fatalf("OpenArchive: %v", err)
+	}
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			for i := 0; i < 16; i++ {
+				id := 1 + (g*5+i)%16
+				doc, err := a.Parse(t.Context(), id)
+				if err != nil {
+					t.Errorf("Parse(%d): %v", id, err)
+					return
+				}
+				want := fmt.Sprintf("content-%02d", id-1)
+				if got := collectText(doc); !strings.Contains(got, want) {
+					t.Errorf("Parse(%d) text = %q, want %q", id, got, want)
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}
+
+func TestArchiveReadCap(t *testing.T) {
+	data := buildZIPOrdered(t, []zipFixture{{"a.txt", []byte("hello")}, {"b.txt", []byte("hi")}})
+	a, err := OpenArchive(t.Context(), NewSource("arch.zip", bytes.NewReader(data)))
+	if err != nil {
+		t.Fatalf("OpenArchive: %v", err)
+	}
+	a.mu.Lock()
+	a.read = zipArchiveReadCap - 3
+	a.mu.Unlock()
+	if raw, err := a.ReadEntry(t.Context(), 2); err != nil || string(raw) != "hi" {
+		t.Fatalf("ReadEntry under remaining budget = %q, %v", raw, err)
+	}
+	if _, err := a.ReadEntry(t.Context(), 1); err == nil || !strings.Contains(err.Error(), "archive read cap exceeded") {
+		t.Fatalf("over-budget ReadEntry error = %v, want archive read cap exceeded", err)
+	}
+	if _, err := a.Parse(t.Context(), 2); err == nil || !strings.Contains(err.Error(), "archive read cap exceeded") {
+		t.Fatalf("over-budget Parse error = %v, want archive read cap exceeded", err)
+	}
+	if _, err := a.ReadEntry(t.Context(), 999); err == nil || !strings.Contains(err.Error(), "out of range") {
+		t.Fatalf("out-of-range after budget check error = %v", err)
 	}
 }

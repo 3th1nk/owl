@@ -232,13 +232,13 @@ writes this file.
 
 | Input | Formats |
 |---|---|
-| PDF | Digital text path (encryption R2–R6, xref recovery, fonts/CMaps, tagged structure tree, tables, multi-column reading order) and scanned pages via OCR |
+| PDF | Digital text path (encryption R2–R6, xref recovery, fonts/CMaps, tagged structure tree, tables, multi-column reading order) and scanned pages via OCR; page-wise streaming via `StreamPDF` (standalone single-page IR documents) |
 | Office (OOXML) | DOCX, XLSX, XLSB (cached formula values), PPTX; password-encrypted OOXML via `-password` / `WithPassword` |
 | Office (legacy binary) | DOC, XLS (BIFF5/BIFF8), PPT; password-protected files via `-password` / `WithPassword` |
 | OpenDocument | ODT, ODS, ODP |
 | Markup / text | HTML (Readability + DOM fallback), Markdown, TXT, CSV, TSV, RTF |
 | E-books / mail | EPUB, MHTML, EML, Outlook MSG |
-| Archives | ZIP containers (attachments parse recursively with `WithRecursion` / `-recurse-depth`; per-entry access: `Inspect` lists the central directory with IDs, `ParseEntry` / `-entry <id|path>` parses one entry without decompressing the rest) |
+| Archives | ZIP containers (attachments parse recursively with `WithRecursion` / `-recurse-depth`; per-entry access: `Inspect` lists the central directory with IDs, `ParseEntry` / `-entry <id|path>` parses one entry without decompressing the rest, and `OpenArchive` reuses the parsed directory for `Entries` / `ReadEntry` / `Parse`) |
 | Chinese OFD | OFD |
 | Images | JPEG, PNG, GIF, BMP, TIFF, WebP (through OCR) |
 
