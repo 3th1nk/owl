@@ -32,15 +32,16 @@ type XLSXRow struct {
 	Cells []Cell `json:"cells"`
 }
 
-// StreamXLSX reads an XLSX workbook row by row without building the IR, calling
-// yield for each non-empty worksheet row in sheet order. Returning a non-nil
-// error from yield stops the stream and is returned unchanged. Only XLSX
-// (including password-encrypted OOXML) is supported; XLSB and other formats
-// return ErrUnsupported. Merged cells are returned with the same top-left
+// StreamXLSX reads an XLSX or XLSB workbook row by row without building the
+// IR, calling yield for each worksheet row in sheet order. Returning a non-nil
+// error from yield stops the stream and is returned unchanged. XLSX and XLSB
+// (including password-encrypted OOXML) are supported; other formats return
+// ErrUnsupported. Merged cells are returned with the same top-left
 // RowSpan/ColSpan and cleared covered cells as Parse's TableData; rows are not
-// padded with trailing empty cells to the sheet-wide column count. Comments and
-// standalone table metadata are not emitted by streaming (they remain
-// available through Parse).
+// padded with trailing empty cells to the sheet-wide column count. XML sheets
+// yield non-empty rows; XLSB yields its dense row grid including empty gap
+// rows to match Parse's binary projection. Comments and standalone table
+// metadata are not emitted by streaming (they remain available through Parse).
 func StreamXLSX(ctx context.Context, src *Source, yield func(XLSXRow) error, opts ...Option) error {
 	if src == nil {
 		return ErrEmptySource
@@ -69,30 +70,60 @@ func StreamXLSX(ctx context.Context, src *Source, yield func(XLSXRow) error, opt
 		}
 		data = clear
 	}
-	if Format(detect.Sniff(src.Name, data)) != FormatXLSX {
-		return fmt.Errorf("%w: StreamXLSX supports XLSX input only", ErrUnsupported)
+	format := Format(detect.Sniff(src.Name, data))
+	if format != FormatXLSX && format != FormatXLSB {
+		return fmt.Errorf("%w: StreamXLSX supports XLSX/XLSB input only", ErrUnsupported)
 	}
 	pkg, err := ooxml.Open(data, ooxml.DefaultLimits())
 	if err != nil {
 		return err
 	}
-	wb, err := xlsx.Read(pkg)
+	styleCache := map[*xlsx.FontStyle]*Style{}
+	var wb *xlsx.Workbook
+	var shared []xlsx.SharedString
+	var styles *xlsx.Styles
+	stream := sheetRowStream(xlsx.StreamSheet)
+	if format == FormatXLSB {
+		wb, shared, styles, err = xlsx.ReadBinary(ctx, pkg)
+		stream = xlsx.StreamBinarySheet
+	} else {
+		wb, err = xlsx.Read(pkg)
+		if err == nil {
+			shared = xlsx.SharedStrings(pkg)
+			styles = xlsx.ParseStyles(mustPart(pkg, "xl/styles.xml"), wb.Date1904)
+		}
+	}
 	if err != nil {
 		return err
 	}
-	shared := xlsx.SharedStrings(pkg)
-	styles := xlsx.ParseStyles(mustPart(pkg, "xl/styles.xml"), wb.Date1904)
-	styleCache := map[*xlsx.FontStyle]*Style{}
+	var cbErr error
+	yieldWrapped := func(r XLSXRow) error {
+		if err := yield(r); err != nil {
+			cbErr = err
+			return err
+		}
+		return nil
+	}
 	for _, entry := range wb.Sheets {
 		if err := ctxErr(ctx); err != nil {
 			return err
 		}
-		if err := streamXLSXSheet(ctx, pkg, entry, shared, styles, styleCache, yield); err != nil {
-			return err
+		if err := streamXLSXSheet(stream, ctx, pkg, entry, shared, styles, styleCache, yieldWrapped); err != nil {
+			if cbErr != nil {
+				return cbErr
+			}
+			if cerr := ctxErr(ctx); cerr != nil {
+				return cerr
+			}
+			continue // partial-workbook tolerance: skip a failed sheet like Parse
 		}
 	}
 	return nil
 }
+
+// sheetRowStream is the shared signature of xlsx.StreamSheet (XML) and
+// xlsx.StreamBinarySheet (XLSB).
+type sheetRowStream func(context.Context, *ooxml.Package, *xlsx.SheetEntry, []xlsx.SharedString, *xlsx.Styles, int, func(*xlsx.StreamMeta) error, func(xlsx.Row) error) error
 
 type xlsxTableHeader struct {
 	r0, r1 int // worksheet row range (1-based)
@@ -157,7 +188,7 @@ func buildXLSXMergePlan(meta *xlsx.StreamMeta) *xlsxMergePlan {
 	return plan
 }
 
-func streamXLSXSheet(ctx context.Context, pkg *ooxml.Package, entry *xlsx.SheetEntry, shared []xlsx.SharedString, styles *xlsx.Styles, styleCache map[*xlsx.FontStyle]*Style, yield func(XLSXRow) error) error {
+func streamXLSXSheet(stream sheetRowStream, ctx context.Context, pkg *ooxml.Package, entry *xlsx.SheetEntry, shared []xlsx.SharedString, styles *xlsx.Styles, styleCache map[*xlsx.FontStyle]*Style, yield func(XLSXRow) error) error {
 	var plan *xlsxMergePlan
 	var tableHeaders []xlsxTableHeader
 	var firstRow *XLSXRow
@@ -207,7 +238,7 @@ func streamXLSXSheet(ctx context.Context, pkg *ooxml.Package, entry *xlsx.SheetE
 		return emit(row)
 	}
 
-	err := xlsx.StreamSheet(ctx, pkg, entry, shared, styles, streamMaxCells,
+	err := stream(ctx, pkg, entry, shared, styles, streamMaxCells,
 		func(m *xlsx.StreamMeta) error {
 			plan = buildXLSXMergePlan(m)
 			for _, tp := range m.Tables {

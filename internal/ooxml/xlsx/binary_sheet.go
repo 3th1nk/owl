@@ -124,6 +124,308 @@ func address(row, col int) string {
 	return string(letters[i:]) + strconv.Itoa(row+1)
 }
 
+type binaryLinkRange struct {
+	r   binaryRange
+	rid string
+	loc string
+}
+
+type binaryResolvedLink struct {
+	r      binaryRange
+	target string
+}
+
+// StreamBinarySheet streams an XLSB worksheet without materializing its dense
+// grid. onMeta is called before the first row with merges, table parts and
+// dense row metadata; onRow receives every worksheet row 1..height (including
+// empty gap rows created by ReadBinarySheet's dense projection) with observed
+// cells placed by their 1-based Col. Rows are not padded to the sheet-wide
+// width. cellLimit bounds observed cells and cumulative merged/hyperlink range
+// area. The part is read twice (metadata scan + row pass) through streaming
+// record framing.
+func StreamBinarySheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared []SharedString, styles *Styles, cellLimit int, onMeta func(*StreamMeta) error, onRow func(Row) error) error {
+	rels := p.RelsOf(entry.Path)
+	scan := &binarySheetScan{tableRels: map[string]struct{}{}}
+	work := int64(cellLimit)
+	if work <= 0 {
+		work = BinaryCellLimit
+	}
+	row, col := -1, -1
+	inData := false
+	err := binaryPartStream(ctx, p, entry.Path, 0x81, 0x82, func(id int, b []byte) error {
+		switch id {
+		case brtListPart:
+			relID, _, err := wide(b)
+			if err != nil {
+				return err
+			}
+			if relID == "" {
+				return errors.New("empty table relationship")
+			}
+			if _, ok := scan.tableRels[relID]; !ok && len(scan.tableRels) >= 65536 {
+				return errors.New("too many table relationships")
+			}
+			scan.tableRels[relID] = struct{}{}
+		case 0x91:
+			inData = true
+		case 0x92:
+			inData = false
+		case 0:
+			if !inData || len(b) < 4 {
+				return errors.New("invalid row header")
+			}
+			next := int(little.Uint32(b))
+			if next <= row || next >= 1<<20 {
+				return errors.New("invalid row index")
+			}
+			row, col = next, -1
+		case 0xb0, 0x1ee:
+			r, err := readRange(b)
+			if err != nil {
+				return err
+			}
+			area := int64(r.bottom-r.top+1) * int64(r.right-r.left+1)
+			if area > work {
+				return errors.New("excessive range expansion")
+			}
+			work -= area
+			if id == 0xb0 {
+				scan.merges = append(scan.merges, address(r.top, r.left)+":"+address(r.bottom, r.right))
+				if r.bottom+1 > scan.height {
+					scan.height = r.bottom + 1
+				}
+				if r.right+1 > scan.width {
+					scan.width = r.right + 1
+				}
+				return nil
+			}
+			rid, rest, err := wide(b[16:])
+			if err != nil {
+				return err
+			}
+			loc, _, err := wide(rest)
+			if err != nil {
+				return err
+			}
+			scan.links = append(scan.links, binaryLinkRange{r: r, rid: rid, loc: loc})
+		default:
+			if id > 18 && id != 0x3e {
+				return nil
+			}
+			if !inData || row < 0 {
+				return errors.New("cell outside row")
+			}
+			next := col + 1
+			if id >= 12 && id <= 18 {
+				id -= 11
+			} else {
+				if len(b) < 4 {
+					return io.ErrUnexpectedEOF
+				}
+				next = int(little.Uint32(b))
+				b = b[4:]
+			}
+			if next <= col || next >= 1<<14 || len(b) < 4 {
+				return errors.New("invalid cell header")
+			}
+			col = next
+			scan.cells++
+			if cellLimit > 0 && scan.cells > cellLimit {
+				return fmt.Errorf("sheet %s exceeds cell cap %d", entry.Name, cellLimit)
+			}
+			if row+1 > scan.height {
+				scan.height = row + 1
+			}
+			if col+1 > scan.width {
+				scan.width = col + 1
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if cellLimit > 0 && int64(scan.height)*int64(scan.width) > int64(cellLimit) {
+		return fmt.Errorf("sheet %s exceeds cell cap %d", entry.Name, cellLimit)
+	}
+	var tables []TablePart
+	if len(scan.tableRels) > 0 {
+		for _, rel := range rels {
+			if _, ok := scan.tableRels[rel.ID]; !ok || rel.External || rel.Kind() != "table" {
+				continue
+			}
+			tp, err := readBinaryTablePart(ctx, p, rel.Target)
+			if err != nil {
+				return err
+			}
+			tables = append(tables, *tp)
+		}
+	}
+	meta := &StreamMeta{Name: entry.Name, Merges: scan.merges, Tables: tables}
+	if len(scan.merges) > 0 && scan.height > 0 && scan.width > 0 {
+		meta.PresentRows = make(map[int]int, scan.height)
+		for r := 1; r <= scan.height; r++ {
+			meta.PresentRows[r] = r - 1
+		}
+		meta.MaxCol = scan.width
+	}
+	if onMeta != nil {
+		if err := onMeta(meta); err != nil {
+			return err
+		}
+	}
+	var links []binaryResolvedLink
+	for _, l := range scan.links {
+		target := ""
+		if rel, ok := rels.ByID(l.rid); ok && rel.Kind() == "hyperlink" {
+			target = rel.Target
+		}
+		if l.loc != "" {
+			target += "#" + l.loc
+		}
+		if target != "" {
+			links = append(links, binaryResolvedLink{r: l.r, target: target})
+		}
+	}
+
+	row, col = -1, -1
+	inData = false
+	var cur []Cell
+	lastEmitted := -1
+	var cbErr error
+	emitRow := func(rowIdx int, cells []Cell) error {
+		for lastEmitted+1 < rowIdx {
+			lastEmitted++
+			if onRow != nil {
+				if err := onRow(Row{Index: lastEmitted + 1, Cells: binaryDenseRow(lastEmitted, nil, links, scan.width)}); err != nil {
+					cbErr = err
+					return err
+				}
+			}
+		}
+		if onRow != nil {
+			if err := onRow(Row{Index: rowIdx + 1, Cells: binaryDenseRow(rowIdx, cells, links, scan.width)}); err != nil {
+				cbErr = err
+				return err
+			}
+		}
+		lastEmitted = rowIdx
+		return nil
+	}
+	err = binaryPartStream(ctx, p, entry.Path, 0x81, 0x82, func(id int, b []byte) error {
+		switch id {
+		case brtListPart:
+			return nil
+		case 0x91:
+			inData = true
+		case 0x92:
+			inData = false
+		case 0:
+			if !inData || len(b) < 4 {
+				return errors.New("invalid row header")
+			}
+			next := int(little.Uint32(b))
+			if next <= row || next >= 1<<20 {
+				return errors.New("invalid row index")
+			}
+			if row >= 0 && row < scan.height {
+				if err := emitRow(row, cur); err != nil {
+					return err
+				}
+			}
+			row, col = next, -1
+			cur = nil
+		default:
+			if id > 18 && id != 0x3e {
+				return nil
+			}
+			if !inData || row < 0 {
+				return errors.New("cell outside row")
+			}
+			next := col + 1
+			if id >= 12 && id <= 18 {
+				id -= 11
+			} else {
+				if len(b) < 4 {
+					return io.ErrUnexpectedEOF
+				}
+				next = int(little.Uint32(b))
+				b = b[4:]
+			}
+			if next <= col || next >= 1<<14 || len(b) < 4 {
+				return errors.New("invalid cell header")
+			}
+			col = next
+			cell := Cell{Row: row + 1, Col: col + 1, Style: int(little.Uint32(b) & 0xffffff)}
+			if err := binaryValue(&cell, id, b[4:], shared, styles); err != nil {
+				return err
+			}
+			cur = append(cur, cell)
+		}
+		return nil
+	})
+	if cbErr != nil {
+		return cbErr
+	}
+	if err != nil {
+		return err
+	}
+	if row >= 0 && row < scan.height {
+		if err := emitRow(row, cur); err != nil {
+			if cbErr != nil {
+				return cbErr
+			}
+			return err
+		}
+	}
+	for lastEmitted+1 < scan.height {
+		lastEmitted++
+		if onRow != nil {
+			if err := onRow(Row{Index: lastEmitted + 1, Cells: binaryDenseRow(lastEmitted, nil, links, scan.width)}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+type binarySheetScan struct {
+	merges    []string
+	links     []binaryLinkRange
+	tableRels map[string]struct{}
+	height    int
+	width     int
+	cells     int
+}
+
+// binaryDenseRow builds a dense width-cell row matching ReadBinarySheet's
+// projected grid (placeholder cells at unobserved slots) and applies
+// hyperlink ranges to every covered position.
+func binaryDenseRow(rowIdx int, cells []Cell, links []binaryResolvedLink, width int) []Cell {
+	dense := make([]Cell, width)
+	for j := range dense {
+		dense[j] = Cell{Row: rowIdx + 1, Col: j + 1}
+	}
+	for _, c := range cells {
+		if c.Col-1 >= 0 && c.Col-1 < width {
+			dense[c.Col-1] = c
+		}
+	}
+	for _, l := range links {
+		if rowIdx < l.r.top || rowIdx > l.r.bottom {
+			continue
+		}
+		right := l.r.right
+		if right >= width {
+			right = width - 1
+		}
+		for j := l.r.left; j <= right; j++ {
+			dense[j].Hyperlink = l.target
+		}
+	}
+	return dense
+}
+
 // ReadBinarySheet populates only observed rows and cells, then fills gaps
 // needed by Owl's positional table projection. Ignore stale BrtWsDim bounds.
 func ReadBinarySheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared []SharedString, styles *Styles, remaining *int) (*Sheet, error) {

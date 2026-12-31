@@ -34,6 +34,28 @@ type ofdImageItem struct {
 // position (line clustering + x sort) to text nodes, stores images via
 // ResourceStore, and emits picture nodes with Prov bounding boxes.
 func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceStore) error {
+	mediaIdx := map[string]int{}
+	return walkOFDPages(ctx, data, func(pg *ofdPageData) error {
+		ofdProjectPage(doc, ctx, store, pg.z, mediaIdx, pg.resources, pg.pageNo, pg.items, pg.images, pg.axisLines)
+		doc.Pages = append(doc.Pages, pg.size)
+		return nil
+	})
+}
+
+// ofdPageData is one rendered OFD page ready for projection.
+type ofdPageData struct {
+	z         *archive.Package
+	pageNo    int
+	size      Page
+	resources map[int]string
+	items     []ofdTextItem
+	images    []ofdImageItem
+	axisLines []ofdAxisLine
+}
+
+// walkOFDPages reads the OFD package structure and yields each readable page
+// in document order. Shared by parseOFD and StreamOFD.
+func walkOFDPages(ctx context.Context, data []byte, yield func(*ofdPageData) error) error {
 	z, err := archive.OpenPackage(data, 20000, 256<<20, 512<<20)
 	if err != nil {
 		return err
@@ -56,7 +78,6 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 		return fmt.Errorf("ofd: OFD.xml has no DocRoot")
 	}
 	pageNo := 0
-	mediaIdx := map[string]int{}
 	for _, docRoot := range docRoots {
 		if err := ctxErr(ctx); err != nil {
 			return err
@@ -267,11 +288,20 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 			items = append(items, loadItems(pagePath)...)
 			images = append(images, loadImages(pagePath)...)
 			axisLines = append(axisLines, loadPaths(pagePath)...)
-			ofdProjectPage(doc, ctx, store, z, mediaIdx, resources, pageNo, items, images, axisLines)
+			size := Page{}
 			if pageW > 0 && pageH > 0 {
-				doc.Pages = append(doc.Pages, Page{Width: pageW * mmToPt, Height: pageH * mmToPt})
-			} else {
-				doc.Pages = append(doc.Pages, Page{})
+				size = Page{Width: pageW * mmToPt, Height: pageH * mmToPt}
+			}
+			if err := yield(&ofdPageData{
+				z:         z,
+				pageNo:    pageNo,
+				size:      size,
+				resources: resources,
+				items:     items,
+				images:    images,
+				axisLines: axisLines,
+			}); err != nil {
+				return err
 			}
 		}
 	}

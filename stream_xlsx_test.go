@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -35,13 +36,16 @@ func fullSheetRows(doc *Document) map[string][][]Cell {
 	return out
 }
 
-func compareStreamedToFull(t *testing.T, name string, raw []byte) {
+func compareStreamedToFull(t *testing.T, name string, raw []byte, opts ...Option) {
 	t.Helper()
-	doc := parseSourceBytes(t, name, raw)
+	doc, err := Parse(t.Context(), NewSource(name, bytes.NewReader(raw)), opts...)
+	if err != nil {
+		t.Fatalf("Parse(%s): %v", name, err)
+	}
 	full := fullSheetRows(doc)
 	streamed := map[string][][]Cell{}
 	var order []string
-	err := StreamXLSX(context.Background(), NewSource(name, bytes.NewReader(raw)), func(r XLSXRow) error {
+	err = StreamXLSX(context.Background(), NewSource(name, bytes.NewReader(raw)), func(r XLSXRow) error {
 		if _, ok := streamed[r.Sheet]; !ok {
 			order = append(order, r.Sheet)
 		}
@@ -49,14 +53,23 @@ func compareStreamedToFull(t *testing.T, name string, raw []byte) {
 		// full parse drops empty rows exactly as the stream does.
 		streamed[r.Sheet] = append(streamed[r.Sheet], r.Cells)
 		return nil
-	})
+	}, opts...)
 	if err != nil {
 		t.Fatalf("StreamXLSX(%s): %v", name, err)
 	}
-	if len(full) != len(streamed) {
-		t.Fatalf("%s: sheets full=%d stream=%d", name, len(full), len(streamed))
+	nonEmpty := 0
+	for _, frows := range full {
+		if len(frows) > 0 {
+			nonEmpty++
+		}
+	}
+	if nonEmpty != len(streamed) {
+		t.Fatalf("%s: non-empty sheets full=%d stream=%d", name, nonEmpty, len(streamed))
 	}
 	for sheet, frows := range full {
+		if len(frows) == 0 {
+			continue // streaming has no sheet-start marker: empty sheets emit no rows
+		}
 		srows := streamed[sheet]
 		if len(frows) != len(srows) {
 			t.Errorf("%s sheet %s: rows full=%d stream=%d", name, sheet, len(frows), len(srows))
@@ -83,6 +96,18 @@ func TestStreamXLSXMatchesParse(t *testing.T) {
 		}
 		compareStreamedToFull(t, filepath.Base(path), raw)
 	}
+	xlsbFiles, _ := filepath.Glob("testdata/xlsb/*.xlsb")
+	for _, path := range xlsbFiles {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var opts []Option
+		if strings.Contains(filepath.Base(path), "protected") {
+			opts = append(opts, WithPassword("tika"))
+		}
+		compareStreamedToFull(t, filepath.Base(path), raw, opts...)
+	}
 }
 
 func TestStreamXLSXCallbackAndErrors(t *testing.T) {
@@ -106,5 +131,38 @@ func TestStreamXLSXCallbackAndErrors(t *testing.T) {
 	cancel()
 	if err := StreamXLSX(ctx, NewSource("sales.xlsx", bytes.NewReader(raw)), func(XLSXRow) error { return nil }); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled error = %v, want context.Canceled", err)
+	}
+
+	// XLSB: callback stop error preserved, cancellation propagated, password gate.
+	xlsb, err := os.ReadFile("testdata/xlsb/sample-sales.xlsb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows = 0
+	err = StreamXLSX(context.Background(), NewSource("sample-sales.xlsb", bytes.NewReader(xlsb)), func(XLSXRow) error {
+		rows++
+		return stop
+	})
+	if !errors.Is(err, stop) || rows != 1 {
+		t.Fatalf("XLSB callback error = %v rows=%d, want stop preserved after 1 row", err, rows)
+	}
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	cancel2()
+	if err := StreamXLSX(ctx2, NewSource("sample-sales.xlsb", bytes.NewReader(xlsb)), func(XLSXRow) error { return nil }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("XLSB canceled error = %v, want context.Canceled", err)
+	}
+	protected, err := os.ReadFile("testdata/xlsb/poi-protected_passtika.xlsb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := StreamXLSX(context.Background(), NewSource("protected.xlsb", bytes.NewReader(protected)), func(XLSXRow) error { return nil }); !errors.Is(err, ErrPasswordRequired) {
+		t.Fatalf("protected XLSB error = %v, want ErrPasswordRequired", err)
+	}
+	got := 0
+	if err := StreamXLSX(context.Background(), NewSource("protected.xlsb", bytes.NewReader(protected)), func(XLSXRow) error {
+		got++
+		return nil
+	}, WithPassword("tika")); err != nil || got == 0 {
+		t.Fatalf("protected XLSB with password: err=%v rows=%d", err, got)
 	}
 }

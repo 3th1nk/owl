@@ -1,6 +1,7 @@
 package xlsx
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -73,6 +74,80 @@ func binaryPart(ctx context.Context, p *ooxml.Package, name string, first, last 
 		return fmt.Errorf("xlsb: %s: %w", name, err)
 	}
 	return nil
+}
+
+// binaryPartStream is binaryPart over a streaming part reader (bounded by
+// ooxml.Package.OpenPart): records are parsed one at a time, with each record
+// payload copied into a reusable buffer.
+func binaryPartStream(ctx context.Context, p *ooxml.Package, name string, first, last int, visit func(int, []byte) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	rc, err := p.OpenPart(name)
+	if err != nil {
+		return fmt.Errorf("xlsb: %s: %w", name, err)
+	}
+	defer rc.Close()
+	if err := recordsStream(ctx, rc, first, last, visit); err != nil {
+		return fmt.Errorf("xlsb: %s: %w", name, err)
+	}
+	return nil
+}
+
+// recordsStream is records over a streaming reader. It mirrors records'
+// framing checks: first/closing record identities, no data after the closing
+// record, and a reusable payload buffer (visit must not retain the slice).
+func recordsStream(ctx context.Context, r io.Reader, first, last int, visit func(int, []byte) error) error {
+	br := bufio.NewReaderSize(r, 64<<10)
+	var buf []byte
+	seen := false
+	for n := 0; ; n++ {
+		if n%1024 == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		id, err := binary.ReadUvarint(br)
+		if err == io.EOF {
+			if !seen {
+				return fmt.Errorf("missing closing record %#x", last)
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if id > 0x3fff {
+			return errors.New("invalid record type")
+		}
+		size, err := binary.ReadUvarint(br)
+		if err != nil {
+			return io.ErrUnexpectedEOF
+		}
+		if size >= 1<<28 {
+			return io.ErrUnexpectedEOF
+		}
+		if n == 0 && int(id) != first {
+			return fmt.Errorf("expected opening record %#x, got %#x", first, id)
+		}
+		if seen {
+			return errors.New("data after closing record")
+		}
+		if int(id) == last {
+			seen = true
+		}
+		if cap(buf) < int(size) {
+			buf = make([]byte, size)
+		} else {
+			buf = buf[:size]
+		}
+		if _, err := io.ReadFull(br, buf); err != nil {
+			return io.ErrUnexpectedEOF
+		}
+		if err := visit(int(id), buf); err != nil {
+			return fmt.Errorf("record %#x: %w", id, err)
+		}
+	}
 }
 
 // little aliases the binary package: BIFF12 stores every fixed-width field
