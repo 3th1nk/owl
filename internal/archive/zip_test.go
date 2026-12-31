@@ -3,6 +3,7 @@ package archive
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -104,8 +105,8 @@ func TestPackageOpenPart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.ReadAll(rc2); err == nil || !strings.Contains(err.Error(), "size cap") {
-		t.Fatalf("overflow = %v, want size cap error", err)
+	if _, err := io.ReadAll(rc2); err == nil || !errors.Is(err, ErrEntryTooLarge) || !strings.Contains(err.Error(), "size cap") {
+		t.Fatalf("overflow = %v, want ErrEntryTooLarge", err)
 	}
 	rc2.Close()
 	// Missing entry and cumulative cap.

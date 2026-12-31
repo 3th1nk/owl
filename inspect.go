@@ -46,10 +46,14 @@ type DocInfo struct {
 	Entries      []ArchiveEntry   `json:"entries,omitempty"`       // ZIP central-directory listing (ParseEntry selects by ID)
 }
 
-// AttachmentInfo names one embedded file without extracting it.
+// AttachmentInfo names one embedded file without extracting it. ID is the
+// 1-based attachment address accepted by OpenAttachments / Attachments.Read
+// and Attachments.Parse.
 type AttachmentInfo struct {
-	Name string `json:"name"`
-	Size int64  `json:"size,omitempty"` // bytes, when the container states it
+	ID       int    `json:"id,omitempty"`
+	Name     string `json:"name"`
+	MIMEType string `json:"mime,omitempty"`
+	Size     int64  `json:"size,omitempty"` // bytes, when the container states it
 }
 
 // Inspect reports a document's format, metadata, encryption state, attachment
@@ -138,7 +142,7 @@ func inspectPDF(ctx context.Context, data []byte, password string, info *DocInfo
 	if pagesDict, ok := pdf.Resolve(pdf.Root().Get("Pages")).(*syntax.Dict); ok {
 		info.PageCount = len(collectPages(pdf, pagesDict, 0))
 	}
-	info.Attachments = pdfEmbeddedFiles(pdf)
+	info.Attachments = pdfEmbeddedInfos(pdf)
 	return nil
 }
 
@@ -174,53 +178,8 @@ func pdfInfoDate(s string) string {
 	return out
 }
 
-// pdfEmbeddedFiles lists the /Names/EmbeddedFiles name tree (names and stated
-// payload sizes only; payloads are not read).
-func pdfEmbeddedFiles(pdf *syntax.Document) []AttachmentInfo {
-	names, ok := pdf.Resolve(pdf.Root().Get("Names")).(*syntax.Dict)
-	if !ok {
-		return nil
-	}
-	tree, ok := pdf.Resolve(names.Get("EmbeddedFiles")).(*syntax.Dict)
-	if !ok {
-		return nil
-	}
-	var out []AttachmentInfo
-	var walk func(node *syntax.Dict, depth int)
-	walk = func(node *syntax.Dict, depth int) {
-		if depth > 32 || len(out) >= 1000 {
-			return
-		}
-		if kids, ok := pdf.Resolve(node.Get("Kids")).(syntax.Array); ok {
-			for _, k := range kids {
-				if kid, ok := pdf.Resolve(k).(*syntax.Dict); ok {
-					walk(kid, depth+1)
-				}
-			}
-			return
-		}
-		if arr, ok := pdf.Resolve(node.Get("Names")).(syntax.Array); ok {
-			for i := 0; i+1 < len(arr); i += 2 {
-				name, _ := arr[i].(syntax.String)
-				a := AttachmentInfo{Name: string(name)}
-				if spec, ok := pdf.Resolve(arr[i+1]).(*syntax.Dict); ok {
-					if ef, ok := pdf.Resolve(spec.Get("EF")).(*syntax.Dict); ok {
-						if stm, ok := pdf.Resolve(ef.Get("F")).(*syntax.Stream); ok && stm.Dict != nil {
-							if dl, ok := pdf.Resolve(stm.Dict.Get("DL")).(syntax.Int); ok {
-								a.Size = int64(dl)
-							} else if l, ok := pdf.Resolve(stm.Dict.Get("Length")).(syntax.Int); ok {
-								a.Size = int64(l)
-							}
-						}
-					}
-				}
-				out = append(out, a)
-			}
-		}
-	}
-	walk(tree, 0)
-	return out
-}
+// pdfEmbeddedFiles is replaced by pdfEmbeddedFileList/pdfEmbeddedInfos in
+// attachment_pdf.go (shared by Inspect, OpenAttachments and recursive parsing).
 
 // inspectOOXML reads docProps (core/app) and workbook/slide-list counts.
 func inspectOOXML(data []byte, info *DocInfo) error {
@@ -370,14 +329,13 @@ func inspectEML(data []byte, info *DocInfo) error {
 	if v := e.Header.Get("Date"); v != "" {
 		info.Created = strings.TrimSpace(v)
 	}
-	var atts []*mimeEntity
-	collectEMLAttachments(e, &atts)
-	for _, a := range atts {
-		name := a.Filename
-		if name == "" {
-			name = a.Params["name"]
-		}
-		info.Attachments = append(info.Attachments, AttachmentInfo{Name: name, Size: int64(len(a.Body))})
+	for i, att := range emlAttachmentList(e) {
+		info.Attachments = append(info.Attachments, AttachmentInfo{
+			ID:       i + 1,
+			Name:     att.name,
+			MIMEType: att.mime,
+			Size:     int64(len(att.body)),
+		})
 	}
 	return nil
 }
@@ -449,14 +407,19 @@ func inspectMSG(data []byte, info *DocInfo) error {
 		if name == "" {
 			name = readStr(path, "3704")
 		}
+		raw, dataErr := f.StorageStream(path, "__substg1.0_37010102")
+		if name == "" && dataErr != nil {
+			continue
+		}
 		if name == "" {
-			name = e.Name
+			name = fmt.Sprintf("attachment-%d.bin", len(info.Attachments)+1)
 		}
-		size := int64(0)
-		if raw, err := f.StorageStream(path, "__substg1.0_37010102"); err == nil {
-			size = int64(len(raw))
-		}
-		info.Attachments = append(info.Attachments, AttachmentInfo{Name: name, Size: size})
+		info.Attachments = append(info.Attachments, AttachmentInfo{
+			ID:       len(info.Attachments) + 1,
+			Name:     name,
+			MIMEType: readStr(path, "370E"),
+			Size:     int64(len(raw)),
+		})
 	}
 	return nil
 }

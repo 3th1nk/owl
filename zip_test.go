@@ -818,11 +818,15 @@ func TestArchiveReadCap(t *testing.T) {
 	if raw, err := a.ReadEntry(t.Context(), 2); err != nil || string(raw) != "hi" {
 		t.Fatalf("ReadEntry under remaining budget = %q, %v", raw, err)
 	}
-	if _, err := a.ReadEntry(t.Context(), 1); err == nil || !strings.Contains(err.Error(), "archive read cap exceeded") {
-		t.Fatalf("over-budget ReadEntry error = %v, want archive read cap exceeded", err)
+	if _, err := a.ReadEntry(t.Context(), 1); !errors.Is(err, ErrSizeCap) || !strings.Contains(err.Error(), "archive read cap exceeded") {
+		t.Fatalf("over-budget ReadEntry error = %v, want ErrSizeCap (archive read cap exceeded)", err)
 	}
-	if _, err := a.Parse(t.Context(), 2); err == nil || !strings.Contains(err.Error(), "archive read cap exceeded") {
-		t.Fatalf("over-budget Parse error = %v, want archive read cap exceeded", err)
+	if _, err := a.Parse(t.Context(), 2); !errors.Is(err, ErrSizeCap) || !strings.Contains(err.Error(), "archive read cap exceeded") {
+		t.Fatalf("over-budget Parse error = %v, want ErrSizeCap (archive read cap exceeded)", err)
+	}
+	// Per-entry cap on the shared reader: the same exported sentinel.
+	if _, _, err := a.reader.ReadEntry(2, 1); !errors.Is(err, ErrSizeCap) {
+		t.Fatalf("over-cap entry error = %v, want ErrSizeCap", err)
 	}
 	if _, err := a.ReadEntry(t.Context(), 999); err == nil || !strings.Contains(err.Error(), "out of range") {
 		t.Fatalf("out-of-range after budget check error = %v", err)

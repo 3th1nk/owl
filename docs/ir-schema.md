@@ -126,11 +126,7 @@ see [Styles dictionary](#styles-dictionary).
 `ColX` (optional) holds the column boundary x positions in page-local pt
 (ascending, len = Cols+1) for digital paths that know their geometry (ruled
 and borderless detection); it feeds cross-page continuation alignment checks.
-Header flags: the structure-tree path marks /TH cells; XLSX, DOCX, HTML,
-CSV and Markdown use the first-row/repeat-header conventions; digital PDF
-tables (ruled and borderless) mark leading rows by the first-row-text rule
-(all non-empty first-row cells textual) extended by consecutive
-bold-majority rows.
+Header flags: the structure-tree path marks /TH cells and, when a table has none, falls back to the first-row-text rule; XLSX, DOCX, HTML, CSV and Markdown use the first-row/repeat-header conventions; digital PDF tables (ruled and borderless) mark leading rows by the first-row-text rule (all non-empty first-row cells textual) extended by consecutive bold-majority rows.
 
 ## Media and MediaRef
 
@@ -234,7 +230,8 @@ be preserved by consumers (forward compatibility).
 | `pdf.caption` | string | image caption association |
 | `pdf.table_caption` | string | table caption association |
 | `pdf.level` | int | PDF list nesting level |
-| `pdf.part` | string | PDF notes/OCR part (`ocr`, ...) |
+| `pdf.part` | string | PDF notes-layer part (`ocr`, `attachment`) |
+| `pdf.attachment` | string | on PDF attachment nodes only when the payload was not expanded: `over_budget` (read budget) or `unreadable` (no or undecodable stream); such nodes carry no media entry |
 | `pptx.level` | int | PPTX list nesting level |
 | `pptx.notes` / `ppt.notes` / `odp.notes` | bool | speaker notes node |
 | `pptx.part` | string | PPTX notes-layer part (e.g. `chart.title`) |
@@ -250,6 +247,26 @@ be preserved by consumers (forward compatibility).
 | `xlsx.state` | string | `hidden` worksheet container |
 | `xlsx.author` | string | notes-layer comment author (`author` attribute or the legacy `authorId` into the authors list; XLSB: BrtCommentAuthor table) |
 | `xlsx.tables` | any | per-sheet table metadata payload |
+
+## Inspection JSON (`DocInfo`)
+
+`owl.Inspect` (and `owl -format info`) returns metadata without content
+parsing. The JSON shape is `DocInfo`:
+
+| Field | Type | Semantics |
+|---|---|---|
+| `format` | string | detected format (`unknown` for sealed encrypted OOXML) |
+| `encrypted` | bool | container-level encryption state |
+| `title`, `author`, `subject`, `created`, `modified`, `producer` | string | document metadata where cheaply available (`/Info`, docProps, ODF `meta.xml`, EML headers, EPUB OPF) |
+| `page_count`, `sheet_count`, `slide_count`, `chapter_count` | int | format-specific counts (0/omitted when unavailable) |
+| `attachments` | array | embedded attachment listing shared by EML, MSG and PDF: `{id, name, mime, size}`; `id` is **1-based** and addresses the same item in `OpenAttachments` / `Attachments.Read` / `Attachments.Parse`; `size` is the stated size when known |
+| `entries` | array | ZIP central-directory listing: `{id, name, is_dir, size, compressed_size, modified, encrypted}`; `id` is the archive-scoped 1-based ordinal accepted by `ParseEntry` / `OpenArchive`; names are decoded, never normalized |
+
+PDF embedded-file notes: `name` prefers `/UF`, then `/F`, then the name-tree
+key; `size` prefers `/Params /Size`, then `/DL`, then `/Length`; MIME uses
+`/Subtype` (extension fallback). MSG attachments with neither a name nor
+readable data are skipped. ZIP entries are not decompressed by `Inspect`, so
+corrupt unrelated entries do not affect the listing.
 
 ## Wire projections
 
@@ -338,8 +355,9 @@ not an IR document itself:
   XLSX/XLSB, XLS, ODS, PPTX, PPT, PDF, OFD, EPUB and DOCX/ODT/DOC, falling
   back to `Parse` + `Manifest`/`Slice` otherwise; the CLI `json-slices`
   format uses it. Streamed sheet slices carry the worksheet group and its
-  streamed table grid; sheet metadata that only `Parse` collects (hidden
-  state, comments, table-part metadata) is not included in those payloads.
+  streamed table grid, including empty/hidden worksheets, comments, hyperlink
+  markers and table-part metadata for XLSX/XLSB/XLS (XLS/ODS chart and image
+  nodes remain available through `Parse`).
 
 ### Content list fields
 

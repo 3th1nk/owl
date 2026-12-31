@@ -20,6 +20,10 @@ func parseDOCX(ctx context.Context, doc *Document, data []byte, opts parseOption
 	if err != nil {
 		return err
 	}
+	if dx.Truncated {
+		opts.diags.add("docx.truncated", SeverityWarning, 0,
+			"word/document.xml truncated; blocks after the break were skipped")
+	}
 
 	proj := &docxProjector{doc: doc, styles: styles, ctx: ctx, store: opts.store, pkg: pkg, media: map[string]int{}}
 	for i, b := range dx.Blocks {
@@ -61,7 +65,6 @@ type docxProjector struct {
 	doc         *Document
 	styles      *docx.Styles
 	currentList NodeID // current consecutive list container; 0 means none
-	blockNum    int
 	ctx         context.Context
 	store       ResourceStore
 	pkg         *ooxml.Package

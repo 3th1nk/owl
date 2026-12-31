@@ -224,7 +224,10 @@ size and trailing overlap for `-format chunks`; heading paths and source
 provenance ride on every chunk, tables render as GFM, and `owl.SectionText`
 expands a hit to its whole section).
 `-format info` reports format, metadata, encryption, counts and attachment
-names without parsing content; `-format debug` writes a self-contained HTML
+listings (EML/MSG attachments and PDF embedded files with IDs, names, MIME
+types and stated sizes) without parsing content; `owl.OpenAttachments` exposes
+the same listing with `Attachments.Read` / `Parse` for one selected attachment
+without extracting the rest. `-format debug` writes a self-contained HTML
 debug view (page bitmaps with block, reading-order and table-grid overlays
 plus diagnostics).
 
@@ -239,7 +242,7 @@ writes this file.
 
 | Input | Formats |
 |---|---|
-| PDF | Digital text path (encryption R2–R6, xref recovery, fonts/CMaps, tagged structure tree, tables, multi-column reading order) and scanned pages via OCR; page-wise streaming via `StreamPDF` (standalone single-page IR documents) |
+| PDF | Digital text path (encryption R2–R6, xref recovery, fonts/CMaps, tagged structure tree, tables, multi-column reading order) and scanned pages via OCR; page-wise streaming via `StreamPDF` (standalone single-page IR documents); `OpenAttachments` lists and reads PDF embedded files on demand, `WithRecursion` parses them recursively |
 | Office (OOXML) | DOCX, XLSX, XLSB (cached formula values), PPTX; password-encrypted OOXML via `-password` / `WithPassword`; incremental streaming via `StreamXLSX` (XLSX/XLSB rows), `StreamPPTX` (single-slide IR documents) and `StreamDOCX` (single-block IR documents) |
 | Office (legacy binary) | DOC, XLS (BIFF5/BIFF8), PPT (slide streaming via `StreamPPT`, DOC block streaming via `StreamDOC`, XLS row streaming via `StreamXLS`); password-protected files via `-password` / `WithPassword` |
 | OpenDocument | ODT, ODS, ODP; ODT block streaming via `StreamODT`, ODS row streaming via `StreamODS` |
@@ -300,11 +303,7 @@ Methodology, per-corpus details and reproduction commands:
 
 ## Status and boundaries
 
-owl is **under development and not yet released**. The IR schema is versioned
-(`SchemaVersion`) and may still change before v1.0. See
-[docs/formats.md](docs/formats.md#deliberate-boundaries) for the current boundaries,
-including OCR language coverage, optional model requirements, legacy Office gaps and
-PDF export/rendering approximations.
+owl is **pre-1.0**: v0.x releases are previews, and the public API and the IR schema (`SchemaVersion`) may change between releases, with no migration guide before v1.0. See [docs/formats.md](docs/formats.md#deliberate-boundaries) for the current boundaries, including OCR language coverage, optional model requirements, legacy Office gaps and PDF export/rendering approximations.
 
 ## Documentation
 

@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/3th1nk/owl/internal/detect"
-	"github.com/3th1nk/owl/internal/ooxml/encrypt"
 	"github.com/3th1nk/owl/internal/ooxml/xlsx"
 )
 
@@ -49,17 +48,11 @@ func StreamSlices(ctx context.Context, src *Source, yield func(entry SliceEntry,
 		return SliceManifest{}, err
 	}
 	// Format detection mirrors Parse: encrypted OOXML sniffs the decrypted zip.
-	format := Format(detect.Sniff(src.Name, data))
-	if detect.IsEncryptedOOXML(data) {
-		if o.password == "" {
-			return SliceManifest{}, ErrPasswordRequired
-		}
-		clear, derr := encrypt.Decrypt(data, o.password)
-		if derr != nil {
-			return SliceManifest{}, fmt.Errorf("%w: %v", ErrPasswordRequired, derr)
-		}
-		format = Format(detect.Sniff(src.Name, clear))
+	clear, derr := prepareEncryptedOOXML(data, o.password)
+	if derr != nil {
+		return SliceManifest{}, derr
 	}
+	format := Format(detect.Sniff(src.Name, clear))
 	src.MIME = mimeOf(format)
 	m := SliceManifest{
 		Kind:   SliceManifestKind,
@@ -71,8 +64,11 @@ func StreamSlices(ctx context.Context, src *Source, yield func(entry SliceEntry,
 		if err := ctxErr(ctx); err != nil {
 			return err
 		}
+		if err := yield(entry, doc); err != nil {
+			return err
+		}
 		m.Entries = append(m.Entries, entry)
-		return yield(entry, doc)
+		return nil
 	}
 
 	switch format {
@@ -473,7 +469,9 @@ func streamSheetRowsSlices(ctx context.Context, src *Source, format Format, emit
 			curDoc.AddChild(curDoc.Root, curGroup)
 		}
 		// Legacy XLS rows carry sparse worksheet row numbers (empty rows are
-		// not emitted): preserve the dense grid slots Parse produces.
+		// not emitted): preserve the dense grid slots Parse produces. ODS is
+		// currently the only caller of this helper (XLS uses streamXLSSlices);
+		// the branch stays for shared row-slice semantics if XLS routes here.
 		if format == FormatXLS && rowNo > len(rows)+1 {
 			for len(rows) < rowNo-1 {
 				rows = append(rows, nil)
@@ -543,7 +541,10 @@ func streamSlideLabel(doc *Document, fallback string) string {
 }
 
 // appendFlowDoc appends a standalone block document into dst, remapping node
-// and media indexes (identical Media.Ref entries are deduplicated).
+// and media indexes. Media entries with an identical Ref, MIMEType and Name are
+// deduplicated, which relies on the streamed refs identifying content (DOCX
+// refs come from the package part path, DOC refs from a document-wide
+// ordinal); media without a Ref is never merged.
 func appendFlowDoc(dst, src *Document) {
 	sr := src.Node(src.Root)
 	dr := dst.Node(dst.Root)

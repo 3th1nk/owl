@@ -3,6 +3,7 @@ package docx
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -75,6 +76,7 @@ type Document struct {
 	Footers   []string // footer text
 	Comments  []string // comment text
 	Footnotes []string // footnote text
+	Truncated bool     // true when malformed/truncated XML stopped the block walk early
 }
 
 // Read parses the DOCX main part: block-level elements (w:p/w:tbl, descending
@@ -120,6 +122,9 @@ func ReadStream(ctx context.Context, p *ooxml.Package, yield func(index int, b B
 			if ctx != nil && ctx.Err() != nil {
 				return nil, nil, ctx.Err()
 			}
+			if errors.Is(err, ooxml.ErrSizeCap) {
+				return nil, nil, fmt.Errorf("docx: %w", err)
+			}
 			return nil, nil, fmt.Errorf("docx: missing w:body")
 		}
 		if se, ok := tok.(xml.StartElement); ok && se.Name.Local == "body" {
@@ -130,6 +135,7 @@ func ReadStream(ctx context.Context, p *ooxml.Package, yield func(index int, b B
 	var sects []*ooxml.TreeNode
 	index := 0
 	stop := false
+	truncated := false
 	for !stop {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
@@ -141,7 +147,11 @@ func ReadStream(ctx context.Context, p *ooxml.Package, yield func(index int, b B
 			if ctx != nil && ctx.Err() != nil {
 				return nil, nil, ctx.Err()
 			}
-			break // tolerate truncation like ParseTreeCtx: keep the blocks read so far
+			if errors.Is(err, ooxml.ErrSizeCap) {
+				return nil, nil, fmt.Errorf("docx: %w", err)
+			}
+			truncated = true
+			break // tolerate malformed/truncated XML: keep the blocks read so far
 		}
 		switch t := tok.(type) {
 		case xml.EndElement:
@@ -150,6 +160,9 @@ func ReadStream(ctx context.Context, p *ooxml.Package, yield func(index int, b B
 			node, subErr := ooxml.ReadSubtreeCtx(ctx, dec, t)
 			if ctx != nil && ctx.Err() != nil {
 				return nil, nil, ctx.Err()
+			}
+			if subErr != nil && errors.Is(subErr, ooxml.ErrSizeCap) {
+				return nil, nil, fmt.Errorf("docx: %w", subErr)
 			}
 			if node.Name == "sectPr" {
 				sects = append(sects, node)
@@ -163,11 +176,13 @@ func ReadStream(ctx context.Context, p *ooxml.Package, yield func(index int, b B
 				index++
 			}
 			if subErr != nil {
+				truncated = true
 				stop = true
 			}
 		}
 	}
 	doc := readAuxiliaryParts(p, rels, sects)
+	doc.Truncated = truncated
 	return doc, styles, nil
 }
 

@@ -37,7 +37,13 @@ type pdfParseCtx struct {
 // WithPages and keeping original page numbers) and extracts the structure-tree
 // table/heading context shared by all pages.
 func newPDFParseCtx(ctx context.Context, data []byte, opts parseOptions) (*pdfParseCtx, error) {
-	pdf, err := syntax.OpenWithContext(ctx, data, syntax.DefaultLimits(), opts.password)
+	// One byte above the attachment entry cap so an embedded-file stream that
+	// expands past the cap is observable as an over-cap length instead of being
+	// truncated to exactly the cap by the filter layer (same bound as
+	// OpenAttachments).
+	limits := syntax.DefaultLimits()
+	limits.MaxStream = attachmentEntryReadCap + 1
+	pdf, err := syntax.OpenWithContext(ctx, data, limits, opts.password)
 	if err != nil {
 		return nil, err
 	}

@@ -271,6 +271,9 @@ func streamODFHead(ctx context.Context, dec *xml.Decoder, head *ooxml.TreeNode) 
 			if cerr := ctxErr(ctx); cerr != nil {
 				return nil, cerr
 			}
+			if isStreamSizeCapError(err) {
+				return nil, err
+			}
 			return nil, nil // tolerate truncation: no body found
 		}
 		switch t := tok.(type) {
@@ -286,6 +289,9 @@ func streamODFHead(ctx context.Context, dec *xml.Decoder, head *ooxml.TreeNode) 
 			if err != nil {
 				if cerr := ctxErr(ctx); cerr != nil {
 					return nil, cerr
+				}
+				if isStreamSizeCapError(err) {
+					return nil, err
 				}
 				return nil, nil
 			}
@@ -310,6 +316,9 @@ func streamODFFindChild(ctx context.Context, dec *xml.Decoder, name string) (*xm
 			if cerr := ctxErr(ctx); cerr != nil {
 				return nil, cerr
 			}
+			if isStreamSizeCapError(err) {
+				return nil, err
+			}
 			return nil, nil
 		}
 		switch t := tok.(type) {
@@ -322,6 +331,9 @@ func streamODFFindChild(ctx context.Context, dec *xml.Decoder, name string) (*xm
 			if _, err := ooxml.ReadSubtreeCtx(ctx, dec, t); err != nil {
 				if cerr := ctxErr(ctx); cerr != nil {
 					return nil, cerr
+				}
+				if isStreamSizeCapError(err) {
+					return nil, err
 				}
 				return nil, nil
 			}
@@ -341,6 +353,9 @@ func streamODFChildren(ctx context.Context, dec *xml.Decoder, fn func(*ooxml.Tre
 			if cerr := ctxErr(ctx); cerr != nil {
 				return cerr
 			}
+			if isStreamSizeCapError(err) {
+				return err
+			}
 			return nil // tolerate truncation like ParseTreeCtx
 		}
 		switch t := tok.(type) {
@@ -351,6 +366,9 @@ func streamODFChildren(ctx context.Context, dec *xml.Decoder, fn func(*ooxml.Tre
 			if readErr != nil {
 				if cerr := ctxErr(ctx); cerr != nil {
 					return cerr
+				}
+				if isStreamSizeCapError(readErr) {
+					return readErr
 				}
 			}
 			if err := fn(sub); err != nil {

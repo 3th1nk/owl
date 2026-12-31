@@ -2,6 +2,7 @@
 """Digital-side table eval: greedy TEDS alignment + scoring.
 
 Usage: score.py <gt.json> <pred.json> [--window N] [--threshold T]
+       [--omnidocbench <OmniDocBench/src>]  (or env OMNIDOCBENCH_SRC)
 
 The PDF side emits layout tables (LibreOffice struct trees) the DOCX ground
 truth does not declare, so document-order index pairing misaligns everything
@@ -11,12 +12,27 @@ the remaining candidates; pairs below the threshold count as detection misses
 (GT) or extras (PDF).
 """
 import json
+import os
 import re
 import statistics
 import sys
 
-sys.path.insert(0, "/tmp/odb/OmniDocBench/src")
-from metrics.table_metric import TEDS  # noqa: E402
+
+def load_teds(src_path):
+    if not src_path:
+        sys.exit(
+            "error: OmniDocBench metrics module not found; pass "
+            "--omnidocbench <path-to-OmniDocBench/src> or set OMNIDOCBENCH_SRC"
+        )
+    sys.path.insert(0, src_path)
+    try:
+        from metrics.table_metric import TEDS  # noqa: E402
+    except ImportError as exc:
+        sys.exit(
+            f"error: cannot import metrics.table_metric.TEDS from {src_path}: {exc}; "
+            "pass --omnidocbench <path-to-OmniDocBench/src> or set OMNIDOCBENCH_SRC"
+        )
+    return TEDS
 
 wrap = "<html><body>%s</body></html>"
 
@@ -96,6 +112,7 @@ def main():
     threshold = 0.25
     min_dice = 0.25
     max_teds_rows = 200
+    omnidocbench = os.environ.get("OMNIDOCBENCH_SRC", "")
     args = sys.argv[3:]
     for i, a in enumerate(args):
         if a == "--window":
@@ -106,6 +123,10 @@ def main():
             min_dice = float(args[i + 1])
         if a == "--max-teds-rows":
             max_teds_rows = int(args[i + 1])
+        if a == "--omnidocbench":
+            omnidocbench = args[i + 1]
+
+    TEDS = load_teds(omnidocbench)
 
     def large(e):
         return e.get("rows", 0) > max_teds_rows

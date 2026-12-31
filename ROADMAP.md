@@ -91,7 +91,10 @@ existing workflows before expanding the public API.
   to Parse for formats without a streaming backend. Chapter-level slices
   shipped alongside: EPUB chapters are grouped in `GroupChapter` nodes and
   `Manifest` / `Slice` report `slices: "chapters"` with per-chapter entries
-  (the book title node rides slice 0).)
+  (the book title node rides slice 0). Streamed sheet slices were completed
+  the same day: empty and hidden worksheets, comments, hyperlink markers and
+  table-part metadata survive the row stream, and zero-chapter EPUB slices
+  fall back to one flow slice.)
 - Evaluate bounded batch concurrency and progress reporting under load, including a worker-per-core process pattern for OCR batch throughput where single-document parsing is single-threaded; publish throughput scaling with core count.
 - Evaluate overlapping table-structure recognition with text recognition inside a page and bounded concurrent page windows where memory allows, measuring real CPU speedup and peak RSS before adopting.
 
@@ -159,7 +162,12 @@ existing workflows before expanding the public API.
   an invisible text layer. Verify visual fidelity, selection geometry, search
   and copy order on rotated and multilingual pages.
 - Extend opt-in recursive parsing to PDF embedded files and Office packages.
-  Preserve source paths and apply shared task budgets.
+  Preserve source paths and apply shared task budgets. (PDF embedded files
+  shipped 2026-12-31: `/Names/EmbeddedFiles` surface as notes-layer attachment
+  nodes and parse recursively through the shared attachment hook; the same
+  discovery code backs `OpenAttachments` / `Attachments.List` / `Read` /
+  `Parse` for on-demand EML, MSG and PDF attachment access. Office embedded
+  packages remain.)
 - Build on ZIP inspection to list central-directory entries and parse a
   selected entry by archive-scoped ID without decompressing unrelated files.
   Preserve duplicate names and empty directories. Check cancellation and

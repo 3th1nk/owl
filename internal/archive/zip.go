@@ -125,7 +125,7 @@ func (r *Reader) ReadEntry(id int, limit int64) (string, []byte, error) {
 		return "", nil, fmt.Errorf("zip: entry %d: read: %w", id, err)
 	}
 	if int64(len(payload)) > limit {
-		return "", nil, fmt.Errorf("zip: entry %d: entry exceeds size cap %d bytes", id, limit)
+		return "", nil, fmt.Errorf("%w: entry %d (cap %d bytes)", ErrEntryTooLarge, id, limit)
 	}
 	return name, payload, nil
 }

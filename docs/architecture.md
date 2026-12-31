@@ -147,6 +147,7 @@ over color-managed exactness (ICCBased color spaces are approximated by componen
 - `Parse` accepts a `context.Context` and checks cancellation inside backend loops.
 - Hard limits cover document nesting depth, stream decompression size, content-stream
   operand counts, OOXML entry/part sizes and XLSX output size.
+- Package parts and archive entries are capped at 256 MiB each and 512 MiB per package or archive (OOXML, ODF, EPUB, ZIP); a read that exceeds a cap fails with an error matching `errors.Is(err, owl.ErrSizeCap)` from `Parse`, the `Stream*` functions and `Archive` reads, and PDF embedded-file budget rejections match `owl.ErrAttachmentLimit`.
 - The parser and PDF/filter paths are fuzzed in CI.
 
 ## Package layout

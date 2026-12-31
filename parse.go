@@ -39,31 +39,41 @@ func Parse(ctx context.Context, src *Source, opts ...Option) (*Document, error) 
 	if err := ctxErr(ctx); err != nil {
 		return nil, err // canceled context: return immediately for all formats
 	}
-
-	// Password-protected OOXML: an encrypted compound container decrypts to a
-	// plain OOXML zip whose format (docx/xlsx/pptx/xlsb) is only known after
-	// decryption, so the format sniff below runs on the plaintext.
-	if detect.IsEncryptedOOXML(data) {
-		if o.password == "" {
-			return nil, ErrPasswordRequired
-		}
-		var clear []byte
-		if clear, err = encrypt.Decrypt(data, o.password); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrPasswordRequired, err)
-		}
-		data = clear
-	}
 	return parseSniffed(ctx, src, data, o)
 }
 
-// parseSniffed sniffs the (already decrypted) payload and dispatches to the
-// format backend. Shared by Parse and recursive attachment parsing: callers
-// build their own options (with a fresh diagnostic sink and the shared
-// recursion state) and reuse the same dispatch.
+// prepareEncryptedOOXML decrypts a sealed encrypted OOXML compound container
+// with the given password. Plain payloads pass through unchanged. It returns
+// ErrPasswordRequired when the container is encrypted and no usable password
+// was provided.
+func prepareEncryptedOOXML(data []byte, password string) ([]byte, error) {
+	if !detect.IsEncryptedOOXML(data) {
+		return data, nil
+	}
+	if password == "" {
+		return nil, ErrPasswordRequired
+	}
+	clear, err := encrypt.Decrypt(data, password)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPasswordRequired, err)
+	}
+	return clear, nil
+}
+
+// parseSniffed decrypts a sealed encrypted OOXML payload if needed, sniffs the
+// plaintext, and dispatches to the format backend. Shared by Parse, ParseEntry,
+// Archive.Parse, Attachments.Parse, recursive attachment parsing and the
+// streaming entry points: callers build their own options (with a fresh
+// diagnostic sink and the shared recursion state) and reuse the same dispatch.
 func parseSniffed(ctx context.Context, src *Source, data []byte, o options) (*Document, error) {
 	if err := ctxErr(ctx); err != nil {
 		return nil, err
 	}
+	clear, err := prepareEncryptedOOXML(data, o.password)
+	if err != nil {
+		return nil, err
+	}
+	data = clear
 
 	doc := &Document{Schema: SchemaVersion, Root: 0}
 	doc.Format = Format(detect.Sniff(src.Name, data))
@@ -71,7 +81,6 @@ func parseSniffed(ctx context.Context, src *Source, data []byte, o options) (*Do
 	doc.Source = *src
 	doc.newRoot()
 
-	var err error
 	switch doc.Format {
 	case FormatText:
 		err = parseText(ctx, doc, data)

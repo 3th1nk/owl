@@ -17,7 +17,7 @@ import (
 // Shared-budget defaults for a whole parse task.
 const (
 	maxAttachmentFiles = 200       // parsed attachments per task
-	maxAttachmentBytes = 256 << 20 // cumulative expanded attachment bytes per task
+	maxAttachmentBytes = 256 << 20 // cumulative bytes of parsed attachments per task
 	attachmentGroupFmt = "attachment:%s"
 )
 
@@ -26,7 +26,7 @@ const (
 type recursionState struct {
 	depth int   // remaining recursion depth
 	files int   // parsed attachment count
-	bytes int64 // cumulative expanded attachment bytes
+	bytes int64 // cumulative bytes of parsed attachments
 }
 
 // prefixedStore namespaces a child document's media refs under the parent
@@ -62,6 +62,13 @@ func parseAttachmentDocument(ctx context.Context, doc *Document, parent NodeID, 
 	if rs == nil || len(data) == 0 {
 		return false
 	}
+	clear, derr := prepareEncryptedOOXML(data, o.password)
+	if derr != nil {
+		o.diags.add("container.attachment_failed", SeverityWarning, 0,
+			fmt.Sprintf("attachment parse failed, kept as media: %s: %v", path, derr))
+		return false
+	}
+	data = clear
 	format := Format(detect.Sniff(path, data))
 	if !supportedAttachmentFormat(format) {
 		o.diags.add("container.attachment_skipped", SeverityInfo, 0,

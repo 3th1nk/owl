@@ -200,7 +200,7 @@ owl upgrade                                  # 自更新到最新 GitHub release
 `-gfm-tables`（Markdown 简单表格输出 GFM 管道表）、`-region page:x0,y0,x1,y1`
 （pt,左上原点;只导出与该页面区域相交的内容）、`-chunk-budget` 与 `-chunk-overlap`（`-format chunks` 的检索片段预算与回看重叠;
 每块自带标题路径与源溯源,表格渲染为 GFM,`owl.SectionText` 可把命中块扩展回整节）。`-format info` 不解析正文,
-只报告格式、元数据、加密状态、页/表/片计数与附件名;`-format debug` 生成自包含的
+只报告格式、元数据、加密状态、页/表/片计数与附件清单（EML/MSG 附件与 PDF 嵌入文件的 ID、名称、MIME 与声明大小）;`owl.OpenAttachments` 提供同一清单,并通过 `Attachments.Read` / `Parse` 按 ID 访问单个附件而无需提取其余内容;`-format debug` 生成自包含的
 HTML 调试视图（页面位图叠加内容块、阅读顺序与表格网格,附诊断信息）。
 
 模型目录与推理后端可在 `$OWL_HOME/config.json`（默认 `~/.owl/config.json`，Windows 为
@@ -212,7 +212,7 @@ HTML 调试视图（页面位图叠加内容块、阅读顺序与表格网格,�
 
 | 输入 | 格式 |
 |---|---|
-| PDF | 数字版文本路径（加密 R2–R6、xref 修复、字体/CMap、Tagged 结构树、表格、多栏阅读序）；扫描页走 OCR；`StreamPDF` 逐页流式输出单页 IR 文档 |
+| PDF | 数字版文本路径（加密 R2–R6、xref 修复、字体/CMap、Tagged 结构树、表格、多栏阅读序）；扫描页走 OCR；`StreamPDF` 逐页流式输出单页 IR 文档；`OpenAttachments` 列出/按需读取 PDF 嵌入文件，`WithRecursion` 递归解析嵌入文件 |
 | Office（OOXML） | DOCX、XLSX、XLSB（公式缓存值）、PPTX；加密 OOXML 经 `-password` / `WithPassword` 解密；`StreamXLSX`（XLSX/XLSB 行流）、`StreamPPTX`（单页幻灯片 IR 文档）与 `StreamDOCX`（单块 IR 文档）流式读取 |
 | Office（旧版二进制） | DOC、XLS（BIFF5/BIFF8）、PPT（`StreamPPT` 按幻灯片、`StreamDOC` 按块、`StreamXLS` 按行流式输出）；口令保护文件经 `-password` / `WithPassword` 解密 |
 | OpenDocument | ODT、ODS、ODP；`StreamODT` 按块流式输出，`StreamODS` 按行流式输出 |
@@ -267,9 +267,7 @@ HTML 调试视图（页面位图叠加内容块、阅读顺序与表格网格,�
 
 ## 状态与边界
 
-owl 目前**处于开发中、尚未发布**。IR 带版本号（`SchemaVersion`），v1.0 前仍可能调整。
-当前边界（OCR 语种覆盖、可选模型要求、旧版 Office 缺口、PDF 导出与渲染近似等）见
-[docs/formats.md](docs/formats.md#deliberate-boundaries)。
+owl 目前**处于 1.0 前阶段**：v0.x 版本为预览版，公共 API 与带版本号的 IR（`SchemaVersion`）在版本间可能变化，v1.0 前不提供迁移说明。当前边界（OCR 语种覆盖、可选模型要求、旧版 Office 缺口、PDF 导出与渲染近似等）见 [docs/formats.md](docs/formats.md#deliberate-boundaries)。
 
 ## 文档
 

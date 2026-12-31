@@ -91,9 +91,13 @@ table), budget 500 runes / overlap 100, one lexical BM25 retriever for every str
 Measured 2026-12-31 with `tools/rag-eval -retrieval`; no embeddings or external services
 participate. Queries are deterministic excerpts/headings from the parsed blocks, so results
 compare chunking under identical content, queries and retrieval settings rather than
-absolute QA quality.
+absolute QA quality. DCG@10 is unnormalized binary-relevance DCG (each top-10 chunk
+containing all gold query tokens adds 1/log2(rank+2); queries with no matching chunk
+contribute zero) — it is not an IDCG-normalized nDCG. BM25 average chunk length is capped
+at 80 tokens by default (`-bm25-avgdl-cap`, 0 disables the cap); the cap was kept at its
+original value for comparability with these measurements.
 
-| Strategy | Chunks | Recall@5 | Recall@10 | MRR | nDCG@10 | Citation | Split | Table complete |
+| Strategy | Chunks | Recall@5 | Recall@10 | MRR | DCG@10 | Citation | Split | Table complete |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | fixed | 38,848 | 0.630 | 0.655 | 0.538 | 0.590 | 0.460 | 0.010 | 0.513 |
 | recursive | 39,139 | 0.665 | 0.705 | 0.595 | 0.649 | 0.530 | 0.000 | 0.667 |
@@ -111,7 +115,7 @@ provenance are already carried through `owl.Chunks`.
 Reproduce:
 
 ```sh
-go run ./tools/rag-eval -retrieval -budget 500 -overlap 100 -max-queries 200 <arxiv-pdfs>...
+go run ./tools/rag-eval -retrieval -budget 500 -overlap 100 -max-queries 200 -bm25-avgdl-cap 80 <arxiv-pdfs>...
 ```
 
 ## Digital PDF tables
@@ -130,7 +134,7 @@ Structure-tree tables are now merged across pages by their source `/Table` ident
 ```sh
 go run ./tools/table-digital -docx <docx-dir> -pdf <libreoffice-pdf-dir> \
   -gt gt.json -pred pred.json -report report.txt
-python3 tools/table-digital/score.py gt.json pred.json
+OMNIDOCBENCH_SRC=<OmniDocBench/src> python3 tools/table-digital/score.py gt.json pred.json
 ```
 
 ## OCR degradation and DPI (single-variable sample)

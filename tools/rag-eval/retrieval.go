@@ -506,7 +506,11 @@ type bm25Index struct {
 	avgdl  float64
 }
 
-func newBM25Index(chunks []evalChunk) *bm25Index {
+// newBM25Index builds a lexical BM25 index. avgdlCap bounds the average chunk
+// length used in length normalization (the original experiment capped it at
+// 80 tokens; pass 0 to use the true average). Exposed as -bm25-avgdl-cap so
+// long-chunk corpora can be evaluated with or without the guard.
+func newBM25Index(chunks []evalChunk, avgdlCap float64) *bm25Index {
 	df := map[string]int{}
 	total := 0
 	for i := range chunks {
@@ -522,9 +526,8 @@ func newBM25Index(chunks []evalChunk) *bm25Index {
 	avg := 1.0
 	if len(chunks) > 0 {
 		avg = float64(total) / float64(len(chunks))
-		clamp := 80.0
-		if avg > clamp {
-			avg = clamp
+		if avgdlCap > 0 && avg > avgdlCap {
+			avg = avgdlCap
 		}
 		if avg < 1 {
 			avg = 1
@@ -580,17 +583,17 @@ type retrievalResult struct {
 	recall5       float64
 	recall10      float64
 	mrr           float64
-	ndcg10        float64
+	dcg10         float64
 	citation      float64
 	split         float64
 	tableQueries  int
 	tableComplete float64
 }
 
-func evaluateRetrieval(name string, chunks []evalChunk, queries []evalQuery) retrievalResult {
-	ix := newBM25Index(chunks)
+func evaluateRetrieval(name string, chunks []evalChunk, queries []evalQuery, avgdlCap float64) retrievalResult {
+	ix := newBM25Index(chunks, avgdlCap)
 	res := retrievalResult{name: name, chunks: len(chunks), queries: len(queries)}
-	var r5, r10, mrr, ndcg, cite, split, tableComplete float64
+	var r5, r10, mrr, dcg10, cite, split, tableComplete float64
 	tableN := 0
 	for _, q := range queries {
 		top := ix.search(q.queryToks, 10)
@@ -628,7 +631,11 @@ func evaluateRetrieval(name string, chunks []evalChunk, queries []evalQuery) ret
 		}
 		if firstRank > 0 {
 			mrr += 1 / float64(firstRank)
-			ndcg += dcg
+			// DCG@10 (binary relevance, not normalized by IDCG): each relevant
+			// chunk in the top 10 adds 1/log2(rank+2); queries without a
+			// matching chunk contribute zero. Values compare chunking strategies
+			// under the same queries; they are not an IDCG-normalized nDCG.
+			dcg10 += dcg
 			if len(top) > 0 && rel[0] && len(chunks[top[0]].prov) > 0 {
 				cite++
 			}
@@ -663,7 +670,7 @@ func evaluateRetrieval(name string, chunks []evalChunk, queries []evalQuery) ret
 	}
 	n := float64(len(queries))
 	if n > 0 {
-		res.recall5, res.recall10, res.mrr, res.ndcg10 = r5/n, r10/n, mrr/n, ndcg/n
+		res.recall5, res.recall10, res.mrr, res.dcg10 = r5/n, r10/n, mrr/n, dcg10/n
 		res.citation, res.split = cite/n, split/n
 	}
 	res.tableQueries = tableN
@@ -673,7 +680,7 @@ func evaluateRetrieval(name string, chunks []evalChunk, queries []evalQuery) ret
 	return res
 }
 
-func runRetrieval(paths []string, budget, overlap, maxQueries int) error {
+func runRetrieval(paths []string, budget, overlap, maxQueries int, avgdlCap float64) error {
 	var docs []parsedDoc
 	for _, p := range paths {
 		data := mustRead(p)
@@ -704,15 +711,15 @@ func runRetrieval(paths []string, budget, overlap, maxQueries int) error {
 		{"owl-structure", structureChunks},
 	}
 	fmt.Printf("%-14s %8s %6s %7s %7s %7s %7s %7s %7s %8s\n",
-		"strategy", "chunks", "R@5", "R@10", "MRR", "nDCG@10", "Citation", "Split", "TableQ", "TableCmp")
+		"strategy", "chunks", "R@5", "R@10", "MRR", "DCG@10", "Citation", "Split", "TableQ", "TableCmp")
 	for _, st := range strategies {
 		var chunks []evalChunk
 		for _, pd := range docs {
 			chunks = append(chunks, st.fn(pd.doc, pd.path, budget, overlap)...)
 		}
-		res := evaluateRetrieval(st.name, chunks, queries)
+		res := evaluateRetrieval(st.name, chunks, queries, avgdlCap)
 		fmt.Printf("%-14s %8d %6.3f %7.3f %7.3f %7.3f %7.3f %7.3f %7d %8.3f\n",
-			res.name, res.chunks, res.recall5, res.recall10, res.mrr, res.ndcg10,
+			res.name, res.chunks, res.recall5, res.recall10, res.mrr, res.dcg10,
 			res.citation, res.split, res.tableQueries, res.tableComplete)
 	}
 	return nil

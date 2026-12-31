@@ -95,7 +95,7 @@ func TestGenerateAndEvaluateRetrieval(t *testing.T) {
 	for _, pd := range docs {
 		chunks = append(chunks, structureChunks(pd.doc, pd.path, 200, 0)...)
 	}
-	res := evaluateRetrieval("owl", chunks, queries)
+	res := evaluateRetrieval("owl", chunks, queries, 80)
 	if res.recall10 == 0 {
 		t.Errorf("retrieval recalled nothing: %+v", res)
 	}

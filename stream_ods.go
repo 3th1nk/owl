@@ -119,6 +119,9 @@ func StreamODS(ctx context.Context, src *Source, yield func(ODSRow) error, opts 
 			if cerr := ctxErr(ctx); cerr != nil {
 				return cerr
 			}
+			if isStreamSizeCapError(err) {
+				return err
+			}
 			return nil // tolerate truncation like ParseTreeCtx
 		}
 		switch t := tok.(type) {
@@ -129,6 +132,9 @@ func StreamODS(ctx context.Context, src *Source, yield func(ODSRow) error, opts 
 				if err := skipXMLSubtreeCtx(ctx, dec); err != nil {
 					if cerr := ctxErr(ctx); cerr != nil {
 						return cerr
+					}
+					if isStreamSizeCapError(err) {
+						return err
 					}
 					return nil // tolerate truncation
 				}
@@ -149,6 +155,9 @@ func streamODSTable(ctx context.Context, dec *xml.Decoder, start xml.StartElemen
 		if err := skipXMLSubtreeCtx(ctx, dec); err != nil {
 			if cerr := ctxErr(ctx); cerr != nil {
 				return cerr
+			}
+			if isStreamSizeCapError(err) {
+				return err
 			}
 			return nil // tolerate truncation
 		}
@@ -201,6 +210,9 @@ func streamODSTable(ctx context.Context, dec *xml.Decoder, start xml.StartElemen
 			if cerr := ctxErr(ctx); cerr != nil {
 				return cerr
 			}
+			if isStreamSizeCapError(err) {
+				return err
+			}
 			break // tolerate truncation
 		}
 		switch t := tok.(type) {
@@ -213,6 +225,9 @@ func streamODSTable(ctx context.Context, dec *xml.Decoder, start xml.StartElemen
 				if readErr != nil {
 					if cerr := ctxErr(ctx); cerr != nil {
 						return cerr
+					}
+					if isStreamSizeCapError(readErr) {
+						return readErr
 					}
 				}
 				cells := op.odfParseTableRow(rowNode, headers[len(headers)-1])
@@ -249,6 +264,9 @@ func streamODSTable(ctx context.Context, dec *xml.Decoder, start xml.StartElemen
 				if err := skipXMLSubtreeCtx(ctx, dec); err != nil {
 					if cerr := ctxErr(ctx); cerr != nil {
 						return cerr
+					}
+					if isStreamSizeCapError(err) {
+						return err
 					}
 					return nil // tolerate truncation
 				}

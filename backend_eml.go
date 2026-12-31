@@ -63,27 +63,18 @@ func parseEML(ctx context.Context, doc *Document, data []byte, o parseOptions) e
 		body = htmlParts[0]
 	}
 
-	var atts []*mimeEntity
-	collectEMLAttachments(ent, &atts)
-	for i, e := range atts {
-		name := e.Filename
-		if name == "" {
-			if e.MediaType == "message/rfc822" {
-				name = fmt.Sprintf("attached-%d.eml", i+1)
-			} else {
-				name = fmt.Sprintf("attachment-%d.bin", i+1)
-			}
-		}
-		m := Media{Name: name, MIMEType: e.MediaType}
+	for i, att := range emlAttachmentList(ent) {
+		name := att.name
+		m := Media{Name: name, MIMEType: att.mime}
 		// Attachment bytes are in hand regardless of a store: derive the
 		// metadata here (storeMedia only fills it when it writes).
-		if len(e.Body) > 0 {
-			sum := sha256.Sum256(e.Body)
+		if len(att.body) > 0 {
+			sum := sha256.Sum256(att.body)
 			m.SHA256 = hex.EncodeToString(sum[:])
-			m.Size = int64(len(e.Body))
+			m.Size = int64(len(att.body))
 		}
 		ref := fmt.Sprintf("eml-attachment-%d/%s", i+1, emlRefName(name))
-		storeMedia(ctx, o.store, &m, ref, e.Body)
+		storeMedia(ctx, o.store, &m, ref, att.body)
 		idx := len(doc.Media)
 		doc.Media = append(doc.Media, m)
 
@@ -99,7 +90,7 @@ func parseEML(ctx context.Context, doc *Document, data []byte, o parseOptions) e
 
 		// Opt-in recursion: supported attachments fold in as content subtrees
 		// behind the attachment node.
-		parseAttachmentDocument(ctx, doc, doc.Root, name, e.Body, o)
+		parseAttachmentDocument(ctx, doc, doc.Root, name, att.body, o)
 	}
 
 	if len(htmlParts) > 0 {
@@ -233,6 +224,34 @@ func collectEMLAttachments(e *mimeEntity, atts *[]*mimeEntity) {
 	for _, c := range e.Parts {
 		collectEMLAttachments(c, atts)
 	}
+}
+
+// emlAttachment is one attachment payload with its display name and MIME type.
+type emlAttachment struct {
+	name string
+	mime string
+	body []byte
+}
+
+// emlAttachmentList resolves the ordered attachment list (names follow
+// parseEML's fallbacks: attached-N.eml for messages, attachment-N.bin
+// otherwise).
+func emlAttachmentList(ent *mimeEntity) []emlAttachment {
+	var atts []*mimeEntity
+	collectEMLAttachments(ent, &atts)
+	out := make([]emlAttachment, 0, len(atts))
+	for i, e := range atts {
+		name := e.Filename
+		if name == "" {
+			if e.MediaType == "message/rfc822" {
+				name = fmt.Sprintf("attached-%d.eml", i+1)
+			} else {
+				name = fmt.Sprintf("attachment-%d.bin", i+1)
+			}
+		}
+		out = append(out, emlAttachment{name: name, mime: e.MediaType, body: e.Body})
+	}
+	return out
 }
 
 // emlRefName sanitizes a file name into a nominal in-package media reference

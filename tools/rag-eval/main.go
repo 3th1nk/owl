@@ -38,8 +38,9 @@ func main() {
 	overlap := flag.Int("overlap", 0, "chunk overlap passed to owl.Chunks")
 	retrieval := flag.Bool("retrieval", false, "run offline BM25 retrieval experiment comparing fixed/recursive/heading/owl-structure chunking")
 	maxQueries := flag.Int("max-queries", 200, "retrieval mode: cap on auto-generated queries")
+	avgdlCap := flag.Float64("bm25-avgdl-cap", 80, "retrieval mode: cap on BM25 average chunk length in tokens (0 disables the cap)")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: rag-eval [-budget N] [-overlap N] [-retrieval [-max-queries N]] <file>...\n")
+		fmt.Fprintf(os.Stderr, "usage: rag-eval [-budget N] [-overlap N] [-retrieval [-max-queries N] [-bm25-avgdl-cap N]] <file>...\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -48,7 +49,7 @@ func main() {
 		os.Exit(2)
 	}
 	if *retrieval {
-		if err := runRetrieval(flag.Args(), *budget, *overlap, *maxQueries); err != nil {
+		if err := runRetrieval(flag.Args(), *budget, *overlap, *maxQueries, *avgdlCap); err != nil {
 			fmt.Fprintf(os.Stderr, "rag-eval: %v\n", err)
 			os.Exit(1)
 		}

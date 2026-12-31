@@ -188,7 +188,7 @@ func (a *Archive) readEntry(ctx context.Context, id int) (string, []byte, error)
 	a.mu.Lock()
 	if a.read >= zipArchiveReadCap {
 		a.mu.Unlock()
-		return "", nil, fmt.Errorf("zip: archive read cap exceeded (%d bytes)", zipArchiveReadCap)
+		return "", nil, fmt.Errorf("%w: archive read cap exceeded (%d bytes)", ErrSizeCap, zipArchiveReadCap)
 	}
 	a.mu.Unlock()
 	name, payload, err := a.reader.ReadEntry(id, zipEntryReadCap)
@@ -201,7 +201,7 @@ func (a *Archive) readEntry(ctx context.Context, id int) (string, []byte, error)
 	a.mu.Lock()
 	if a.read+int64(len(payload)) > zipArchiveReadCap {
 		a.mu.Unlock()
-		return "", nil, fmt.Errorf("zip: archive read cap exceeded (%d bytes)", zipArchiveReadCap)
+		return "", nil, fmt.Errorf("%w: archive read cap exceeded (%d bytes)", ErrSizeCap, zipArchiveReadCap)
 	}
 	a.read += int64(len(payload))
 	a.mu.Unlock()

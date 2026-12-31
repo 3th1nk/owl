@@ -24,8 +24,15 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format, st
 		return fmt.Errorf("odf: read content.xml: %w", err)
 	}
 	contentTree, err := ooxml.ParseTreeCtx(ctx, decodeXMLCharset(contentData))
-	if err != nil && contentTree == nil {
-		return fmt.Errorf("odf: parse content.xml: %w", err)
+	if err != nil {
+		if contentTree == nil {
+			return fmt.Errorf("odf: parse content.xml: %w", err)
+		}
+		doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
+			Code:     "odf.truncated",
+			Severity: SeverityWarning,
+			Message:  "content.xml truncated; projection may be incomplete",
+		})
 	}
 	// A cancel that lands during the parse may have produced a partial tree:
 	// report it instead of projecting truncated content.

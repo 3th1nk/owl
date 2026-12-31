@@ -14,7 +14,6 @@ import (
 
 	"github.com/3th1nk/owl/internal/detect"
 	"github.com/3th1nk/owl/internal/ooxml"
-	"github.com/3th1nk/owl/internal/ooxml/encrypt"
 	"github.com/3th1nk/owl/internal/ooxml/xlsx"
 )
 
@@ -73,15 +72,9 @@ func streamXLSXWithHooks(ctx context.Context, src *Source, yield func(XLSXRow) e
 	if err := ctxErr(ctx); err != nil {
 		return err
 	}
-	if detect.IsEncryptedOOXML(data) {
-		if o.password == "" {
-			return ErrPasswordRequired
-		}
-		var clear []byte
-		if clear, err = encrypt.Decrypt(data, o.password); err != nil {
-			return fmt.Errorf("%w: %v", ErrPasswordRequired, err)
-		}
-		data = clear
+	data, err = prepareEncryptedOOXML(data, o.password)
+	if err != nil {
+		return err
 	}
 	format := Format(detect.Sniff(src.Name, data))
 	if format != FormatXLSX && format != FormatXLSB {

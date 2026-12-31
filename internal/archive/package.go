@@ -15,9 +15,18 @@ import (
 	"io"
 	"path"
 	"strings"
+
+	"github.com/3th1nk/owl/internal/sizecap"
 )
 
-// Package is a path-keyed zip document package.
+// ErrEntryTooLarge marks reads rejected because an entry exceeded maxPart or
+// the remaining maxTotal budget. Streaming callers must propagate this error
+// instead of treating it as XML truncation.
+var ErrEntryTooLarge = fmt.Errorf("%w (zip entry)", sizecap.Err)
+
+// Package is a path-keyed zip document package. It is not safe for concurrent
+// use: the cumulative read budget field (read) is updated without
+// synchronization.
 type Package struct {
 	files    map[string]*zip.File
 	lower    map[string]string
@@ -104,7 +113,7 @@ func (z *Package) Read(name string) ([]byte, error) {
 		return nil, fmt.Errorf("zip: read entry %s: %w", name, err)
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("zip: entry exceeds size cap: %s", name)
+		return nil, fmt.Errorf("%w: %s", ErrEntryTooLarge, name)
 	}
 	z.read += int64(len(data))
 	return data, nil
@@ -151,7 +160,7 @@ func (s *entryStream) Read(p []byte) (int, error) {
 		for {
 			n, err := s.rc.Read(probe[:])
 			if n > 0 {
-				return 0, fmt.Errorf("zip: entry exceeds size cap: %s", s.name)
+				return 0, fmt.Errorf("%w: %s", ErrEntryTooLarge, s.name)
 			}
 			if err == io.EOF {
 				return 0, io.EOF

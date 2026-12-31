@@ -12,7 +12,14 @@ import (
 	"io"
 	"path"
 	"strings"
+
+	"github.com/3th1nk/owl/internal/sizecap"
 )
+
+// ErrSizeCap marks reads rejected because a part exceeded MaxPart or the
+// remaining MaxTotal budget. Streaming callers must propagate this error
+// instead of treating it as XML truncation.
+var ErrSizeCap = fmt.Errorf("%w (ooxml part)", sizecap.Err)
 
 // Limits caps resource usage to prevent exhaustion.
 type Limits struct {
@@ -28,6 +35,8 @@ func DefaultLimits() Limits {
 
 // Package is an opened OPC package. Part names are compared per the OPC
 // convention: `\` treated as `/`, leading `/` stripped, ASCII case-insensitive.
+// It is not safe for concurrent use: the cumulative read budget fields
+// (read, streamCharged) are updated without synchronization.
 type Package struct {
 	files         map[string]*zip.File
 	names         []string // actual spellings in the package, in files insertion order
@@ -114,7 +123,7 @@ func (p *Package) Part(name string) ([]byte, error) {
 		return nil, fmt.Errorf("ooxml: read part %s: %w", name, err)
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("ooxml: part exceeds size cap: %s", name)
+		return nil, fmt.Errorf("%w: %s", ErrSizeCap, name)
 	}
 	p.read += int64(len(data))
 	return data, nil
@@ -177,7 +186,7 @@ func (s *partStream) Read(p []byte) (int, error) {
 		for {
 			n, err := s.rc.Read(probe[:])
 			if n > 0 {
-				return 0, fmt.Errorf("ooxml: part exceeds size cap: %s", s.name)
+				return 0, fmt.Errorf("%w: %s", ErrSizeCap, s.name)
 			}
 			if err == io.EOF {
 				return 0, io.EOF
@@ -204,7 +213,7 @@ func (s *partStream) Read(p []byte) (int, error) {
 			if s.charge {
 				s.p.read += int64(allowed)
 			}
-			return allowed, fmt.Errorf("ooxml: part exceeds size cap: %s", s.name)
+			return allowed, fmt.Errorf("%w: %s", ErrSizeCap, s.name)
 		}
 		s.read += int64(n)
 		if s.charge {

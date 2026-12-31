@@ -3,6 +3,7 @@ package ooxml
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -146,8 +147,8 @@ func TestOpenPartStreams(t *testing.T) {
 	}
 	_, err = io.ReadAll(rc)
 	rc.Close()
-	if err == nil || !strings.Contains(err.Error(), "exceeds size cap") {
-		t.Fatalf("over-cap OpenPart error = %v, want a size cap error", err)
+	if err == nil || !errors.Is(err, ErrSizeCap) || !strings.Contains(err.Error(), "exceeds size cap") {
+		t.Fatalf("over-cap OpenPart error = %v, want ErrSizeCap", err)
 	}
 	if _, err := p3.OpenPart("missing.xml"); err == nil || !strings.Contains(err.Error(), "part not found") {
 		t.Fatalf("missing OpenPart error = %v", err)

@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -67,5 +68,90 @@ func TestParseEncryptedNoPassword(t *testing.T) {
 	}
 	if _, err := Parse(t.Context(), NewSource("encrypted.xlsx", bytes.NewReader(enc)), WithPassword("wrong")); !errors.Is(err, ErrPasswordRequired) {
 		t.Fatalf("wrong password error = %v", err)
+	}
+}
+
+// TestEncryptedOOXMLNestedEntryPoints: encrypted OOXML payloads decrypt in
+// every entry point that shares parseSniffed (ParseEntry, Archive.Parse,
+// Attachments.Parse and recursive attachments), not only Parse.
+func TestEncryptedOOXMLNestedEntryPoints(t *testing.T) {
+	enc := encFixture(t, "example_password.xlsx")
+	plain, err := Parse(t.Context(), NewSource("plain.xlsx", bytes.NewReader(encFixture(t, "example.xlsx"))))
+	if err != nil {
+		t.Fatalf("Parse plaintext: %v", err)
+	}
+	plainText := strings.TrimSpace(Text(plain))
+	if plainText == "" {
+		t.Fatal("plaintext fixture has no text")
+	}
+	zipData := buildZIP(t, map[string][]byte{"secret.xlsx": enc})
+
+	// ParseEntry and Archive.Parse: missing password, then with password.
+	if _, err := ParseEntry(t.Context(), NewSource("a.zip", bytes.NewReader(zipData)), 1); !errors.Is(err, ErrPasswordRequired) {
+		t.Fatalf("ParseEntry missing password = %v", err)
+	}
+	doc, err := ParseEntry(t.Context(), NewSource("a.zip", bytes.NewReader(zipData)), 1, WithPassword(encPassword))
+	if err != nil {
+		t.Fatalf("ParseEntry with password: %v", err)
+	}
+	if doc.Format != FormatXLSX || !strings.Contains(Text(doc), plainText) {
+		t.Fatalf("ParseEntry encrypted entry: format=%v text mismatch", doc.Format)
+	}
+	arch, err := OpenArchive(t.Context(), NewSource("a.zip", bytes.NewReader(zipData)))
+	if err != nil {
+		t.Fatalf("OpenArchive: %v", err)
+	}
+	if _, err := arch.Parse(t.Context(), 1); !errors.Is(err, ErrPasswordRequired) {
+		t.Fatalf("Archive.Parse missing password = %v", err)
+	}
+	doc, err = arch.Parse(t.Context(), 1, WithPassword(encPassword))
+	if err != nil || doc.Format != FormatXLSX || !strings.Contains(Text(doc), plainText) {
+		t.Fatalf("Archive.Parse encrypted entry: doc=%v err=%v", doc, err)
+	}
+
+	// Attachments.Parse from EML and PDF containers.
+	for _, container := range []struct {
+		name string
+		raw  []byte
+	}{
+		{"mail.eml", buildEMLWithAttachments(t, map[string][]byte{"secret.xlsx": enc})},
+		{"embedded.pdf", buildEmbeddedPDF(t, "secret.xlsx", enc)},
+	} {
+		atts, err := OpenAttachments(t.Context(), NewSource(container.name, bytes.NewReader(container.raw)))
+		if err != nil {
+			t.Fatalf("OpenAttachments %s: %v", container.name, err)
+		}
+		if _, err := atts.Parse(t.Context(), 1); !errors.Is(err, ErrPasswordRequired) {
+			t.Fatalf("%s Parse missing password = %v", container.name, err)
+		}
+		doc, err := atts.Parse(t.Context(), 1, WithPassword(encPassword))
+		if err != nil {
+			t.Fatalf("%s Parse with password: %v", container.name, err)
+		}
+		if doc.Format != FormatXLSX || !strings.Contains(Text(doc), plainText) {
+			t.Fatalf("%s encrypted attachment: format=%v text mismatch", container.name, doc.Format)
+		}
+	}
+
+	// Recursive attachment parsing decrypts before sniffing too.
+	rec, err := Parse(t.Context(), NewSource("a.zip", bytes.NewReader(zipData)), WithRecursion(1), WithPassword(encPassword))
+	if err != nil {
+		t.Fatalf("Parse recursive encrypted zip: %v", err)
+	}
+	if !strings.Contains(Text(rec), plainText) {
+		t.Fatal("recursive encrypted xlsx attachment text missing")
+	}
+	noPw, err := Parse(t.Context(), NewSource("a.zip", bytes.NewReader(zipData)), WithRecursion(1))
+	if err != nil {
+		t.Fatalf("Parse recursive encrypted zip without password: %v", err)
+	}
+	var failed bool
+	for _, d := range noPw.Diagnostics {
+		if d.Code == "container.attachment_failed" && strings.Contains(d.Message, "password") {
+			failed = true
+		}
+	}
+	if !failed {
+		t.Fatalf("recursive encrypted attachment without password should diagnose attachment_failed, got %+v", noPw.Diagnostics)
 	}
 }

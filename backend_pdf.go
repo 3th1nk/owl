@@ -152,6 +152,13 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	// Figure/table caption association: picture captions (when WithPDFMedia
 	// produced picture nodes) and table titles (always on; metadata only, body flow unchanged).
 	associateCaptions(doc)
+	// Opt-in recursion: embedded files (/Names/EmbeddedFiles) surface as
+	// attachment nodes and fold their parsed content into the document.
+	if opts.recursion != nil {
+		if err := projectPDFAttachments(ctx, doc, pdf, opts); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
