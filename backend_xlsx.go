@@ -52,13 +52,21 @@ func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 			sh, err = xlsx.ReadBinarySheet(ctx, pkg, entry, shared, styles, &remaining)
 			if err != nil {
 				// Same partial-workbook behavior as the XML reader: a single
-				// sheet failure skips the sheet.
+				// sheet failure skips the sheet — but cancellation is not a
+				// sheet failure and must abort the parse.
+				if cerr := ctxErr(ctx); cerr != nil {
+					return cerr
+				}
 				continue
 			}
 		} else {
-			sh, err = xlsx.ReadSheet(pkg, entry, shared, styles)
+			sh, err = xlsx.ReadSheet(ctx, pkg, entry, shared, styles)
 			if err != nil {
-				// Keep the existing XML reader's partial-workbook behavior.
+				// Keep the existing XML reader's partial-workbook behavior;
+				// cancellation is not a sheet failure and must abort.
+				if cerr := ctxErr(ctx); cerr != nil {
+					return cerr
+				}
 				continue
 			}
 		}
@@ -105,7 +113,10 @@ func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 		table := doc.Node(tableID)
 		table.Layer = LayerBody
 		table.Type = LabelTable
-		td := buildSheetTable(sh, styles)
+		td, err := buildSheetTable(ctx, sh, styles)
+		if err != nil {
+			return err
+		}
 		table.Table = td
 		// Provenance: sheet name plus the covered cell range (the whole grid;
 		// per-cell coordinates stay in Cell.Row/Column). An empty grid still
@@ -224,7 +235,7 @@ func mustPart(pkg *ooxml.Package, name string) []byte {
 // buildSheetTable converts a worksheet to table data: pads sparse columns, fills
 // cell font styles, applies merge spans, and marks headers (including explicit
 // header rows from independent table parts).
-func buildSheetTable(sh *xlsx.Sheet, styles *xlsx.Styles) *TableData {
+func buildSheetTable(ctx context.Context, sh *xlsx.Sheet, styles *xlsx.Styles) (*TableData, error) {
 	td := &TableData{}
 	styleCache := map[*xlsx.FontStyle]*Style{}
 
@@ -235,6 +246,13 @@ func buildSheetTable(sh *xlsx.Sheet, styles *xlsx.Styles) *TableData {
 	// row indices diverge; merges are translated through the same mapping.
 	rowIndexByNum := make(map[int]int, len(sh.Rows))
 	for j, row := range sh.Rows {
+		if ctx != nil {
+			if j&4095 == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
+		}
 		rowIndexByNum[row.Index] = j
 		width := len(row.Cells)
 		for _, c := range row.Cells {
@@ -321,7 +339,7 @@ func buildSheetTable(sh *xlsx.Sheet, styles *xlsx.Styles) *TableData {
 	markHeaderRowUnless(td, func(j int) bool { return valueCols[j+1] })
 	applyTablePartHeaders(td, sh)
 	applyMerges(td, sh.Merges, rowIndexByNum)
-	return td
+	return td, nil
 }
 
 // applyTablePartHeaders marks explicit header cells from independent table part

@@ -18,7 +18,7 @@ func charDoc(t *testing.T, document string) *Document {
 <w:style w:type="character" w:styleId="StrongEmph"><w:basedOn w:val="Strong"/><w:rPr><w:i/></w:rPr></w:style>
 </styles>`,
 	})
-	doc, _, err := Read(p)
+	doc, _, err := Read(nil, p)
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}

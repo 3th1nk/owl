@@ -114,7 +114,7 @@ func TestReadSheetCells(t *testing.T) {
 	shared := SharedStrings(p)
 	styles := ParseStyles(mustPartForTest(p, "xl/styles.xml"), wb.Date1904)
 
-	sh, err := ReadSheet(p, wb.Sheets[0], shared, styles)
+	sh, err := ReadSheet(nil, p, wb.Sheets[0], shared, styles)
 	if err != nil {
 		t.Fatalf("ReadSheet: %v", err)
 	}
@@ -150,7 +150,7 @@ func TestReadSheetNumberFormats(t *testing.T) {
 	shared := SharedStrings(p)
 	styles := ParseStyles(mustPartForTest(p, "xl/styles.xml"), wb.Date1904)
 
-	sh, err := ReadSheet(p, wb.Sheets[1], shared, styles)
+	sh, err := ReadSheet(nil, p, wb.Sheets[1], shared, styles)
 	if err != nil {
 		t.Fatalf("ReadSheet: %v", err)
 	}
@@ -232,7 +232,7 @@ func TestReadSheetManyFormulaCells(t *testing.T) {
 		t.Fatalf("Read workbook: %v", err)
 	}
 
-	sh, err := ReadSheet(p, wb.Sheets[0], nil, nil)
+	sh, err := ReadSheet(nil, p, wb.Sheets[0], nil, nil)
 	if err != nil {
 		t.Fatalf("ReadSheet: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestReadSheetInlineRichRuns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read workbook: %v", err)
 	}
-	sh, err := ReadSheet(p, wb.Sheets[0], nil, nil)
+	sh, err := ReadSheet(nil, p, wb.Sheets[0], nil, nil)
 	if err != nil {
 		t.Fatalf("ReadSheet: %v", err)
 	}

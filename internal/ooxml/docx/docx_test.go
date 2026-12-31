@@ -108,7 +108,7 @@ func TestStylesHeadingLevels(t *testing.T) {
 
 func TestReadDocumentBlocks(t *testing.T) {
 	p := testPackage(t)
-	dx, styles, err := Read(p)
+	dx, styles, err := Read(nil, p)
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestReadDocumentBlocks(t *testing.T) {
 }
 
 func TestReadDocumentRevisions(t *testing.T) {
-	dx, _, err := Read(buildDocx(t, map[string]string{
+	dx, _, err := Read(nil, buildDocx(t, map[string]string{
 		"_rels/.rels":       relsXML,
 		"word/document.xml": revisionXML,
 	}))
@@ -221,7 +221,7 @@ func TestTextBoxParagraphs(t *testing.T) {
 <w:p><w:r><w:drawing><wps:txbx><w:txbxContent><w:p><w:r><w:t>Drawing-only text box</w:t></w:r></w:p></w:txbxContent></wps:txbx></w:drawing></w:r></w:p>
 <w:tbl><w:tr><w:tc><w:p><w:r><w:t>In cell</w:t></w:r><w:pict><v:textbox><w:txbxContent><w:p><w:r><w:t>Cell text box</w:t></w:r></w:p></w:txbxContent></v:textbox></pict></w:r></w:p></w:tc></w:tr></w:tbl>
 </w:body></w:document>`
-	dx, _, err := Read(buildDocx(t, map[string]string{
+	dx, _, err := Read(nil, buildDocx(t, map[string]string{
 		"_rels/.rels":       relsXML,
 		"word/document.xml": body,
 	}))

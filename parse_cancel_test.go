@@ -1,0 +1,137 @@
+package owl
+
+// Context-cancellation responsiveness on the two paths the milestone-B Linux
+// baseline caught: the XML XLSX reader ignored cancellation entirely (a 1M-row
+// sheet ran to completion and returned success), and the DOCX reader only
+// checked context after the full XML tree build (17.6 s latency on a 2 s
+// cancel). Both tests compare a cancelled run against the full-parse
+// duration, so the assertions hold at any machine speed.
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// buildWideXLSX assembles a single-sheet XLSX with rows rows of five cells
+// (the same shape tools/perf-bench generates).
+func buildWideXLSX(t *testing.T, rows int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	part := func(name, body string) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatalf("zip write %s: %v", name, err)
+		}
+	}
+	part("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`)
+	part("_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+	part("xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>`)
+	part("xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+	sw, err := zw.Create("xl/worksheets/sheet1.xml")
+	if err != nil {
+		t.Fatalf("zip create sheet: %v", err)
+	}
+	sw.Write([]byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`))
+	var sb strings.Builder
+	for i := 1; i <= rows; i++ {
+		fmt.Fprintf(&sb, `<row r="%d"><c r="A%d" t="inlineStr"><is><t>row-%d</t></is></c><c r="B%d"><v>%d</v></c><c r="C%d"><v>%d</v></c><c r="D%d"><v>%d</v></c><c r="E%d"><v>%d</v></c></row>`,
+			i, i, i, i, i*2, i, i*3, i, i*4, i, i)
+		if sb.Len() > 1<<20 {
+			sw.Write([]byte(sb.String()))
+			sb.Reset()
+		}
+	}
+	sw.Write([]byte(sb.String()))
+	sw.Write([]byte(`</sheetData></worksheet>`))
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// buildWideDOCX assembles a minimal DOCX with paras body paragraphs.
+func buildWideDOCX(t *testing.T, paras int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	part := func(name, body string) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatalf("zip write %s: %v", name, err)
+		}
+	}
+	part("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`)
+	part("_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`)
+	dw, err := zw.Create("word/document.xml")
+	if err != nil {
+		t.Fatalf("zip create document: %v", err)
+	}
+	dw.Write([]byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>`))
+	var sb strings.Builder
+	for i := 0; i < paras; i++ {
+		sb.WriteString(`<w:p><w:r><w:t>benchmark resource baseline measurement paragraph body text</w:t></w:r></w:p>`)
+		if sb.Len() > 1<<20 {
+			dw.Write([]byte(sb.String()))
+			sb.Reset()
+		}
+	}
+	dw.Write([]byte(sb.String()))
+	dw.Write([]byte(`</w:body></w:document>`))
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// assertCancelResponsive: a cancel timer at a quarter of the full-parse
+// duration must abort with context.Canceled and return well before the
+// uncancelled parse would have finished.
+func assertCancelResponsive(t *testing.T, name string, data []byte) {
+	t.Helper()
+	t0 := time.Now()
+	if _, err := Parse(t.Context(), NewSource(name, bytes.NewReader(data))); err != nil {
+		t.Fatalf("full parse: %v", err)
+	}
+	full := time.Since(t0)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	timer := time.AfterFunc(full/4, cancel)
+	t1 := time.Now()
+	_, err := Parse(ctx, NewSource(name, bytes.NewReader(data)))
+	timer.Stop()
+	elapsed := time.Since(t1)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled parse completed successfully (latency %v of full %v); cancellation not observed", elapsed, full)
+	}
+	if elapsed > full/2 {
+		t.Errorf("cancel returned after %v (full parse %v); checkpoints too coarse", elapsed, full)
+	}
+}
+
+func TestParseXLSXCancelResponsive(t *testing.T) {
+	if testing.Short() {
+		t.Skip("large-fixture cancellation test")
+	}
+	assertCancelResponsive(t, "wide.xlsx", buildWideXLSX(t, 200000))
+}
+
+func TestParseDOCXCancelResponsive(t *testing.T) {
+	if testing.Short() {
+		t.Skip("large-fixture cancellation test")
+	}
+	assertCancelResponsive(t, "wide.docx", buildWideDOCX(t, 150000))
+}

@@ -52,9 +52,9 @@ existing workflows before expanding the public API.
   RSS, allocations, GC cycles, time to first result, throughput and cancellation
   latency. Separate OCR model startup from reuse. (First Linux baseline
   published 2026-12-31 via `tools/perf-bench`, see docs/benchmarks.md; it
-  surfaced two cancellation defects — XLSX ignores context entirely, DOCX
-  aborts with coarse granularity — recorded there as the before-baseline for a
-  fix batch.)
+  surfaced two cancellation defects — XLSX ignored context entirely, DOCX
+  aborted with coarse granularity — fixed the same day with measured after
+  numbers in docs/benchmarks.md.)
 - Use memory profiles to prioritize incremental XLSX row or PDF page processing.
   JSONL supports sequential consumption while parsing still reads the input
   in full. Compare incremental output with whole-document results and document

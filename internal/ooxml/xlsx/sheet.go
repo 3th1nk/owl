@@ -2,6 +2,7 @@ package xlsx
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"fmt"
 	"strconv"
@@ -64,8 +65,10 @@ type Row struct {
 }
 
 // ReadSheet reads a worksheet: streams worksheet XML, keeping declared row and
-// cell indices.
-func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []SharedString, styles *Styles) (*Sheet, error) {
+// cell indices. ctx may be nil; when set, the hyperlink pre-pass and the main
+// token loop poll it periodically so cancellation stays responsive on
+// million-row sheets.
+func ReadSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared []SharedString, styles *Styles) (*Sheet, error) {
 	data, err := p.Part(entry.Path)
 	if err != nil {
 		return nil, fmt.Errorf("xlsx: %w", err)
@@ -112,9 +115,17 @@ func ReadSheet(p *ooxml.Package, entry *SheetEntry, shared []SharedString, style
 		row = Row{}
 	}
 
-	hyper := hyperlinks(data, p, entry.Path)
+	hyper := hyperlinks(ctx, data, p, entry.Path)
 	var tablePartIDs []string
+	tokens := 0
 	err = ooxml.DecodeXMLTokenize(data, func(_ *xml.Decoder, tok xml.Token) error {
+		if ctx != nil {
+			if tokens++; tokens&8191 == 0 {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+			}
+		}
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
@@ -237,14 +248,23 @@ func refKey(col, row int) string {
 }
 
 // hyperlinks parses the worksheet's /hyperlinks (ref -> URL); r:id is resolved
-// to an external target via the sheet's own rels.
-func hyperlinks(data []byte, p *ooxml.Package, sheetPath string) map[string]string {
+// to an external target via the sheet's own rels. ctx may be nil; when set it
+// is polled periodically (the pre-pass scans the full sheet bytes).
+func hyperlinks(ctx context.Context, data []byte, p *ooxml.Package, sheetPath string) map[string]string {
 	if !bytes.Contains(data, []byte("<hyperlink")) {
 		return nil
 	}
 	rels := p.RelsOf(sheetPath)
 	out := map[string]string{}
+	tokens := 0
 	_ = ooxml.DecodeXMLTokenize(data, func(_ *xml.Decoder, tok xml.Token) error {
+		if ctx != nil {
+			if tokens++; tokens&8191 == 0 {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+			}
+		}
 		se, ok := tok.(xml.StartElement)
 		if !ok || se.Name.Local != "hyperlink" {
 			return nil

@@ -16,7 +16,7 @@ func parseDOCX(ctx context.Context, doc *Document, data []byte, opts parseOption
 	if err != nil {
 		return err
 	}
-	dx, styles, err := docx.Read(pkg)
+	dx, styles, err := docx.Read(ctx, pkg)
 	if err != nil {
 		return err
 	}

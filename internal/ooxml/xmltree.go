@@ -1,6 +1,7 @@
 package ooxml
 
 import (
+	"context"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -35,12 +36,33 @@ type TreeNodeContent struct {
 // Empty input returns an empty node; on parse abort it returns the parsed
 // partial tree along with the error.
 func ParseTree(data []byte) (*TreeNode, error) {
+	return ParseTreeCtx(nil, data)
+}
+
+// parseTreeCtxInterval is how often (in tokens) ParseTreeCtx polls ctx — one
+// increment + masked compare per token otherwise, so cancellation latency
+// stays far below a second on document-scale parts.
+const parseTreeCtxInterval = 8192
+
+// ParseTreeCtx is ParseTree with cooperative cancellation: ctx may be nil
+// (no polling). The tree build dominates large OOXML parts' parse time, so
+// this is where context cancellation becomes responsive for DOCX-class
+// formats.
+func ParseTreeCtx(ctx context.Context, data []byte) (*TreeNode, error) {
 	dec := xml.NewDecoder(strings.NewReader(string(data)))
 	dec.Strict = false
 	sentinel := &TreeNode{}
 	root := sentinel
 	cur := sentinel
+	tokens := 0
 	for {
+		if ctx != nil {
+			if tokens++; tokens&parseTreeCtxInterval == 0 {
+				if err := ctx.Err(); err != nil {
+					return root, fmt.Errorf("ooxml: xml parse aborted: %w", err)
+				}
+			}
+		}
 		tok, err := dec.Token()
 		if err != nil {
 			if err == io.EOF {

@@ -1,6 +1,7 @@
 package docx
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -62,6 +63,8 @@ type Block struct {
 type docReader struct {
 	num    *Numbering
 	styles *Styles
+	ctx    context.Context // nil = no cancellation polling
+	ticks  int
 }
 
 // Document is the parsed result of document.xml.
@@ -74,8 +77,10 @@ type Document struct {
 }
 
 // Read parses the DOCX main part: block-level elements (w:p/w:tbl, descending
-// through sdt and ins) and header/footer part text referenced by sectPr.
-func Read(p *ooxml.Package) (*Document, *Styles, error) {
+// through sdt and ins) and header/footer part text referenced by sectPr. ctx
+// may be nil; when set, the tree build and the block walk poll it
+// periodically so cancellation stays responsive on large parts.
+func Read(ctx context.Context, p *ooxml.Package) (*Document, *Styles, error) {
 	main := "word/document.xml"
 	if target, ok := p.ByKind(p.RootRels(), "officeDocument"); ok {
 		main = target
@@ -84,7 +89,7 @@ func Read(p *ooxml.Package) (*Document, *Styles, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("docx: %w", err)
 	}
-	root, _ := ooxml.ParseTree(data)
+	root, _ := ooxml.ParseTreeCtx(ctx, data)
 	body := root.Child("body")
 	if body == nil {
 		return nil, nil, fmt.Errorf("docx: missing w:body")
@@ -94,7 +99,7 @@ func Read(p *ooxml.Package) (*Document, *Styles, error) {
 	rels := p.RelsOf(main)
 
 	doc := &Document{}
-	r := &docReader{num: ReadNumbering(p, main), styles: styles}
+	r := &docReader{num: ReadNumbering(p, main), styles: styles, ctx: ctx}
 	doc.Blocks = readBlocks(body, rels, 0, r)
 
 	// Headers/footers: collect headerReference/footerReference from all
@@ -169,6 +174,13 @@ func collectNotes(data []byte, elem string) []string {
 func readBlocks(n *ooxml.TreeNode, rels ooxml.Rels, depth int, r *docReader) []Block {
 	var blocks []Block
 	for _, c := range n.Children {
+		if r != nil && r.ctx != nil {
+			if r.ticks++; r.ticks&1023 == 0 {
+				if err := r.ctx.Err(); err != nil {
+					return blocks
+				}
+			}
+		}
 		switch c.Name {
 		case "p":
 			blocks = append(blocks, paraBlocks(c, rels, depth, r)...)
