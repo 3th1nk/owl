@@ -207,7 +207,7 @@ HTML 调试视图（页面位图叠加内容块、阅读顺序与表格网格,�
 |---|---|
 | PDF | 数字版文本路径（加密 R2–R6、xref 修复、字体/CMap、Tagged 结构树、表格、多栏阅读序）；扫描页走 OCR；`StreamPDF` 逐页流式输出单页 IR 文档 |
 | Office（OOXML） | DOCX、XLSX、XLSB（公式缓存值）、PPTX；加密 OOXML 经 `-password` / `WithPassword` 解密；`StreamXLSX`（XLSX/XLSB 行流）与 `StreamPPTX`（单页幻灯片 IR 文档）流式读取 |
-| Office（旧版二进制） | DOC、XLS（BIFF5/BIFF8）、PPT；口令保护文件经 `-password` / `WithPassword` 解密 |
+| Office（旧版二进制） | DOC、XLS（BIFF5/BIFF8）、PPT（`StreamPPT` 按幻灯片流式输出）；口令保护文件经 `-password` / `WithPassword` 解密 |
 | OpenDocument | ODT、ODS、ODP |
 | 标记 / 文本 | HTML（Readability + DOM 兜底）、Markdown、TXT、CSV、TSV、RTF；`StreamCSV` / `StreamTSV` 按记录流式读取 |
 | 电子书 / 邮件 | EPUB（`StreamEPUB` 按章节流式输出）、MHTML、EML、Outlook MSG |

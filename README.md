@@ -234,7 +234,7 @@ writes this file.
 |---|---|
 | PDF | Digital text path (encryption R2–R6, xref recovery, fonts/CMaps, tagged structure tree, tables, multi-column reading order) and scanned pages via OCR; page-wise streaming via `StreamPDF` (standalone single-page IR documents) |
 | Office (OOXML) | DOCX, XLSX, XLSB (cached formula values), PPTX; password-encrypted OOXML via `-password` / `WithPassword`; incremental streaming via `StreamXLSX` (XLSX/XLSB rows) and `StreamPPTX` (single-slide IR documents) |
-| Office (legacy binary) | DOC, XLS (BIFF5/BIFF8), PPT; password-protected files via `-password` / `WithPassword` |
+| Office (legacy binary) | DOC, XLS (BIFF5/BIFF8), PPT (slide streaming via `StreamPPT`); password-protected files via `-password` / `WithPassword` |
 | OpenDocument | ODT, ODS, ODP |
 | Markup / text | HTML (Readability + DOM fallback), Markdown, TXT, CSV, TSV, RTF; `StreamCSV` / `StreamTSV` record streaming |
 | E-books / mail | EPUB (chapter streaming via `StreamEPUB`), MHTML, EML, Outlook MSG |
