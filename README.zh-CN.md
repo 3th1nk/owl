@@ -210,7 +210,7 @@ HTML 调试视图（页面位图叠加内容块、阅读顺序与表格网格,�
 | OpenDocument | ODT、ODS、ODP |
 | 标记 / 文本 | HTML（Readability + DOM 兜底）、Markdown、TXT、CSV、TSV、RTF |
 | 电子书 / 邮件 | EPUB、MHTML、EML、Outlook MSG |
-| 归档容器 | ZIP 容器(附件可经 `WithRecursion` / `-recurse-depth` 递归解析) |
+| 归档容器 | ZIP 容器(附件可经 `WithRecursion` / `-recurse-depth` 递归解析;单条目访问:`Inspect` 列出中央目录含条目 ID,`ParseEntry` / `-entry <id|路径>` 只解析选中条目) |
 | 中文 OFD | OFD |
 | 图片 | JPEG、PNG、GIF、BMP、TIFF、WebP（走 OCR） |
 

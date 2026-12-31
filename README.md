@@ -237,7 +237,7 @@ writes this file.
 | OpenDocument | ODT, ODS, ODP |
 | Markup / text | HTML (Readability + DOM fallback), Markdown, TXT, CSV, TSV, RTF |
 | E-books / mail | EPUB, MHTML, EML, Outlook MSG |
-| Archives | ZIP containers (attachments parse recursively with `WithRecursion` / `-recurse-depth`) |
+| Archives | ZIP containers (attachments parse recursively with `WithRecursion` / `-recurse-depth`; per-entry access: `Inspect` lists the central directory with IDs, `ParseEntry` / `-entry <id|path>` parses one entry without decompressing the rest) |
 | Chinese OFD | OFD |
 | Images | JPEG, PNG, GIF, BMP, TIFF, WebP (through OCR) |
 

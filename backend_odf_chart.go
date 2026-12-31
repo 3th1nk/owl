@@ -12,13 +12,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/3th1nk/owl/internal/archive"
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
 // resolveODFObjectContent resolves the object part pointed to by draw:object's
 // xlink:href inside frame/object ("<object dir>/content.xml" or an href pointing
 // directly at XML) and returns its root tree.
-func resolveODFObjectContent(z *zipPackage, node *ooxml.TreeNode) *ooxml.TreeNode {
+func resolveODFObjectContent(z *archive.Package, node *ooxml.TreeNode) *ooxml.TreeNode {
 	var obj *ooxml.TreeNode
 	if node.Name == "object" {
 		obj = node
@@ -38,12 +39,12 @@ func resolveODFObjectContent(z *zipPackage, node *ooxml.TreeNode) *ooxml.TreeNod
 	if u, err := url.PathUnescape(href); err == nil {
 		href = u
 	}
-	clean := normalizeZipName(href)
+	clean := archive.NormalizeName(href)
 	if clean == "" {
 		return nil
 	}
 	candidates := []string{
-		normalizeZipName(path.Join(clean, "content.xml")),
+		archive.NormalizeName(path.Join(clean, "content.xml")),
 		clean,
 	}
 	for _, p := range candidates {

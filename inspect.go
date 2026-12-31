@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
+	"github.com/3th1nk/owl/internal/archive"
 	"github.com/3th1nk/owl/internal/cfb"
 	"github.com/3th1nk/owl/internal/detect"
 	"github.com/3th1nk/owl/internal/ooxml"
@@ -42,6 +43,7 @@ type DocInfo struct {
 	SlideCount   int              `json:"slide_count,omitempty"`   // PPTX slides
 	ChapterCount int              `json:"chapter_count,omitempty"` // EPUB spine entries
 	Attachments  []AttachmentInfo `json:"attachments,omitempty"`   // EML attachments, PDF embedded files
+	Entries      []ArchiveEntry   `json:"entries,omitempty"`       // ZIP central-directory listing (ParseEntry selects by ID)
 }
 
 // AttachmentInfo names one embedded file without extracting it.
@@ -305,7 +307,7 @@ func inspectCFB(data []byte, info *DocInfo) error {
 
 // inspectODF reads meta.xml metadata (counts are not reported yet).
 func inspectODF(data []byte, info *DocInfo) error {
-	z, err := openZipPackage(data, 20000, 256<<20, 512<<20)
+	z, err := archive.OpenPackage(data, 20000, 256<<20, 512<<20)
 	if err != nil {
 		return err
 	}
@@ -327,7 +329,7 @@ func inspectODF(data []byte, info *DocInfo) error {
 
 // inspectEPUB reads the OPF title and spine length.
 func inspectEPUB(data []byte, info *DocInfo) error {
-	z, err := openZipPackage(data, 20000, 256<<20, 512<<20)
+	z, err := archive.OpenPackage(data, 20000, 256<<20, 512<<20)
 	if err != nil {
 		return err
 	}
@@ -472,21 +474,14 @@ func decodeMSGString(raw []byte, suffix string) string {
 	return strings.TrimRight(string(raw), "\x00")
 }
 
-// inspectZIP lists readable zip entries (bounded by the shared caps).
+// inspectZIP lists the full central directory (IDs, decoded names, stated
+// sizes; no payload is decompressed). Unlike the parse-path text listing, the
+// listing is not capped at 200: ParseEntry addresses entries by ID beyond it.
 func inspectZIP(data []byte, info *DocInfo) error {
-	pkg, err := openZipPackage(data, 20000, 256<<20, 512<<20)
+	entries, err := zipCentralEntries(data, zipMaxEntries)
 	if err != nil {
 		return err
 	}
-	for _, name := range pkg.Names() {
-		if strings.HasSuffix(name, "/") {
-			continue
-		}
-		size := int64(0)
-		if f := pkg.lookup(name); f != nil {
-			size = int64(f.UncompressedSize64)
-		}
-		info.Attachments = append(info.Attachments, AttachmentInfo{Name: name, Size: size})
-	}
+	info.Entries = entries
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/3th1nk/owl/internal/archive"
 	"github.com/3th1nk/owl/internal/mathml"
 	"github.com/3th1nk/owl/internal/ooxml"
 )
@@ -14,7 +15,7 @@ import (
 // styles.xml for extra styles) and projects it to IR by format (including image
 // media, rich-text styles, footnotes, and hidden table filtering).
 func parseODF(ctx context.Context, doc *Document, data []byte, format Format, store ResourceStore) error {
-	z, err := openZipPackage(data, 20000, 256<<20, 512<<20)
+	z, err := archive.OpenPackage(data, 20000, 256<<20, 512<<20)
 	if err != nil {
 		return err
 	}

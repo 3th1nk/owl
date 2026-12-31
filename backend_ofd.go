@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/3th1nk/owl/internal/archive"
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
@@ -33,7 +34,7 @@ type ofdImageItem struct {
 // position (line clustering + x sort) to text nodes, stores images via
 // ResourceStore, and emits picture nodes with Prov bounding boxes.
 func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceStore) error {
-	z, err := openZipPackage(data, 20000, 256<<20, 512<<20)
+	z, err := archive.OpenPackage(data, 20000, 256<<20, 512<<20)
 	if err != nil {
 		return err
 	}
@@ -48,7 +49,7 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 	var docRoots []string
 	for _, n := range ofdTree.Descendants("DocRoot") {
 		if p := strings.TrimSpace(n.DeepText()); p != "" {
-			docRoots = append(docRoots, normalizeZipName(p))
+			docRoots = append(docRoots, archive.NormalizeName(p))
 		}
 	}
 	if len(docRoots) == 0 {
@@ -79,7 +80,7 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 		if common := findODFChild(docTree, "CommonData"); common != nil {
 			for _, tp := range common.ChildrenOf("TemplatePage") {
 				if id := tp.Attr("ID"); id != "" {
-					templates[id] = normalizeZipName(tp.Attr("BaseLoc"))
+					templates[id] = archive.NormalizeName(tp.Attr("BaseLoc"))
 				}
 			}
 			if area := findODFChild(common, "PageArea"); area != nil {
@@ -240,7 +241,7 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 			if baseLoc == "" {
 				continue
 			}
-			pagePath := normalizeZipName(path.Join(baseDir, strings.TrimPrefix(baseLoc, "/")))
+			pagePath := archive.NormalizeName(path.Join(baseDir, strings.TrimPrefix(baseLoc, "/")))
 			raw, err := z.Read(pagePath)
 			if err != nil {
 				continue
@@ -255,7 +256,7 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 				for _, tpl := range pageTree.Descendants("Template") {
 					if id := tpl.Attr("TemplateID"); id != "" {
 						if loc, ok := templates[id]; ok {
-							tplPath := normalizeZipName(path.Join(baseDir, strings.TrimPrefix(loc, "/")))
+							tplPath := archive.NormalizeName(path.Join(baseDir, strings.TrimPrefix(loc, "/")))
 							items = append(items, loadItems(tplPath)...)
 							images = append(images, loadImages(tplPath)...)
 							axisLines = append(axisLines, loadPaths(tplPath)...)
@@ -280,7 +281,7 @@ func parseOFD(ctx context.Context, doc *Document, data []byte, store ResourceSto
 // ofdProjectPage projects a page's text lines, border tables and images to IR
 // nodes in XYCut reading order: tables consume text lines inside their bounding
 // boxes; remaining lines/images/tables are sorted together.
-func ofdProjectPage(doc *Document, ctx context.Context, store ResourceStore, z *zipPackage, mediaIdx map[string]int, resources map[int]string, pageNo int, items []ofdTextItem, images []ofdImageItem, axisLines []ofdAxisLine) {
+func ofdProjectPage(doc *Document, ctx context.Context, store ResourceStore, z *archive.Package, mediaIdx map[string]int, resources map[int]string, pageNo int, items []ofdTextItem, images []ofdImageItem, axisLines []ofdAxisLine) {
 	rawLines := ofdBuildRawLines(items)
 	tables := ofdRecoverTables(axisLines, rawLines)
 	consumed := map[int]bool{}
@@ -348,7 +349,7 @@ func ofdProjectPage(doc *Document, ctx context.Context, store ResourceStore, z *
 // ofdLoadResources parses the PublicRes/DocumentRes resource tables declared
 // in Document.xml and returns MultiMedia ID -> package media path (matching
 // DocVortex resources.py: combining Res@BaseLoc with MediaFile relative paths).
-func ofdLoadResources(z *zipPackage, docTree *ooxml.TreeNode, baseDir string) map[int]string {
+func ofdLoadResources(z *archive.Package, docTree *ooxml.TreeNode, baseDir string) map[int]string {
 	out := map[int]string{}
 	common := findODFChild(docTree, "CommonData")
 	if common == nil {
@@ -363,7 +364,7 @@ func ofdLoadResources(z *zipPackage, docTree *ooxml.TreeNode, baseDir string) ma
 		if loc == "" {
 			continue
 		}
-		resPath := normalizeZipName(path.Join(baseDir, strings.TrimPrefix(loc, "/")))
+		resPath := archive.NormalizeName(path.Join(baseDir, strings.TrimPrefix(loc, "/")))
 		raw, err := z.Read(resPath)
 		if err != nil {
 			continue
@@ -377,7 +378,7 @@ func ofdLoadResources(z *zipPackage, docTree *ooxml.TreeNode, baseDir string) ma
 			assetDir = ""
 		}
 		if baseLoc := strings.TrimSpace(tree.Attr("BaseLoc")); baseLoc != "" {
-			assetDir = normalizeZipName(path.Join(assetDir, baseLoc))
+			assetDir = archive.NormalizeName(path.Join(assetDir, baseLoc))
 		}
 		for _, mm := range tree.Descendants("MultiMedia") {
 			id, err := strconv.Atoi(strings.TrimSpace(mm.Attr("ID")))
@@ -392,7 +393,7 @@ func ofdLoadResources(z *zipPackage, docTree *ooxml.TreeNode, baseDir string) ma
 			if file == "" {
 				continue
 			}
-			out[id] = normalizeZipName(path.Join(assetDir, file))
+			out[id] = archive.NormalizeName(path.Join(assetDir, file))
 		}
 	}
 	return out
@@ -411,7 +412,7 @@ type ofdFont struct {
 
 // ofdLoadFonts parses the PublicRes/DocumentRes font tables (same layout as
 // the multimedia resources) and returns Font ID -> font entry.
-func ofdLoadFonts(z *zipPackage, docTree *ooxml.TreeNode, baseDir string) map[int]ofdFont {
+func ofdLoadFonts(z *archive.Package, docTree *ooxml.TreeNode, baseDir string) map[int]ofdFont {
 	out := map[int]ofdFont{}
 	common := findODFChild(docTree, "CommonData")
 	if common == nil {
@@ -426,7 +427,7 @@ func ofdLoadFonts(z *zipPackage, docTree *ooxml.TreeNode, baseDir string) map[in
 		if loc == "" {
 			continue
 		}
-		resPath := normalizeZipName(path.Join(baseDir, strings.TrimPrefix(loc, "/")))
+		resPath := archive.NormalizeName(path.Join(baseDir, strings.TrimPrefix(loc, "/")))
 		raw, err := z.Read(resPath)
 		if err != nil {
 			continue
@@ -455,7 +456,7 @@ func ofdLoadFonts(z *zipPackage, docTree *ooxml.TreeNode, baseDir string) map[in
 	return out
 }
 
-func ofdEmitPicture(doc *Document, ctx context.Context, store ResourceStore, z *zipPackage, mediaIdx map[string]int, it ofdImageItem, resources map[int]string, pageNo int) {
+func ofdEmitPicture(doc *Document, ctx context.Context, store ResourceStore, z *archive.Package, mediaIdx map[string]int, it ofdImageItem, resources map[int]string, pageNo int) {
 	part, ok := resources[it.resID]
 	if !ok || part == "" {
 		return

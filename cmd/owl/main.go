@@ -1,5 +1,5 @@
 // owl command line tool: parses documents and exports text, Markdown, HTML, EPUB, DOCX, PDF, content_list or IR JSON.
-// Usage: owl [-format text|md|html|epub|docx|pdf|content_list|json|json-slices] [-password pwd] [-o out] <input>
+// Usage: owl [-format text|md|html|epub|docx|pdf|content_list|json|json-slices] [-entry id|path] [-password pwd] [-o out] <input>
 //
 //	owl models download|use|ls|rm ...  manage optional model profiles ("owl models -h")
 package main
@@ -79,6 +79,7 @@ func runParse(args []string) {
 	altText := fs.Bool("alt", true, "emit Tagged PDF /Alt alternative text (readable descriptions of images/formulas) as body content")
 	mediaDir := fs.String("media-dir", "", "media root directory (enables PDF image extraction; the library hosts <root>/<doc name>-<8-char digest>/ subdirectories to isolate documents)")
 	recurseDepth := fs.Int("recurse-depth", 0, "parse container attachments recursively up to N levels (EML/MSG/ZIP; 0 = attachments stay media)")
+	entrySel := fs.String("entry", "", "zip archives: parse only the selected entry (ID from the -format info listing, or exact entry path; ambiguous paths report their IDs)")
 	deskew := fs.Bool("deskew", false, "deskew small-angle scanned pages (projection method, detects within ±5°, rotates only above 0.3°)")
 	pages := fs.String("pages", "", "PDF page selection (e.g. 1,3-5, 1-based original page numbers; only selected pages are parsed, IR page numbers are not reordered)")
 	pdfFont := fs.String("pdf-font", "", "CJK font for PDF export (TrueType path; required when the document contains non-Latin text; embedded as a glyph subset on export)")
@@ -88,7 +89,7 @@ func runParse(args []string) {
 	chunkOverlap := fs.Int("chunk-overlap", 0, "chunks format: trailing-block overlap carried into the next passage (same unit as -chunk-budget; sections and split tables do not overlap)")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	fs.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json|json-slices|jsonl|csv|tsv|info|debug|chunks] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nModel management:\n  owl models download|use|ls|rm    optional OCR/layout/formula model profiles (see 'owl models -h' and docs/models.md)\n\nUpgrade:\n  owl upgrade                  self-update the CLI to the latest GitHub release\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  xlsx          extracted tables as an XLSX workbook (one sheet per table; PDF table-cell images placed into their cells)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n  json-slices   IR sharded into a directory (manifest.json + slice-N.json; -o is the output directory; workbooks slice per worksheet, slide decks per slide, flow documents a single slice)\n  jsonl         newline-delimited content blocks (ContentList entries, one per line, for streaming consumers)\n  csv           extracted tables as CSV (RFC 4180), blank-line separated\n  tsv           extracted tables as tab-separated values, blank-line separated\n  info          lightweight inspection JSON (format/metadata/encryption/counts/attachments; no content parsing)\n  debug         offline debug view (self-contained HTML: page bitmaps with block/reading-order/table-grid overlays, captions, diagnostics)\n  chunks        retrieval passages with heading paths and provenance, one JSON object per line (use with -chunk-budget)\n")
+		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json|json-slices|jsonl|csv|tsv|info|debug|chunks] [-entry id|path] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nModel management:\n  owl models download|use|ls|rm    optional OCR/layout/formula model profiles (see 'owl models -h' and docs/models.md)\n\nUpgrade:\n  owl upgrade                  self-update the CLI to the latest GitHub release\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  xlsx          extracted tables as an XLSX workbook (one sheet per table; PDF table-cell images placed into their cells)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n  json-slices   IR sharded into a directory (manifest.json + slice-N.json; -o is the output directory; workbooks slice per worksheet, slide decks per slide, flow documents a single slice)\n  jsonl         newline-delimited content blocks (ContentList entries, one per line, for streaming consumers)\n  csv           extracted tables as CSV (RFC 4180), blank-line separated\n  tsv           extracted tables as tab-separated values, blank-line separated\n  info          lightweight inspection JSON (format/metadata/encryption/counts/attachments; no content parsing)\n  debug         offline debug view (self-contained HTML: page bitmaps with block/reading-order/table-grid overlays, captions, diagnostics)\n  chunks        retrieval passages with heading paths and provenance, one JSON object per line (use with -chunk-budget)\n")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
@@ -231,7 +232,7 @@ func runParse(args []string) {
 		return
 	}
 
-	doc, err := owl.Parse(context.Background(), owl.NewSource(input, f), opts...)
+	doc, err := parseInput(context.Background(), input, f, *entrySel, opts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "owl: parse: %v\n", err)
 		os.Exit(1)
@@ -398,6 +399,44 @@ func runParse(args []string) {
 		fmt.Fprintf(os.Stderr, "owl: write output: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// parseInput parses the input document, or a single zip entry when -entry is
+// given: the selection is resolved against Inspect's central-directory
+// listing (IDs stay valid past the 200-entry text listing cap), then only
+// that entry is decompressed and parsed.
+func parseInput(ctx context.Context, input string, f *os.File, entrySel string, opts []owl.Option) (*owl.Document, error) {
+	if entrySel == "" {
+		return owl.Parse(ctx, owl.NewSource(input, f), opts...)
+	}
+	info, err := owl.Inspect(ctx, owl.NewSource(input, f), opts...)
+	if err != nil {
+		return nil, fmt.Errorf("inspect for -entry: %w", err)
+	}
+	if info.Format != owl.FormatZIP {
+		return nil, fmt.Errorf("-entry requires a zip archive, got %s", info.Format)
+	}
+	id, err := strconv.Atoi(strings.TrimSpace(entrySel))
+	if err != nil {
+		var hits []int
+		for _, e := range info.Entries {
+			if e.Name == entrySel {
+				hits = append(hits, e.ID)
+			}
+		}
+		switch len(hits) {
+		case 0:
+			return nil, fmt.Errorf("zip: entry not found: %s", entrySel)
+		case 1:
+			id = hits[0]
+		default:
+			return nil, fmt.Errorf("zip: ambiguous entry name %q (ids %v); select by id", entrySel, hits)
+		}
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return owl.ParseEntry(ctx, owl.NewSource(input, f), id, opts...)
 }
 
 // versionLine reports the build identity: a release stamp when the binary was

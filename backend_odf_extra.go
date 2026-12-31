@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/3th1nk/owl/internal/archive"
 	"github.com/3th1nk/owl/internal/mathml"
 	"github.com/3th1nk/owl/internal/ooxml"
 )
@@ -14,7 +15,7 @@ import (
 type odfParse struct {
 	ctx         context.Context
 	doc         *Document
-	z           *zipPackage
+	z           *archive.Package
 	store       ResourceStore
 	styles      *odfStyles
 	listStyles  map[string]bool
@@ -536,7 +537,7 @@ func (op *odfParse) addPicture(parent NodeID, rawHref string) {
 	if u, err := url.PathUnescape(href); err == nil {
 		href = u
 	}
-	ref := normalizeZipName(href)
+	ref := archive.NormalizeName(href)
 	if ref == "" {
 		ref = href
 	}
@@ -617,7 +618,7 @@ func appendODFAnnotation(doc *Document, ann *ooxml.TreeNode) {
 // subdocument (Object N/content.xml, containing math:math) referenced by
 // draw:frame/draw:object inline with a math node so odfInlineText/odfOnlyMath
 // uniformly produce LaTeX.
-func inlineODFEmbeddedMath(z *zipPackage, n *ooxml.TreeNode) {
+func inlineODFEmbeddedMath(z *archive.Package, n *ooxml.TreeNode) {
 	if n == nil {
 		return
 	}
@@ -640,7 +641,7 @@ func inlineODFEmbeddedMath(z *zipPackage, n *ooxml.TreeNode) {
 
 // resolveODFObjectMath resolves draw:object xlink:href inside frame/object, reads
 // the target object part ("<object dir>/content.xml"), and returns its math:math subtree.
-func resolveODFObjectMath(z *zipPackage, node *ooxml.TreeNode) *ooxml.TreeNode {
+func resolveODFObjectMath(z *archive.Package, node *ooxml.TreeNode) *ooxml.TreeNode {
 	tree := resolveODFObjectContent(z, node)
 	if tree == nil {
 		return nil

@@ -10,6 +10,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/3th1nk/owl/internal/archive"
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
@@ -19,7 +20,7 @@ import (
 // heading and stored in root attr epub.title; chapter images are read by
 // package-relative path and stored via the HTML media pipeline into ResourceStore.
 func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOptions) error {
-	z, err := openZipPackage(data, 20000, 256<<20, 512<<20)
+	z, err := archive.OpenPackage(data, 20000, 256<<20, 512<<20)
 	if err != nil {
 		return err
 	}
@@ -71,7 +72,7 @@ func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOption
 		if u, err := url.PathUnescape(h); err == nil {
 			h = u
 		}
-		itemTypes[normalizeZipName(path.Join(opfDir, strings.TrimPrefix(h, "/")))] = it.MediaType
+		itemTypes[archive.NormalizeName(path.Join(opfDir, strings.TrimPrefix(h, "/")))] = it.MediaType
 	}
 	for _, ref := range pkg.Spine {
 		if err := ctxErr(ctx); err != nil {
@@ -114,9 +115,9 @@ func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOption
 			}
 			var ref string
 			if strings.HasPrefix(href, "/") {
-				ref = normalizeZipName(strings.TrimPrefix(href, "/"))
+				ref = archive.NormalizeName(strings.TrimPrefix(href, "/"))
 			} else {
-				ref = normalizeZipName(path.Join(chapterDir, href))
+				ref = archive.NormalizeName(path.Join(chapterDir, href))
 			}
 			img, err := z.Read(ref)
 			if err != nil {
@@ -229,7 +230,7 @@ func epubRootfile(data []byte) (string, error) {
 		}
 		if se, ok := tok.(xml.StartElement); ok && se.Name.Local == "rootfile" {
 			if p := xmlAttr(se, "full-path"); p != "" {
-				return normalizeZipName(p), nil
+				return archive.NormalizeName(p), nil
 			}
 		}
 	}

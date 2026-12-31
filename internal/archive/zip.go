@@ -1,0 +1,135 @@
+// Package archive provides container-level access to archive formats: central
+// directory listing and per-entry reads for zip (random access; unrelated
+// entries are never decompressed). The generic ZIP backend and the per-entry
+// public API consume it; document packages with path semantics (EPUB/ODF/OFD)
+// use Package; OOXML keeps its own reader in internal/ooxml.
+package archive
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/simplifiedchinese"
+)
+
+// Entry is one central-directory record: identity and stated sizes, no
+// payload read. ID is the 1-based ordinal (archive-scoped handle, stable for
+// the same bytes); names are decoded and never normalized, so duplicate
+// names and explicit directory entries stay distinct records.
+type Entry struct {
+	ID             int
+	Name           string
+	IsDir          bool
+	Size           int64
+	CompressedSize int64
+	Modified       time.Time
+	Encrypted      bool
+}
+
+// Central lists the central directory without decompressing any payload.
+// Order is central-directory order.
+func Central(data []byte, maxEntries int) ([]Entry, error) {
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, fmt.Errorf("zip: open: %w", err)
+	}
+	if len(zr.File) > maxEntries {
+		return nil, fmt.Errorf("zip: entry count %d exceeds cap %d", len(zr.File), maxEntries)
+	}
+	out := make([]Entry, 0, len(zr.File))
+	for i, f := range zr.File {
+		out = append(out, Entry{
+			ID:             i + 1,
+			Name:           entryName(f),
+			IsDir:          strings.HasSuffix(f.Name, "/"),
+			Size:           int64(f.UncompressedSize64),
+			CompressedSize: int64(f.CompressedSize64),
+			Modified:       f.Modified,
+			Encrypted:      f.Flags&0x1 != 0,
+		})
+	}
+	return out, nil
+}
+
+// ReadEntry decompresses one entry selected by ID, bounded by limit; the CRC
+// check runs at end of stream (stdlib). Directory, encrypted and out-of-range
+// selections fail with distinct errors; the decoded entry name comes back
+// alongside the payload.
+func ReadEntry(data []byte, id int, limit int64) (string, []byte, error) {
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return "", nil, fmt.Errorf("zip: open: %w", err)
+	}
+	if id < 1 || id > len(zr.File) {
+		return "", nil, fmt.Errorf("zip: entry id %d out of range (1..%d)", id, len(zr.File))
+	}
+	f := zr.File[id-1]
+	name := entryName(f)
+	if strings.HasSuffix(f.Name, "/") {
+		return "", nil, fmt.Errorf("zip: entry %d is a directory: %s", id, name)
+	}
+	if f.Flags&0x1 != 0 {
+		return "", nil, fmt.Errorf("zip: entry %d is encrypted (legacy zip crypto not supported): %s", id, name)
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return "", nil, fmt.Errorf("zip: entry %d: open: %w", id, err)
+	}
+	defer rc.Close()
+	payload, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	if err != nil {
+		return "", nil, fmt.Errorf("zip: entry %d: read: %w", id, err)
+	}
+	if int64(len(payload)) > limit {
+		return "", nil, fmt.Errorf("zip: entry %d: entry exceeds size cap %d bytes", id, limit)
+	}
+	return name, payload, nil
+}
+
+// entryName decodes an entry name: the Unicode Path extra field wins, then
+// the UTF-8 flag, then bytes that are already valid UTF-8 (generators that
+// forget the flag), then GB18030 for legacy East-Asian names (invalid
+// sequences, shown as replacement runes, fall back to CP437). The name is
+// never normalized: duplicates and case stay as recorded.
+func entryName(f *zip.File) string {
+	if name, ok := unicodePathExtra(f.Extra); ok {
+		return name
+	}
+	if f.Flags&0x800 != 0 || utf8.ValidString(f.Name) {
+		return f.Name
+	}
+	if dec, err := simplifiedchinese.GB18030.NewDecoder().Bytes([]byte(f.Name)); err == nil && !strings.ContainsRune(string(dec), utf8.RuneError) {
+		return string(dec)
+	}
+	if dec, err := charmap.CodePage437.NewDecoder().Bytes([]byte(f.Name)); err == nil {
+		return string(dec)
+	}
+	return f.Name
+}
+
+// unicodePathExtra extracts the UTF-8 name from a Unicode Path Extra Field
+// (header 0x7075: version byte, name CRC32, UTF-8 name; APPNOTE 5.8.8.1).
+func unicodePathExtra(extra []byte) (string, bool) {
+	for len(extra) >= 4 {
+		tag := binary.LittleEndian.Uint16(extra)
+		size := int(binary.LittleEndian.Uint16(extra[2:]))
+		if len(extra) < 4+size {
+			return "", false
+		}
+		body := extra[4 : 4+size]
+		if tag == 0x7075 && len(body) >= 5 {
+			if name := string(body[5:]); utf8.ValidString(name) {
+				return name, true
+			}
+		}
+		extra = extra[4+size:]
+	}
+	return "", false
+}

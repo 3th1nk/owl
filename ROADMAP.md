@@ -98,7 +98,10 @@ existing workflows before expanding the public API.
 - Build on ZIP inspection to list central-directory entries and parse a
   selected entry by archive-scoped ID without decompressing unrelated files.
   Preserve duplicate names and empty directories. Check cancellation and
-  resource limits, and test selection beyond the text listing cap.
+  resource limits, and test selection beyond the text listing cap. (ZIP
+  per-entry access shipped 2026-12-31: `Inspect` reports the full central
+  directory with IDs, `ParseEntry` / CLI `-entry` parse one entry without
+  touching the others.)
 - Explore chart data, revision views, Markdown front matter and self-contained
   HTML where representative documents demonstrate a need.
 
