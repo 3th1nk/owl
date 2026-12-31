@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -249,30 +250,83 @@ func buildWideMD(paras int) []byte {
 	return []byte(sb.String())
 }
 
+// heapAlloced returns the heap bytes allocated while f runs: a contention-proof
+// measure of how much work f did.
+func heapAlloced(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// TestParseMDCancelResponsive: the goldmark AST pass is a single uninterruptible
+// call that holds ~70% of a shallow-paragraph parse (~57% of its allocations),
+// so a wall-clock bound sits within ~10% of a regression that ignores
+// cancellation and flakes under CPU contention. Progress is measured as heap
+// allocated instead, which does not depend on load: the context is cancelled
+// once the parse has allocated a given share of a full parse's bytes, and the
+// cancelled parse must stop allocating soon after. A cancel inside the goldmark
+// pass is observed at the first check after it; one inside the projection at
+// the next block.
 func TestParseMDCancelResponsive(t *testing.T) {
 	if testing.Short() {
 		t.Skip("large-fixture cancellation test")
 	}
 	data := buildWideMD(200000)
-	t0 := time.Now()
-	if _, err := Parse(t.Context(), NewSource("wide.md", bytes.NewReader(data))); err != nil {
+	parse := func(ctx context.Context) error {
+		_, err := Parse(ctx, NewSource("wide.md", bytes.NewReader(data)))
+		return err
+	}
+	if err := parse(t.Context()); err != nil { // warm-up
 		t.Fatalf("full parse: %v", err)
 	}
-	full := time.Since(t0)
+	full := heapAlloced(func() {
+		if err := parse(t.Context()); err != nil {
+			t.Fatalf("full parse: %v", err)
+		}
+	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	timer := time.AfterFunc(full/4, cancel)
-	t1 := time.Now()
-	_, err := Parse(ctx, NewSource("wide.md", bytes.NewReader(data)))
-	timer.Stop()
-	elapsed := time.Since(t1)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled parse completed successfully (latency %v of full %v)", elapsed, full)
-	}
-	// The goldmark AST pass is a single uninterruptible call and dominates
-	// shallow-paragraph documents (~80% of total), so the bound here is 9/10.
-	if elapsed > full*9/10 {
-		t.Errorf("cancel returned after %v (full parse %v)", elapsed, full)
+	for _, tc := range []struct {
+		name      string
+		share     float64 // cancel once this share of a full parse's bytes is allocated
+		workBound float64 // the cancelled parse may allocate at most this share
+	}{
+		{"cancelled inside the goldmark pass", 0.25, 0.7},
+		{"cancelled inside the projection", 0.65, 0.85},
+	} {
+		var before runtime.MemStats
+		runtime.ReadMemStats(&before)
+		goal := before.TotalAlloc + uint64(float64(full)*tc.share)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				var ms runtime.MemStats
+				runtime.ReadMemStats(&ms)
+				if ms.TotalAlloc >= goal {
+					cancel()
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+		err := parse(ctx)
+		var after runtime.MemStats
+		runtime.ReadMemStats(&after)
+		cancel()
+		close(done)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: err = %v, want context.Canceled", tc.name, err)
+			continue
+		}
+		if work := float64(after.TotalAlloc-before.TotalAlloc) / float64(full); work > tc.workBound {
+			t.Errorf("%s: cancelled parse allocated %.2f of a full parse, want at most %.2f", tc.name, work, tc.workBound)
+		}
 	}
 }

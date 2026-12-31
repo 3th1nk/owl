@@ -56,6 +56,7 @@ These decisions are final and should not be reopened:
   cancel at ¼ of the full-parse duration, assert `errors.Is(err,
   context.Canceled)` and that the cancelled run returns well before the full
   parse would have (`parse_cancel_test.go` is the template).
+  Markdown is the exception: its goldmark AST pass is uninterruptible and dominates the parse, so that test cancels at allocation milestones and bounds heap allocated (work done) instead of wall-clock time.
 
 ## Working conventions
 
