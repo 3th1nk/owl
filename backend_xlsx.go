@@ -262,51 +262,7 @@ func buildSheetTable(ctx context.Context, sh *xlsx.Sheet, styles *xlsx.Styles) (
 		}
 		cells := make([]Cell, width)
 		for _, c := range row.Cells {
-			oc := Cell{Text: c.Text, NumberFormat: styles.FormatCode(c.Style)}
-			if c.Row != j+1 {
-				// The source row deviates from the dense-projection slot
-				// (empty rows dropped, sparse sheets): keep it explicit.
-				// Aligned cells leave the JSON unchanged.
-				oc.Row, oc.Column = c.Row, c.Col
-			}
-			if fs := styles.Font(c.Style); fs != nil {
-				st, ok := styleCache[fs]
-				if !ok {
-					st = &Style{
-						FontName: fs.Name,
-						FontSize: fs.Size,
-						Bold:     fs.Bold,
-						Italic:   fs.Italic,
-					}
-					styleCache[fs] = st
-				}
-				oc.Style = st
-			}
-			if a := alignStyle(styles.Align(c.Style)); a != "" {
-				if oc.Style != nil {
-					cp := *oc.Style // the cached style pointer is shared; per-cell alignment needs its own copy
-					cp.Align = a
-					oc.Style = &cp
-				} else {
-					oc.Style = &Style{Align: a}
-				}
-			}
-			oc.Formula = c.Formula
-			oc.Value = c.Raw // display text is scaled/rounded by number format; keep raw value for record
-			if c.Hyperlink != "" {
-				oc.Links = []string{c.Hyperlink}
-			}
-			if len(c.Runs) > 0 {
-				runs := make([]map[string]any, 0, len(c.Runs))
-				for _, r := range c.Runs {
-					if f := r.Font; f != nil {
-						runs = append(runs, richRunEntry(r.Start, f.Name, f.Size, f.Bold, f.Italic))
-					} else {
-						runs = append(runs, richRunEntry(r.Start, "", 0, false, false))
-					}
-				}
-				oc.Attrs = Attrs{"xlsx.rich_runs": runs}
-			}
+			oc := projectXLSXCell(c, styles, styleCache, j+1)
 			if slot := c.Col - 1; slot >= 0 && slot < len(cells) {
 				cells[slot] = oc
 			}
@@ -340,6 +296,59 @@ func buildSheetTable(ctx context.Context, sh *xlsx.Sheet, styles *xlsx.Styles) (
 	applyTablePartHeaders(td, sh)
 	applyMerges(td, sh.Merges, rowIndexByNum)
 	return td, nil
+}
+
+// projectXLSXCell converts one parsed worksheet cell into the IR Cell shape
+// shared by full parsing and row streaming. denseRow1 is the 1-based dense
+// projection row index used to decide whether explicit source coordinates
+// must be retained.
+func projectXLSXCell(c xlsx.Cell, styles *xlsx.Styles, styleCache map[*xlsx.FontStyle]*Style, denseRow1 int) Cell {
+	oc := Cell{Text: c.Text, NumberFormat: styles.FormatCode(c.Style)}
+	if c.Row != denseRow1 {
+		// The source row deviates from the dense-projection slot
+		// (empty rows dropped, sparse sheets): keep it explicit.
+		// Aligned cells leave the JSON unchanged.
+		oc.Row, oc.Column = c.Row, c.Col
+	}
+	if fs := styles.Font(c.Style); fs != nil {
+		st, ok := styleCache[fs]
+		if !ok {
+			st = &Style{
+				FontName: fs.Name,
+				FontSize: fs.Size,
+				Bold:     fs.Bold,
+				Italic:   fs.Italic,
+			}
+			styleCache[fs] = st
+		}
+		oc.Style = st
+	}
+	if a := alignStyle(styles.Align(c.Style)); a != "" {
+		if oc.Style != nil {
+			cp := *oc.Style // the cached style pointer is shared; per-cell alignment needs its own copy
+			cp.Align = a
+			oc.Style = &cp
+		} else {
+			oc.Style = &Style{Align: a}
+		}
+	}
+	oc.Formula = c.Formula
+	oc.Value = c.Raw // display text is scaled/rounded by number format; keep raw value for record
+	if c.Hyperlink != "" {
+		oc.Links = []string{c.Hyperlink}
+	}
+	if len(c.Runs) > 0 {
+		runs := make([]map[string]any, 0, len(c.Runs))
+		for _, r := range c.Runs {
+			if f := r.Font; f != nil {
+				runs = append(runs, richRunEntry(r.Start, f.Name, f.Size, f.Bold, f.Italic))
+			} else {
+				runs = append(runs, richRunEntry(r.Start, "", 0, false, false))
+			}
+		}
+		oc.Attrs = Attrs{"xlsx.rich_runs": runs}
+	}
+	return oc
 }
 
 // applyTablePartHeaders marks explicit header cells from independent table part

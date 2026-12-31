@@ -56,9 +56,15 @@ existing workflows before expanding the public API.
   aborted with coarse granularity — fixed the same day with measured after
   numbers in docs/benchmarks.md.)
 - Use memory profiles to prioritize incremental XLSX row or PDF page processing.
-  JSONL supports sequential consumption while parsing still reads the input
-  in full. Compare incremental output with whole-document results and document
-  lookahead for cross-page merges.
+  JSONL supports sequential consumption while parsing still reads the input in
+  full. Compare incremental output with whole-document results and document
+  lookahead for cross-page merges. (Incremental XLSX row streaming shipped
+  2026-12-31: `StreamXLSX(ctx, src, yield, opts...)`; output equality with the
+  IR projection verified on fixtures; 100k-row × 5-cell workbook measured
+  ~297 MB / 0.72 s full parse vs ~60 MB / 0.42 s stream on an Apple M4
+  development machine; 1M-row × 5-cell workbook streams 5M cells in ~506 MB /
+  4.24 s beyond the IR path's 4M-cell sheet cap. Remaining: optional streaming
+  zip part reader to drop the decompressed XML buffer; PDF page streaming.)
 - Evaluate bounded batch concurrency and progress reporting under load, including a worker-per-core process pattern for OCR batch throughput where single-document parsing is single-threaded; publish throughput scaling with core count.
 - Evaluate overlapping table-structure recognition with text recognition inside a page and bounded concurrent page windows where memory allows, measuring real CPU speedup and peak RSS before adopting.
 

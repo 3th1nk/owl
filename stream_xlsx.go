@@ -1,0 +1,315 @@
+package owl
+
+// Incremental XLSX row streaming: reads a worksheet row by row without
+// building the unified IR table. Input bytes are still read in full (Source
+// contract); the saved memory is the full row/cell grid, node pool and export
+// structures. Output cell semantics match parseXLSX's TableData projection
+// (values, styles, number formats, formulas, links, rich runs, headers,
+// table-part headers, merged spans); streaming rows are not padded to the
+// sheet-wide column count.
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/3th1nk/owl/internal/detect"
+	"github.com/3th1nk/owl/internal/ooxml"
+	"github.com/3th1nk/owl/internal/ooxml/encrypt"
+	"github.com/3th1nk/owl/internal/ooxml/xlsx"
+)
+
+// streamMaxCells is the per-sheet cell guard for streaming: unlike the IR
+// parse cap (which bounds retained memory), streaming keeps only one row so a
+// larger cap is safe and covers million-row by five-column workbooks.
+const streamMaxCells = 64 << 20
+
+// XLSXRow is one row emitted by StreamXLSX. Row is the 1-based worksheet row
+// number; Cells are in column order (sparse leading cells are zero-valued
+// placeholders in their column slots, matching TableData.Cells rows).
+type XLSXRow struct {
+	Sheet string `json:"sheet"`
+	Row   int    `json:"row"`
+	Cells []Cell `json:"cells"`
+}
+
+// StreamXLSX reads an XLSX workbook row by row without building the IR, calling
+// yield for each non-empty worksheet row in sheet order. Returning a non-nil
+// error from yield stops the stream and is returned unchanged. Only XLSX
+// (including password-encrypted OOXML) is supported; XLSB and other formats
+// return ErrUnsupported. Merged cells are returned with the same top-left
+// RowSpan/ColSpan and cleared covered cells as Parse's TableData; rows are not
+// padded with trailing empty cells to the sheet-wide column count. Comments and
+// standalone table metadata are not emitted by streaming (they remain
+// available through Parse).
+func StreamXLSX(ctx context.Context, src *Source, yield func(XLSXRow) error, opts ...Option) error {
+	if src == nil {
+		return ErrEmptySource
+	}
+	if yield == nil {
+		return fmt.Errorf("owl: StreamXLSX: nil yield callback")
+	}
+	data, err := src.ReadAll()
+	if err != nil {
+		return err
+	}
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
+	if detect.IsEncryptedOOXML(data) {
+		if o.password == "" {
+			return ErrPasswordRequired
+		}
+		var clear []byte
+		if clear, err = encrypt.Decrypt(data, o.password); err != nil {
+			return fmt.Errorf("%w: %v", ErrPasswordRequired, err)
+		}
+		data = clear
+	}
+	if Format(detect.Sniff(src.Name, data)) != FormatXLSX {
+		return fmt.Errorf("%w: StreamXLSX supports XLSX input only", ErrUnsupported)
+	}
+	pkg, err := ooxml.Open(data, ooxml.DefaultLimits())
+	if err != nil {
+		return err
+	}
+	wb, err := xlsx.Read(pkg)
+	if err != nil {
+		return err
+	}
+	shared := xlsx.SharedStrings(pkg)
+	styles := xlsx.ParseStyles(mustPart(pkg, "xl/styles.xml"), wb.Date1904)
+	styleCache := map[*xlsx.FontStyle]*Style{}
+	for _, entry := range wb.Sheets {
+		if err := ctxErr(ctx); err != nil {
+			return err
+		}
+		if err := streamXLSXSheet(ctx, pkg, entry, shared, styles, styleCache, yield); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type xlsxTableHeader struct {
+	r0, r1 int // worksheet row range (1-based)
+	c0, c1 int // worksheet column range (1-based)
+}
+
+type xlsxMergePlan struct {
+	spans  map[[2]int][2]int // (dense row, 0-based left col) -> rowSpan, colSpan
+	clears map[[2]int]bool   // covered dense cells (row, 0-based col) to clear
+	extend map[int]int       // dense row -> minimum row width (top-left span cells)
+}
+
+func buildXLSXMergePlan(meta *xlsx.StreamMeta) *xlsxMergePlan {
+	if meta == nil || len(meta.Merges) == 0 || meta.PresentRows == nil || meta.MaxCol == 0 {
+		return nil
+	}
+	plan := &xlsxMergePlan{
+		spans:  map[[2]int][2]int{},
+		clears: map[[2]int]bool{},
+		extend: map[int]int{},
+	}
+	covered := map[[2]int]bool{}
+	for _, ref := range meta.Merges {
+		c0, r0, c1, r1, ok := parseRange(ref)
+		if !ok {
+			continue
+		}
+		top, okTop := meta.PresentRows[r0]
+		bottom, okBottom := meta.PresentRows[r1]
+		if !okTop || !okBottom {
+			continue
+		}
+		left, right := c0-1, c1-1
+		if left < 0 || top > bottom || left > right || right >= meta.MaxCol || (top == bottom && left == right) {
+			continue
+		}
+		conflict := false
+		for r := top; r <= bottom && !conflict; r++ {
+			for c := left; c <= right; c++ {
+				if covered[[2]int{r, c}] {
+					conflict = true
+					break
+				}
+			}
+		}
+		if conflict {
+			continue
+		}
+		plan.spans[[2]int{top, left}] = [2]int{bottom - top + 1, right - left + 1}
+		if cur, ok := plan.extend[top]; !ok || right+1 > cur {
+			plan.extend[top] = right + 1
+		}
+		for r := top; r <= bottom; r++ {
+			for c := left; c <= right; c++ {
+				covered[[2]int{r, c}] = true
+				if r != top || c != left {
+					plan.clears[[2]int{r, c}] = true
+				}
+			}
+		}
+	}
+	return plan
+}
+
+func streamXLSXSheet(ctx context.Context, pkg *ooxml.Package, entry *xlsx.SheetEntry, shared []xlsx.SharedString, styles *xlsx.Styles, styleCache map[*xlsx.FontStyle]*Style, yield func(XLSXRow) error) error {
+	var plan *xlsxMergePlan
+	var tableHeaders []xlsxTableHeader
+	var firstRow *XLSXRow
+	var firstSrcRow xlsx.Row
+	var firstValueCols map[int]bool
+	var yieldErr error
+	dense := 0 // number of projected non-empty rows so far
+
+	applyMerges := func(row *XLSXRow, denseIdx int) {
+		if plan == nil {
+			return
+		}
+		if ext, ok := plan.extend[denseIdx]; ok && len(row.Cells) < ext {
+			row.Cells = append(row.Cells, make([]Cell, ext-len(row.Cells))...)
+		}
+		for key, span := range plan.spans {
+			if key[0] == denseIdx && key[1] < len(row.Cells) {
+				row.Cells[key[1]].RowSpan, row.Cells[key[1]].ColSpan = span[0], span[1]
+			}
+		}
+		for c := 0; c < len(row.Cells); c++ {
+			if plan.clears[[2]int{denseIdx, c}] {
+				row.Cells[c] = Cell{}
+			}
+		}
+	}
+	emit := func(row *XLSXRow) error {
+		if err := yield(*row); err != nil {
+			yieldErr = err
+			return err
+		}
+		return nil
+	}
+	flushFirst := func(withHeader bool) error {
+		if firstRow == nil {
+			return nil
+		}
+		if withHeader {
+			markStreamHeaderRow(firstRow.Cells, firstValueCols)
+		}
+		// Table-part headers and merges are applied after the first-row header
+		// heuristic, matching buildSheetTable's order.
+		firstRow.Cells = applyTableHeadersOnly(firstRow.Cells, &firstSrcRow, tableHeaders)
+		applyMerges(firstRow, 0)
+		row := firstRow
+		firstRow = nil
+		return emit(row)
+	}
+
+	err := xlsx.StreamSheet(ctx, pkg, entry, shared, styles, streamMaxCells,
+		func(m *xlsx.StreamMeta) error {
+			plan = buildXLSXMergePlan(m)
+			for _, tp := range m.Tables {
+				if tp.HeaderRows <= 0 {
+					continue
+				}
+				c0, r0, c1, r1, ok := parseRange(tp.Ref)
+				if !ok {
+					continue
+				}
+				end := r0 + tp.HeaderRows - 1
+				if end > r1 {
+					end = r1
+				}
+				tableHeaders = append(tableHeaders, xlsxTableHeader{r0: r0, r1: end, c0: c0, c1: c1})
+			}
+			return nil
+		},
+		func(srcRow xlsx.Row) error {
+			if firstRow != nil {
+				// A second non-empty row exists: the first row now qualifies
+				// for the leading-header heuristic.
+				if err := flushFirst(true); err != nil {
+					return err
+				}
+			}
+			width := len(srcRow.Cells)
+			for _, c := range srcRow.Cells {
+				if c.Col > width {
+					width = c.Col
+				}
+			}
+			cells := make([]Cell, width)
+			for _, c := range srcRow.Cells {
+				if c.Col-1 >= 0 && c.Col-1 < len(cells) {
+					cells[c.Col-1] = projectXLSXCell(c, styles, styleCache, dense+1)
+				}
+			}
+			if dense == 0 {
+				firstValueCols = make(map[int]bool, len(srcRow.Cells))
+				for _, c := range srcRow.Cells {
+					firstValueCols[c.Col] = c.IsValue()
+				}
+			}
+			row := &XLSXRow{Sheet: entry.Name, Row: srcRow.Index, Cells: cells}
+			if dense == 0 {
+				firstRow = row
+				firstSrcRow = srcRow
+				dense++
+				return nil
+			}
+			row.Cells = applyTableHeadersOnly(row.Cells, &srcRow, tableHeaders)
+			applyMerges(row, dense)
+			dense++
+			return emit(row)
+		})
+	if err != nil {
+		if yieldErr != nil {
+			return yieldErr
+		}
+		return err
+	}
+	if firstRow != nil {
+		if err := flushFirst(false); err != nil {
+			return yieldErr
+		}
+	}
+	return nil
+}
+
+func applyTableHeadersOnly(cells []Cell, srcRow *xlsx.Row, headers []xlsxTableHeader) []Cell {
+	for _, th := range headers {
+		if srcRow.Index < th.r0 || srcRow.Index > th.r1 {
+			continue
+		}
+		for _, c := range srcRow.Cells {
+			if c.Col >= th.c0 && c.Col <= th.c1 && c.Col-1 < len(cells) {
+				cells[c.Col-1].Header = true
+			}
+		}
+	}
+	return cells
+}
+
+// markStreamHeaderRow mirrors markHeaderRowUnless for one streamed row.
+func markStreamHeaderRow(cells []Cell, valueCols map[int]bool) {
+	any := false
+	for j, c := range cells {
+		if c.Text == "" {
+			continue
+		}
+		any = true
+		if valueCols[j+1] || isNumericStr(c.Text) {
+			return
+		}
+	}
+	if !any {
+		return
+	}
+	for j, c := range cells {
+		if c.Text != "" {
+			cells[j].Header = true
+		}
+	}
+}

@@ -64,17 +64,55 @@ type Row struct {
 	Cells []Cell
 }
 
-// ReadSheet reads a worksheet: streams worksheet XML, keeping declared row and
-// cell indices. ctx may be nil; when set, the hyperlink pre-pass and the main
-// token loop poll it periodically so cancellation stays responsive on
-// million-row sheets.
-func ReadSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared []SharedString, styles *Styles) (*Sheet, error) {
+// StreamMeta is worksheet metadata available before streaming rows: merges,
+// standalone table parts, and (when merges exist) the dense row index of each
+// non-empty worksheet row plus the maximum column number.
+type StreamMeta struct {
+	Name        string
+	Merges      []string
+	Tables      []TablePart
+	PresentRows map[int]int // sheet row number -> dense 0-based row index; set when Merges exist
+	MaxCol      int         // maximum worksheet column number; set when Merges exist
+}
+
+// StreamSheet streams worksheet XML in record order. onMeta (optional) is
+// called before the first row with merged ranges, table parts and merge
+// support metadata; onRow (optional) receives each non-empty row and may stop
+// the stream by returning a non-nil error. ctx may be nil; when set, the
+// metadata/hyperlink pre-passes and the main token loop poll it periodically.
+func StreamSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared []SharedString, styles *Styles, cellLimit int, onMeta func(*StreamMeta) error, onRow func(Row) error) error {
 	data, err := p.Part(entry.Path)
 	if err != nil {
-		return nil, fmt.Errorf("xlsx: %w", err)
+		return fmt.Errorf("xlsx: %w", err)
+	}
+	meta := &StreamMeta{Name: entry.Name}
+	var tablePartIDs []string
+	if bytes.Contains(data, []byte("<mergeCell")) || bytes.Contains(data, []byte("<tablePart")) {
+		merges, ids, present, maxCol, serr := scanSheetMeta(ctx, data)
+		if serr != nil {
+			return fmt.Errorf("xlsx: scan worksheet metadata: %w", serr)
+		}
+		meta.Merges, tablePartIDs = merges, ids
+		if len(merges) > 0 {
+			meta.PresentRows, meta.MaxCol = present, maxCol
+		}
+	}
+	if len(tablePartIDs) > 0 {
+		rels := p.RelsOf(entry.Path)
+		for _, rid := range tablePartIDs {
+			if rel, ok := rels.ByID(rid); ok && !rel.External {
+				if tp := readTablePart(p, rel.Target); tp != nil {
+					meta.Tables = append(meta.Tables, *tp)
+				}
+			}
+		}
+	}
+	if onMeta != nil {
+		if err := onMeta(meta); err != nil {
+			return err
+		}
 	}
 
-	sh := &Sheet{Name: entry.Name}
 	var row Row
 	var cell Cell
 	var text strings.Builder       // text of the current v or is element
@@ -82,6 +120,7 @@ func ReadSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared 
 	var formulaBuf strings.Builder // text of the current f element (see Cell note: must not be embedded)
 	depthV, depthF, depthIS := 0, 0, 0
 	cellCount := 0
+	lastRowIndex := 0
 
 	finishCell := func() {
 		if cell.Col <= 0 {
@@ -101,18 +140,19 @@ func ReadSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared 
 		formulaBuf.Reset()
 		depthV, depthF, depthIS = 0, 0, 0
 	}
-	finishRow := func() {
+	finishRow := func() error {
 		prevWidth := 0
 		if len(row.Cells) > 0 {
 			if row.Index == 0 {
-				if n := len(sh.Rows); n > 0 {
-					row.Index = sh.Rows[n-1].Index + 1
-				} else {
-					row.Index = 1
+				row.Index = lastRowIndex + 1
+			}
+			lastRowIndex = row.Index
+			prevWidth = len(row.Cells)
+			if onRow != nil {
+				if err := onRow(row); err != nil {
+					return err
 				}
 			}
-			sh.Rows = append(sh.Rows, row)
-			prevWidth = len(row.Cells)
 		}
 		row = Row{}
 		// Rows in a sheet are usually uniform width: preallocate the next
@@ -122,10 +162,10 @@ func ReadSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared 
 		if prevWidth > 0 && prevWidth <= 1024 {
 			row.Cells = make([]Cell, 0, prevWidth)
 		}
+		return nil
 	}
 
 	hyper := hyperlinks(ctx, data, p, entry.Path)
-	var tablePartIDs []string
 	tokens := 0
 	err = ooxml.DecodeXMLTokenize(data, func(_ *xml.Decoder, tok xml.Token) error {
 		if ctx != nil {
@@ -145,8 +185,8 @@ func ReadSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared 
 					}
 				}
 			case "c":
-				if cellCount >= maxCells {
-					return fmt.Errorf("xlsx: sheet %s exceeds cell cap %d", entry.Name, maxCells)
+				if cellLimit > 0 && cellCount >= cellLimit {
+					return fmt.Errorf("xlsx: sheet %s exceeds cell cap %d", entry.Name, cellLimit)
 				}
 				if ref := attrVal(t, "r"); ref != "" {
 					if col, rowNum, ok := parseRef(ref); ok {
@@ -181,14 +221,6 @@ func ReadSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared 
 				if depthIS > 0 {
 					rr.prop(t.Name.Local, t)
 				}
-			case "mergeCell":
-				if ref := attrVal(t, "ref"); ref != "" {
-					sh.Merges = append(sh.Merges, ref)
-				}
-			case "tablePart":
-				if rid := attrVal(t, "id"); rid != "" {
-					tablePartIDs = append(tablePartIDs, rid)
-				}
 			}
 
 		case xml.CharData:
@@ -213,7 +245,9 @@ func ReadSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared 
 				}
 				finishCell()
 			case "row":
-				finishRow()
+				if err := finishRow(); err != nil {
+					return err
+				}
 			case "v":
 				if depthV > 0 {
 					depthV--
@@ -240,17 +274,93 @@ func ReadSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared 
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("xlsx: parse worksheet: %w", err)
+		return fmt.Errorf("xlsx: parse worksheet: %w", err)
 	}
-	if len(tablePartIDs) > 0 {
-		rels := p.RelsOf(entry.Path)
-		for _, rid := range tablePartIDs {
-			if rel, ok := rels.ByID(rid); ok && !rel.External {
-				if tp := readTablePart(p, rel.Target); tp != nil {
-					sh.Tables = append(sh.Tables, *tp)
+	return nil
+}
+
+// scanSheetMeta performs the metadata pre-pass for sheets that declare merges
+// or standalone table parts: collects merge refs, tablePart ids, the dense
+// index of each non-empty row and the maximum column number.
+func scanSheetMeta(ctx context.Context, data []byte) (merges []string, tablePartIDs []string, present map[int]int, maxCol int, err error) {
+	present = map[int]int{}
+	rowNum := 0
+	hasCell := false
+	lastRow := 0
+	dense := 0
+	tokens := 0
+	err = ooxml.DecodeXMLTokenize(data, func(_ *xml.Decoder, tok xml.Token) error {
+		if ctx != nil {
+			if tokens++; tokens&8191 == 0 {
+				if cerr := ctx.Err(); cerr != nil {
+					return cerr
 				}
 			}
 		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "row":
+				rowNum = 0
+				if rv := attrVal(t, "r"); rv != "" {
+					if n, cerr := strconv.Atoi(rv); cerr == nil && n > 0 {
+						rowNum = n
+					}
+				}
+				hasCell = false
+			case "c":
+				hasCell = true
+				if ref := attrVal(t, "r"); ref != "" {
+					if col, _, ok := parseRef(ref); ok && col > maxCol {
+						maxCol = col
+					}
+				}
+			case "mergeCell":
+				if ref := attrVal(t, "ref"); ref != "" {
+					merges = append(merges, ref)
+				}
+			case "tablePart":
+				if rid := attrVal(t, "id"); rid != "" {
+					tablePartIDs = append(tablePartIDs, rid)
+				}
+			}
+		case xml.EndElement:
+			if t.Name.Local == "row" {
+				if hasCell {
+					rn := rowNum
+					if rn == 0 {
+						rn = lastRow + 1
+					}
+					present[rn] = dense
+					dense++
+					lastRow = rn
+				}
+				rowNum = 0
+				hasCell = false
+			}
+		}
+		return nil
+	})
+	return merges, tablePartIDs, present, maxCol, err
+}
+
+// ReadSheet reads a worksheet: streams worksheet XML, keeping declared row and
+// cell indices. ctx may be nil; when set, the hyperlink pre-pass and the main
+// token loop poll it periodically so cancellation stays responsive on
+// million-row sheets.
+func ReadSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared []SharedString, styles *Styles) (*Sheet, error) {
+	sh := &Sheet{Name: entry.Name}
+	err := StreamSheet(ctx, p, entry, shared, styles, maxCells,
+		func(meta *StreamMeta) error {
+			sh.Merges, sh.Tables = meta.Merges, meta.Tables
+			return nil
+		},
+		func(row Row) error {
+			sh.Rows = append(sh.Rows, row)
+			return nil
+		})
+	if err != nil {
+		return nil, err
 	}
 	return sh, nil
 }
