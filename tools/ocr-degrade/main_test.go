@@ -43,6 +43,37 @@ func TestRotate90(t *testing.T) {
 	}
 }
 
+func TestImageDegradations(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 16, 12))
+	for y := 0; y < 12; y++ {
+		for x := 0; x < 16; x++ {
+			src.SetRGBA(x, y, color.RGBA{uint8(x * 16), uint8(y * 20), 128, 255})
+		}
+	}
+	for name, fn := range map[string]func(*image.RGBA) *image.RGBA{
+		"blur": boxBlur, "noise": addNoise, "uneven": unevenLighting,
+		"invert": invertRGBA, "watermark": overlayWatermark,
+	} {
+		got := fn(src)
+		if got.Bounds().Dx() != 16 || got.Bounds().Dy() != 12 {
+			t.Errorf("%s changed dimensions: %v", name, got.Bounds())
+		}
+	}
+	// Deterministic noise: two calls produce identical output.
+	a, b := addNoise(src), addNoise(src)
+	for i := range a.Pix {
+		if a.Pix[i] != b.Pix[i] {
+			t.Fatalf("addNoise not deterministic at %d", i)
+		}
+	}
+	if got := scaleContrast(src, 0.5); got.RGBAAt(15, 0).R >= src.RGBAAt(15, 0).R {
+		t.Errorf("contrast scaling did not compress the channel range")
+	}
+	if got := invertRGBA(src); got.RGBAAt(0, 0).R != 255 || got.RGBAAt(0, 0).G != 255 || got.RGBAAt(0, 0).B != 127 {
+		t.Errorf("invertRGBA(0,0) = %v", got.RGBAAt(0, 0))
+	}
+}
+
 func TestParseDPIs(t *testing.T) {
 	got, err := parseDPIs("200,300")
 	if err != nil || len(got) != 2 || got[0] != 200 || got[1] != 300 {

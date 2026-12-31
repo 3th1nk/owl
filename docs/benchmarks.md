@@ -142,7 +142,12 @@ Corpus: first page of 4 arXiv papers, rendered from the PDF at each DPI, one tra
 | 200 | 0.1995 / 0.9014 | 0.7871 / 0.9039 | 0.7871 / 0.9021 | 0.7832 / 0.9046 | 0.3284 / 0.9096 | 0.3758 / 0.9073 |
 | 300 | 0.1313 / 0.9063 | 0.7901 / 0.9119 | 0.7864 / 0.9037 | 0.7869 / 0.9097 | 0.3259 / 0.9095 | 0.3745 / 0.9075 |
 
-Reading: 300 DPI lowers clean CER by 0.068 while token F1 gains 0.005; small skew degrades order-sensitive CER while bag-of-words F1 stays near clean; 90/180/270° rotations preserve tokens (the detector/crop geometry recovers vertical lines and the line orientation classifier handles 180°) but scramble reading order, so CER rises ~0.59 while token F1 is unchanged — the failures are geometry/order failures, not character recognition failures. Four pages are a directional sample; a larger stratified degradation matrix (blur, noise, contrast, lighting, warps, watermarks) remains to be measured.
+| DPI | blur CER / F1 | noise CER / F1 | low contrast CER / F1 | uneven lighting CER / F1 | invert CER / F1 | watermark CER / F1 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 200 | 0.1815 / 0.8914 | 0.2012 / 0.8937 | 0.1788 / 0.8967 | 0.1712 / 0.8880 | 0.2008 / 0.8959 | 0.1924 / 0.9078 |
+| 300 | 0.1358 / 0.9042 | 0.1254 / 0.8970 | 0.1262 / 0.9016 | 0.1302 / 0.8935 | 0.1260 / 0.9083 | 0.1308 / 0.9100 |
+
+Reading: 300 DPI lowers clean CER by 0.068 while token F1 gains 0.005; small skew degrades order-sensitive CER while bag-of-words F1 stays near clean; 90/180/270° rotations preserve tokens (the detector/crop geometry recovers vertical lines and the line orientation classifier handles 180°) but scramble reading order, so CER rises ~0.59 while token F1 is unchanged — the failures are geometry/order failures, not character recognition failures. The additional single-variable arms (3×3 box blur, deterministic ±24 noise, 0.5 contrast compression, diagonal illumination falloff to 0.65, full invert, and a synthetic diagonal gray watermark overlay) stay within CER 0.171–0.201 at 200 DPI and 0.125–0.136 at 300 DPI, roughly the clean-page level; on these clean digital renders the DPI choice dominates the other degradations. Four pages are a directional sample; curved warps, camera-reflection/skew-photo degradation and per-document-class stratification remain to be measured.
 
 ```sh
 GOEXPERIMENT=simd go build -o /tmp/ocr-degrade ./tools/ocr-degrade

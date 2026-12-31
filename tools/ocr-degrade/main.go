@@ -29,7 +29,7 @@ import (
 
 func main() {
 	dpiList := flag.String("dpi", "200,300", "comma-separated render DPI values")
-	arms := flag.String("arms", "clean,rot90,rot180,rot270,skew2,skew5", "comma-separated degradations")
+	arms := flag.String("arms", "clean,rot90,rot180,rot270,skew2,skew5,blur,noise,lowcontrast,uneven,invert,watermark", "comma-separated degradations")
 	pages := flag.Int("pages", 1, "pages per PDF (first N)")
 	maxDocs := flag.Int("max-docs", 0, "limit corpus PDFs (0 = all)")
 	verbose := flag.Bool("v", false, "print per-document metrics")
@@ -112,7 +112,8 @@ func parseDPIs(s string) ([]int, error) {
 
 func knownArm(s string) bool {
 	switch s {
-	case "clean", "rot90", "rot180", "rot270", "skew2", "skew5":
+	case "clean", "rot90", "rot180", "rot270", "skew2", "skew5",
+		"blur", "noise", "lowcontrast", "uneven", "invert", "watermark":
 		return true
 	}
 	return false
@@ -170,6 +171,18 @@ func evalPage(ctx context.Context, eng *ocr.Engine, path string, dpi int, arm st
 		img = rotateAngle(img, 2)
 	case "skew5":
 		img = rotateAngle(img, 5)
+	case "blur":
+		img = boxBlur(img)
+	case "noise":
+		img = addNoise(img)
+	case "lowcontrast":
+		img = scaleContrast(img, 0.5)
+	case "uneven":
+		img = unevenLighting(img)
+	case "invert":
+		img = invertRGBA(img)
+	case "watermark":
+		img = overlayWatermark(img)
 	}
 	lines, err := eng.RecognizeImage(ctx, img)
 	if err != nil {
@@ -426,4 +439,140 @@ func sampleBilinear(src *image.RGBA, sx, sy float64, dst *image.RGBA, x, y int) 
 		dst.Pix[di+c] = uint8(math.Round(v))
 	}
 	dst.Pix[di+3] = 255
+}
+
+func boxBlur(src *image.RGBA) *image.RGBA {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			var sr, sg, sb, n int
+			for dy := -1; dy <= 1; dy++ {
+				yy := y + dy
+				if yy < 0 || yy >= h {
+					continue
+				}
+				for dx := -1; dx <= 1; dx++ {
+					xx := x + dx
+					if xx < 0 || xx >= w {
+						continue
+					}
+					i := src.PixOffset(b.Min.X+xx, b.Min.Y+yy)
+					sr += int(src.Pix[i])
+					sg += int(src.Pix[i+1])
+					sb += int(src.Pix[i+2])
+					n++
+				}
+			}
+			di := dst.PixOffset(x, y)
+			dst.Pix[di] = uint8(sr / n)
+			dst.Pix[di+1] = uint8(sg / n)
+			dst.Pix[di+2] = uint8(sb / n)
+			dst.Pix[di+3] = 255
+		}
+	}
+	return dst
+}
+
+func addNoise(src *image.RGBA) *image.RGBA {
+	b := src.Bounds()
+	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	copy(dst.Pix, src.Pix)
+	seed := uint32(0x9e3779b9)
+	next := func() int {
+		seed ^= seed << 13
+		seed ^= seed >> 17
+		seed ^= seed << 5
+		return int(seed%49) - 24
+	}
+	for i := 0; i < len(dst.Pix); i += 4 {
+		for c := 0; c < 3; c++ {
+			v := int(dst.Pix[i+c]) + next()
+			if v < 0 {
+				v = 0
+			}
+			if v > 255 {
+				v = 255
+			}
+			dst.Pix[i+c] = uint8(v)
+		}
+		dst.Pix[i+3] = 255
+	}
+	return dst
+}
+
+func scaleContrast(src *image.RGBA, factor float64) *image.RGBA {
+	b := src.Bounds()
+	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	copy(dst.Pix, src.Pix)
+	for i := 0; i < len(dst.Pix); i += 4 {
+		for c := 0; c < 3; c++ {
+			v := 128 + (float64(dst.Pix[i+c])-128)*factor
+			if v < 0 {
+				v = 0
+			}
+			if v > 255 {
+				v = 255
+			}
+			dst.Pix[i+c] = uint8(math.Round(v))
+		}
+		dst.Pix[i+3] = 255
+	}
+	return dst
+}
+
+func unevenLighting(src *image.RGBA) *image.RGBA {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		fy := float64(y) / math.Max(1, float64(h-1))
+		for x := 0; x < w; x++ {
+			fx := float64(x) / math.Max(1, float64(w-1))
+			// Illumination falls off from the top-left to bottom-right (0.65..1.0).
+			k := 1.0 - 0.35*(0.5*fx+0.5*fy)
+			i := src.PixOffset(b.Min.X+x, b.Min.Y+y)
+			di := dst.PixOffset(x, y)
+			for c := 0; c < 3; c++ {
+				dst.Pix[di+c] = uint8(math.Round(float64(src.Pix[i+c]) * k))
+			}
+			dst.Pix[di+3] = 255
+		}
+	}
+	return dst
+}
+
+func invertRGBA(src *image.RGBA) *image.RGBA {
+	b := src.Bounds()
+	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	for i := 0; i < len(src.Pix); i += 4 {
+		dst.Pix[i], dst.Pix[i+1], dst.Pix[i+2] = 255-src.Pix[i], 255-src.Pix[i+1], 255-src.Pix[i+2]
+		dst.Pix[i+3] = 255
+	}
+	return dst
+}
+
+// overlayWatermark paints a light diagonal striped watermark across the page
+// (deterministic, semi-transparent gray), approximating tiled text watermarks.
+func overlayWatermark(src *image.RGBA) *image.RGBA {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	copy(dst.Pix, src.Pix)
+	const alpha = 0.18
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if (x+y)%220 >= 26 {
+				continue
+			}
+			i := dst.PixOffset(x, y)
+			for c := 0; c < 3; c++ {
+				v := float64(dst.Pix[i+c])*(1-alpha) + 120*alpha
+				dst.Pix[i+c] = uint8(math.Round(v))
+			}
+			dst.Pix[i+3] = 255
+		}
+	}
+	return dst
 }
