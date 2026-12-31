@@ -37,6 +37,11 @@ type Line struct {
 // outputs; lazy loads and the shape caches are mutex-protected) -- peak
 // memory grows with the number of in-flight calls. GPU backends (mps/cuda)
 // are not validated for concurrent inference. Close is goroutine-safe and
+// recCacheMax caps the per-width compiled recognition Execs kept alive (LRU):
+// each instance retains weight copies and activation buffers, so a dense
+// multi-page run would otherwise pin a GB-scale working set.
+const recCacheMax = 8
+
 // idempotent.
 type Engine struct {
 	opts  Options
@@ -53,6 +58,7 @@ type Engine struct {
 	detModel    *infer.Model
 	detCache    map[[2]int]*infer.Exec
 	recCache    map[int]*infer.Exec
+	recOrder    []int // rec width buckets, least-recently-used first
 	clsModel    *infer.Model
 	clsExec     *infer.Exec
 	tableModel  *infer.Model
@@ -359,6 +365,7 @@ func (e *Engine) Close() {
 	}
 	e.detCache = map[[2]int]*infer.Exec{}
 	e.recCache = map[int]*infer.Exec{}
+	e.recOrder = nil
 	e.clsExec = nil
 	e.closeTable()
 	e.closeLayout()
@@ -389,6 +396,7 @@ func (e *Engine) recExec(width int) (*infer.Exec, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if c, ok := e.recCache[width]; ok {
+		e.recTouch(width)
 		return c, nil
 	}
 	if e.recModel == nil {
@@ -407,7 +415,31 @@ func (e *Engine) recExec(width int) (*infer.Exec, error) {
 		return nil, fmt.Errorf("ocr: rec model: %w", err)
 	}
 	e.recCache[width] = c
+	e.recOrder = append(e.recOrder, width)
+	// Each cached Exec retains its weight copies and activation buffers, so an
+	// unbounded per-width cache accumulates GBs across dense pages (every new
+	// width bucket pins one more instance). Cap it LRU-style: evicted buckets
+	// are finalized (buffers released) and recompiled on demand — recognition
+	// output is unchanged.
+	for len(e.recCache) > recCacheMax {
+		oldest := e.recOrder[0]
+		e.recOrder = e.recOrder[1:]
+		if cached, ok := e.recCache[oldest]; ok {
+			cached.Finalize()
+			delete(e.recCache, oldest)
+		}
+	}
 	return c, nil
+}
+
+// recTouch moves a width bucket to the most-recently-used end.
+func (e *Engine) recTouch(width int) {
+	for i, w := range e.recOrder {
+		if w == width {
+			e.recOrder = append(append(e.recOrder[:i:i], e.recOrder[i+1:]...), width)
+			return
+		}
+	}
 }
 
 // backendName returns the backend registration name (without the ":config" part).
