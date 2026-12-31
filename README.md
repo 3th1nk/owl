@@ -145,7 +145,7 @@ if err != nil {
 
 ### Slice a document for lazy loading
 
-Workbooks and slide decks split naturally into independent units, which keeps big files out of a single payload: `owl.Manifest(doc)` describes the layout (one entry per worksheet or slide; flow documents report exactly one slice) and `owl.SliceJSON(doc, i)` encodes slice i as a standalone IR document — fresh node pool, remapped media, slide slices carry their page fact. Each payload marshals with the same schema and round-trips through `owl.UnmarshalJSON`, so a viewer can fetch entries on demand.
+Workbooks, slide decks and fixed-layout page documents split naturally into independent units, which keeps big files out of a single payload: `owl.Manifest(doc)` describes the layout (one entry per worksheet, slide or PDF/OFD page; other flow documents report exactly one slice) and `owl.SliceJSON(doc, i)` encodes slice i as a standalone IR document — fresh node pool, remapped media, slide and page slices carry their page fact. Each payload marshals with the same schema and round-trips through `owl.UnmarshalJSON`, so a viewer can fetch entries on demand.
 
 ```go
 m := owl.Manifest(doc)          // m.Entries: ID / Label / slide Width+Height

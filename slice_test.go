@@ -3,6 +3,7 @@ package owl
 import (
 	"bytes"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -281,5 +282,127 @@ func TestSliceRealWorkbook(t *testing.T) {
 	}
 	if !nfOK {
 		t.Fatal("slice 0 lost number format through dictionary round-trip")
+	}
+}
+
+func TestSlicePages(t *testing.T) {
+	doc := &Document{Schema: SchemaVersion, Source: Source{Name: "doc.pdf"}, Format: FormatPDF,
+		Media: []Media{{Ref: "media/img.png", MIMEType: "image/png"}}}
+	root := doc.NewNode()
+	doc.Root = root
+	doc.Nodes[0].Type = LabelGroup
+	doc.Nodes[0].Group = &Group{Kind: GroupRoot}
+	addText := func(page int, text string, provs ...int) NodeID {
+		id := doc.NewNode()
+		n := doc.Node(id)
+		n.Type = LabelText
+		n.Layer = LayerBody
+		n.Text = text
+		if len(provs) == 0 {
+			provs = []int{page}
+		}
+		for _, p := range provs {
+			n.Prov = append(n.Prov, Provenance{Page: p})
+		}
+		doc.AddChild(root, id)
+		return id
+	}
+	doc.Pages = []Page{{Width: 612, Height: 792}, {Width: 612, Height: 792}, {Width: 612, Height: 792}}
+	addText(0, "one")
+	// A list container without its own provenance resolves through its child.
+	listID := doc.NewNode()
+	ln := doc.Node(listID)
+	ln.Type = LabelGroup
+	ln.Layer = LayerBody
+	ln.Group = &Group{Kind: GroupList}
+	doc.AddChild(root, listID)
+	itemID := doc.NewNode()
+	item := doc.Node(itemID)
+	item.Type = LabelListItem
+	item.Text = "item"
+	item.Prov = []Provenance{{Page: 1}}
+	doc.AddChild(listID, itemID)
+	picID := doc.NewNode()
+	pic := doc.Node(picID)
+	pic.Type = LabelPicture
+	pic.Media = &MediaRef{Index: 0}
+	pic.Prov = []Provenance{{Page: 2}}
+	doc.AddChild(root, picID)
+	addText(2, "two")
+	// A cross-page merged node belongs to its leading page.
+	addText(0, "two-three", 2, 3)
+	addText(3, "three")
+
+	if got := SliceCount(doc); got != 3 {
+		t.Fatalf("SliceCount = %d, want 3", got)
+	}
+	m := Manifest(doc)
+	if m.Slices != SliceKindPages || len(m.Entries) != 3 {
+		t.Fatalf("page manifest wrong: %+v", m)
+	}
+	if m.Entries[0].ID != "page-1" || m.Entries[0].Label != "Page 1" || m.Entries[1].Width != 612 || m.Entries[2].Height != 792 {
+		t.Fatalf("page manifest entries wrong: %+v", m.Entries)
+	}
+	s0 := Slice(doc, 0)
+	if len(s0.Pages) != 1 || s0.Pages[0].Width != 612 {
+		t.Fatalf("page 0 facts: %+v", s0.Pages)
+	}
+	if !strings.Contains(collectText(s0), "one") || !strings.Contains(collectText(s0), "item") || strings.Contains(collectText(s0), "two") {
+		t.Fatalf("page 0 text = %q", collectText(s0))
+	}
+	s1 := Slice(doc, 1)
+	if len(s1.Pages) != 1 || len(s1.Media) != 1 || s1.Media[0].Ref != "media/img.png" {
+		t.Fatalf("page 1 facts/media: %+v %+v", s1.Pages, s1.Media)
+	}
+	txt1 := collectText(s1)
+	if strings.TrimSpace(txt1) != "two\ntwo-three" {
+		t.Fatalf("page 1 text = %q, want only page 2 nodes", txt1)
+	}
+	data, err := SliceJSON(doc, 1)
+	if err != nil {
+		t.Fatalf("SliceJSON page: %v", err)
+	}
+	back, err := UnmarshalJSON(data)
+	if err != nil {
+		t.Fatalf("page JSON round-trip: %v", err)
+	}
+	if back.Format != FormatPDF || len(back.Pages) != 1 || !strings.Contains(collectText(back), "two") {
+		t.Fatalf("round-tripped page slice wrong")
+	}
+	if _, err := SliceJSON(doc, 3); err != ErrSliceRange {
+		t.Fatalf("SliceJSON(page out of range) = %v, want ErrSliceRange", err)
+	}
+}
+
+func TestSlicePagesFallbackAndRealPDF(t *testing.T) {
+	// Out-of-range page provenance (WithPages-like selection) falls back to one
+	// flow slice.
+	doc := &Document{Schema: SchemaVersion, Format: FormatPDF, Pages: []Page{{Width: 612, Height: 792}}}
+	root := doc.NewNode()
+	doc.Root = root
+	doc.Nodes[0].Group = &Group{Kind: GroupRoot}
+	id := doc.NewNode()
+	n := doc.Node(id)
+	n.Text = "selected"
+	n.Prov = []Provenance{{Page: 3}}
+	doc.AddChild(root, id)
+	if got := SliceCount(doc); got != 1 {
+		t.Fatalf("fallback SliceCount = %d, want 1", got)
+	}
+	if m := Manifest(doc); m.Slices != SliceKindNone || m.Entries[0].ID != "doc" {
+		t.Fatalf("fallback manifest wrong: %+v", m)
+	}
+
+	full := parseSourceBytes(t, "report.pdf", buildAssemblePDF(t))
+	if got := SliceCount(full); got != 3 {
+		t.Fatalf("PDF SliceCount = %d, want 3", got)
+	}
+	if m := Manifest(full); m.Slices != SliceKindPages || len(m.Entries) != 3 {
+		t.Fatalf("PDF manifest = %+v", m)
+	}
+	page2 := Slice(full, 1)
+	txt := collectText(page2)
+	if !strings.Contains(txt, "Chapter Two") || strings.Contains(txt, "Annual Report") {
+		t.Fatalf("PDF page 2 slice text = %q", txt)
 	}
 }

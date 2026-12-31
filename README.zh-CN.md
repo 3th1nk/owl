@@ -133,7 +133,7 @@ if err != nil {
 
 ### 文档分片与懒加载
 
-工作簿和幻灯片天然按独立单元拆分,可以把大文件切出单一负载之外:`owl.Manifest(doc)` 描述分片布局(每个工作表或每张幻灯片一个条目;流式文档只报告一个分片),`owl.SliceJSON(doc, i)` 把第 i 片编码为自包含的 IR 文档——全新节点池、媒体索引重映射、幻灯片分片携带页面尺寸。每个负载使用同一 schema 编组,可经 `owl.UnmarshalJSON` 无损回读,查看端可以按需拉取条目。
+工作簿、幻灯片和固定版式分页文档天然按独立单元拆分,可以把大文件切出单一负载之外:`owl.Manifest(doc)` 描述分片布局(每个工作表、每张幻灯片或 PDF/OFD 每页一个条目;其他流式文档只报告一个分片),`owl.SliceJSON(doc, i)` 把第 i 片编码为自包含的 IR 文档——全新节点池、媒体索引重映射、幻灯片与页面分片携带页面尺寸。每个负载使用同一 schema 编组,可经 `owl.UnmarshalJSON` 无损回读,查看端可以按需拉取条目。
 
 ```go
 m := owl.Manifest(doc)          // m.Entries: ID / Label / 幻灯片 Width+Height

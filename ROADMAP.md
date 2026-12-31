@@ -79,8 +79,11 @@ existing workflows before expanding the public API.
   single-page IR documents, `StreamEPUB` yields single-chapter IR documents,
   `StreamPPT` yields legacy PPT single-slide IR documents, `StreamCSV` /
   `StreamTSV` yield record events, and `StreamXLSX` now also streams XLSB
-  dense rows. Remaining: streaming for DOCX/ODT blocks, ODS rows and legacy
-  DOC/XLS; streaming-backed slice generation and page/chapter slice kinds.)
+  dense rows. Page-level slice manifests shipped the same day: `Manifest` /
+  `Slice` report `slices: "pages"` for PDF/OFD with per-page entries and
+  standalone page documents. Remaining: streaming for DOCX/ODT blocks, ODS
+  rows and legacy DOC/XLS; streaming-backed slice generation and chapter
+  slice kinds.)
 - Evaluate bounded batch concurrency and progress reporting under load, including a worker-per-core process pattern for OCR batch throughput where single-document parsing is single-threaded; publish throughput scaling with core count.
 - Evaluate overlapping table-structure recognition with text recognition inside a page and bounded concurrent page windows where memory allows, measuring real CPU speedup and peak RSS before adopting.
 

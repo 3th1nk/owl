@@ -20,6 +20,7 @@ const (
 	SliceKindNone   SliceKind = "none"   // flow document: exactly one slice
 	SliceKindSheets SliceKind = "sheets" // one slice per worksheet group
 	SliceKindSlides SliceKind = "slides" // one slice per slide group
+	SliceKindPages  SliceKind = "pages"  // one slice per page (PDF/OFD)
 )
 
 // SliceEntry describes one slice in a manifest. File and Bytes are transfer
@@ -82,11 +83,65 @@ func sliceRoots(doc *Document) (SliceKind, []NodeID) {
 	return kind, roots
 }
 
+// nodeProvPage resolves the first positive page number in a node's
+// provenance or its descendants' (group containers carry none themselves).
+func nodeProvPage(doc *Document, n *Node) int {
+	if n == nil {
+		return 0
+	}
+	for _, p := range n.Prov {
+		if p.Page > 0 {
+			return p.Page
+		}
+	}
+	for _, c := range n.Children {
+		if p := nodeProvPage(doc, doc.Node(c)); p > 0 {
+			return p
+		}
+	}
+	return 0
+}
+
+// pageSlicePlan buckets root children by 1-based page provenance for
+// fixed-layout page documents (PDF/OFD). ok is false when the document is not
+// page-sliced or when provenance page numbers fall outside its page facts
+// (e.g. a WithPages selection whose original page numbers exceed the selected
+// count). Nodes without page provenance join the first slice.
+func pageSlicePlan(doc *Document) (groups [][]NodeID, ok bool) {
+	if doc == nil || (doc.Format != FormatPDF && doc.Format != FormatOFD) || len(doc.Pages) == 0 {
+		return nil, false
+	}
+	root := doc.Node(doc.Root)
+	if root == nil {
+		return nil, false
+	}
+	groups = make([][]NodeID, len(doc.Pages))
+	for _, id := range root.Children {
+		n := doc.Node(id)
+		if n == nil {
+			continue
+		}
+		p := nodeProvPage(doc, n)
+		if p <= 0 {
+			p = 1
+		}
+		if p > len(doc.Pages) {
+			return nil, false
+		}
+		groups[p-1] = append(groups[p-1], id)
+	}
+	return groups, true
+}
+
 // SliceCount returns the number of slices the document splits into: one per
-// worksheet/slide group, or exactly one for flow documents.
+// worksheet/slide group, one per page for PDF/OFD documents, or exactly one
+// for other flow documents.
 func SliceCount(doc *Document) int {
 	if doc == nil {
 		return 0
+	}
+	if groups, ok := pageSlicePlan(doc); ok {
+		return len(groups)
 	}
 	kind, roots := sliceRoots(doc)
 	if kind == SliceKindNone {
@@ -96,14 +151,28 @@ func SliceCount(doc *Document) int {
 }
 
 // Manifest builds the slice manifest of the document. Entries carry IDs,
-// labels and slide canvas facts; transfer hints (File/Bytes) stay empty for
-// the exporter to fill.
+// labels and slide canvas/page facts; transfer hints (File/Bytes) stay empty
+// for the exporter to fill.
 func Manifest(doc *Document) SliceManifest {
 	m := SliceManifest{
 		Kind:   SliceManifestKind,
 		Schema: SchemaVersion,
 		Format: doc.Format,
 		Source: doc.Source,
+	}
+	if groups, ok := pageSlicePlan(doc); ok {
+		m.Slices = SliceKindPages
+		for i := range groups {
+			e := SliceEntry{
+				ID:    fmt.Sprintf("page-%d", i+1),
+				Label: fmt.Sprintf("Page %d", i+1),
+			}
+			if i < len(doc.Pages) {
+				e.Width, e.Height = doc.Pages[i].Width, doc.Pages[i].Height
+			}
+			m.Entries = append(m.Entries, e)
+		}
+		return m
 	}
 	kind, roots := sliceRoots(doc)
 	m.Slices = kind
@@ -141,6 +210,12 @@ func Slice(doc *Document, i int) *Document {
 	if doc == nil {
 		return nil
 	}
+	if groups, ok := pageSlicePlan(doc); ok {
+		if i < 0 || i >= len(groups) {
+			return nil
+		}
+		return newSliceBuilder(doc).extractPage(groups[i], doc.Pages[i])
+	}
 	kind, roots := sliceRoots(doc)
 	switch kind {
 	case SliceKindSheets, SliceKindSlides:
@@ -162,6 +237,12 @@ func Slice(doc *Document, i int) *Document {
 func SliceJSON(doc *Document, i int) ([]byte, error) {
 	if doc == nil {
 		return nil, ErrEmptySource
+	}
+	if groups, ok := pageSlicePlan(doc); ok {
+		if i < 0 || i >= len(groups) {
+			return nil, ErrSliceRange
+		}
+		return MarshalJSON(newSliceBuilder(doc).extractPage(groups[i], doc.Pages[i]))
 	}
 	kind, roots := sliceRoots(doc)
 	if kind == SliceKindNone {
@@ -259,6 +340,55 @@ func (b *sliceBuilder) extract(kind SliceKind, roots []NodeID, index int) *Docum
 
 	if kind == SliceKindSlides && index < len(b.src.Pages) {
 		b.out.Pages = []Page{b.src.Pages[index]}
+	}
+	return b.out
+}
+
+// extractPage projects a set of root children (all belonging to one page) into
+// a fresh document carrying a single page fact.
+func (b *sliceBuilder) extractPage(roots []NodeID, page Page) *Document {
+	srcRoot := b.src.Node(b.src.Root)
+	outRoot := &Node{ID: 0, Type: srcRoot.Type, Layer: srcRoot.Layer}
+	if srcRoot.Group != nil {
+		g := *srcRoot.Group
+		outRoot.Group = &g
+	}
+	b.out = &Document{
+		Schema: SchemaVersion,
+		Source: b.src.Source,
+		Format: b.src.Format,
+		Root:   0,
+		Ext:    b.src.Ext,
+		Pages:  []Page{page},
+		Nodes:  []*Node{outRoot},
+	}
+	b.srcIDs = []NodeID{b.src.Root}
+	b.idmap = map[NodeID]NodeID{b.src.Root: 0}
+
+	queue := append([]NodeID(nil), roots...)
+	for head := 0; head < len(queue); head++ {
+		b.visit(queue[head])
+		for _, c := range b.src.Node(queue[head]).Children {
+			if _, ok := b.idmap[c]; !ok && b.src.Node(c) != nil {
+				queue = append(queue, c)
+			}
+		}
+	}
+	for id := 1; id < len(b.out.Nodes); id++ {
+		src := b.src.Node(b.srcIDs[id])
+		n := b.out.Nodes[id]
+		n.Parent = b.idmap[src.Parent]
+		for _, c := range src.Children {
+			if m, ok := b.idmap[c]; ok {
+				n.Children = append(n.Children, m)
+			}
+		}
+	}
+	outRoot = b.out.Nodes[0]
+	for _, r := range roots {
+		if m, ok := b.idmap[r]; ok {
+			outRoot.Children = append(outRoot.Children, m)
+		}
 	}
 	return b.out
 }

@@ -318,15 +318,18 @@ not an IR document itself:
 
 - `slices` is `sheets` (one payload per worksheet group), `slides` (one per
   slide group; slide entries additionally carry `width`/`height` canvas
-  facts in pt) or `none` (flow documents: exactly one entry, `id: "doc"`).
+  facts in pt), `pages` (one per page for PDF/OFD documents; page entries
+  carry `width`/`height` page facts in pt; a cross-page merged node belongs
+  to its leading page) or `none` (other flow documents: exactly one entry,
+  `id: "doc"`).
 - `entries[i].file` points at a standalone IR document of the same
-  `schema` — fresh node pool, media remapped, slide slices carrying their
-  page fact — decodable with `UnmarshalJSON` and rendered without the
+  `schema` — fresh node pool, media remapped, slide and page slices carrying
+  their page fact — decodable with `UnmarshalJSON` and rendered without the
   rest of the document. `file` and `bytes` are transfer hints filled by the
   exporter; the API leaves them empty.
-- Entry `id` is `sheet-N` / `slide-N` / `doc`; `label` repeats the
-  worksheet name or slide label. Entry order matches document order, and
-  slice numbering in `file` names matches entry order.
+- Entry `id` is `sheet-N` / `slide-N` / `page-N` / `doc`; `label` repeats the
+  worksheet name, slide label or `Page N`. Entry order matches document order,
+  and slice numbering in `file` names matches entry order.
 
 ### Content list fields
 
