@@ -150,7 +150,11 @@ func (e *Extractor) prepArticle(articleContent *xhtml.Node) {
 	// Remove empty paragraphs.
 	e.removeNodes(CollectByTag(articleContent, "p"), func(p *xhtml.Node) bool {
 		count := len(CollectByTag(p, "img", "embed", "object", "iframe"))
-		return count == 0 && innerText(p, false) == ""
+		if count != 0 {
+			return false
+		}
+		b, _ := innerTextLen(p, false)
+		return b == 0
 	})
 
 	// Remove BRs adjacent to paragraphs.
@@ -234,9 +238,10 @@ func (e *Extractor) cleanConditionally(n *xhtml.Node, tagName string) {
 		if !isList {
 			listLength := 0
 			for _, list := range CollectByTag(node, "ul", "ol") {
-				listLength += len(innerText(list, false))
+				b, _ := innerTextLen(list, false)
+				listLength += b
 			}
-			total := len(innerText(node, false))
+			total, _ := innerTextLen(node, false)
 			isList = total > 0 && float64(listLength)/float64(total) > 0.9
 		}
 
@@ -489,7 +494,7 @@ func isElementWithoutContent(node *xhtml.Node) bool {
 	if !isElement(node) {
 		return false
 	}
-	if strings.TrimSpace(TextContent(node)) != "" {
+	if b, _ := innerTextLen(node, false); b != 0 {
 		return false
 	}
 	children := len(ElementChildren(node))
@@ -526,7 +531,7 @@ func (e *Extractor) classWeight(n *xhtml.Node) int {
 
 // linkDensity returns the link-text ratio (cf. _getLinkDensity).
 func (e *Extractor) linkDensity(element *xhtml.Node) float64 {
-	textLength := len([]rune(innerText(element, true)))
+	_, textLength := innerTextLen(element, true)
 	if textLength == 0 {
 		return 0
 	}
@@ -536,27 +541,49 @@ func (e *Extractor) linkDensity(element *xhtml.Node) float64 {
 		if href := Attr(linkNode, "href"); href != "" && readabilityRegexps.hashUrl.MatchString(href) {
 			coefficient = 0.3
 		}
-		linkLength += float64(len([]rune(innerText(linkNode, true)))) * coefficient
+		_, linkRunes := innerTextLen(linkNode, true)
+		linkLength += float64(linkRunes) * coefficient
 	}
 	return linkLength / float64(textLength)
 }
 
 // textDensity returns the text ratio of the specified tags (cf. _getTextDensity).
 func (e *Extractor) textDensity(n *xhtml.Node, tags ...string) float64 {
-	textLength := len([]rune(innerText(n, true)))
+	_, textLength := innerTextLen(n, true)
 	if textLength == 0 {
 		return 0
 	}
 	childrenLength := 0
 	for _, child := range CollectByTag(n, tags...) {
-		childrenLength += len([]rune(innerText(child, true)))
+		_, childRunes := innerTextLen(child, true)
+		childrenLength += childRunes
 	}
 	return float64(childrenLength) / float64(textLength)
 }
 
-// commaCount counts commas (cf. _getCharCount).
+// commaCount counts commas (cf. _getCharCount). The commas regexp is a set
+// of single-rune alternatives, so counting the runes in the subtree text
+// equals len(commas.Split(normalized, -1)) - 1 without allocating (whitespace
+// trimming/normalization leaves commas untouched).
 func commaCount(n *xhtml.Node) int {
-	return len(readabilityRegexps.commas.Split(innerText(n, true), -1)) - 1
+	count := 0
+	var walk func(*xhtml.Node)
+	walk = func(p *xhtml.Node) {
+		if isTextNode(p) {
+			for _, r := range p.Data {
+				switch r {
+				case '\u002C', '\u060C', '\uFE50', '\uFE10', '\uFE11', '\u2E41', '\u2E34', '\u2E32', '\uFF0C':
+					count++
+				}
+			}
+			return
+		}
+		for c := p.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(n)
+	return count
 }
 
 // markDataTables marks data tables (cf. _markDataTables).

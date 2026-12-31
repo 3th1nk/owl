@@ -278,10 +278,10 @@ Parse-side resource baselines from `tools/perf-bench` (milestone B), measured 20
 | PDF 1000 pages | 1.08 s | 1.33 s | 99 MB | 280 MB | 16 |
 | XLSX 10k rows | 287 ms | 360 ms | 67 MB | 72 MB | 6 |
 | XLSX 100k rows | 2.93 s | 3.97 s | 361 MB | 727 MB | 12 |
-| XLSX 1M rows | 24.5 s | 28.7 s | 1.90 GB | 4.98 GB | 14 |
+| XLSX 1M rows | 23.1 s | 26.1 s | 1.54 GB | 3.40 GB | 11 |
 | DOCX 10 MB (≈100 MB document.xml) | 8.4 s | 10.3 s | 980 MB | 1.61 GB | 10 |
-| DOCX 25 MB (≈250 MB document.xml) | 21.1 s | 26.2 s | 2.41 GB | 4.13 GB | 12 |
-| HTML 16 MB (200k paragraphs) | 18.3 s | — | 581 MB | 1.93 GB | — |
+| DOCX 25 MB (≈250 MB document.xml) | 20.0 s | 23.9 s | 2.12 GB | 3.46 GB | 9 |
+| HTML 16 MB (200k paragraphs) | 7.6 s | 11.3 s | 521 MB | 0.91 GB | 9 |
 | Markdown 200k paragraphs | 0.83 s | — | 226 MB | 255 MB | — |
 | ZIP 200 entries, listing | 5 ms | 10 ms | 32 MB | 1.1 MB | 0 |
 | ZIP 200 entries, recursion depth 1 | 8 ms | 10 ms | 34 MB | 2.8 MB | 0 |
@@ -290,7 +290,9 @@ Parse-side resource baselines from `tools/perf-bench` (milestone B), measured 20
 | 16 concurrent × PDF 100 pages | 166 ms / child | — | 43 MB | 28 MB | — |
 | OCR 10 scanned pages | 264 s (26.4 s/page) | 1450 s | 9.2 GB | 45.7 GB | 150 |
 
-Reading: parsing scales near-linearly in content; concurrent batches of the same document add only ~5% wall at 4 workers and ~50% at 16 (single-document parsing is single-threaded, so concurrent service throughput scales with cores). OCR model init from the embedded weights is 57 ms; the 26.4 s/page figure is full-resolution book scans on this CPU with the SIMD build (per-page cost is dominated by detection+recognition over the native page pixels; peak RSS reflects whole-page image buffers, 9.2 GB at this page size — decomposed in the OCR memory subsection below). The XLSX curve (1.9 GB RSS and 5 GB of allocations for 1M rows) is the concrete motivation for the roadmap's incremental-XLSX item. A 100 MB DOCX whose main part is ≈1 GB uncompressed is refused by the OOXML per-part guardrail (256 MB, the same cap family as the ZIP reader) — a designed boundary, reported as a diagnostic, not a crash.
+Reading: parsing scales near-linearly in content; concurrent batches of the same document add only ~5% wall at 4 workers and ~50% at 16 (single-document parsing is single-threaded, so concurrent service throughput scales with cores). OCR model init from the embedded weights is 57 ms; the 26.4 s/page figure is full-resolution book scans on this CPU with the SIMD build (per-page cost is dominated by detection+recognition over the native page pixels; peak RSS reflects whole-page image buffers, 9.2 GB at this page size — decomposed in the OCR memory subsection below). The XLSX curve (1.54 GB RSS and 3.4 GB of allocations for 1M rows after the allocation pass) is the concrete motivation for the roadmap's incremental-XLSX item. A 100 MB DOCX whose main part is ≈1 GB uncompressed is refused by the OOXML per-part guardrail (256 MB, the same cap family as the ZIP reader) — a designed boundary, reported as a diagnostic, not a crash.
+
+Allocation pass (2026-12-31, alloc_space profiles from a small pprof probe): one low-risk pass cut the dominant churn sites — the zip-entry readers in internal/ooxml and internal/archive preallocate from the central directory's stated uncompressed size (io.ReadAll's doubling growth was ~2.4× the part size: XLSX sheet part 210 MB → 516 MB churn; DOCX document.xml 228 MB → 535 MB), ParseTreeCtx decodes via bytes.NewReader instead of copying the part through string(data) (218 MB on DOCX 25 MB) and skips the per-node Attrs map for attribute-less elements (140 MB), the XLSX sheet reader preallocates each row's cells from the previous row width (row.Cells growth 1.14 GB → 0.50 GB) and skips strconv.Atoi on absent attributes (140 MB), and the HTML readability port no longer materializes subtree text for length/density/comma statistics (innerText→innerTextLen walk; whitespace normalization via a no-alloc fast path instead of a regexp ReplaceAllString that copied even without a match; comma counting without the regexp Split). Measured on the same machine (same corpora): XLSX 1M rows 24.5→23.1 s, RSS 1.90→1.54 GB, churn 4.98→3.40 GB (profile total 3.61→2.53 GB); DOCX 25 MB 21.1→20.0 s, RSS 2.41→2.12 GB, churn 4.13→3.46 GB (2.84→2.22 GB); HTML 16 MB 18.3→7.6 s (innerText recomputation was also the wall-clock hotspot), RSS 581→521 MB, churn 1.93→0.91 GB (1.49→0.51 GB); PDF 1000 pages unchanged (already allocation-light). Remaining top sites: stdlib encoding/xml token allocations (~64% of XLSX churn after the pass), ParseTree node/Content slices for DOCX (785 MB flat of 2.22 GB), and HTML's readability clone/descendants walks (180 MB + 152 MB). Structural next steps (streaming DOCX instead of the DOM tree, XLSX row→TableData direct projection) remain roadmap items.
 
 ### OCR memory (milestone B decomposition)
 

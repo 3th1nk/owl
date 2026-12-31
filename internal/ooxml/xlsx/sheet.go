@@ -102,6 +102,7 @@ func ReadSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared 
 		depthV, depthF, depthIS = 0, 0, 0
 	}
 	finishRow := func() {
+		prevWidth := 0
 		if len(row.Cells) > 0 {
 			if row.Index == 0 {
 				if n := len(sh.Rows); n > 0 {
@@ -111,8 +112,16 @@ func ReadSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared 
 				}
 			}
 			sh.Rows = append(sh.Rows, row)
+			prevWidth = len(row.Cells)
 		}
 		row = Row{}
+		// Rows in a sheet are usually uniform width: preallocate the next
+		// row's cells from the previous width so append does not grow through
+		// 1→2→4→8 on every row (the dominant allocation on million-row
+		// sheets). Very wide sparse rows keep the natural growth path.
+		if prevWidth > 0 && prevWidth <= 1024 {
+			row.Cells = make([]Cell, 0, prevWidth)
+		}
 	}
 
 	hyper := hyperlinks(ctx, data, p, entry.Path)
@@ -130,8 +139,10 @@ func ReadSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared 
 		case xml.StartElement:
 			switch t.Name.Local {
 			case "row":
-				if n, err := strconv.Atoi(attrVal(t, "r")); err == nil && n > 0 {
-					row.Index = n
+				if rv := attrVal(t, "r"); rv != "" {
+					if n, err := strconv.Atoi(rv); err == nil && n > 0 {
+						row.Index = n
+					}
 				}
 			case "c":
 				if cellCount >= maxCells {
@@ -145,8 +156,10 @@ func ReadSheet(ctx context.Context, p *ooxml.Package, entry *SheetEntry, shared 
 						}
 					}
 				}
-				if s, err := strconv.Atoi(attrVal(t, "s")); err == nil {
-					cell.Style = s
+				if sv := attrVal(t, "s"); sv != "" {
+					if s, err := strconv.Atoi(sv); err == nil {
+						cell.Style = s
+					}
 				}
 				cell.typed = attrVal(t, "t")
 			case "v":

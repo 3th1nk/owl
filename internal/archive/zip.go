@@ -83,7 +83,11 @@ func ReadEntry(data []byte, id int, limit int64) (string, []byte, error) {
 		return "", nil, fmt.Errorf("zip: entry %d: open: %w", id, err)
 	}
 	defer rc.Close()
-	payload, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	hint := int64(f.UncompressedSize64)
+	if hint > limit { // claimed size exceeds the cap we will reject anyway: do not preallocate
+		hint = 0
+	}
+	payload, err := readAllHint(io.LimitReader(rc, limit+1), hint)
 	if err != nil {
 		return "", nil, fmt.Errorf("zip: entry %d: read: %w", id, err)
 	}

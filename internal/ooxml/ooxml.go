@@ -104,7 +104,11 @@ func (p *Package) Part(name string) ([]byte, error) {
 	if remain := p.limits.MaxTotal - p.read; remain < limit {
 		limit = remain
 	}
-	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	hint := int64(f.UncompressedSize64)
+	if hint > limit { // claimed size exceeds the cap we will reject anyway: do not preallocate
+		hint = 0
+	}
+	data, err := readAllHint(io.LimitReader(rc, limit+1), hint)
 	if err != nil {
 		return nil, fmt.Errorf("ooxml: read part %s: %w", name, err)
 	}
@@ -190,4 +194,32 @@ func PathJoin(dir, name string) string {
 		return name
 	}
 	return path.Join(dir, name)
+}
+
+// readAllHint reads r until EOF (the caller has already wrapped r in its size
+// limiter). hint is the central directory's stated uncompressed size: the
+// buffer is preallocated from it so large parts do not go through io.ReadAll's
+// doubling growth. A wrong/forged hint is harmless — the buffer still grows
+// like io.ReadAll and the caller enforces the hard byte limit after the read.
+func readAllHint(r io.Reader, hint int64) ([]byte, error) {
+	capacity := int64(512)
+	if hint > 0 {
+		capacity = hint + 1 // one spare byte lets an exact-size file hit EOF without regrow
+	}
+	buf := make([]byte, 0, capacity)
+	for {
+		if len(buf) == cap(buf) {
+			nb := make([]byte, len(buf), 2*cap(buf))
+			copy(nb, buf)
+			buf = nb
+		}
+		n, err := r.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err != nil {
+			if err == io.EOF {
+				return buf, nil
+			}
+			return buf, err
+		}
+	}
 }

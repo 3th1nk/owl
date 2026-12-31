@@ -253,8 +253,8 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 			if el.Parent == nil || !isElement(el.Parent) {
 				continue
 			}
-			text := innerText(el, true)
-			if len(text) < 25 {
+			textLen, _ := innerTextLen(el, true)
+			if textLen < 25 {
 				continue
 			}
 			pa := ancestors(el, 5)
@@ -263,8 +263,8 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 			}
 
 			contentScore := 1.0
-			contentScore += float64(len(readabilityRegexps.commas.Split(text, -1)) - 1)
-			extra := len(text) / 100
+			contentScore += float64(commaCount(el))
+			extra := textLen / 100
 			if extra > 3 {
 				extra = 3
 			}
@@ -423,12 +423,11 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 					appendIt = true
 				} else if nodeName(sibling) == "P" {
 					linkDensity := e.linkDensity(sibling)
-					nodeContent := innerText(sibling, true)
-					nodeLength := len(nodeContent)
+					nodeLength, _ := innerTextLen(sibling, true)
 					if nodeLength > 80 && linkDensity < 0.25 {
 						appendIt = true
 					} else if nodeLength < 80 && nodeLength > 0 && linkDensity == 0 &&
-						dotFollowedBySpace.MatchString(nodeContent) {
+						dotFollowedBySpace.MatchString(innerText(sibling, true)) {
 						appendIt = true
 					}
 				}
@@ -448,7 +447,7 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 		e.prepArticle(articleContent)
 
 		parseSuccessful := true
-		textLength := len([]rune(innerText(articleContent, true)))
+		_, textLength := innerTextLen(articleContent, true)
 		if textLength < charThreshold {
 			parseSuccessful = false
 			e.attempts = append(e.attempts, attempt{content: articleContent, textLength: textLength})

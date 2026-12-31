@@ -3,6 +3,7 @@ package html
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	xhtml "golang.org/x/net/html"
 )
@@ -105,5 +106,35 @@ func TestLinkDensity(t *testing.T) {
 	d := e.linkDensity(div)
 	if d <= 0 || d >= 1 {
 		t.Errorf("link density should be in (0,1), got %v", d)
+	}
+}
+
+// TestInnerTextLenMatchesInnerText pins the allocation-free length helpers to
+// the string-building innerText semantics, including whitespace edge cases
+// (leading/trailing trim, multi-space collapse, tabs/newlines, non-ASCII
+// whitespace that TrimSpace strips but \s does not touch).
+func TestInnerTextLenMatchesInnerText(t *testing.T) {
+	cases := []string{
+		"<p>plain text</p>",
+		"<p>  leading and trailing  </p>",
+		"<p>a  b   c\td\ne</p>",
+		"<p>a \u00a0 b</p>",
+		"<p>a\n\u00a0\nb</p>",
+		"<p> a  b <em>  c  </em> d </p>",
+		"<p>\t\n  </p>",
+		"<p>中文  空格　全角</p>",
+		"<p>line1\t\vline2</p>",
+	}
+	for _, src := range cases {
+		root := parseHTMLDoc(t, "<html><body>"+src+"</body></html>")
+		p := CollectByTag(root, "p")[0]
+		for _, norm := range []bool{false, true} {
+			text := innerText(p, norm)
+			b, r := innerTextLen(p, norm)
+			if b != len(text) || r != utf8.RuneCountInString(text) {
+				t.Errorf("innerTextLen(%q, normalize=%v) = (%d,%d), want (%d,%d) for %q",
+					src, norm, b, r, len(text), utf8.RuneCountInString(text), text)
+			}
+		}
 	}
 }

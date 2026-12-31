@@ -3,9 +3,10 @@
 package html
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	xhtml "golang.org/x/net/html"
 )
@@ -154,16 +155,107 @@ func TextContent(n *xhtml.Node) string {
 	return b.String()
 }
 
-var normalizeSpaceRe = regexp.MustCompile(`\s{2,}`)
+// isRegexpSpace reports whether r is in the \s class of a Go regexp
+// ([\t\n\f\r ]) — the class the old normalizeSpaceRe collapsed runs of.
+func isRegexpSpace(r rune) bool {
+	return r == ' ' || r == '\t' || r == '\n' || r == '\f' || r == '\r'
+}
+
+// collapseSpaces replaces runs of two or more \s whitespace characters with a
+// single space (equivalent to \s{2,} → " "); input without such a run is
+// returned as-is without allocating (the regexp ReplaceAllString path copied
+// the whole string even without a match).
+func collapseSpaces(s string) string {
+	needs := false
+	for i := 0; i+1 < len(s); i++ {
+		if isRegexpSpace(rune(s[i])) && isRegexpSpace(rune(s[i+1])) {
+			needs = true
+			break
+		}
+	}
+	if !needs {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if !isRegexpSpace(rune(s[i])) {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		j := i
+		for j < len(s) && isRegexpSpace(rune(s[j])) {
+			j++
+		}
+		if j-i >= 2 {
+			b.WriteByte(' ')
+		} else {
+			b.WriteByte(s[i])
+		}
+		i = j
+	}
+	return b.String()
+}
 
 // innerText returns the trimmed subtree text; when normalizeSpaces is set,
 // runs of whitespace are collapsed to a single space (Readability's _getInnerText).
 func innerText(n *xhtml.Node, normalizeSpaces bool) string {
 	text := strings.TrimSpace(TextContent(n))
 	if normalizeSpaces {
-		return normalizeSpaceRe.ReplaceAllString(text, " ")
+		return collapseSpaces(text)
 	}
 	return text
+}
+
+// innerTextLen returns the byte and rune length of innerText(n, normalize)
+// without building the string: TrimSpace semantics at both ends (Unicode
+// whitespace), and for normalize a maximal run of \s whitespace counts once
+// (\s{2,} → " ") while other Unicode whitespace stays as-is. Readability calls
+// innerText repeatedly for density ratios and length thresholds on large
+// subtrees, where building the string dominated allocations.
+func innerTextLen(n *xhtml.Node, normalize bool) (bytesLen, runeLen int) {
+	pendingBytes, pendingRunes := 0, 0
+	asciiRun := false
+	seenNonSpace := false
+	commit := func() {
+		if seenNonSpace {
+			bytesLen += pendingBytes
+			runeLen += pendingRunes
+		}
+		pendingBytes, pendingRunes, asciiRun = 0, 0, false
+	}
+	var walk func(*xhtml.Node)
+	walk = func(p *xhtml.Node) {
+		if isTextNode(p) {
+			for _, r := range p.Data {
+				if unicode.IsSpace(r) {
+					if normalize && isRegexpSpace(r) {
+						if !asciiRun {
+							pendingBytes++
+							pendingRunes++
+							asciiRun = true
+						}
+					} else {
+						pendingBytes += utf8.RuneLen(r)
+						pendingRunes++
+						asciiRun = false
+					}
+					continue
+				}
+				commit()
+				seenNonSpace = true
+				bytesLen += utf8.RuneLen(r)
+				runeLen++
+			}
+			return
+		}
+		for c := p.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(n)
+	return bytesLen, runeLen
 }
 
 // createElement creates a new element node.

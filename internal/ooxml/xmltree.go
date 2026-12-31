@@ -1,6 +1,7 @@
 package ooxml
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
 	"fmt"
@@ -49,7 +50,7 @@ const parseTreeCtxInterval = 8192
 // this is where context cancellation becomes responsive for DOCX-class
 // formats.
 func ParseTreeCtx(ctx context.Context, data []byte) (*TreeNode, error) {
-	dec := xml.NewDecoder(strings.NewReader(string(data)))
+	dec := xml.NewDecoder(bytes.NewReader(data))
 	dec.Strict = false
 	sentinel := &TreeNode{}
 	root := sentinel
@@ -75,19 +76,24 @@ func ParseTreeCtx(ctx context.Context, data []byte) (*TreeNode, error) {
 		case xml.StartElement:
 			node := &TreeNode{
 				Name:   t.Name.Local,
-				Attrs:  map[string]string{},
 				Parent: cur,
 			}
-			for _, a := range t.Attr {
-				if _, dup := node.Attrs[a.Name.Local]; dup && a.Name.Space != "" {
-					// Same Local-name conflict (e.g. bare id and r:id on sldId):
-					// the namespace-prefixed attribute wins, as relationship
-					// attributes are needed more often.
-					node.Attrs[a.Name.Local] = a.Value
-					continue
-				}
-				if _, dup := node.Attrs[a.Name.Local]; !dup {
-					node.Attrs[a.Name.Local] = a.Value
+			// Attrs stays nil for the many attribute-less elements (w:p, w:r,
+			// w:t, ...): nil maps read as absent, so only allocate when the
+			// element actually carries attributes.
+			if len(t.Attr) > 0 {
+				node.Attrs = make(map[string]string, len(t.Attr))
+				for _, a := range t.Attr {
+					if _, dup := node.Attrs[a.Name.Local]; dup && a.Name.Space != "" {
+						// Same Local-name conflict (e.g. bare id and r:id on sldId):
+						// the namespace-prefixed attribute wins, as relationship
+						// attributes are needed more often.
+						node.Attrs[a.Name.Local] = a.Value
+						continue
+					}
+					if _, dup := node.Attrs[a.Name.Local]; !dup {
+						node.Attrs[a.Name.Local] = a.Value
+					}
 				}
 			}
 			cur.Children = append(cur.Children, node)
