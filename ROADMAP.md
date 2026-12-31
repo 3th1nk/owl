@@ -95,6 +95,10 @@ existing workflows before expanding the public API.
   and copy order on rotated and multilingual pages.
 - Extend opt-in recursive parsing to PDF embedded files and Office packages.
   Preserve source paths and apply shared task budgets.
+- Build on ZIP inspection to list central-directory entries and parse a
+  selected entry by archive-scoped ID without decompressing unrelated files.
+  Preserve duplicate names and empty directories. Check cancellation and
+  resource limits, and test selection beyond the text listing cap.
 - Explore chart data, revision views, Markdown front matter and self-contained
   HTML where representative documents demonstrate a need.
 
@@ -110,7 +114,7 @@ existing workflows before expanding the public API.
 
 ## Current focus
 
-- **OCR quality and deployment**: broaden multilingual recognition through external PP-OCRv5 models; strengthen layout, table and formula integration. Region crops on the OCR path shipped 2026-12-30: layout-detected image/chart/seal regions on scanned pages and image input are cropped into media files and picture nodes, so photos, signatures and seals embedded in scans or screenshots become extractable files. Keep the external layout-model directory contract current with upstream PP-DocLayout generations: describe the per-model contract (input side, class set, per-class thresholds, output schema) next to the weights instead of hardcoding the current generation's, so newer models (including quadrilateral boxes and richer reading-order outputs) can be adopted as directory options without code changes.
+- **OCR quality and deployment**: broaden multilingual recognition through external PP-OCRv5 models; strengthen layout, table and formula integration. Region crops on the OCR path shipped 2026-12-30: layout-detected image/chart/seal regions on scanned pages and image input are cropped into media files and picture nodes, so photos, signatures and seals embedded in scans or screenshots become extractable files. Keep the external layout-model directory contract current with upstream PP-DocLayout generations: describe the per-model contract (input side, class set, per-class thresholds, output schema) next to the weights instead of hardcoding the current generation's, so newer models (including quadrilateral boxes and richer reading-order outputs) can be adopted as directory options without code changes. The OCRia comparison rows added to docs/benchmarks.md on 2026-12-30 set the next candidates here: automatic script routing across the external PP-OCRv5 recognition models (per-page majority choice with per-line overrides, replacing today's manual model-directory selection) targets the largest measured gaps (multilingual, newspapers, rotation); feeding native text and geometry features into the layout and table path (the LayoutNet-style joint reconstruction that the leaderboard ablation credits with most of the gain) targets multi-column reading order, where owl's glyph geometry so far only drives block assembly and reading order. Both stay external-model-directory work; the OCRia weights themselves remain out (modified OpenRAIL-M, not in the allowlist).
 - **PDF rendering fidelity**: rare image and filter edge cases, and visual regression coverage beyond the current corpus checks.
 - **Input format depth**: close remaining gaps in legacy Office (DOC/XLS/PPT), ODF, RTF and OFD — OLE equations (MTEF) on demand, DOCX numbering format restoration (the largest measured depth gap: docling covers 52.0% on the Numbering.docx comparison) and OMML formula reading, PPTX charts and SmartArt, XLSX cell font styles and independent table parts. ODT master-page pagination and OFD layout details shipped 2026-12-27/28.
 - **Parsing and extraction quality**: heading hierarchy and reading order, table structure recovery (including borderless and note-style tables), caption association and text-spacing edge cases.
