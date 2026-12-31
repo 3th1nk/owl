@@ -35,14 +35,14 @@ func TestCUDABackendMatchesCPU(t *testing.T) {
 
 	w, h := 320, 120
 	rgb := syntheticPage(w, h)
-	cpuLines, err := cpuEng.RecognizePage(w, h, rgb)
+	cpuLines, err := cpuEng.RecognizePage(nil, w, h, rgb)
 	if err != nil {
 		t.Fatalf("go recognize: %v", err)
 	}
 	if len(cpuLines) == 0 {
 		t.Fatal("no text lines detected on synthetic page, test is ineffective")
 	}
-	cLines, err := cEng.RecognizePage(w, h, rgb)
+	cLines, err := cEng.RecognizePage(nil, w, h, rgb)
 	if err != nil {
 		t.Fatalf("cuda recognize: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestCUDADeterminismRounds(t *testing.T) {
 	rgb := syntheticPage(w, h)
 	var sig0 string
 	for round := 1; round <= 10; round++ {
-		lines, err := eng.RecognizePage(w, h, rgb)
+		lines, err := eng.RecognizePage(nil, w, h, rgb)
 		if err != nil {
 			t.Fatalf("round %d: %v", round, err)
 		}

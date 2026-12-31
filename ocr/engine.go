@@ -3,6 +3,7 @@ package ocr
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -182,6 +183,27 @@ func batchDims(batch, h, w int) []int { return []int{batch, h, w, 3} }
 // Recognize recognizes one image and returns sorted text lines. rgb is 8-bit
 // RGB in row-major HxWx3; coordinates share the pixel coordinate system of w/h.
 func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
+	return e.recognize(nil, w, h, rgb)
+}
+
+// pollCtx reports the context error at pipeline-stage boundaries (nil ctx is
+// valid). One in-flight inference (typically detection) is uninterruptible:
+// that stage is the cancellation-latency bound.
+func pollCtx(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Err()
+}
+
+// recognize is Recognize with cooperative cancellation: ctx may be nil. The
+// deskew, crop and postprocess phases are pure Go; ctx is polled before
+// detection and between the classification and recognition batches, so a
+// cancel lands within one in-flight inference.
+func (e *Engine) recognize(ctx context.Context, w, h int, rgb []uint8) ([]Line, error) {
+	if err := pollCtx(ctx); err != nil {
+		return nil, err
+	}
 	im := &imops.Image{W: w, H: h, RGB: rgb}
 	// Deskew (WithDeskew): rotate small-angle scanned pages back to horizontal before detection
 	if e.opts.Deskew {
@@ -201,6 +223,9 @@ func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
 	out := det.MustRun(inT)[0]
 	prob, err := flatF32(out)
 	if err != nil {
+		return nil, err
+	}
+	if err := pollCtx(ctx); err != nil {
 		return nil, err
 	}
 	post := pipeline.DetParams{
@@ -233,6 +258,9 @@ func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
 		angles := make([]int, 0, len(crops))
 		bs := e.opts.ClsBatchSize
 		for s := 0; s < len(crops); s += bs {
+			if err := pollCtx(ctx); err != nil {
+				return nil, err
+			}
 			t := s + bs
 			if t > len(crops) {
 				t = len(crops)
@@ -268,6 +296,9 @@ func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
 	texts := make([]string, len(crops))
 	scores := make([]float64, len(crops))
 	for _, batch := range batches {
+		if err := pollCtx(ctx); err != nil {
+			return nil, err
+		}
 		rec, err := e.recExec(batch[0].W)
 		if err != nil {
 			return nil, err
@@ -423,10 +454,12 @@ func flatF32(t *tensors.Tensor) ([]float32, error) {
 }
 
 // RecognizePage implements the root-package owl.OCR interface: recognizes a
-// full-page RGB image into reading-order text lines. Lets callers pass an
-// Engine to owl.WithOCR.
-func (e *Engine) RecognizePage(w, h int, rgb []uint8) ([]owl.OCRLine, error) {
-	lines, err := e.Recognize(w, h, rgb)
+// full-page RGB image into reading-order text lines. ctx may be nil; when
+// canceled the engine stops between pipeline stages (bound: one in-flight
+// inference, typically detection) and returns a context error. Lets callers
+// pass an Engine to owl.WithOCR.
+func (e *Engine) RecognizePage(ctx context.Context, w, h int, rgb []uint8) ([]owl.OCRLine, error) {
+	lines, err := e.recognize(ctx, w, h, rgb)
 	if err != nil {
 		return nil, err
 	}

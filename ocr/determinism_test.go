@@ -57,7 +57,7 @@ func TestDeterminismRounds(t *testing.T) {
 	}
 	var sig0 string
 	for round := 1; round <= rounds; round++ {
-		lines, err := eng.RecognizePage(w, h, rgb)
+		lines, err := eng.RecognizePage(nil, w, h, rgb)
 		if err != nil {
 			t.Fatalf("round %d: %v", round, err)
 		}

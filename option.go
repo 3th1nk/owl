@@ -67,8 +67,9 @@ type LayoutRegion struct {
 type LayoutEngine interface {
 	// RecognizeLayoutPage detects layout regions of a full-page image. rgb is
 	// 8-bit RGB, row-major H*W*3; coordinates use the same pixel coordinate
-	// system as w/h.
-	RecognizeLayoutPage(w, h int, rgb []uint8) ([]LayoutRegion, error)
+	// system as w/h. ctx may be nil; when canceled, the engine returns a
+	// context error instead of running the inference.
+	RecognizeLayoutPage(ctx context.Context, w, h int, rgb []uint8) ([]LayoutRegion, error)
 }
 
 // WithLayout injects the layout detection engine (scanned-page region routing,
@@ -303,6 +304,8 @@ type OCRLine struct {
 type OCR interface {
 	// RecognizePage recognizes a full-page image and returns text lines in
 	// reading order. rgb is 8-bit RGB, row-major H*W*3; coordinates use the
-	// same pixel coordinate system as w/h.
-	RecognizePage(w, h int, rgb []uint8) ([]OCRLine, error)
+	// same pixel coordinate system as w/h. ctx may be nil; when canceled, the
+	// engine stops between pipeline stages (the bound is one in-flight
+	// inference, typically detection) and returns a context error.
+	RecognizePage(ctx context.Context, w, h int, rgb []uint8) ([]OCRLine, error)
 }

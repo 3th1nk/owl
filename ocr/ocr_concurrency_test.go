@@ -36,7 +36,7 @@ func TestConcurrentRecognize(t *testing.T) {
 	}
 	refs := make([]string, len(pages))
 	for i, p := range pages {
-		lines, err := eng.RecognizePage(p.w, p.h, p.rgb)
+		lines, err := eng.RecognizePage(nil, p.w, p.h, p.rgb)
 		if err != nil {
 			t.Fatalf("serial reference %d: %v", i, err)
 		}
@@ -55,7 +55,7 @@ func TestConcurrentRecognize(t *testing.T) {
 			defer wg.Done()
 			p := pages[gw%len(pages)]
 			for round := 0; round < 2; round++ {
-				lines, err := eng.RecognizePage(p.w, p.h, p.rgb)
+				lines, err := eng.RecognizePage(nil, p.w, p.h, p.rgb)
 				if err != nil {
 					errs[gw] = fmt.Errorf("worker %d round %d: %w", gw, round, err)
 					return

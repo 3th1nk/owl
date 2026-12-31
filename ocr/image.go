@@ -1,6 +1,7 @@
 package ocr
 
 import (
+	"context"
 	"image"
 	"image/draw"
 
@@ -10,10 +11,11 @@ import (
 // RecognizeImage recognizes a standard-library image (any product of
 // image.Decode) and returns sorted text lines. Convenience entry for Recognize:
 // takes a stdlib type (composited onto white as HxWx3 RGB internally);
-// transparent areas are treated as white.
-func (e *Engine) RecognizeImage(img image.Image) ([]Line, error) {
+// transparent areas are treated as white. ctx may be nil; see Recognize for
+// the cancellation semantics.
+func (e *Engine) RecognizeImage(ctx context.Context, img image.Image) ([]Line, error) {
 	im := imageToImops(img)
-	return e.Recognize(im.W, im.H, im.RGB)
+	return e.recognize(ctx, im.W, im.H, im.RGB)
 }
 
 // imageToImops converts a standard-library image to HxWx3 RGB (composited

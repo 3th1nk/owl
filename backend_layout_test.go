@@ -8,6 +8,7 @@ package owl
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"fmt"
 	"image"
 	"image/color"
@@ -38,7 +39,7 @@ type stubLayout struct {
 	calls   int
 }
 
-func (s *stubLayout) RecognizeLayoutPage(w, h int, rgb []uint8) ([]LayoutRegion, error) {
+func (s *stubLayout) RecognizeLayoutPage(_ context.Context, w, h int, rgb []uint8) ([]LayoutRegion, error) {
 	s.calls++
 	return s.regions, nil
 }

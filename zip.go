@@ -123,6 +123,9 @@ func parseZIP(ctx context.Context, doc *Document, data []byte, o parseOptions) e
 
 	listed := 0
 	for _, name := range names {
+		if err := ctxErr(ctx); err != nil {
+			return err
+		}
 		if strings.HasSuffix(name, "/") {
 			continue // directory entry
 		}

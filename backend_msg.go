@@ -88,6 +88,9 @@ func parseMSG(ctx context.Context, doc *Document, data []byte, o parseOptions) e
 	root.Attrs["msg.mode"] = bodyMode
 
 	for _, a := range m.Attachments {
+		if err := ctxErr(ctx); err != nil {
+			return err
+		}
 		idx := len(doc.Media)
 		media := Media{Name: a.Name, MIMEType: a.MIME}
 		storeMedia(ctx, o.store, &media, "msg-attachment-"+strconv.Itoa(idx+1)+"/"+emlRefName(a.Name), a.Data)

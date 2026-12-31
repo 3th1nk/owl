@@ -181,7 +181,7 @@ type recordOCR struct {
 	onCall func(call int)
 }
 
-func (r *recordOCR) RecognizePage(w, h int, rgb []uint8) ([]OCRLine, error) {
+func (r *recordOCR) RecognizePage(_ context.Context, w, h int, rgb []uint8) ([]OCRLine, error) {
 	cp := append([]uint8(nil), rgb...)
 	r.frames = append(r.frames, struct {
 		w, h int

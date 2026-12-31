@@ -13,6 +13,7 @@ package ocr
 // scale_factor inside the graph; no post-processing scaling needed.
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -72,8 +73,12 @@ func (e *Engine) layout() (*infer.Exec, error) {
 }
 
 // RecognizeLayout recognizes layout regions of one image (coordinates in
-// source image pixels). rgb is 8-bit RGB in row-major HxWx3.
-func (e *Engine) RecognizeLayout(w, h int, rgb []uint8) ([]owl.LayoutRegion, error) {
+// source image pixels). rgb is 8-bit RGB in row-major HxWx3. ctx may be nil;
+// when canceled the engine returns a context error before the inference.
+func (e *Engine) RecognizeLayout(ctx context.Context, w, h int, rgb []uint8) ([]owl.LayoutRegion, error) {
+	if err := pollCtx(ctx); err != nil {
+		return nil, err
+	}
 	im := &imops.Image{W: w, H: h, RGB: rgb}
 	exec, err := e.layout()
 	if err != nil {
@@ -132,9 +137,10 @@ func (e *Engine) RecognizeLayout(w, h int, rgb []uint8) ([]owl.LayoutRegion, err
 	return regions, nil
 }
 
-// RecognizeLayoutPage implements the owl.LayoutEngine interface.
-func (e *Engine) RecognizeLayoutPage(w, h int, rgb []uint8) ([]owl.LayoutRegion, error) {
-	return e.RecognizeLayout(w, h, rgb)
+// RecognizeLayoutPage implements the owl.LayoutEngine interface. ctx may be
+// nil; when canceled the engine returns a context error before the inference.
+func (e *Engine) RecognizeLayoutPage(ctx context.Context, w, h int, rgb []uint8) ([]owl.LayoutRegion, error) {
+	return e.RecognizeLayout(ctx, w, h, rgb)
 }
 
 // RecognizeTableRegion implements the owl.TableRecognizer interface: crops the

@@ -70,7 +70,7 @@ func parseImage(ctx context.Context, doc *Document, data []byte, o parseOptions)
 		w, h, rgb = orientRGB(w, h, rgb, fr.orient)
 		doc.Pages = append(doc.Pages, Page{Width: float64(w), Height: float64(h)})
 
-		ols, err := o.ocr.RecognizePage(w, h, rgb)
+		ols, err := o.ocr.RecognizePage(ctx, w, h, rgb)
 		if err != nil {
 			return fmt.Errorf("owl: image OCR: %w", err)
 		}
@@ -79,7 +79,7 @@ func parseImage(ctx context.Context, doc *Document, data []byte, o parseOptions)
 		// Layout model: region routing, heading promotion, and reading order
 		var regions []LayoutRegion
 		if o.layout != nil {
-			regions, err = o.layout.RecognizeLayoutPage(w, h, rgb)
+			regions, err = o.layout.RecognizeLayoutPage(ctx, w, h, rgb)
 			if err != nil {
 				return fmt.Errorf("owl: image layout: %w", err)
 			}

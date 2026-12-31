@@ -533,7 +533,14 @@ func pointInQuad(q [4][2]float64, x, y float64) bool {
 // original assembly (classes nil), unlike the scanned path where OCR is the
 // only text source. Returns the possibly reordered lines and per-line region
 // classes aligned with them.
-func applyDigitalLayout(pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions, lines []assemble.Line, pw, ph float64) ([]assemble.Line, []string) {
+// applyDigitalLayout routes a digital page's assembled lines through the
+// layout model (render + region routing + reading-order reorder). ctx may be
+// nil; when canceled it returns early — the caller must check ctxErr before
+// using the truncated result.
+func applyDigitalLayout(ctx context.Context, pdf *syntax.Document, pageDict *syntax.Dict, opts parseOptions, lines []assemble.Line, pw, ph float64) ([]assemble.Line, []string) {
+	if err := ctx.Err(); err != nil {
+		return lines, nil
+	}
 	pg, err := raster.RenderPage(pdf, pageDict, raster.Options{DPI: opts.renderDPI, Context: pdf.Context()})
 	if err != nil || pg == nil || pg.Image == nil {
 		if layoutDebugEnabled {
@@ -543,8 +550,11 @@ func applyDigitalLayout(pdf *syntax.Document, pageDict *syntax.Dict, opts parseO
 	}
 	iw, ih := pg.Width, pg.Height
 	rgb := rgbaToRGB3(pg.Image)
-	regions, err := opts.layout.RecognizeLayoutPage(iw, ih, rgb)
+	regions, err := opts.layout.RecognizeLayoutPage(ctx, iw, ih, rgb)
 	if err != nil {
+		// Region-detection failure degrades to plain line assembly — but a
+		// cancellation is not a detection failure; the caller's ctxErr check
+		// turns it into an abort.
 		if layoutDebugEnabled {
 			fmt.Println("[dbg] digital layout: region detect failed:", err)
 		}

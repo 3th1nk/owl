@@ -3,6 +3,7 @@ package owl
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"fmt"
 	"image"
 	"testing"
@@ -16,7 +17,7 @@ type stubOCR struct {
 	lines []OCRLine
 }
 
-func (s *stubOCR) RecognizePage(w, h int, _ []uint8) ([]OCRLine, error) {
+func (s *stubOCR) RecognizePage(_ context.Context, w, h int, _ []uint8) ([]OCRLine, error) {
 	s.calls++
 	s.imgW, s.imgH = w, h
 	return s.lines, nil

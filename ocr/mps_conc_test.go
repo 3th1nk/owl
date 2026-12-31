@@ -26,11 +26,11 @@ func TestMPSConcurrentRecognize(t *testing.T) {
 	}
 	rgb0 := syntheticPage(pages[0].w, pages[0].h)
 	rgb1 := syntheticPage(pages[1].w, pages[1].h)
-	ref0, err := eng.RecognizePage(pages[0].w, pages[0].h, rgb0)
+	ref0, err := eng.RecognizePage(nil, pages[0].w, pages[0].h, rgb0)
 	if err != nil {
 		t.Fatalf("serial ref 0: %v", err)
 	}
-	ref1, err := eng.RecognizePage(pages[1].w, pages[1].h, rgb1)
+	ref1, err := eng.RecognizePage(nil, pages[1].w, pages[1].h, rgb1)
 	if err != nil {
 		t.Fatalf("serial ref 1: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestMPSConcurrentRecognize(t *testing.T) {
 				rgb, ref = rgb1, signature(ref1)
 			}
 			for round := 0; round < 2; round++ {
-				lines, err := eng.RecognizePage(p.w, p.h, rgb)
+				lines, err := eng.RecognizePage(nil, p.w, p.h, rgb)
 				if err != nil {
 					errs[gw] = fmt.Errorf("worker %d: %w", gw, err)
 					return

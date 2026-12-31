@@ -31,14 +31,14 @@ func TestRecognizeImage(t *testing.T) {
 	d.Dot = fixed.P(16, 24)
 	d.DrawString("OWL OCR IMAGE ENTRY CHECK 99")
 
-	linesImg, err := eng.RecognizeImage(img)
+	linesImg, err := eng.RecognizeImage(nil, img)
 	if err != nil {
 		t.Fatalf("RecognizeImage: %v", err)
 	}
 	if len(linesImg) == 0 {
 		t.Fatal("no text lines detected on synthetic page, test is ineffective")
 	}
-	linesPix, err := eng.RecognizePage(w, h, rgbaToRGB(img))
+	linesPix, err := eng.RecognizePage(nil, w, h, rgbaToRGB(img))
 	if err != nil {
 		t.Fatalf("RecognizePage: %v", err)
 	}

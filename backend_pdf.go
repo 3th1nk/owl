@@ -217,7 +217,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 			var ols []OCRLine
 			if ok {
 				var err error
-				ols, err = opts.ocr.RecognizePage(iw, ih, rgb)
+				ols, err = opts.ocr.RecognizePage(ctx, iw, ih, rgb)
 				if err != nil {
 					return fmt.Errorf("pdf: OCR page %d: %w", pageNums[pi], err)
 				}
@@ -258,7 +258,7 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 				// Layout model (WithLayout injected): region routing and reading order
 				var regions []LayoutRegion
 				if opts.layout != nil {
-					regions, err = opts.layout.RecognizeLayoutPage(iw, ih, rgb)
+					regions, err = opts.layout.RecognizeLayoutPage(ctx, iw, ih, rgb)
 					if err != nil {
 						return fmt.Errorf("pdf: layout page %d: %w", pageNums[pi], err)
 					}
@@ -501,9 +501,14 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 		}
 		// Digital-page layout (WithLayout injected): route the page's text lines
 		// through the layout model (page render + region routing + reading-order
-		// reorder); scanned pages above already ran their own layout pass.
+		// reorder); scanned pages above already ran their own layout pass. On
+		// cancellation applyDigitalLayout returns early and the check below
+		// aborts before the truncated lines are used.
 		if opts.layout != nil && len(rest) > 0 && len(glyphs) > 0 {
-			rest, digClasses[pi] = applyDigitalLayout(pdf, pageDict, opts, rest, w, h)
+			rest, digClasses[pi] = applyDigitalLayout(ctx, pdf, pageDict, opts, rest, w, h)
+			if err := ctxErr(ctx); err != nil {
+				return err
+			}
 		}
 		allLines = append(allLines, rest)
 		// Per-page marked glyph index: structure-tree table row page attribution relies on it (cross-page continued tables).
