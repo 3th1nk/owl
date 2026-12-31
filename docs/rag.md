@@ -44,6 +44,19 @@ fails on chunks without provenance):
 go run ./tools/rag-eval -budget 1500 corpus/*.pdf
 ```
 
+For an end-to-end offline retrieval comparison, `-retrieval` chunks the same
+parsed corpus with four strategies (fixed-size windows, block-recursive,
+section-heading and owl's structure-aware `owl.Chunks`), generates a
+deterministic query set from parsed headings, passages and table rows, and
+ranks all chunks with the same lexical BM25 retriever. It reports Recall@5,
+Recall@10, MRR, nDCG@10, citation accuracy (top-1 relevant chunk carries
+provenance), split-answer incidence and table-answer completeness. No
+embedding model or external service is involved:
+
+```sh
+go run ./tools/rag-eval -retrieval -budget 500 -overlap 100 -max-queries 200 corpus/*.pdf
+```
+
 Provenance completeness itself is institutionalized as a cross-format test
 (`TestProvenanceCoverageCrossFormat`): every content node of every supported
 format must carry a bounding box or locators, so `chunks`, `content_list`,

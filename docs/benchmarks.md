@@ -83,6 +83,37 @@ similarity). That run also fixed an `owlcmp` projection gap — nested tables we
 not recursed — which had been under-reporting agreement on nested-table-heavy
 files.
 
+## Offline retrieval evaluation (chunking strategies)
+
+Corpus: the 150-paper arXiv sample (same corpus family as the heading benchmarks),
+auto-generated queries from parsed content (200 queries: 83 heading, 78 passage, 39
+table), budget 500 runes / overlap 100, one lexical BM25 retriever for every strategy.
+Measured 2026-12-31 with `tools/rag-eval -retrieval`; no embeddings or external services
+participate. Queries are deterministic excerpts/headings from the parsed blocks, so results
+compare chunking under identical content, queries and retrieval settings rather than
+absolute QA quality.
+
+| Strategy | Chunks | Recall@5 | Recall@10 | MRR | nDCG@10 | Citation | Split | Table complete |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| fixed | 38,848 | 0.630 | 0.655 | 0.538 | 0.590 | 0.460 | 0.010 | 0.513 |
+| recursive | 39,139 | 0.665 | 0.705 | 0.595 | 0.649 | 0.530 | 0.000 | 0.667 |
+| heading | 44,045 | 0.630 | 0.685 | 0.544 | 0.609 | 0.475 | 0.000 | 0.667 |
+| owl-structure (`owl.Chunks`) | 41,055 | 0.630 | 0.695 | 0.564 | 0.619 | 0.505 | 0.000 | 0.667 |
+
+Reading: structure-aware chunks lead on Recall@10 and tie table-answer completeness with
+recursive/heading; recursive chunks edge out MRR and Recall@5 on this automatically
+generated query mix; fixed-size lags on every axis and is the only strategy with split
+answers. Split incidence is low overall because generated gold snippets usually fit inside
+one chunk; the metric stays in the report for corpora with longer answers. The result does
+not justify adding finer-grained source-map API surface yet; heading paths and block
+provenance are already carried through `owl.Chunks`.
+
+Reproduce:
+
+```sh
+go run ./tools/rag-eval -retrieval -budget 500 -overlap 100 -max-queries 200 <arxiv-pdfs>...
+```
+
 ## Digital PDF tables
 
 Corpus: Apache POI `test-data` DOCX ground truth (113 documents rendered to tagged PDFs with LibreOffice), 104 ground-truth tables, of which 24 are layout boxes (single-cell/empty or single-content-column grids) and 80 are content tables. Predictions come from owl's digital PDF path without OCR or a layout model. `tools/table-digital` emits TEDS manifests with header-row and layout-box tags; `tools/table-digital/score.py` aligns candidates in document order using full TEDS plus a token-overlap gate (structure-only matching paired one-cell layout boxes with unrelated notes), and skips TEDS for tables over 200 rows while keeping them in detection counts.

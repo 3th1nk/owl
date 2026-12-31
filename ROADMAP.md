@@ -107,6 +107,11 @@ existing workflows before expanding the public API.
   experiment. Compare fixed-size, recursive, heading-based and structure-aware
   chunking with identical source content, queries and retrieval settings.
   Keep embeddings and indexing in evaluation tools or consuming applications.
+  (Offline BM25 retrieval baseline published 2026-12-31 in docs/benchmarks.md:
+  150-paper arXiv sample, 200 auto-generated queries; structure-aware leads
+  Recall@10 and ties table completeness, recursive leads MRR/Recall@5, fixed
+  trails with the only split answers. No finer-grained source-map API change
+  justified yet.)
 - Report Recall@5 and @10, MRR, nDCG, citation accuracy, split answers and
   table-answer completeness. Verify that repeated context can be removed
   without losing source rows. Use the results to decide whether finer-grained
