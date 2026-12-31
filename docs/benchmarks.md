@@ -83,6 +83,25 @@ similarity). That run also fixed an `owlcmp` projection gap — nested tables we
 not recursed — which had been under-reporting agreement on nested-table-heavy
 files.
 
+## Digital PDF tables
+
+Corpus: Apache POI `test-data` DOCX ground truth (113 documents rendered to tagged PDFs with LibreOffice), 104 ground-truth tables, of which 24 are layout boxes (single-cell/empty or single-content-column grids) and 80 are content tables. Predictions come from owl's digital PDF path without OCR or a layout model. `tools/table-digital` emits TEDS manifests with header-row and layout-box tags; `tools/table-digital/score.py` aligns candidates in document order using full TEDS plus a token-overlap gate (structure-only matching paired one-cell layout boxes with unrelated notes), and skips TEDS for tables over 200 rows while keeping them in detection counts.
+
+| Set | GT / PDF tables | Detection | TEDS full | TEDS structure | Tables with header | Header rows GT / pred |
+|---|---:|---:|---:|---:|---:|---:|
+| Content tables (layout boxes excluded) | 80 / 101 | **98.8%** (79) | **0.8684** mean, 0.9838 median (n=75) | **0.8958** mean, 1.0000 median | 61 / 62 | 61 / 77 |
+| All tables | 104 / 108 | 79.8% (83) | 0.8592 / 0.9838 (n=79) | 0.8920 / 1.0000 | 64 / 65 | 64 / 80 |
+
+Measured 2026-12-31. Four tables per set exceed 200 rows and skip TEDS scoring (detection still counts them). The remaining all-tables misses are mostly layout boxes the parser intentionally drops plus one content table; extras are PDF table regions not declared as DOCX tables (layout-like boxes, form fields, list-like grids) and split/duplicate regions. Header-row sums differ because PDF paths may flag semantic multi-level `/TH` rows while the DOCX ground-truth heuristic marks only a leading row; tables-with-header is the comparable signal (61 vs 62 on content tables).
+
+Structure-tree tables are now merged across pages by their source `/Table` identity before projection (a 40-page `/Table` previously emitted one table per page), and tables without explicit `/TH` cells receive the project-wide first-row-text header convention.
+
+```sh
+go run ./tools/table-digital -docx <docx-dir> -pdf <libreoffice-pdf-dir> \
+  -gt gt.json -pred pred.json -report report.txt
+python3 tools/table-digital/score.py gt.json pred.json
+```
+
 ## OmniDocBench v1.6 (end-to-end OCR pipeline)
 
 Corpus: OmniDocBench v1.6, 1651 pages (image-only scanned pages). Evaluated with the

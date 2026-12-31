@@ -28,10 +28,13 @@ import (
 )
 
 type entry struct {
-	PDF     string `json:"pdf"`
-	AnnoID  int    `json:"anno_id"`
-	HTML    string `json:"html"`
-	HeaderN int    `json:"header_rows,omitempty"` // leading header rows (any Header cell)
+	PDF        string `json:"pdf"`
+	AnnoID     int    `json:"anno_id"`
+	HTML       string `json:"html"`
+	HeaderN    int    `json:"header_rows,omitempty"` // leading header rows (any Header cell)
+	Rows       int    `json:"rows,omitempty"`
+	Cols       int    `json:"cols,omitempty"`
+	LayoutLike bool   `json:"layout_like,omitempty"` // single-cell/empty/single-content-column table box
 }
 
 func main() {
@@ -82,10 +85,10 @@ func main() {
 		// Full lists on both sides: the python aligner handles count
 		// mismatches (detection misses and layout-table extras).
 		for i, t := range gtTables {
-			gtEntries = append(gtEntries, entry{PDF: stem + ".pdf", AnnoID: i + 1, HTML: t.html, HeaderN: t.headerRows})
+			gtEntries = append(gtEntries, entry{PDF: stem + ".pdf", AnnoID: i + 1, HTML: t.html, HeaderN: t.headerRows, Rows: t.rows, Cols: t.cols, LayoutLike: t.layoutLike})
 		}
 		for i, t := range predTables {
-			predEntries = append(predEntries, entry{PDF: stem + ".pdf", AnnoID: i + 1, HTML: t.html, HeaderN: t.headerRows})
+			predEntries = append(predEntries, entry{PDF: stem + ".pdf", AnnoID: i + 1, HTML: t.html, HeaderN: t.headerRows, Rows: t.rows, Cols: t.cols, LayoutLike: t.layoutLike})
 		}
 	}
 
@@ -99,10 +102,12 @@ func main() {
 	fmt.Println(summary)
 }
 
-// docTable is one extracted table: TEDS html plus header accounting.
+// docTable is one extracted table: TEDS html plus header and layout-box accounting.
 type docTable struct {
 	html       string
 	headerRows int
+	rows, cols int
+	layoutLike bool
 }
 
 // docTables parses a document and returns its body-layer tables in document
@@ -131,7 +136,7 @@ func docTables(path string) ([]docTable, error) {
 		}
 		if n.Type == owl.LabelTable && n.Table != nil && !seen[id] {
 			seen[id] = true
-			out = append(out, docTable{html: tableHTMLTeds(n.Table), headerRows: leadingHeaderRows(n.Table)})
+			out = append(out, docTable{html: tableHTMLTeds(n.Table), headerRows: leadingHeaderRows(n.Table), rows: n.Table.Rows, cols: n.Table.Cols, layoutLike: tableLooksLayoutLike(n.Table)})
 		}
 		for _, c := range n.Children {
 			walk(c)
@@ -203,6 +208,35 @@ func leadingHeaderRows(td *owl.TableData) int {
 		n++
 	}
 	return n
+}
+
+// tableLooksLayoutLike flags layout-box tables for reporting: a single-row
+// single-cell box, or a multi-column grid where every row has at most one
+// non-empty cell (spacer-column layout structures). Content-table metrics
+// exclude these; the raw metrics keep them in the denominator.
+func tableLooksLayoutLike(td *owl.TableData) bool {
+	if td == nil || td.Rows == 0 || len(td.Cells) == 0 {
+		return true
+	}
+	if td.Rows == 1 && td.Cols <= 1 {
+		return true
+	}
+	multiCol := false
+	for _, row := range td.Cells {
+		if len(row) >= 2 {
+			multiCol = true
+		}
+		n := 0
+		for _, c := range row {
+			if strings.TrimSpace(c.Text) != "" {
+				n++
+			}
+		}
+		if n > 1 {
+			return false
+		}
+	}
+	return multiCol
 }
 
 func filesWithExt(dir, ext string) []string {

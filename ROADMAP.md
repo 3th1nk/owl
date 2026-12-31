@@ -74,7 +74,12 @@ existing workflows before expanding the public API.
   content and structure TEDS, header accuracy, cell assignment, spans and
   continuation accuracy, plus error-type breakdowns (dropped rows that shift
   the grid, column misassignment, invented values). Verify exported XLSX
-  values and image associations.
+  values and image associations. (First digital-side baseline published
+  2026-12-31 via `tools/table-digital` and docs/benchmarks.md: 104 POI DOCX
+  tables, 80 content tables, 98.8% content detection, TEDS full 0.8684 /
+  structure 0.8958; structure-tree segments merge across pages and infer
+  first-row headers. Remaining: multi-level header alignment, cell
+  assignment, spans, continuation accuracy and extra-table precision.)
 - Adjudicate reading order around columns, captions and figures on annotated
   pages. Evaluate orientation and deskew separately. Compare inline and
   display formula errors, CPU latency and peak memory across model profiles,
