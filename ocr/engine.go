@@ -9,7 +9,9 @@ import (
 	"sync"
 
 	"github.com/gomlx/compute"
+	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/compute/gobackend"
+	"github.com/gomlx/compute/shapes"
 	"github.com/gomlx/gomlx/core/tensors"
 
 	"github.com/3th1nk/owl"
@@ -42,6 +44,14 @@ type Line struct {
 // multi-page run would otherwise pin a GB-scale working set.
 const recCacheMax = 8
 
+// recCacheEntry is a cached per-width recognition Exec with an in-use lease
+// count: an entry evicted while leased is finalized by its last release.
+type recCacheEntry struct {
+	exec    *infer.Exec
+	refs    int
+	evicted bool
+}
+
 // idempotent.
 type Engine struct {
 	opts  Options
@@ -57,7 +67,7 @@ type Engine struct {
 	mu          sync.Mutex
 	detModel    *infer.Model
 	detCache    map[[2]int]*infer.Exec
-	recCache    map[int]*infer.Exec
+	recCache    map[int]*recCacheEntry
 	recOrder    []int // rec width buckets, least-recently-used first
 	clsModel    *infer.Model
 	clsExec     *infer.Exec
@@ -68,6 +78,14 @@ type Engine struct {
 	layoutExec  *infer.Exec    // layout detection (external directory, lazily loaded)
 	layoutProf  layoutProfile  // active layout contract (manifest beside the weights, or embedded PP-DocLayoutV2 default)
 	formula     *formulaEngine // formula recognition (PP-FormulaNet, lazily loaded from external directory)
+
+	// Lifecycle: enter/leave bracket public calls; Close rejects new calls,
+	// waits for active ones to drain, then releases resources.
+	lifeMu   sync.Mutex
+	lifeCond *sync.Cond
+	active   int
+	closed   bool
+	closing  bool
 }
 
 // New builds the engine from options and loads models; invalid options return an error.
@@ -82,8 +100,9 @@ func New(opts ...Option) (*Engine, error) {
 	e := &Engine{
 		opts:     o,
 		detCache: map[[2]int]*infer.Exec{},
-		recCache: map[int]*infer.Exec{},
+		recCache: map[int]*recCacheEntry{},
 	}
+	e.lifeCond = sync.NewCond(&e.lifeMu)
 	name := backendName(o.Backend)
 	if name == "" {
 		name = "go"
@@ -110,16 +129,19 @@ func New(opts ...Option) (*Engine, error) {
 	if dir := o.recDir(); dir != "" {
 		recData, err := readModel(dir, "rec.onnx")
 		if err != nil {
+			e.Close()
 			return nil, fmt.Errorf("ocr: rec model: %w", err)
 		}
 		m, err := infer.Load(recData)
 		if err != nil {
+			e.Close()
 			return nil, fmt.Errorf("ocr: rec model: %w", err)
 		}
 		e.recModel = m
 		if ch := m.Metadata("character"); ch != "" {
 			dict, err := parseDict([]byte(ch))
 			if err != nil {
+				e.Close()
 				return nil, fmt.Errorf("ocr: rec model character table: %w", err)
 			}
 			e.chars = append([]string{"blank"}, dict...)
@@ -129,10 +151,12 @@ func New(opts ...Option) (*Engine, error) {
 	if len(e.chars) == 0 {
 		dictData, err := o.readDict()
 		if err != nil {
+			e.Close()
 			return nil, err
 		}
 		dict, err := parseDict(dictData)
 		if err != nil {
+			e.Close()
 			return nil, err
 		}
 		e.chars = append([]string{"blank"}, dict...)
@@ -141,25 +165,31 @@ func New(opts ...Option) (*Engine, error) {
 	// det model: parsed once, compiled per size in detExec.
 	detData, err := readModel(o.ModelDir, "det.onnx")
 	if err != nil {
+		e.Close()
 		return nil, fmt.Errorf("ocr: det model: %w", err)
 	}
 	if e.detModel, err = infer.Load(detData); err != nil {
+		e.Close()
 		return nil, fmt.Errorf("ocr: det model: %w", err)
 	}
 	// cls is fixed 80x160; precompile it
 	clsData, err := readModel(o.ModelDir, "cls.onnx")
 	if err != nil {
+		e.Close()
 		return nil, fmt.Errorf("ocr: cls model: %w", err)
 	}
 	clsModel, err := infer.Load(clsData)
 	if err != nil {
+		e.Close()
 		return nil, fmt.Errorf("ocr: cls model: %w", err)
 	}
+	e.clsModel = clsModel
 	cls, err := clsModel.Compile(b, batchDims(o.ClsBatchSize, pipeline.CLS_H, pipeline.CLS_W))
 	if err != nil {
+		e.Close()
 		return nil, fmt.Errorf("ocr: cls model: %w", err)
 	}
-	e.clsModel, e.clsExec = clsModel, cls
+	e.clsExec = cls
 	// Construction-time backend smoke: execute one minimal det forward so a
 	// backend that cannot run the converted models (e.g. mps rejecting
 	// zero-size buffers, see backend_mps.go) fails here, with a clear error,
@@ -189,6 +219,10 @@ func batchDims(batch, h, w int) []int { return []int{batch, h, w, 3} }
 // Recognize recognizes one image and returns sorted text lines. rgb is 8-bit
 // RGB in row-major HxWx3; coordinates share the pixel coordinate system of w/h.
 func (e *Engine) Recognize(w, h int, rgb []uint8) ([]Line, error) {
+	if err := e.enter(); err != nil {
+		return nil, err
+	}
+	defer e.leave()
 	return e.recognize(nil, w, h, rgb)
 }
 
@@ -216,22 +250,49 @@ func (e *Engine) recognize(ctx context.Context, w, h int, rgb []uint8) ([]Line, 
 		im, _ = imops.Deskew(im)
 	}
 
-	// Detection
-	in, err := pipeline.DetPreprocess(im)
+	// Detection: preprocess directly into a backend input tensor (shared
+	// memory on CPU, avoiding intermediate page-sized copies).
+	detParams := pipeline.DetPreprocessParams{
+		LimitSideLen: e.opts.DetLimitSideLen,
+		LimitType:    e.opts.DetLimitType,
+		MaxSideLimit: e.opts.DetMaxSideLimit,
+		Mean:         e.opts.DetMean,
+		Std:          e.opts.DetStd,
+	}
+	nw, nh, err := pipeline.DetPreprocessSize(im, detParams)
 	if err != nil {
 		return nil, err
+	}
+	detT, err := tensors.FromShapeForBackend(e.backend, 0, shapes.Make(dtypes.Float32, 1, nh, nw, 3))
+	if err != nil {
+		return nil, fmt.Errorf("ocr: det input tensor: %w", err)
+	}
+	var in *pipeline.DetInput
+	var fillErr error
+	if err := tensors.MutableFlatData(detT, func(flat []float32) {
+		in, fillErr = pipeline.DetPreprocessInto(flat, im, detParams)
+	}); err != nil {
+		_ = detT.FinalizeAll()
+		return nil, fmt.Errorf("ocr: det input tensor: %w", err)
+	}
+	if fillErr != nil {
+		_ = detT.FinalizeAll()
+		return nil, fillErr
 	}
 	det, err := e.detExec([2]int{in.W, in.H})
 	if err != nil {
+		_ = detT.FinalizeAll()
 		return nil, err
 	}
-	inT := tensors.FromFlatDataAndDimensions(in.Data, 1, in.H, in.W, 3)
-	out := det.MustRun(inT)[0]
+	out := det.MustRun(detT)[0]
+	_ = detT.FinalizeAll()
 	prob, err := flatF32(out)
 	if err != nil {
+		_ = out.FinalizeAll()
 		return nil, err
 	}
 	if err := pollCtx(ctx); err != nil {
+		_ = out.FinalizeAll()
 		return nil, err
 	}
 	post := pipeline.DetParams{
@@ -242,6 +303,7 @@ func (e *Engine) recognize(ctx context.Context, w, h int, rgb []uint8) ([]Line, 
 		Dilate:    e.opts.DetDilate,
 	}
 	polys := post.DetPostprocess(prob, in.W, in.H, in.SrcW, in.SrcH)
+	_ = out.FinalizeAll()
 
 	// Cropping
 	var crops []*imops.Image
@@ -274,8 +336,10 @@ func (e *Engine) recognize(ctx context.Context, w, h int, rgb []uint8) ([]Line, 
 			data := pipeline.ClsPreprocess(crops[s:t])
 			inT := tensors.FromFlatDataAndDimensions(data, t-s, pipeline.CLS_H, pipeline.CLS_W, 3)
 			out := e.clsExec.MustRun(inT)[0]
+			_ = inT.FinalizeAll()
 			f, err := flatF32(out)
 			if err != nil {
+				_ = out.FinalizeAll()
 				return nil, err
 			}
 			n := t - s
@@ -289,6 +353,7 @@ func (e *Engine) recognize(ctx context.Context, w, h int, rgb []uint8) ([]Line, 
 				}
 				angles = append(angles, bi)
 			}
+			_ = out.FinalizeAll()
 		}
 		for i := range crops {
 			if angles[i] == 1 {
@@ -297,42 +362,30 @@ func (e *Engine) recognize(ctx context.Context, w, h int, rgb []uint8) ([]Line, 
 		}
 	}
 
-	// Recognition
-	batches := pipeline.RecBatch(crops, e.opts.RecBatchSize)
+	// Recognition: plan batches without touching pixels, then materialize, run,
+	// decode and release one batch at a time so the page's normalized float
+	// inputs are never all live at once.
 	texts := make([]string, len(crops))
 	scores := make([]float64, len(crops))
-	for _, batch := range batches {
+	for _, group := range pipeline.PlanRecBatches(crops, e.opts.RecBatchSize) {
 		if err := pollCtx(ctx); err != nil {
 			return nil, err
 		}
-		rec, err := e.recExec(batch[0].W)
+		batchTexts, batchScores, err := e.runRecBatch(crops, group)
 		if err != nil {
 			return nil, err
 		}
-		data := make([]float32, 0, len(batch)*pipeline.REC_H*batch[0].W*3)
-		for _, it := range batch {
-			data = append(data, it.Data...)
-		}
-		inT := tensors.FromFlatDataAndDimensions(data, len(batch), pipeline.REC_H, batch[0].W, 3)
-		out := rec.MustRun(inT)[0]
-		f, err := flatF32(out)
-		if err != nil {
-			return nil, err
-		}
-		shape := out.Shape().Dimensions
-		steps, classes := shape[1], shape[2]
-		if classes != len(e.chars) {
-			return nil, fmt.Errorf("ocr: rec output class count %d != character table %d (model and dictionary mismatch)", classes, len(e.chars))
-		}
-		for k, it := range batch {
-			text, score := pipeline.CTCDecode(f[k*steps*classes:(k+1)*steps*classes], steps, classes, e.chars)
-			if score >= e.opts.RecScoreThresh {
+		for k, idx := range group.Indices {
+			if batchScores[k] >= e.opts.RecScoreThresh {
 				// RTL scripts (Arabic/Hebrew etc.): the recognition model outputs
 				// visual order; reverse the line back to logical order (non-RTL
 				// lines are returned unchanged, see rtl.go).
-				texts[it.Index] = rtlNormalize(text)
-				scores[it.Index] = score
+				texts[idx] = rtlNormalize(batchTexts[k])
+				scores[idx] = batchScores[k]
 			}
+		}
+		for _, i := range group.Indices {
+			crops[i] = nil // release the consumed crop for GC
 		}
 	}
 
@@ -346,25 +399,69 @@ func (e *Engine) recognize(ctx context.Context, w, h int, rgb []uint8) ([]Line, 
 	return lines, nil
 }
 
-// Close releases the engine compile caches and loaded models (det/rec/cls/
-// table/layout/formula exec). GPU backend (mps/cuda) memory, cuBLAS handles
-// and driver resources are released within the upstream compute backend's
-// Finalize semantics (goroutine-safe, idempotent, no error return), so Close
-// returns no error.
+// enter registers an in-flight engine call. Once Close starts, new calls are
+// rejected with an error and Close waits for active calls to drain.
+func (e *Engine) enter() error {
+	e.lifeMu.Lock()
+	defer e.lifeMu.Unlock()
+	if e.closed {
+		return errInvalid("engine is closed")
+	}
+	e.active++
+	return nil
+}
+
+func (e *Engine) leave() {
+	e.lifeMu.Lock()
+	e.active--
+	if e.active == 0 {
+		e.lifeCond.Broadcast()
+	}
+	e.lifeMu.Unlock()
+}
+
+// Close stops accepting new calls, waits for in-flight calls to return, then
+// releases the engine compile caches, loaded models (det/rec/cls/table/layout/
+// formula exec), and the exclusive inference backend (arena mappings, worker
+// scheduler, GPU memory / cuBLAS handles via the upstream compute backend's
+// Finalize semantics). Close is goroutine-safe and idempotent; calls made
+// after Close return an error.
 func (e *Engine) Close() {
+	e.lifeMu.Lock()
+	if e.closed {
+		for e.closing {
+			e.lifeCond.Wait()
+		}
+		e.lifeMu.Unlock()
+		return
+	}
+	e.closed = true
+	e.closing = true
+	for e.active > 0 {
+		e.lifeCond.Wait()
+	}
+	e.lifeMu.Unlock()
+	e.releaseResources()
+	e.lifeMu.Lock()
+	e.closing = false
+	e.lifeCond.Broadcast()
+	e.lifeMu.Unlock()
+}
+
+func (e *Engine) releaseResources() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, c := range e.detCache {
 		c.Finalize()
 	}
 	for _, c := range e.recCache {
-		c.Finalize()
+		c.exec.Finalize()
 	}
 	if e.clsExec != nil {
 		e.clsExec.Finalize()
 	}
 	e.detCache = map[[2]int]*infer.Exec{}
-	e.recCache = map[int]*infer.Exec{}
+	e.recCache = map[int]*recCacheEntry{}
 	e.recOrder = nil
 	e.clsExec = nil
 	e.closeTable()
@@ -376,6 +473,10 @@ func (e *Engine) Close() {
 		}
 	}
 	e.detModel, e.clsModel, e.recModel, e.tableModel, e.layoutModel = nil, nil, nil, nil, nil
+	if e.backend != nil {
+		e.backend.Finalize()
+		e.backend = nil
+	}
 }
 
 func (e *Engine) detExec(size [2]int) (*infer.Exec, error) {
@@ -392,44 +493,75 @@ func (e *Engine) detExec(size [2]int) (*infer.Exec, error) {
 	return c, nil
 }
 
-func (e *Engine) recExec(width int) (*infer.Exec, error) {
+// recExecLease acquires the compiled recognition Exec for width and returns a
+// release function that must be called after the batch finishes. Evicted
+// entries that still have in-use leases are finalized by their last release,
+// so concurrent eviction cannot finalize an executor mid-execution.
+func (e *Engine) recExecLease(width int) (*infer.Exec, func(), error) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	if c, ok := e.recCache[width]; ok {
+	if entry, ok := e.recCache[width]; ok {
 		e.recTouch(width)
-		return c, nil
+		entry.refs++
+		exec := entry.exec
+		e.mu.Unlock()
+		return exec, e.releaseRecExec(entry), nil
 	}
 	if e.recModel == nil {
 		data, err := readModel(e.opts.ModelDir, "rec.onnx")
 		if err != nil {
-			return nil, fmt.Errorf("ocr: rec model: %w", err)
+			e.mu.Unlock()
+			return nil, nil, fmt.Errorf("ocr: rec model: %w", err)
 		}
 		m, err := infer.Load(data)
 		if err != nil {
-			return nil, fmt.Errorf("ocr: rec model: %w", err)
+			e.mu.Unlock()
+			return nil, nil, fmt.Errorf("ocr: rec model: %w", err)
 		}
 		e.recModel = m
 	}
 	c, err := e.recModel.Compile(e.backend, []int{e.opts.RecBatchSize, pipeline.REC_H, width, 3})
 	if err != nil {
-		return nil, fmt.Errorf("ocr: rec model: %w", err)
+		e.mu.Unlock()
+		return nil, nil, fmt.Errorf("ocr: rec model: %w", err)
 	}
-	e.recCache[width] = c
+	entry := &recCacheEntry{exec: c, refs: 1}
+	e.recCache[width] = entry
 	e.recOrder = append(e.recOrder, width)
 	// Each cached Exec retains its weight copies and activation buffers, so an
 	// unbounded per-width cache accumulates GBs across dense pages (every new
 	// width bucket pins one more instance). Cap it LRU-style: evicted buckets
 	// are finalized (buffers released) and recompiled on demand — recognition
 	// output is unchanged.
+	var toFinalize []*infer.Exec
 	for len(e.recCache) > recCacheMax {
 		oldest := e.recOrder[0]
 		e.recOrder = e.recOrder[1:]
 		if cached, ok := e.recCache[oldest]; ok {
-			cached.Finalize()
 			delete(e.recCache, oldest)
+			if cached.refs == 0 {
+				toFinalize = append(toFinalize, cached.exec)
+			} else {
+				cached.evicted = true
+			}
 		}
 	}
-	return c, nil
+	e.mu.Unlock()
+	for _, ex := range toFinalize {
+		ex.Finalize()
+	}
+	return c, e.releaseRecExec(entry), nil
+}
+
+func (e *Engine) releaseRecExec(entry *recCacheEntry) func() {
+	return func() {
+		e.mu.Lock()
+		entry.refs--
+		finalize := entry.refs == 0 && entry.evicted
+		e.mu.Unlock()
+		if finalize {
+			entry.exec.Finalize()
+		}
+	}
 }
 
 // recTouch moves a width bucket to the most-recently-used end.
@@ -477,6 +609,48 @@ func parseDict(data []byte) ([]string, error) {
 	return chars, sc.Err()
 }
 
+// runRecBatch executes one recognition batch. It leases the width's executor
+// (deferred finalization-safe eviction), fills the input tensor directly from
+// the crop images (shared backend memory when available, no intermediate batch
+// slice), decodes CTC in group.Indices order, and finalizes the input and
+// output tensors before returning. Results align with group.Indices.
+func (e *Engine) runRecBatch(imgs []*imops.Image, group pipeline.RecBatchGroup) ([]string, []float64, error) {
+	rec, release, err := e.recExecLease(group.W)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer release()
+	shape := shapes.Make(dtypes.Float32, len(group.Indices), pipeline.REC_H, group.W, 3)
+	inT, err := tensors.FromShapeForBackend(e.backend, 0, shape)
+	if err != nil {
+		return nil, nil, fmt.Errorf("ocr: rec input tensor: %w", err)
+	}
+	defer func() { _ = inT.FinalizeAll() }()
+	if err := tensors.MutableFlatData(inT, func(flat []float32) {
+		pipeline.FillRecBatchData(flat, imgs, group)
+	}); err != nil {
+		return nil, nil, fmt.Errorf("ocr: rec input tensor: %w", err)
+	}
+	out := rec.MustRun(inT)[0]
+	defer func() { _ = out.FinalizeAll() }()
+	f, err := flatF32(out)
+	if err != nil {
+		return nil, nil, err
+	}
+	dims := out.Shape().Dimensions
+	steps, classes := dims[1], dims[2]
+	if classes != len(e.chars) {
+		return nil, nil, fmt.Errorf("ocr: rec output class count %d != character table %d (model and dictionary mismatch)", classes, len(e.chars))
+	}
+	texts := make([]string, len(group.Indices))
+	scores := make([]float64, len(group.Indices))
+	for k := range group.Indices {
+		text, score := pipeline.CTCDecode(f[k*steps*classes:(k+1)*steps*classes], steps, classes, e.chars)
+		texts[k], scores[k] = text, score
+	}
+	return texts, scores, nil
+}
+
 func flatF32(t *tensors.Tensor) ([]float32, error) {
 	var out []float32
 	err := t.ConstFlatData(func(flat any) {
@@ -485,12 +659,25 @@ func flatF32(t *tensors.Tensor) ([]float32, error) {
 	return out, err
 }
 
+// finalizeTensors releases an inference call's input or output tensors.
+func finalizeTensors(ts ...*tensors.Tensor) {
+	for _, t := range ts {
+		if t != nil {
+			_ = t.FinalizeAll()
+		}
+	}
+}
+
 // RecognizePage implements the root-package owl.OCR interface: recognizes a
 // full-page RGB image into reading-order text lines. ctx may be nil; when
 // canceled the engine stops between pipeline stages (bound: one in-flight
 // inference, typically detection) and returns a context error. Lets callers
 // pass an Engine to owl.WithOCR.
 func (e *Engine) RecognizePage(ctx context.Context, w, h int, rgb []uint8) ([]owl.OCRLine, error) {
+	if err := e.enter(); err != nil {
+		return nil, err
+	}
+	defer e.leave()
 	lines, err := e.recognize(ctx, w, h, rgb)
 	if err != nil {
 		return nil, err

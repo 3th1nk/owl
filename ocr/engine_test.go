@@ -21,3 +21,14 @@ func TestUnknownBackendReturnsError(t *testing.T) {
 		t.Errorf("error message should contain backend name, got: %v", err)
 	}
 }
+
+func TestDetNormalizeZeroStdReturnsError(t *testing.T) {
+	eng, err := ocr.New(ocr.WithDetNormalize([3]float64{0.5, 0.5, 0.5}, [3]float64{0.2, 0, 0.2}))
+	if err == nil {
+		eng.Close()
+		t.Fatal("zero DetStd entry should return an error")
+	}
+	if !strings.Contains(err.Error(), "DetStd") {
+		t.Errorf("error message should mention DetStd, got: %v", err)
+	}
+}

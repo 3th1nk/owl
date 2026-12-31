@@ -76,6 +76,10 @@ func (e *Engine) layout() (*infer.Exec, error) {
 // source image pixels). rgb is 8-bit RGB in row-major HxWx3. ctx may be nil;
 // when canceled the engine returns a context error before the inference.
 func (e *Engine) RecognizeLayout(ctx context.Context, w, h int, rgb []uint8) ([]owl.LayoutRegion, error) {
+	if err := e.enter(); err != nil {
+		return nil, err
+	}
+	defer e.leave()
 	if err := pollCtx(ctx); err != nil {
 		return nil, err
 	}
@@ -107,11 +111,12 @@ func (e *Engine) RecognizeLayout(ctx context.Context, w, h int, rgb []uint8) ([]
 		os.WriteFile(p+"_arr.f32", b, 0644)
 		os.WriteFile(p+"_meta.txt", []byte(fmt.Sprintf("%d %d\n", im.W, im.H)), 0644)
 	}
-	outs := exec.MustRun(
-		tensors.FromFlatDataAndDimensions(imShape, 1, 2),
-		tensors.FromFlatDataAndDimensions(arr, 1, side, side, 3),
-		tensors.FromFlatDataAndDimensions(scale, 1, 2),
-	)
+	imShapeT := tensors.FromFlatDataAndDimensions(imShape, 1, 2)
+	arrT := tensors.FromFlatDataAndDimensions(arr, 1, side, side, 3)
+	scaleT := tensors.FromFlatDataAndDimensions(scale, 1, 2)
+	outs := exec.MustRun(imShapeT, arrT, scaleT)
+	finalizeTensors(imShapeT, arrT, scaleT)
+	defer finalizeTensors(outs...)
 	var regions []owl.LayoutRegion
 	if prof.BoxFormat == "detr" {
 		// Raw query outputs (PP-DocLayoutV4): regions are decoded host-side.
@@ -140,6 +145,10 @@ func (e *Engine) RecognizeLayout(ctx context.Context, w, h int, rgb []uint8) ([]
 // RecognizeLayoutPage implements the owl.LayoutEngine interface. ctx may be
 // nil; when canceled the engine returns a context error before the inference.
 func (e *Engine) RecognizeLayoutPage(ctx context.Context, w, h int, rgb []uint8) ([]owl.LayoutRegion, error) {
+	if err := e.enter(); err != nil {
+		return nil, err
+	}
+	defer e.leave()
 	return e.RecognizeLayout(ctx, w, h, rgb)
 }
 
@@ -147,6 +156,10 @@ func (e *Engine) RecognizeLayoutPage(ctx context.Context, w, h int, rgb []uint8)
 // layout table region, shifts the OCR lines inside by the crop offset, and
 // passes them to SLANet for cell text matching, returning logical grid cells.
 func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lines []owl.OCRLine) ([]owl.LayoutTableCell, error) {
+	if err := e.enter(); err != nil {
+		return nil, err
+	}
+	defer e.leave()
 	x0 := int(math.Floor(math.Max(0, box[0])))
 	y0 := int(math.Floor(math.Max(0, box[1])))
 	x1 := int(math.Ceil(math.Min(float64(w), box[2])))
@@ -236,6 +249,10 @@ func (e *Engine) RecognizeTableRegion(w, h int, rgb []uint8, box [4]float64, lin
 // Wire-less tables (no grid lines, dotted lines, or whitespace columns) are
 // handled by the geometric fallback inside RecognizeTable (see table_geo.go).
 func (e *Engine) RecognizeTableCrop(w, h int, rgb []uint8, lines []Line) (*TableResult, error) {
+	if err := e.enter(); err != nil {
+		return nil, err
+	}
+	defer e.leave()
 	if w <= 0 || h <= 0 || len(rgb) == 0 {
 		return nil, nil
 	}

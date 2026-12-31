@@ -231,6 +231,11 @@ func (o *Options) validate() error {
 	if o.DetMaxCandidates <= 0 {
 		return errInvalid("DetMaxCandidates must be positive")
 	}
+	for _, s := range o.DetStd {
+		if s == 0 {
+			return errInvalid("DetStd entries must be non-zero")
+		}
+	}
 	if o.RecScoreThresh < 0 || o.RecScoreThresh >= 1 {
 		return errInvalid("RecScoreThresh must be in [0,1)")
 	}

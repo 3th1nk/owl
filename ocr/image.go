@@ -14,6 +14,10 @@ import (
 // transparent areas are treated as white. ctx may be nil; see Recognize for
 // the cancellation semantics.
 func (e *Engine) RecognizeImage(ctx context.Context, img image.Image) ([]Line, error) {
+	if err := e.enter(); err != nil {
+		return nil, err
+	}
+	defer e.leave()
 	im := imageToImops(img)
 	return e.recognize(ctx, im.W, im.H, im.RGB)
 }

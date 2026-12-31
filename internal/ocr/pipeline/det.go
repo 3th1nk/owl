@@ -4,6 +4,7 @@
 package pipeline
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/3th1nk/owl/internal/ocr/geom"
@@ -35,10 +36,25 @@ type DetInput struct {
 	RatioW, RatioH float64
 }
 
-// DetPreprocess performs detection preprocessing: RGB image -> resize
-// (limit_type=min) -> normalize (ImageNet).
-// Semantics aligned with paddlex DetResizeForTest(resize_type 0) + NormalizeImage.
-func DetPreprocess(im *imops.Image) (*DetInput, error) {
+// DetPreprocessParams are the detection preprocessing parameters (PaddleX
+// DetResizeForTest + NormalizeImage), populated from engine options.
+type DetPreprocessParams struct {
+	LimitSideLen int
+	LimitType    string // "min" or "max"
+	MaxSideLimit int
+	Mean, Std    [3]float64
+}
+
+type detTarget struct {
+	im     *imops.Image
+	w, h   int // source dimensions used for ratios and coordinate mapping
+	nw, nh int // network input dimensions
+}
+
+// detResizeTarget computes the detection resize target: small-image padding
+// (sides summing under 64 are padded to at least 32x32), limit_type min/max
+// scaling, max_side_limit clamp, and 32-aligned rounding (half to even).
+func detResizeTarget(im *imops.Image, params DetPreprocessParams) (detTarget, error) {
 	h, w := im.H, im.W
 	if h+w < 64 {
 		nw, nh := w, h
@@ -55,16 +71,30 @@ func DetPreprocess(im *imops.Image) (*DetInput, error) {
 		im, h, w = pad, nh, nw
 	}
 	ratio := 1.0
-	if math.Min(float64(h), float64(w)) < DET_LIMIT {
-		if h < w {
-			ratio = DET_LIMIT / float64(h)
-		} else {
-			ratio = DET_LIMIT / float64(w)
+	limit := float64(params.LimitSideLen)
+	switch params.LimitType {
+	case "min":
+		if math.Min(float64(h), float64(w)) < limit {
+			if h < w {
+				ratio = limit / float64(h)
+			} else {
+				ratio = limit / float64(w)
+			}
 		}
+	case "max":
+		if maxI(h, w) > params.LimitSideLen {
+			if h > w {
+				ratio = limit / float64(h)
+			} else {
+				ratio = limit / float64(w)
+			}
+		}
+	default:
+		return detTarget{}, fmt.Errorf("det limit type %q: want \"min\" or \"max\"", params.LimitType)
 	}
 	rh, rw := int(float64(h)*ratio), int(float64(w)*ratio)
-	if maxI(rh, rw) > DET_MAX_SIDE {
-		r2 := float64(DET_MAX_SIDE) / float64(maxI(rh, rw))
+	if maxI(rh, rw) > params.MaxSideLimit {
+		r2 := float64(params.MaxSideLimit) / float64(maxI(rh, rw))
 		rh, rw = int(float64(rh)*r2), int(float64(rw)*r2)
 	}
 	nh := int(RoundHalfEven(float64(rh)/32) * 32)
@@ -75,17 +105,53 @@ func DetPreprocess(im *imops.Image) (*DetInput, error) {
 	if nw < 32 {
 		nw = 32
 	}
-	data := imops.ResizeF32(im, nw, nh)
-	// normalize: RGB * 1/255, subtract ImageNet mean and divide by std (channel stride 3)
-	for p := 0; p < len(data); p += 3 {
-		data[p] = (data[p]/255 - DET_MEAN[0]) / DET_STD[0]
-		data[p+1] = (data[p+1]/255 - DET_MEAN[1]) / DET_STD[1]
-		data[p+2] = (data[p+2]/255 - DET_MEAN[2]) / DET_STD[2]
+	return detTarget{im: im, w: w, h: h, nw: nw, nh: nh}, nil
+}
+
+// DetPreprocessSize returns the detection network input dimensions (w, h) for
+// im and params, allowing callers to size a destination for DetPreprocessInto.
+func DetPreprocessSize(im *imops.Image, params DetPreprocessParams) (w, h int, err error) {
+	t, err := detResizeTarget(im, params)
+	if err != nil {
+		return 0, 0, err
+	}
+	return t.nw, t.nh, nil
+}
+
+// DetPreprocessInto performs detection preprocessing into dst, whose length
+// must be w*h*3 for the size reported by DetPreprocessSize (same im/params).
+func DetPreprocessInto(dst []float32, im *imops.Image, params DetPreprocessParams) (*DetInput, error) {
+	t, err := detResizeTarget(im, params)
+	if err != nil {
+		return nil, err
+	}
+	if len(dst) != t.nw*t.nh*3 {
+		return nil, fmt.Errorf("det input buffer length %d, want %d", len(dst), t.nw*t.nh*3)
+	}
+	imops.ResizeF32Into(t.im, dst, t.nw, t.nw, t.nh)
+	// normalize: RGB * 1/255, subtract mean and divide by std (channel stride 3)
+	mean := [3]float32{float32(params.Mean[0]), float32(params.Mean[1]), float32(params.Mean[2])}
+	std := [3]float32{float32(params.Std[0]), float32(params.Std[1]), float32(params.Std[2])}
+	for p := 0; p < len(dst); p += 3 {
+		dst[p] = (dst[p]/255 - mean[0]) / std[0]
+		dst[p+1] = (dst[p+1]/255 - mean[1]) / std[1]
+		dst[p+2] = (dst[p+2]/255 - mean[2]) / std[2]
 	}
 	return &DetInput{
-		Data: data, W: nw, H: nh, SrcW: w, SrcH: h,
-		RatioW: float64(nw) / float64(w), RatioH: float64(nh) / float64(h),
+		Data: dst, W: t.nw, H: t.nh, SrcW: t.w, SrcH: t.h,
+		RatioW: float64(t.nw) / float64(t.w), RatioH: float64(t.nh) / float64(t.h),
 	}, nil
+}
+
+// DetPreprocess performs detection preprocessing: RGB image -> resize
+// (limit_type min/max, max_side_limit clamp, 32-aligned) -> normalize.
+// Semantics aligned with paddlex DetResizeForTest(resize_type 0) + NormalizeImage.
+func DetPreprocess(im *imops.Image, params DetPreprocessParams) (*DetInput, error) {
+	w, h, err := DetPreprocessSize(im, params)
+	if err != nil {
+		return nil, err
+	}
+	return DetPreprocessInto(make([]float32, w*h*3), im, params)
 }
 
 func maxI(a, b int) int {

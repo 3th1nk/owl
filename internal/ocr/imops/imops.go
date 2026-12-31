@@ -32,6 +32,14 @@ const resizeCoefScale = 2048
 
 func ResizeF32(im *Image, dw, dh int) []float32 {
 	out := make([]float32, dw*dh*3)
+	ResizeF32Into(im, out, dw, dw, dh)
+	return out
+}
+
+// ResizeF32Into scales the image to (dw, dh) and writes each row into dst at
+// row stride strideW pixels (strideW >= dw). Only the dw x dh region is
+// written; other positions in dst are left untouched.
+func ResizeF32Into(im *Image, dst []float32, strideW, dw, dh int) {
 	sx := float64(im.W) / float64(dw)
 	sy := float64(im.H) / float64(dh)
 	scaleF32 := float32(1.0 / float64(resizeCoefScale*resizeCoefScale))
@@ -39,29 +47,43 @@ func ResizeF32(im *Image, dw, dh int) []float32 {
 		fy := (float64(y)+0.5)*sy - 0.5
 		y0 := int(math.Floor(fy))
 		ty := fy - float64(y0)
-		if y0 < 0 {
+		if im.H == 1 {
 			y0, ty = 0, 0
-		}
-		if y0 > im.H-2 {
-			y0, ty = im.H-2, 1
+		} else {
+			if y0 < 0 {
+				y0, ty = 0, 0
+			}
+			if y0 > im.H-2 {
+				y0, ty = im.H-2, 1
+			}
 		}
 		y1 := y0 + 1
+		if y1 >= im.H {
+			y1 = y0
+		}
 		cy0 := int64(math.Round((1 - ty) * resizeCoefScale))
 		cy1 := int64(math.Round(ty * resizeCoefScale))
 		for x := 0; x < dw; x++ {
 			fx := (float64(x)+0.5)*sx - 0.5
 			x0 := int(math.Floor(fx))
 			tx := fx - float64(x0)
-			if x0 < 0 {
+			if im.W == 1 {
 				x0, tx = 0, 0
-			}
-			if x0 > im.W-2 {
-				x0, tx = im.W-2, 1
+			} else {
+				if x0 < 0 {
+					x0, tx = 0, 0
+				}
+				if x0 > im.W-2 {
+					x0, tx = im.W-2, 1
+				}
 			}
 			x1 := x0 + 1
+			if x1 >= im.W {
+				x1 = x0
+			}
 			cx0 := int64(math.Round((1 - tx) * resizeCoefScale))
 			cx1 := int64(math.Round(tx * resizeCoefScale))
-			o := (y*dw + x) * 3
+			o := (y*strideW + x) * 3
 			for ch := 0; ch < 3; ch++ {
 				s00 := int64(im.RGB[(y0*im.W+x0)*3+ch])
 				s01 := int64(im.RGB[(y0*im.W+x1)*3+ch])
@@ -75,11 +97,10 @@ func ResizeF32(im *Image, dw, dh int) []float32 {
 				if v > 255 {
 					v = 255
 				}
-				out[o+ch] = float32(v)
+				dst[o+ch] = float32(v)
 			}
 		}
 	}
-	return out
 }
 
 // cubicW returns bicubic weights (OpenCV a=-0.75). Sample point = ix+t

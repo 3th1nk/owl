@@ -25,18 +25,19 @@ const (
 )
 
 // ClsPreprocess is direction classification preprocessing: stretch to 80x160 +
-// ImageNet normalization (NHWC).
-// Semantics aligned with ResizeImage(160,80) + NormalizeImage(scale=1/255, ImageNet).
+// ImageNet normalization (NHWC). Semantics aligned with ResizeImage(160,80) +
+// NormalizeImage(scale=1/255, ImageNet).
 func ClsPreprocess(imgs []*imops.Image) []float32 {
 	bh := len(imgs) * CLS_H
 	data := make([]float32, bh*CLS_W*3)
 	for i, im := range imgs {
-		f := imops.ResizeF32(im, CLS_W, CLS_H)
 		oy := i * CLS_H * CLS_W * 3
-		for p := 0; p < len(f); p += 3 {
-			data[oy+p] = (f[p]/255 - float32(DET_MEAN[0])) / float32(DET_STD[0])
-			data[oy+p+1] = (f[p+1]/255 - float32(DET_MEAN[1])) / float32(DET_STD[1])
-			data[oy+p+2] = (f[p+2]/255 - float32(DET_MEAN[2])) / float32(DET_STD[2])
+		item := data[oy : oy+CLS_H*CLS_W*3]
+		imops.ResizeF32Into(im, item, CLS_W, CLS_W, CLS_H)
+		for p := 0; p < len(item); p += 3 {
+			item[p] = (item[p]/255 - float32(DET_MEAN[0])) / float32(DET_STD[0])
+			item[p+1] = (item[p+1]/255 - float32(DET_MEAN[1])) / float32(DET_STD[1])
+			item[p+2] = (item[p+2]/255 - float32(DET_MEAN[2])) / float32(DET_STD[2])
 		}
 	}
 	return data
@@ -48,12 +49,10 @@ type RecLine struct {
 	Width int
 }
 
-// RecBatch organizes recognition batches: sort by ascending width and split into
-// batches; within a batch, unify width by max aspect ratio (zero-pad on the right).
-// Returns each batch's input data and line indices (to restore original order).
-// Semantics aligned with rec_predictor(process) + OCRReisizeNormImg.resize_norm_img.
-// recBatchWidth computes the batch unified width from max aspect ratio (quantized
-// to 64, capped at REC_MAX_W).
+// recBatchWidth computes the batch tensor width from max aspect ratio: the
+// effective content width is capped at REC_MAX_W, then rounded up to a
+// recWidthBucket multiple (so the tensor width can exceed REC_MAX_W up to the
+// next bucket, e.g. 3200 -> 3328).
 func recBatchWidth(maxRatio float64) int {
 	w := int(float64(REC_H) * maxRatio)
 	if w < REC_W {
@@ -65,7 +64,23 @@ func recBatchWidth(maxRatio float64) int {
 	return (w + recWidthBucket - 1) / recWidthBucket * recWidthBucket
 }
 
-func RecBatch(imgs []*imops.Image, batchSize int) [][]RecBatchItem {
+// RecBatchGroup is one recognition batch plan: source line indices in batch
+// order plus the unified input width W. It carries no pixel data; RecBatchData
+// materializes the normalized input for one group on demand.
+type RecBatchGroup struct {
+	Indices []int
+	W       int
+}
+
+// PlanRecBatches sorts lines by ascending width and splits them into batches
+// for recognition: at most batchSize lines per batch, and width * count <=
+// recWidthBudget using the recBatchWidth-quantized tensor width. A candidate
+// line is accepted only when the batch including it (and any width growth it
+// causes) fits the budget; a rejected candidate neither changes the current
+// batch width nor joins it. The first line of a batch is always accepted.
+// Semantics of the input normalization align with
+// rec_predictor(process) + OCRReisizeNormImg.resize_norm_img.
+func PlanRecBatches(imgs []*imops.Image, batchSize int) []RecBatchGroup {
 	if batchSize <= 0 {
 		batchSize = REC_BATCH
 	}
@@ -77,15 +92,16 @@ func RecBatch(imgs []*imops.Image, batchSize int) [][]RecBatchItem {
 		return imgs[order[a]].W < imgs[order[b]].W
 	})
 	// Batch splitting is bounded by two limits: items per batch <= batchSize,
-	// batch width * count <= recWidthBudget -- rec intermediate activation tensors
-	// are proportional to width * count (large batches of wide lines on dense
-	// newspaper pages reach GB-scale single-layer intermediates); the budget keeps
-	// activation peaks constant-order. Within a batch, width is unified by max
-	// aspect ratio with right zero padding; CTC semantics are unchanged. Width is
-	// quantized into 64-wide buckets: recCache caches compiled instances by width
-	// (including weight copies), so continuous widths would inflate dense pages to
-	// hundreds of instances.
-	var batches [][]RecBatchItem
+	// batch tensor width * count <= recWidthBudget -- rec intermediate
+	// activation tensors are proportional to width * count (large batches of
+	// wide lines on dense newspaper pages reach GB-scale single-layer
+	// intermediates); the budget keeps activation peaks constant-order. Within
+	// a batch, width is unified by max aspect ratio with right zero padding;
+	// CTC semantics are unchanged. Width is quantized into recWidthBucket-wide
+	// buckets: recCache caches compiled instances by width (including weight
+	// copies), so continuous widths would inflate dense pages to hundreds of
+	// instances.
+	var groups []RecBatchGroup
 	s := 0
 	for s < len(order) {
 		idxs := []int{order[s]}
@@ -96,52 +112,57 @@ func RecBatch(imgs []*imops.Image, batchSize int) [][]RecBatchItem {
 		e := s + 1
 		for e < len(order) && len(idxs) < batchSize {
 			i := order[e]
-			r := float64(imgs[i].W) / float64(imgs[i].H)
-			if r > maxRatio {
-				maxRatio = r
+			ratio := float64(imgs[i].W) / float64(imgs[i].H)
+			candRatio := maxRatio
+			if ratio > candRatio {
+				candRatio = ratio
 			}
-			if len(idxs)*recBatchWidth(maxRatio) > recWidthBudget {
+			if (len(idxs)+1)*recBatchWidth(candRatio) > recWidthBudget {
 				break
 			}
+			maxRatio = candRatio
 			idxs = append(idxs, i)
 			e++
 		}
-		w := recBatchWidth(maxRatio)
-		data := make([]float32, len(idxs)*REC_H*w*3)
-		b := make([]RecBatchItem, len(idxs))
-		for k, i := range idxs {
-			im := imgs[i]
-			ratio := float64(im.W) / float64(im.H)
-			resizedW := int(math.Ceil(float64(REC_H) * ratio))
-			if resizedW > w {
-				resizedW = w
-			}
-			f := imops.ResizeF32(im, resizedW, REC_H)
-			oy := k * REC_H * w * 3
-			for y := 0; y < REC_H; y++ {
-				for x := 0; x < w; x++ {
-					d := oy + (y*w+x)*3
-					if x < resizedW {
-						src := (y*resizedW + x) * 3
-						data[d] = (f[src]/255 - 0.5) / 0.5
-						data[d+1] = (f[src+1]/255 - 0.5) / 0.5
-						data[d+2] = (f[src+2]/255 - 0.5) / 0.5
-					}
-				}
-			}
-			b[k] = RecBatchItem{Index: i, Data: data[k*REC_H*w*3 : (k+1)*REC_H*w*3], W: w}
-		}
-		batches = append(batches, b)
+		groups = append(groups, RecBatchGroup{Indices: idxs, W: recBatchWidth(maxRatio)})
 		s = e
 	}
-	return batches
+	return groups
 }
 
-// RecBatchItem is one item in a batch.
-type RecBatchItem struct {
-	Index int
-	Data  []float32
-	W     int
+// RecBatchData materializes one batch's normalized NHWC float32 input into a
+// new slice (len = len(group.Indices)*REC_H*group.W*3).
+func RecBatchData(imgs []*imops.Image, group RecBatchGroup) []float32 {
+	data := make([]float32, len(group.Indices)*REC_H*group.W*3)
+	FillRecBatchData(data, imgs, group)
+	return data
+}
+
+// FillRecBatchData materializes one batch's normalized NHWC float32 input into
+// dst (len must be len(group.Indices)*REC_H*group.W*3): each line is resized
+// to REC_H directly into the destination, normalized, and right-padded with
+// zeros to group.W.
+func FillRecBatchData(dst []float32, imgs []*imops.Image, group RecBatchGroup) {
+	w := group.W
+	clear(dst)
+	for k, i := range group.Indices {
+		im := imgs[i]
+		ratio := float64(im.W) / float64(im.H)
+		resizedW := int(math.Ceil(float64(REC_H) * ratio))
+		if resizedW > w {
+			resizedW = w
+		}
+		item := dst[k*REC_H*w*3 : (k+1)*REC_H*w*3]
+		imops.ResizeF32Into(im, item, w, resizedW, REC_H)
+		for y := 0; y < REC_H; y++ {
+			row := item[y*w*3 : (y*w+resizedW)*3]
+			for p := 0; p < len(row); p += 3 {
+				row[p] = (row[p]/255 - 0.5) / 0.5
+				row[p+1] = (row[p+1]/255 - 0.5) / 0.5
+				row[p+2] = (row[p+2]/255 - 0.5) / 0.5
+			}
+		}
+	}
 }
 
 // CTCDecode greedily decodes: argmax + collapse adjacent repeats + remove

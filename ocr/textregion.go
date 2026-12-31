@@ -11,7 +11,6 @@ package ocr
 import (
 	"github.com/3th1nk/owl/internal/ocr/imops"
 	"github.com/3th1nk/owl/internal/ocr/pipeline"
-	"github.com/gomlx/gomlx/core/tensors"
 )
 
 // RecognizeTextRegion recognizes text inside a rectangular region of a page
@@ -19,6 +18,10 @@ import (
 // (HxWx3), box is the region in pixel coordinates (top-left origin). Returns
 // an empty string if the region is too small.
 func (e *Engine) RecognizeTextRegion(w, h int, rgb []uint8, box [4]float64) (string, error) {
+	if err := e.enter(); err != nil {
+		return "", err
+	}
+	defer e.leave()
 	text, _, err := e.RecognizeTextRegionScored(w, h, rgb, box)
 	return text, err
 }
@@ -28,6 +31,10 @@ func (e *Engine) RecognizeTextRegion(w, h int, rgb []uint8, box [4]float64) (str
 // is too small or nothing was recognized). The selective OCR fallback gates
 // text replacement on it.
 func (e *Engine) RecognizeTextRegionScored(w, h int, rgb []uint8, box [4]float64) (string, float64, error) {
+	if err := e.enter(); err != nil {
+		return "", 0, err
+	}
+	defer e.leave()
 	crop := cropRGB(rgb, w, h, box)
 	if crop == nil {
 		return "", 0, nil
@@ -50,27 +57,14 @@ func (e *Engine) recognizeCrops(crops []*imops.Image) ([]string, []float64, erro
 	if len(crops) == 0 {
 		return texts, scores, nil
 	}
-	for _, batch := range pipeline.RecBatch(crops, e.opts.RecBatchSize) {
-		rec, err := e.recExec(batch[0].W)
+	for _, group := range pipeline.PlanRecBatches(crops, e.opts.RecBatchSize) {
+		batchTexts, batchScores, err := e.runRecBatch(crops, group)
 		if err != nil {
 			return nil, nil, err
 		}
-		data := make([]float32, 0, len(batch)*pipeline.REC_H*batch[0].W*3)
-		for _, it := range batch {
-			data = append(data, it.Data...)
-		}
-		inT := tensors.FromFlatDataAndDimensions(data, len(batch), pipeline.REC_H, batch[0].W, 3)
-		out := rec.MustRun(inT)[0]
-		f, err := flatF32(out)
-		if err != nil {
-			return nil, nil, err
-		}
-		shape := out.Shape().Dimensions
-		steps, classes := shape[1], shape[2]
-		for k, it := range batch {
-			text, score := pipeline.CTCDecode(f[k*steps*classes:(k+1)*steps*classes], steps, classes, e.chars)
-			texts[it.Index] = text
-			scores[it.Index] = score
+		for k, idx := range group.Indices {
+			texts[idx] = batchTexts[k]
+			scores[idx] = batchScores[k]
 		}
 	}
 	return texts, scores, nil

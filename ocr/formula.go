@@ -61,6 +61,10 @@ type formulaEngine struct {
 // RecognizeFormula recognizes a cropped formula image and returns LaTeX text.
 // rgb is 8-bit RGB in row-major HxWx3.
 func (e *Engine) RecognizeFormula(w, h int, rgb []uint8) (string, error) {
+	if err := e.enter(); err != nil {
+		return "", err
+	}
+	defer e.leave()
 	im := &imops.Image{W: w, H: h, RGB: rgb}
 	fe, err := e.formulaInit()
 	if err != nil {
@@ -70,7 +74,10 @@ func (e *Engine) RecognizeFormula(w, h int, rgb []uint8) (string, error) {
 	if inp == nil {
 		return "", nil
 	}
-	outs := fe.exec.MustRun(tensors.FromFlatDataAndDimensions(inp, 1, pipeline.FormulaInputSize, pipeline.FormulaInputSize, 1))
+	inT := tensors.FromFlatDataAndDimensions(inp, 1, pipeline.FormulaInputSize, pipeline.FormulaInputSize, 1)
+	outs := fe.exec.MustRun(inT)
+	finalizeTensors(inT)
+	defer finalizeTensors(outs...)
 	ids, err := flatInts(outs[0])
 	if err != nil {
 		return "", err
@@ -90,6 +97,10 @@ func (e *Engine) RecognizeFormula(w, h int, rgb []uint8) (string, error) {
 // owl.FormulaRecognizer). rgb is the full-page 8-bit RGB (HxWx3), box is the
 // region in pixel coordinates; the crop is passed to RecognizeFormula.
 func (e *Engine) RecognizeFormulaRegion(w, h int, rgb []uint8, box [4]float64) (string, error) {
+	if err := e.enter(); err != nil {
+		return "", err
+	}
+	defer e.leave()
 	x0, y0 := int(box[0]), int(box[1])
 	x1, y1 := int(box[2]), int(box[3])
 	if x0 < 0 {

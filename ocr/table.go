@@ -109,6 +109,10 @@ func tableOutputOf(outs []*tensors.Tensor, width int) *tensors.Tensor {
 // lines in the region (coordinates in im's pixel system); when nil, only
 // structure is returned without text.
 func (e *Engine) RecognizeTable(w, h int, rgb []uint8, lines []Line) (*TableResult, error) {
+	if err := e.enter(); err != nil {
+		return nil, err
+	}
+	defer e.leave()
 	im := &imops.Image{W: w, H: h, RGB: rgb}
 	if err := e.loadTable(); err != nil {
 		return nil, err
@@ -117,7 +121,10 @@ func (e *Engine) RecognizeTable(w, h int, rgb []uint8, lines []Line) (*TableResu
 	e.mu.Lock()
 	exec := e.tableExec
 	e.mu.Unlock()
-	outs := exec.MustRun(tensors.FromFlatDataAndDimensions(data, 1, pipeline.TableSideLen, pipeline.TableSideLen, 3))
+	inT := tensors.FromFlatDataAndDimensions(data, 1, pipeline.TableSideLen, pipeline.TableSideLen, 3)
+	outs := exec.MustRun(inT)
+	finalizeTensors(inT)
+	defer finalizeTensors(outs...)
 	logitsT := tableOutputOf(outs, 50)
 	boxesT := tableOutputOf(outs, 8)
 	if logitsT == nil || boxesT == nil {
