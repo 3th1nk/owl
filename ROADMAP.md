@@ -50,7 +50,11 @@ existing workflows before expanding the public API.
 - Establish reproducible baselines for digital and scanned PDFs, large Office
   files, archives and concurrent batches. Measure elapsed and CPU time, peak
   RSS, allocations, GC cycles, time to first result, throughput and cancellation
-  latency. Separate OCR model startup from reuse.
+  latency. Separate OCR model startup from reuse. (First Linux baseline
+  published 2026-12-31 via `tools/perf-bench`, see docs/benchmarks.md; it
+  surfaced two cancellation defects — XLSX ignores context entirely, DOCX
+  aborts with coarse granularity — recorded there as the before-baseline for a
+  fix batch.)
 - Use memory profiles to prioritize incremental XLSX row or PDF page processing.
   JSONL supports sequential consumption while parsing still reads the input
   in full. Compare incremental output with whole-document results and document
