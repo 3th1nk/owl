@@ -23,9 +23,14 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format, st
 	if err != nil {
 		return fmt.Errorf("odf: read content.xml: %w", err)
 	}
-	contentTree, err := ooxml.ParseTree(decodeXMLCharset(contentData))
+	contentTree, err := ooxml.ParseTreeCtx(ctx, decodeXMLCharset(contentData))
 	if err != nil && contentTree == nil {
 		return fmt.Errorf("odf: parse content.xml: %w", err)
+	}
+	// A cancel that lands during the parse may have produced a partial tree:
+	// report it instead of projecting truncated content.
+	if cerr := ctxErr(ctx); cerr != nil {
+		return cerr
 	}
 	// First parse formula subdocuments referenced by draw:object and inline them
 	// as math nodes so paragraph/cell text extraction uniformly sees MathML.
@@ -38,7 +43,7 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format, st
 	collectODFStyles(contentTree, styles)
 	var stylesTree *ooxml.TreeNode
 	if stylesData, err := z.Read("styles.xml"); err == nil {
-		if st, err := ooxml.ParseTree(decodeXMLCharset(stylesData)); st != nil {
+		if st, err := ooxml.ParseTreeCtx(ctx, decodeXMLCharset(stylesData)); st != nil {
 			stylesTree = st
 			collectODFListStyles(st, listStyles)
 			collectODFStyleParents(st, styleParents)
@@ -76,6 +81,11 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format, st
 			return fmt.Errorf("odt: no office:text body")
 		}
 		op.odtBlocks(text, doc.Root)
+		// The block walk exits early on cancellation; report it instead of
+		// returning the truncated projection.
+		if cerr := ctxErr(ctx); cerr != nil {
+			return cerr
+		}
 	case FormatODS:
 		sheet := findODFChild(body, "spreadsheet")
 		if sheet == nil {
@@ -272,6 +282,13 @@ func odfInlineText(n *ooxml.TreeNode) string {
 // odtBlocks projects block-level elements under parent (including paragraph styles, inline images, and hidden-table filtering).
 func (op *odfParse) odtBlocks(n *ooxml.TreeNode, parent NodeID) {
 	for _, c := range n.Children {
+		if op.ctx != nil {
+			if op.ticks++; op.ticks&1023 == 0 {
+				if err := ctxErr(op.ctx); err != nil {
+					return
+				}
+			}
+		}
 		switch c.Name {
 		case "p":
 			if latex := odfOnlyMath(c); latex != "" {

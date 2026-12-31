@@ -25,6 +25,7 @@ type odfParse struct {
 	block       int             // running content-block ordinal (anchor provenance)
 	slide       int             // current ODP slide number (0 = not a slide)
 	sheet       string          // current ODS sheet name (table provenance)
+	ticks       int             // cancellation-poll counter for the ODT block walk
 }
 
 // odfProv locates an ODF content node: slides anchor to the slide number plus

@@ -101,6 +101,13 @@ func Read(ctx context.Context, p *ooxml.Package) (*Document, *Styles, error) {
 	doc := &Document{}
 	r := &docReader{num: ReadNumbering(p, main), styles: styles, ctx: ctx}
 	doc.Blocks = readBlocks(body, rels, 0, r)
+	// The block walk exits early on cancellation; report it instead of
+	// returning a truncated block list.
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+	}
 
 	// Headers/footers: collect headerReference/footerReference from all
 	// sectPr elements, deduplicate by part path, and read their text.

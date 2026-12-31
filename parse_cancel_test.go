@@ -135,3 +135,84 @@ func TestParseDOCXCancelResponsive(t *testing.T) {
 	}
 	assertCancelResponsive(t, "wide.docx", buildWideDOCX(t, 150000))
 }
+
+// buildWideODT assembles a minimal OpenDocument text with paras paragraphs.
+func buildWideODT(t *testing.T, paras int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	mt, err := zw.CreateHeader(&zip.FileHeader{Name: "mimetype", Method: zip.Store})
+	if err != nil {
+		t.Fatalf("zip mimetype: %v", err)
+	}
+	mt.Write([]byte("application/vnd.oasis.opendocument.text"))
+	cw, err := zw.Create("content.xml")
+	if err != nil {
+		t.Fatalf("zip content: %v", err)
+	}
+	cw.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text>`))
+	var sb strings.Builder
+	for i := 0; i < paras; i++ {
+		fmt.Fprintf(&sb, `<text:p>baseline measurement paragraph %d document parsing resource extraction</text:p>`, i)
+		if sb.Len() > 1<<20 {
+			cw.Write([]byte(sb.String()))
+			sb.Reset()
+		}
+	}
+	cw.Write([]byte(sb.String()))
+	cw.Write([]byte(`</office:text></office:body></office:document-content>`))
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// buildWideODS assembles a minimal OpenDocument spreadsheet with rows rows of
+// five cells.
+func buildWideODS(t *testing.T, rows int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	mt, err := zw.CreateHeader(&zip.FileHeader{Name: "mimetype", Method: zip.Store})
+	if err != nil {
+		t.Fatalf("zip mimetype: %v", err)
+	}
+	mt.Write([]byte("application/vnd.oasis.opendocument.spreadsheet"))
+	cw, err := zw.Create("content.xml")
+	if err != nil {
+		t.Fatalf("zip content: %v", err)
+	}
+	cw.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="Data">`))
+	var sb strings.Builder
+	for i := 0; i < rows; i++ {
+		fmt.Fprintf(&sb, `<table:table-row><table:table-cell office:value-type="string"><text:p>row-%d</text:p></table:table-cell>`, i)
+		for c := 0; c < 4; c++ {
+			fmt.Fprintf(&sb, `<table:table-cell office:value-type="float" office:value="%d"><text:p>%d</text:p></table:table-cell>`, i*(c+2), i*(c+2))
+		}
+		sb.WriteString(`</table:table-row>`)
+		if sb.Len() > 1<<20 {
+			cw.Write([]byte(sb.String()))
+			sb.Reset()
+		}
+	}
+	cw.Write([]byte(sb.String()))
+	cw.Write([]byte(`</table:table></office:spreadsheet></office:body></office:document-content>`))
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestParseODTCancelResponsive(t *testing.T) {
+	if testing.Short() {
+		t.Skip("large-fixture cancellation test")
+	}
+	assertCancelResponsive(t, "wide.odt", buildWideODT(t, 200000))
+}
+
+func TestParseODSCancelResponsive(t *testing.T) {
+	if testing.Short() {
+		t.Skip("large-fixture cancellation test")
+	}
+	assertCancelResponsive(t, "wide.ods", buildWideODS(t, 100000))
+}
