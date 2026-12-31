@@ -276,8 +276,9 @@ func streamODSTable(ctx context.Context, dec *xml.Decoder, start xml.StartElemen
 	return emitHeld(false)
 }
 
-// odsMarkFirstRowHeader applies ODS's leading-header heuristic to the first
-// row (text-only, non-empty, with at least a second row existing).
+// odsMarkFirstRowHeader applies the ODS leading-header heuristic shared by
+// Parse and Stream to the first row (text-only and non-empty; the caller
+// guarantees that a second row exists).
 func odsMarkFirstRowHeader(row []odfCellInfo) {
 	hasText, hasValue := false, false
 	for _, ci := range row {

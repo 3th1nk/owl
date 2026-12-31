@@ -269,7 +269,7 @@ func streamXLSXSheet(stream sheetRowStream, ctx context.Context, pkg *ooxml.Pack
 			return nil
 		}
 		if withHeader {
-			markStreamHeaderRow(firstRow.Cells, firstValueCols)
+			markHeaderRowCells(firstRow.Cells, func(j int) bool { return firstValueCols[j+1] })
 		}
 		// Table-part headers and merges are applied after the first-row header
 		// heuristic, matching buildSheetTable's order.
@@ -366,26 +366,4 @@ func applyTableHeadersOnly(cells []Cell, srcRow *xlsx.Row, headers []xlsxTableHe
 		}
 	}
 	return cells
-}
-
-// markStreamHeaderRow mirrors markHeaderRowUnless for one streamed row.
-func markStreamHeaderRow(cells []Cell, valueCols map[int]bool) {
-	any := false
-	for j, c := range cells {
-		if c.Text == "" {
-			continue
-		}
-		any = true
-		if valueCols[j+1] || isNumericStr(c.Text) {
-			return
-		}
-	}
-	if !any {
-		return
-	}
-	for j, c := range cells {
-		if c.Text != "" {
-			cells[j].Header = true
-		}
-	}
 }

@@ -142,24 +142,7 @@ func (sb *sheetBuilder) streamRows(ctx context.Context, name string, g *xlsGloba
 		}
 		return g.xfAligns[xf]
 	}
-	headerFirst := false
-	if maxRow > 0 {
-		hasText, hasValue := false, false
-		if m := sb.cells[0]; m != nil {
-			for c, raw := range m {
-				if c > maxCol {
-					continue
-				}
-				if raw.text != "" {
-					hasText = true
-				}
-				if raw.isValue {
-					hasValue = true
-				}
-			}
-		}
-		headerFirst = hasText && !hasValue
-	}
+	headerFirst := maxRow > 0 && firstRowIsHeader(sb, maxCol)
 	ticks := 0
 	for r := 0; r <= maxRow; r++ {
 		if err := pollXlsCtx(ctx, &ticks); err != nil {
@@ -251,11 +234,7 @@ func (sb *sheetBuilder) streamRows(ctx context.Context, name string, g *xlsGloba
 			}
 		}
 		if r == 0 && headerFirst {
-			for c := range row {
-				if row[c].Text != "" {
-					row[c].Header = true
-				}
-			}
+			markHeaderRow(row)
 		}
 		w := len(row)
 		for w > 0 && xlsCellEmpty(row[w-1]) {

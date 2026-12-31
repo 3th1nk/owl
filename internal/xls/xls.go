@@ -904,31 +904,38 @@ func (sb *sheetBuilder) build(name string, hidden bool, xfFonts []int, xfAligns 
 	}
 	// Header heuristic: if the first row has text and no numeric cells, mark it
 	// as a header.
-	if len(rows) > 1 {
-		hasText, hasValue := false, false
-		if m := sb.cells[0]; m != nil {
-			for c, raw := range m {
-				if c > maxCol {
-					continue
-				}
-				if raw.text != "" {
-					hasText = true
-				}
-				if raw.isValue {
-					hasValue = true
-				}
-			}
-		}
-		if hasText && !hasValue {
-			for c := range rows[0] {
-				if rows[0][c].Text != "" {
-					rows[0][c].Header = true
-				}
-			}
-		}
+	if len(rows) > 1 && firstRowIsHeader(sb, maxCol) {
+		markHeaderRow(rows[0])
 	}
 	sh.Rows, sh.Cols, sh.Cells = len(rows), maxCol+1, rows
 	return sh
+}
+
+// firstRowIsHeader reports the leading-header heuristic shared by Parse and
+// Stream: the first row is a header when it has text and no value cells.
+func firstRowIsHeader(sb *sheetBuilder, maxCol int) bool {
+	hasText, hasValue := false, false
+	for c, raw := range sb.cells[0] {
+		if c > maxCol {
+			continue
+		}
+		if raw.text != "" {
+			hasText = true
+		}
+		if raw.isValue {
+			hasValue = true
+		}
+	}
+	return hasText && !hasValue
+}
+
+// markHeaderRow flags the non-empty cells of a header row.
+func markHeaderRow(row []Cell) {
+	for c := range row {
+		if row[c].Text != "" {
+			row[c].Header = true
+		}
+	}
 }
 
 // parseFont parses a FONT record: height (twips/20 -> pt), grbit italic bit,

@@ -468,8 +468,15 @@ func markHeaderRowUnless(td *TableData, isValue func(j int) bool) {
 	if td.Rows < 2 || td.Cols == 0 {
 		return
 	}
+	markHeaderRowCells(td.Cells[0], isValue)
+}
+
+// markHeaderRowCells applies the first-row-text rule to one row (shared by
+// Parse and Stream): when all non-empty cells are text, the non-empty cells
+// are flagged as header. isValue optionally reports data-value columns.
+func markHeaderRowCells(row []Cell, isValue func(j int) bool) {
 	any := false
-	for j, c := range td.Cells[0] {
+	for j, c := range row {
 		if c.Text == "" {
 			continue
 		}
@@ -484,9 +491,9 @@ func markHeaderRowUnless(td *TableData, isValue func(j int) bool) {
 	if !any {
 		return
 	}
-	for j, c := range td.Cells[0] {
+	for j, c := range row {
 		if c.Text != "" {
-			td.Cells[0][j].Header = true
+			row[j].Header = true
 		}
 	}
 }

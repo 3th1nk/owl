@@ -533,6 +533,11 @@ func (op *odfParse) odfTable(tbl *ooxml.TreeNode, ods bool) *TableData {
 	if len(rows) == 0 {
 		return nil
 	}
+	if ods && len(rows) > 1 {
+		// Header heuristic (matching XLSX): a first row without value-type cells
+		// is a header.
+		odsMarkFirstRowHeader(rows[0])
+	}
 	td := &TableData{Cells: make([][]Cell, len(rows)), Rows: len(rows)}
 	for i, r := range rows {
 		td.Cells[i] = make([]Cell, len(r))
@@ -541,26 +546,6 @@ func (op *odfParse) odfTable(tbl *ooxml.TreeNode, ods bool) *TableData {
 		}
 		if len(r) > td.Cols {
 			td.Cols = len(r)
-		}
-	}
-	if ods {
-		// Header heuristic (matching XLSX): mark the first row as header when it has no value-type cells and is non-empty.
-		first := rows[0]
-		hasText, hasValue := false, false
-		for _, ci := range first {
-			if ci.cell.Text != "" {
-				hasText = true
-			}
-			if ci.isValue {
-				hasValue = true
-			}
-		}
-		if hasText && !hasValue && len(rows) > 1 {
-			for j := range td.Cells[0] {
-				if td.Cells[0][j].Text != "" {
-					td.Cells[0][j].Header = true
-				}
-			}
 		}
 	}
 	return td
