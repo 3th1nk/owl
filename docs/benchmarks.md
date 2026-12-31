@@ -133,6 +133,22 @@ go run ./tools/table-digital -docx <docx-dir> -pdf <libreoffice-pdf-dir> \
 python3 tools/table-digital/score.py gt.json pred.json
 ```
 
+## OCR degradation and DPI (single-variable sample)
+
+Corpus: first page of 4 arXiv papers, rendered from the PDF at each DPI, one transform per arm, embedded PP-OCRv6 small engine, SIMD build on an Apple M4 development machine; ground truth is the digital text layer sorted by page geometry (running headers/footers kept). `tools/ocr-degrade` reports normalized character error rate (letters/digits only, order-sensitive) and bag-of-words token F1. Measured 2026-12-31.
+
+| DPI | clean CER / F1 | 90° CER / F1 | 180° CER / F1 | 270° CER / F1 | skew 2° CER / F1 | skew 5° CER / F1 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 200 | 0.1995 / 0.9014 | 0.7871 / 0.9039 | 0.7871 / 0.9021 | 0.7832 / 0.9046 | 0.3284 / 0.9096 | 0.3758 / 0.9073 |
+| 300 | 0.1313 / 0.9063 | 0.7901 / 0.9119 | 0.7864 / 0.9037 | 0.7869 / 0.9097 | 0.3259 / 0.9095 | 0.3745 / 0.9075 |
+
+Reading: 300 DPI lowers clean CER by 0.068 while token F1 gains 0.005; small skew degrades order-sensitive CER while bag-of-words F1 stays near clean; 90/180/270° rotations preserve tokens (the detector/crop geometry recovers vertical lines and the line orientation classifier handles 180°) but scramble reading order, so CER rises ~0.59 while token F1 is unchanged — the failures are geometry/order failures, not character recognition failures. Four pages are a directional sample; a larger stratified degradation matrix (blur, noise, contrast, lighting, warps, watermarks) remains to be measured.
+
+```sh
+GOEXPERIMENT=simd go build -o /tmp/ocr-degrade ./tools/ocr-degrade
+/tmp/ocr-degrade -dpi 200,300 -arms clean,rot90,rot180,rot270,skew2,skew5 <pdf>...
+```
+
 ## OmniDocBench v1.6 (end-to-end OCR pipeline)
 
 Corpus: OmniDocBench v1.6, 1651 pages (image-only scanned pages). Evaluated with the
