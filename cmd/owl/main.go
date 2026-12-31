@@ -90,7 +90,7 @@ func runParse(args []string) {
 	chunkOverlap := fs.Int("chunk-overlap", 0, "chunks format: trailing-block overlap carried into the next passage (same unit as -chunk-budget; sections and split tables do not overlap)")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	fs.Usage = func() {
-		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json|json-slices|jsonl|csv|tsv|info|debug|chunks] [-entry id|path] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nModel management:\n  owl models download|use|ls|rm    optional OCR/layout/formula model profiles (see 'owl models -h' and docs/models.md)\n\nUpgrade:\n  owl upgrade                  self-update the CLI to the latest GitHub release\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  xlsx          extracted tables as an XLSX workbook (one sheet per table; PDF table-cell images placed into their cells)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n  json-slices   IR sharded into a directory (manifest.json + slice-N.json; -o is the output directory; workbooks slice per worksheet, slide decks per slide, PDF/OFD per page, other flow documents a single slice)\n  jsonl         newline-delimited content blocks (ContentList entries, one per line, for streaming consumers)\n  csv           extracted tables as CSV (RFC 4180), blank-line separated\n  tsv           extracted tables as tab-separated values, blank-line separated\n  info          lightweight inspection JSON (format/metadata/encryption/counts/attachments; no content parsing)\n  debug         offline debug view (self-contained HTML: page bitmaps with block/reading-order/table-grid overlays, captions, diagnostics)\n  chunks        retrieval passages with heading paths and provenance, one JSON object per line (use with -chunk-budget)\n")
+		fmt.Fprintf(os.Stderr, "owl: command line tool of the pure-Go universal document parsing library\n\nUsage: owl [-format text|md|html|epub|docx|pdf|content_list|json|json-slices|jsonl|csv|tsv|info|debug|chunks] [-entry id|path] [-password pwd] [-rtl-dst visual|logical] [-ocr] [-o out] <input>\n\nModel management:\n  owl models download|use|ls|rm    optional OCR/layout/formula model profiles (see 'owl models -h' and docs/models.md)\n\nUpgrade:\n  owl upgrade                  self-update the CLI to the latest GitHub release\n\nFormats:\n  text          plain text projection (default)\n  md            Markdown projection\n  html          semantic HTML projection\n  epub          EPUB 3 container (media embedded, use with -media-dir)\n  docx          content-faithful DOCX export (headings/lists/tables/images, formulas as latex text)\n  xlsx          extracted tables as an XLSX workbook (one sheet per table; PDF table-cell images placed into their cells)\n  pdf           PDF export (with layout geometry: in-place placement; otherwise reflow with auto pagination; Latin text via base14 with zero embedding; CJK requires -pdf-font)\n  content_list  MinerU-compatible block-level JSON (type+bbox)\n  json          IR serialization\n  json-slices   IR sharded into a directory (manifest.json + slice-N.json; -o is the output directory; workbooks slice per worksheet, slide decks per slide, PDF/OFD per page, EPUB per chapter, other flow documents a single slice; generated from the streaming backends when available)\n  jsonl         newline-delimited content blocks (ContentList entries, one per line, for streaming consumers)\n  csv           extracted tables as CSV (RFC 4180), blank-line separated\n  tsv           extracted tables as tab-separated values, blank-line separated\n  info          lightweight inspection JSON (format/metadata/encryption/counts/attachments; no content parsing)\n  debug         offline debug view (self-contained HTML: page bitmaps with block/reading-order/table-grid overlays, captions, diagnostics)\n  chunks        retrieval passages with heading paths and provenance, one JSON object per line (use with -chunk-budget)\n")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
@@ -237,6 +237,55 @@ func runParse(args []string) {
 		return
 	}
 
+	// json-slices streams slices from the streaming backends when no entry
+	// selection or region crop is requested (those need the whole document).
+	if *format == "json-slices" && *entrySel == "" && *region == "" {
+		dir := *out
+		if dir == "" {
+			dir = strings.TrimSuffix(input, path.Ext(input)) + "-slices"
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			fmt.Fprintf(os.Stderr, "owl: create output dir: %v\n", err)
+			os.Exit(1)
+		}
+		var files []string
+		var sizes []int64
+		manifest, err := owl.StreamSlices(context.Background(), owl.NewSource(input, f), func(entry owl.SliceEntry, doc *owl.Document) error {
+			payload, err := owl.MarshalJSON(doc)
+			if err != nil {
+				return fmt.Errorf("slice %s: %w", entry.ID, err)
+			}
+			name := fmt.Sprintf("slice-%d.json", len(files))
+			if err := os.WriteFile(filepath.Join(dir, name), payload, 0o644); err != nil {
+				return fmt.Errorf("write slice: %w", err)
+			}
+			files = append(files, name)
+			sizes = append(sizes, int64(len(payload)))
+			return nil
+		}, opts...)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "owl: parse: %v\n", err)
+			os.Exit(1)
+		}
+		for i := range manifest.Entries {
+			if i < len(files) {
+				manifest.Entries[i].File = files[i]
+				manifest.Entries[i].Bytes = sizes[i]
+			}
+		}
+		mdata, err := json.MarshalIndent(manifest, "", "  ")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "owl: manifest serialization: %v\n", err)
+			os.Exit(1)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), mdata, 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "owl: write manifest: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "owl: wrote %d slice(s) to %s\n", len(manifest.Entries), dir)
+		return
+	}
+
 	doc, err := parseInput(context.Background(), input, f, *entrySel, opts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "owl: parse: %v\n", err)
@@ -257,7 +306,9 @@ func runParse(args []string) {
 
 	// json-slices writes a directory of lazy-loading payloads instead of a
 	// single data stream: manifest.json plus one standalone IR file per
-	// slice (worksheet or slide; flow documents emit a single slice).
+	// slice (worksheet, slide, page or chapter; flow documents emit a single
+	// slice). This fallback path needs the whole document for region/entry
+	// selection; the common path above streams slices.
 	if *format == "json-slices" {
 		dir := *out
 		if dir == "" {

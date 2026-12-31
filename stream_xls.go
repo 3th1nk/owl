@@ -34,6 +34,16 @@ type XLSRow struct {
 // sheets emit no rows and rows are not padded to the sheet-wide width. Charts
 // and embedded images remain available through Parse.
 func StreamXLS(ctx context.Context, src *Source, yield func(XLSRow) error, opts ...Option) error {
+	return streamXLSWithHooks(ctx, src, yield, opts, nil)
+}
+
+// xlsStreamHooks lets the slice builder observe sheet starts (including empty
+// sheets and hidden state) without changing StreamXLS's row callback.
+type xlsStreamHooks struct {
+	sheetStart func(name string, hidden bool) error
+}
+
+func streamXLSWithHooks(ctx context.Context, src *Source, yield func(XLSRow) error, opts []Option, hooks *xlsStreamHooks) error {
 	if src == nil {
 		return ErrEmptySource
 	}
@@ -62,7 +72,11 @@ func StreamXLS(ctx context.Context, src *Source, yield func(XLSRow) error, opts 
 		return err
 	}
 	src.MIME = mimeOf(FormatXLS)
-	err = xls.StreamCtx(ctx, stream, o.password, func(sheet string, row int, cells []xls.Cell) error {
+	var onSheet func(string, bool) error
+	if hooks != nil && hooks.sheetStart != nil {
+		onSheet = hooks.sheetStart
+	}
+	err = xls.StreamSheetsCtx(ctx, stream, o.password, onSheet, func(sheet string, row int, cells []xls.Cell) error {
 		if cerr := ctxErr(ctx); cerr != nil {
 			return cerr
 		}

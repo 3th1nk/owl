@@ -79,14 +79,12 @@ func parseHTMLWith(ctx context.Context, doc *Document, data []byte, parent NodeI
 		content = fullDocumentContent(parsed)
 		h.mode = "full"
 	}
-	if parent == doc.Root {
-		root := doc.Node(doc.Root)
-		if root.Attrs == nil {
-			root.Attrs = Attrs{}
-		}
-		if _, ok := root.Attrs["html.mode"]; !ok {
-			root.Attrs["html.mode"] = h.mode
-		}
+	root := doc.Node(doc.Root)
+	if root.Attrs == nil {
+		root.Attrs = Attrs{}
+	}
+	if _, ok := root.Attrs["html.mode"]; !ok {
+		root.Attrs["html.mode"] = h.mode
 	}
 
 	// Document title: chosen via readability.js's metadata title priority chain
@@ -111,7 +109,7 @@ func parseHTMLWith(ctx context.Context, doc *Document, data []byte, parent NodeI
 	if h.err != nil {
 		return h.err
 	}
-	appendHTMLNotes(doc, notes)
+	appendHTMLNotes(doc, notes, parent)
 	return nil
 }
 
@@ -249,8 +247,9 @@ func collectHTMLNotes(root *xhtml.Node) []htmlNote {
 	return notes
 }
 
-// appendHTMLNotes appends footnote/endnote text as notes-layer nodes.
-func appendHTMLNotes(doc *Document, notes []htmlNote) {
+// appendHTMLNotes appends footnote/endnote text as notes-layer nodes under
+// parent.
+func appendHTMLNotes(doc *Document, notes []htmlNote, parent NodeID) {
 	for _, nt := range notes {
 		id := doc.NewNode()
 		n := doc.Node(id)
@@ -258,7 +257,7 @@ func appendHTMLNotes(doc *Document, notes []htmlNote) {
 		n.Type = LabelText
 		n.Text = nt.text
 		n.Attrs = Attrs{"html.part": nt.kind}
-		doc.AddChild(doc.Root, id)
+		doc.AddChild(parent, id)
 	}
 }
 

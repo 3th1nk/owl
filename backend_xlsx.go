@@ -130,56 +130,73 @@ func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 			table.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorSheet, Value: entry.Name}}}}
 		}
 		if len(sh.Tables) > 0 {
-			tablesMeta := make([]map[string]any, 0, len(sh.Tables))
-			for _, tp := range sh.Tables {
-				m := map[string]any{
-					"name":        tp.Name,
-					"ref":         tp.Ref,
-					"header_rows": tp.HeaderRows,
-					"totals_rows": tp.TotalsRows,
-				}
-				if tp.DisplayName != "" {
-					m["display_name"] = tp.DisplayName
-				}
-				if len(tp.Columns) > 0 {
-					m["columns"] = append([]string(nil), tp.Columns...)
-				}
-				tablesMeta = append(tablesMeta, m)
-			}
-			table.Attrs = Attrs{"xlsx.tables": tablesMeta}
+			table.Attrs = Attrs{"xlsx.tables": xlsxTablesMeta(sh.Tables)}
 		}
 		doc.AddChild(groupID, tableID)
 
 		// Comments -> notes layer (located to sheet + cell).
 		if name := commentsPartName(pkg, entry.Path); name != "" {
-			var comments []xlsx.Comment
-			if doc.Format == FormatXLSB {
-				comments = xlsx.BinaryComments(ctx, pkg, name)
-				if err := ctxErr(ctx); err != nil {
-					return err
-				}
-			} else {
-				comments = xlsx.ReadComments(pkg, name)
+			comments, err := readXLSXComments(ctx, pkg, doc.Format, name)
+			if err != nil {
+				return err
 			}
-			for _, c := range comments {
-				noteID := doc.NewNode()
-				n := doc.Node(noteID)
-				n.Layer = LayerNotes
-				n.Type = LabelText
-				n.Text = c.Text
-				n.Attrs = Attrs{"xlsx.part": "comment", "xlsx.ref": c.Ref}
-				if c.Author != "" {
-					n.Attrs["xlsx.author"] = c.Author
-				}
-				n.Prov = []Provenance{{Locators: []Locator{
-					{Kind: LocatorSheet, Value: entry.Name},
-					{Kind: LocatorRange, Value: c.Ref},
-				}}}
-				doc.AddChild(groupID, noteID)
-			}
+			addXLSXComments(doc, groupID, entry.Name, comments)
 		}
 	}
 	return nil
+}
+
+// xlsxTablesMeta builds the xlsx.tables attribute value for table parts.
+func xlsxTablesMeta(tables []xlsx.TablePart) []map[string]any {
+	out := make([]map[string]any, 0, len(tables))
+	for _, tp := range tables {
+		m := map[string]any{
+			"name":        tp.Name,
+			"ref":         tp.Ref,
+			"header_rows": tp.HeaderRows,
+			"totals_rows": tp.TotalsRows,
+		}
+		if tp.DisplayName != "" {
+			m["display_name"] = tp.DisplayName
+		}
+		if len(tp.Columns) > 0 {
+			m["columns"] = append([]string(nil), tp.Columns...)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// readXLSXComments reads a sheet's comments part (XML or binary).
+func readXLSXComments(ctx context.Context, pkg *ooxml.Package, format Format, part string) ([]xlsx.Comment, error) {
+	if format == FormatXLSB {
+		comments := xlsx.BinaryComments(ctx, pkg, part)
+		if err := ctxErr(ctx); err != nil {
+			return nil, err
+		}
+		return comments, nil
+	}
+	return xlsx.ReadComments(pkg, part), nil
+}
+
+// addXLSXComments appends sheet comments as notes-layer nodes under parent.
+func addXLSXComments(doc *Document, parent NodeID, sheet string, comments []xlsx.Comment) {
+	for _, c := range comments {
+		noteID := doc.NewNode()
+		n := doc.Node(noteID)
+		n.Layer = LayerNotes
+		n.Type = LabelText
+		n.Text = c.Text
+		n.Attrs = Attrs{"xlsx.part": "comment", "xlsx.ref": c.Ref}
+		if c.Author != "" {
+			n.Attrs["xlsx.author"] = c.Author
+		}
+		n.Prov = []Provenance{{Locators: []Locator{
+			{Kind: LocatorSheet, Value: sheet},
+			{Kind: LocatorRange, Value: c.Ref},
+		}}}
+		doc.AddChild(parent, noteID)
+	}
 }
 
 // truncateSheet truncates a table to at most maxChars characters (cropping by

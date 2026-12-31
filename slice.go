@@ -11,16 +11,17 @@ import (
 const SliceManifestKind = "owl-slice-manifest"
 
 // SliceKind classifies how a document splits into slices. Sliced formats
-// yield one slice per unit (worksheet or slide); flow documents are a single
-// slice.
+// yield one slice per unit (worksheet, slide, page or chapter); flow
+// documents are a single slice.
 type SliceKind string
 
 // Built-in slice kinds.
 const (
-	SliceKindNone   SliceKind = "none"   // flow document: exactly one slice
-	SliceKindSheets SliceKind = "sheets" // one slice per worksheet group
-	SliceKindSlides SliceKind = "slides" // one slice per slide group
-	SliceKindPages  SliceKind = "pages"  // one slice per page (PDF/OFD)
+	SliceKindNone     SliceKind = "none"     // flow document: exactly one slice
+	SliceKindSheets   SliceKind = "sheets"   // one slice per worksheet group
+	SliceKindSlides   SliceKind = "slides"   // one slice per slide group
+	SliceKindPages    SliceKind = "pages"    // one slice per page (PDF/OFD)
+	SliceKindChapters SliceKind = "chapters" // one slice per chapter group (EPUB)
 )
 
 // SliceEntry describes one slice in a manifest. File and Bytes are transfer
@@ -50,37 +51,53 @@ type SliceManifest struct {
 // ErrSliceRange reports a slice index outside the document's slice count.
 var ErrSliceRange = errors.New("owl: slice index out of range")
 
-// sliceRoots reports the slice kind and, for sliced kinds, the root-level
-// group node per slice. Documents slice by their root-level worksheet/slide
-// groups; non-group root children (none today) ride along with slice 0 so
-// export stays lossless.
-func sliceRoots(doc *Document) (SliceKind, []NodeID) {
+// sliceGroupKind maps a root child's group kind to its slice kind (none for
+// non-slice containers).
+func sliceGroupKind(n *Node) SliceKind {
+	if n == nil || n.Group == nil {
+		return SliceKindNone
+	}
+	switch n.Group.Kind {
+	case GroupSheet:
+		return SliceKindSheets
+	case GroupSlide:
+		return SliceKindSlides
+	case GroupChapter:
+		return SliceKindChapters
+	}
+	return SliceKindNone
+}
+
+// sliceRoots reports the slice kind, the root-level group node per slice, and
+// non-group root children that ride along with slice 0 (e.g. the EPUB book
+// title node) so export stays lossless.
+func sliceRoots(doc *Document) (SliceKind, []NodeID, []NodeID) {
 	kind := SliceKindNone
-	var roots, extra []NodeID
-	for _, c := range doc.Node(doc.Root).Children {
+	var roots, extras []NodeID
+	root := doc.Node(doc.Root)
+	if root == nil {
+		return kind, nil, nil
+	}
+	for _, c := range root.Children {
 		n := doc.Node(c)
 		if n == nil {
 			continue
 		}
-		switch {
-		case n.Group != nil && n.Group.Kind == GroupSheet:
-			if kind == SliceKindNone {
-				kind = SliceKindSheets
-			}
+		k := sliceGroupKind(n)
+		if k == SliceKindNone {
+			extras = append(extras, c)
+			continue
+		}
+		if kind == SliceKindNone {
+			kind = k
+		}
+		if k == kind {
 			roots = append(roots, c)
-		case n.Group != nil && n.Group.Kind == GroupSlide:
-			if kind == SliceKindNone {
-				kind = SliceKindSlides
-			}
-			roots = append(roots, c)
-		default:
-			extra = append(extra, c)
+		} else {
+			extras = append(extras, c)
 		}
 	}
-	if kind != SliceKindNone && len(extra) > 0 {
-		roots = append(extra, roots...)
-	}
-	return kind, roots
+	return kind, roots, extras
 }
 
 // nodeProvPage resolves the first positive page number in a node's
@@ -143,7 +160,7 @@ func SliceCount(doc *Document) int {
 	if groups, ok := pageSlicePlan(doc); ok {
 		return len(groups)
 	}
-	kind, roots := sliceRoots(doc)
+	kind, roots, _ := sliceRoots(doc)
 	if kind == SliceKindNone {
 		return 1
 	}
@@ -174,18 +191,21 @@ func Manifest(doc *Document) SliceManifest {
 		}
 		return m
 	}
-	kind, roots := sliceRoots(doc)
+	kind, roots, _ := sliceRoots(doc)
 	m.Slices = kind
 	if kind == SliceKindNone {
 		m.Entries = []SliceEntry{{ID: "doc"}}
 		return m
 	}
-	// Entry IDs use the singular unit name ("sheet-1", "slide-1").
+	// Entry IDs use the singular unit name ("sheet-1", "slide-1", "chapter-1").
 	unit := "doc"
-	if kind == SliceKindSheets {
+	switch kind {
+	case SliceKindSheets:
 		unit = "sheet"
-	} else if kind == SliceKindSlides {
+	case SliceKindSlides:
 		unit = "slide"
+	case SliceKindChapters:
+		unit = "chapter"
 	}
 	for i, id := range roots {
 		n := doc.Node(id)
@@ -203,9 +223,10 @@ func Manifest(doc *Document) SliceManifest {
 
 // Slice extracts slice i as a standalone document: a fresh node pool
 // containing only that unit's subtree (re-parented under a virtual root),
-// its media remapped, and slide slices carrying their page fact. The result
-// shares no mutable state with the source document. Flow documents have
-// exactly one slice (i == 0), a full copy. i out of range returns nil.
+// its media remapped, and slide and page slices carrying their page fact.
+// The result shares no mutable state with the source document. Flow
+// documents have exactly one slice (i == 0), a full copy. i out of range
+// returns nil.
 func Slice(doc *Document, i int) *Document {
 	if doc == nil {
 		return nil
@@ -216,13 +237,13 @@ func Slice(doc *Document, i int) *Document {
 		}
 		return newSliceBuilder(doc).extractPage(groups[i], doc.Pages[i])
 	}
-	kind, roots := sliceRoots(doc)
+	kind, roots, extras := sliceRoots(doc)
 	switch kind {
-	case SliceKindSheets, SliceKindSlides:
+	case SliceKindSheets, SliceKindSlides, SliceKindChapters:
 		if i < 0 || i >= len(roots) {
 			return nil
 		}
-		return newSliceBuilder(doc).extract(kind, roots, i)
+		return newSliceBuilder(doc).extract(kind, roots, extras, i)
 	default:
 		if i != 0 {
 			return nil
@@ -244,7 +265,7 @@ func SliceJSON(doc *Document, i int) ([]byte, error) {
 		}
 		return MarshalJSON(newSliceBuilder(doc).extractPage(groups[i], doc.Pages[i]))
 	}
-	kind, roots := sliceRoots(doc)
+	kind, roots, extras := sliceRoots(doc)
 	if kind == SliceKindNone {
 		if i != 0 {
 			return nil, ErrSliceRange
@@ -254,7 +275,7 @@ func SliceJSON(doc *Document, i int) ([]byte, error) {
 	if i < 0 || i >= len(roots) {
 		return nil, ErrSliceRange
 	}
-	return MarshalJSON(newSliceBuilder(doc).extract(kind, roots, i))
+	return MarshalJSON(newSliceBuilder(doc).extract(kind, roots, extras, i))
 }
 
 // sliceBuilder projects one slice of a source document into a fresh
@@ -272,7 +293,7 @@ func newSliceBuilder(doc *Document) *sliceBuilder {
 }
 
 // extract projects the index-th group of roots into a fresh document.
-func (b *sliceBuilder) extract(kind SliceKind, roots []NodeID, index int) *Document {
+func (b *sliceBuilder) extract(kind SliceKind, roots, extras []NodeID, index int) *Document {
 	srcRoot := b.src.Node(b.src.Root)
 	outRoot := &Node{ID: 0, Type: srcRoot.Type, Layer: srcRoot.Layer}
 	if srcRoot.Group != nil {
@@ -291,16 +312,11 @@ func (b *sliceBuilder) extract(kind SliceKind, roots []NodeID, index int) *Docum
 	b.idmap = map[NodeID]NodeID{b.src.Root: 0}
 
 	// Breadth-first walk of the slice's subtree, assigning slice IDs in
-	// stable order. Slice 0 additionally carries any non-group root
-	// children (see sliceRoots).
+	// stable order. Slice 0 additionally carries the non-group root children
+	// (see sliceRoots).
 	queue := []NodeID{roots[index]}
 	if index == 0 {
-		for _, c := range b.src.Node(b.src.Root).Children {
-			n := b.src.Node(c)
-			if n != nil && (n.Group == nil || (n.Group.Kind != GroupSheet && n.Group.Kind != GroupSlide)) {
-				queue = append(queue, c)
-			}
-		}
+		queue = append(queue, extras...)
 	}
 	for head := 0; head < len(queue); head++ {
 		b.visit(queue[head])
@@ -327,9 +343,8 @@ func (b *sliceBuilder) extract(kind SliceKind, roots []NodeID, index int) *Docum
 	// then the slice's own group.
 	outRoot = b.out.Nodes[0]
 	if index == 0 {
-		for _, c := range b.src.Node(b.src.Root).Children {
-			n := b.src.Node(c)
-			if m, ok := b.idmap[c]; n != nil && ok && (n.Group == nil || (n.Group.Kind != GroupSheet && n.Group.Kind != GroupSlide)) {
+		for _, c := range extras {
+			if m, ok := b.idmap[c]; ok {
 				outRoot.Children = append(outRoot.Children, m)
 			}
 		}

@@ -145,7 +145,7 @@ if err != nil {
 
 ### Slice a document for lazy loading
 
-Workbooks, slide decks and fixed-layout page documents split naturally into independent units, which keeps big files out of a single payload: `owl.Manifest(doc)` describes the layout (one entry per worksheet, slide or PDF/OFD page; other flow documents report exactly one slice) and `owl.SliceJSON(doc, i)` encodes slice i as a standalone IR document — fresh node pool, remapped media, slide and page slices carry their page fact. Each payload marshals with the same schema and round-trips through `owl.UnmarshalJSON`, so a viewer can fetch entries on demand.
+Workbooks, slide decks, fixed-layout page documents and EPUB books split naturally into independent units, which keeps big files out of a single payload: `owl.Manifest(doc)` describes the layout (one entry per worksheet, slide, PDF/OFD page or EPUB chapter; other flow documents report exactly one slice) and `owl.SliceJSON(doc, i)` encodes slice i as a standalone IR document — fresh node pool, remapped media, slide and page slices carry their page fact. Each payload marshals with the same schema and round-trips through `owl.UnmarshalJSON`, so a viewer can fetch entries on demand. `owl.StreamSlices(ctx, src, yield, opts...)` produces the same manifest and payloads directly from the streaming backends (worksheet rows, slides, pages, chapters, block streams) without building the whole-document IR, falling back to `Parse` for other formats.
 
 ```go
 m := owl.Manifest(doc)          // m.Entries: ID / Label / slide Width+Height
@@ -153,9 +153,16 @@ for i := range m.Entries {
 	data, err := owl.SliceJSON(doc, i) // self-contained IR JSON of entry i
 	// serve or store data; m.Entries[i] describes it (fill File/Bytes yourself)
 }
+
+// Or stream slices directly:
+m, err := owl.StreamSlices(ctx, src, func(entry owl.SliceEntry, doc *owl.Document) error {
+	data, err := owl.MarshalJSON(doc) // standalone slice payload
+	// serve or store data; fill File/Bytes in the returned manifest
+	return err
+})
 ```
 
-The CLI wraps the same API: `owl -format json-slices -o outdir input.xlsx` writes `outdir/manifest.json` plus `slice-<i>.json` files ready to serve over HTTP.
+The CLI wraps the same API: `owl -format json-slices -o outdir input.xlsx` writes `outdir/manifest.json` plus `slice-<i>.json` files ready to serve over HTTP (streaming-backed where available).
 
 ### Concurrency
 
@@ -233,9 +240,9 @@ writes this file.
 | Input | Formats |
 |---|---|
 | PDF | Digital text path (encryption R2–R6, xref recovery, fonts/CMaps, tagged structure tree, tables, multi-column reading order) and scanned pages via OCR; page-wise streaming via `StreamPDF` (standalone single-page IR documents) |
-| Office (OOXML) | DOCX, XLSX, XLSB (cached formula values), PPTX; password-encrypted OOXML via `-password` / `WithPassword`; incremental streaming via `StreamXLSX` (XLSX/XLSB rows) and `StreamPPTX` (single-slide IR documents) |
-| Office (legacy binary) | DOC, XLS (BIFF5/BIFF8), PPT (slide streaming via `StreamPPT`); password-protected files via `-password` / `WithPassword` |
-| OpenDocument | ODT, ODS, ODP |
+| Office (OOXML) | DOCX, XLSX, XLSB (cached formula values), PPTX; password-encrypted OOXML via `-password` / `WithPassword`; incremental streaming via `StreamXLSX` (XLSX/XLSB rows), `StreamPPTX` (single-slide IR documents) and `StreamDOCX` (single-block IR documents) |
+| Office (legacy binary) | DOC, XLS (BIFF5/BIFF8), PPT (slide streaming via `StreamPPT`, DOC block streaming via `StreamDOC`, XLS row streaming via `StreamXLS`); password-protected files via `-password` / `WithPassword` |
+| OpenDocument | ODT, ODS, ODP; ODT block streaming via `StreamODT`, ODS row streaming via `StreamODS` |
 | Markup / text | HTML (Readability + DOM fallback), Markdown, TXT, CSV, TSV, RTF; `StreamCSV` / `StreamTSV` record streaming |
 | E-books / mail | EPUB (chapter streaming via `StreamEPUB`), MHTML, EML, Outlook MSG |
 | Archives | ZIP containers (attachments parse recursively with `WithRecursion` / `-recurse-depth`; per-entry access: `Inspect` lists the central directory with IDs, `ParseEntry` / `-entry <id|path>` parses one entry without decompressing the rest, and `OpenArchive` reuses the parsed directory for `Entries` / `ReadEntry` / `Parse`) |

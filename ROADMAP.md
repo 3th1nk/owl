@@ -81,9 +81,17 @@ existing workflows before expanding the public API.
   `StreamTSV` yield record events, and `StreamXLSX` now also streams XLSB
   dense rows. Page-level slice manifests shipped the same day: `Manifest` /
   `Slice` report `slices: "pages"` for PDF/OFD with per-page entries and
-  standalone page documents. Remaining: streaming for DOCX/ODT blocks, ODS
-  rows and legacy DOC/XLS; streaming-backed slice generation and chapter
-  slice kinds.)
+  standalone page documents. The remaining streaming gaps closed the same
+  day: `StreamDOCX` / `StreamODT` yield standalone single-block IR documents
+  (ODT also streams content.xml and reads its styles from a head pass),
+  `StreamODS` / `StreamXLS` yield worksheet row events, `StreamDOC` yields
+  legacy DOC block documents with the internal paragraph scan streamed, and
+  `StreamSlices` (CLI `json-slices`) generates slice payloads directly from
+  the streaming backends without building the whole-document IR, falling back
+  to Parse for formats without a streaming backend. Chapter-level slices
+  shipped alongside: EPUB chapters are grouped in `GroupChapter` nodes and
+  `Manifest` / `Slice` report `slices: "chapters"` with per-chapter entries
+  (the book title node rides slice 0).)
 - Evaluate bounded batch concurrency and progress reporting under load, including a worker-per-core process pattern for OCR batch throughput where single-document parsing is single-threaded; publish throughput scaling with core count.
 - Evaluate overlapping table-structure recognition with text recognition inside a page and bounded concurrent page windows where memory allows, measuring real CPU speedup and peak RSS before adopting.
 

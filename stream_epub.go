@@ -17,8 +17,9 @@ import (
 // EPUBChapter is one chapter emitted by StreamEPUB. Number is the 1-based
 // reading-order chapter number; ID is the spine item idref, Path the chapter's
 // package path. Document is a standalone IR document whose root holds the
-// chapter's content nodes; the first chapter also carries the book title
-// node, matching the leading title node of Parse.
+// chapter's GroupChapter container (matching Parse's chapter subtree) and any
+// chapter notes; the first chapter also carries the book title node, matching
+// the leading title node of Parse.
 type EPUBChapter struct {
 	Number   int       `json:"number"`
 	ID       string    `json:"id,omitempty"`
@@ -82,7 +83,13 @@ func StreamEPUB(ctx context.Context, src *Source, yield func(EPUBChapter) error,
 				doc.AddChild(doc.Root, id)
 			}
 		}
-		if err := projectEPUBChapter(ctx, doc, book, ch, o); err != nil {
+		groupID := doc.NewNode()
+		g := doc.Node(groupID)
+		g.Layer = LayerBody
+		g.Type = LabelGroup
+		g.Group = &Group{Kind: GroupChapter, Label: epubChapterLabel(ch)}
+		doc.AddChild(doc.Root, groupID)
+		if err := projectEPUBChapter(ctx, doc, book, ch, o, groupID); err != nil {
 			return err
 		}
 		if err := ctxErr(ctx); err != nil {

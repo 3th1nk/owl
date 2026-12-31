@@ -13,6 +13,14 @@ import (
 // chart/image sheets emit no rows. yield returning a non-nil error stops the
 // stream and is returned unchanged.
 func StreamCtx(ctx context.Context, workbook []byte, password string, yield func(sheet string, row int, cells []Cell) error) error {
+	return StreamSheetsCtx(ctx, workbook, password, nil, yield)
+}
+
+// StreamSheetsCtx is StreamCtx with an optional per-sheet start hook called
+// once for every accepted worksheet (including empty workbooks and chart
+// sheets) before its rows; hidden carries the sheet visibility state. A hook
+// or yield error stops the stream and is returned unchanged.
+func StreamSheetsCtx(ctx context.Context, workbook []byte, password string, onSheet func(name string, hidden bool) error, yield func(sheet string, row int, cells []Cell) error) error {
 	g, err := parseGlobals(ctx, workbook, password)
 	if err != nil {
 		return err
@@ -27,6 +35,11 @@ func StreamCtx(ctx context.Context, workbook []byte, password string, yield func
 		}
 		if bs.sheetType == 0x02 {
 			accepted = true
+			if onSheet != nil {
+				if err := onSheet(bs.name, bs.hidden); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if bs.sheetType != 0x00 {
@@ -45,6 +58,11 @@ func StreamCtx(ctx context.Context, workbook []byte, password string, yield func
 			continue
 		}
 		accepted = true
+		if onSheet != nil {
+			if err := onSheet(bs.name, bs.hidden); err != nil {
+				return err
+			}
+		}
 		if err := sb.streamRows(ctx, bs.name, g, yield); err != nil {
 			return err
 		}

@@ -43,6 +43,19 @@ type XLSXRow struct {
 // rows to match Parse's binary projection. Comments and standalone table
 // metadata are not emitted by streaming (they remain available through Parse).
 func StreamXLSX(ctx context.Context, src *Source, yield func(XLSXRow) error, opts ...Option) error {
+	return streamXLSXWithHooks(ctx, src, yield, opts, nil)
+}
+
+// xlsxStreamHooks lets the slice builder observe sheet lifecycle metadata
+// (including empty sheets and comments) without changing StreamXLSX's row
+// callback contract.
+type xlsxStreamHooks struct {
+	sheetStart func(entry *xlsx.SheetEntry) error
+	sheetMeta  func(entry *xlsx.SheetEntry, meta *xlsx.StreamMeta) error
+	sheetEnd   func(entry *xlsx.SheetEntry, comments []xlsx.Comment, ok bool) error
+}
+
+func streamXLSXWithHooks(ctx context.Context, src *Source, yield func(XLSXRow) error, opts []Option, hooks *xlsxStreamHooks) error {
 	if src == nil {
 		return ErrEmptySource
 	}
@@ -108,14 +121,50 @@ func StreamXLSX(ctx context.Context, src *Source, yield func(XLSXRow) error, opt
 		if err := ctxErr(ctx); err != nil {
 			return err
 		}
-		if err := streamXLSXSheet(stream, ctx, pkg, entry, shared, styles, styleCache, yieldWrapped); err != nil {
+		if hooks != nil && hooks.sheetStart != nil {
+			if err := hooks.sheetStart(entry); err != nil {
+				return err
+			}
+		}
+		var hookErr error
+		metaHook := func(m *xlsx.StreamMeta) error {
+			if hooks == nil || hooks.sheetMeta == nil {
+				return nil
+			}
+			if err := hooks.sheetMeta(entry, m); err != nil {
+				hookErr = err
+				return err
+			}
+			return nil
+		}
+		if err := streamXLSXSheet(stream, ctx, pkg, entry, shared, styles, styleCache, metaHook, yieldWrapped); err != nil {
 			if cbErr != nil {
 				return cbErr
+			}
+			if hookErr != nil {
+				return hookErr
 			}
 			if cerr := ctxErr(ctx); cerr != nil {
 				return cerr
 			}
+			if hooks != nil && hooks.sheetEnd != nil {
+				if herr := hooks.sheetEnd(entry, nil, false); herr != nil {
+					return herr
+				}
+			}
 			continue // partial-workbook tolerance: skip a failed sheet like Parse
+		}
+		if hooks != nil && hooks.sheetEnd != nil {
+			var comments []xlsx.Comment
+			if name := commentsPartName(pkg, entry.Path); name != "" {
+				comments, err = readXLSXComments(ctx, pkg, format, name)
+				if err != nil {
+					return err
+				}
+			}
+			if err := hooks.sheetEnd(entry, comments, true); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -188,7 +237,7 @@ func buildXLSXMergePlan(meta *xlsx.StreamMeta) *xlsxMergePlan {
 	return plan
 }
 
-func streamXLSXSheet(stream sheetRowStream, ctx context.Context, pkg *ooxml.Package, entry *xlsx.SheetEntry, shared []xlsx.SharedString, styles *xlsx.Styles, styleCache map[*xlsx.FontStyle]*Style, yield func(XLSXRow) error) error {
+func streamXLSXSheet(stream sheetRowStream, ctx context.Context, pkg *ooxml.Package, entry *xlsx.SheetEntry, shared []xlsx.SharedString, styles *xlsx.Styles, styleCache map[*xlsx.FontStyle]*Style, onMeta func(*xlsx.StreamMeta) error, yield func(XLSXRow) error) error {
 	var plan *xlsxMergePlan
 	var tableHeaders []xlsxTableHeader
 	var firstRow *XLSXRow
@@ -254,6 +303,9 @@ func streamXLSXSheet(stream sheetRowStream, ctx context.Context, pkg *ooxml.Pack
 					end = r1
 				}
 				tableHeaders = append(tableHeaders, xlsxTableHeader{r0: r0, r1: end, c0: c0, c1: c1})
+			}
+			if onMeta != nil {
+				return onMeta(m)
 			}
 			return nil
 		},

@@ -133,7 +133,7 @@ if err != nil {
 
 ### 文档分片与懒加载
 
-工作簿、幻灯片和固定版式分页文档天然按独立单元拆分,可以把大文件切出单一负载之外:`owl.Manifest(doc)` 描述分片布局(每个工作表、每张幻灯片或 PDF/OFD 每页一个条目;其他流式文档只报告一个分片),`owl.SliceJSON(doc, i)` 把第 i 片编码为自包含的 IR 文档——全新节点池、媒体索引重映射、幻灯片与页面分片携带页面尺寸。每个负载使用同一 schema 编组,可经 `owl.UnmarshalJSON` 无损回读,查看端可以按需拉取条目。
+工作簿、幻灯片、固定版式分页文档和 EPUB 电子书天然按独立单元拆分,可以把大文件切出单一负载之外:`owl.Manifest(doc)` 描述分片布局(每个工作表、每张幻灯片、PDF/OFD 每页或 EPUB 每章一个条目;其他流式文档只报告一个分片),`owl.SliceJSON(doc, i)` 把第 i 片编码为自包含的 IR 文档——全新节点池、媒体索引重映射、幻灯片与页面分片携带页面尺寸。每个负载使用同一 schema 编组,可经 `owl.UnmarshalJSON` 无损回读,查看端可以按需拉取条目。`owl.StreamSlices(ctx, src, yield, opts...)` 直接从流式后端(行流、幻灯片、页面、章节、块流)生成同样的清单与负载,不构建整文档 IR;无流式后端的格式回退到 `Parse`。
 
 ```go
 m := owl.Manifest(doc)          // m.Entries: ID / Label / 幻灯片 Width+Height
@@ -141,9 +141,16 @@ for i := range m.Entries {
 	data, err := owl.SliceJSON(doc, i) // 第 i 个条目的自包含 IR JSON
 	// 交付或存储 data;m.Entries[i] 描述该条目(File/Bytes 由调用方填写)
 }
+
+// 也可以直接流式生成分片:
+m, err := owl.StreamSlices(ctx, src, func(entry owl.SliceEntry, doc *owl.Document) error {
+	data, err := owl.MarshalJSON(doc) // 自包含分片负载
+	// 交付或存储 data;返回的清单中补填 File/Bytes
+	return err
+})
 ```
 
-CLI 封装同一 API:`owl -format json-slices -o outdir input.xlsx` 生成 `outdir/manifest.json` 与 `slice-<i>.json`,可直接以 HTTP 服务。
+CLI 封装同一 API:`owl -format json-slices -o outdir input.xlsx` 生成 `outdir/manifest.json` 与 `slice-<i>.json`,可直接以 HTTP 服务(可用时走流式切片路径)。
 
 ### 并发
 
@@ -206,9 +213,9 @@ HTML 调试视图（页面位图叠加内容块、阅读顺序与表格网格,�
 | 输入 | 格式 |
 |---|---|
 | PDF | 数字版文本路径（加密 R2–R6、xref 修复、字体/CMap、Tagged 结构树、表格、多栏阅读序）；扫描页走 OCR；`StreamPDF` 逐页流式输出单页 IR 文档 |
-| Office（OOXML） | DOCX、XLSX、XLSB（公式缓存值）、PPTX；加密 OOXML 经 `-password` / `WithPassword` 解密；`StreamXLSX`（XLSX/XLSB 行流）与 `StreamPPTX`（单页幻灯片 IR 文档）流式读取 |
-| Office（旧版二进制） | DOC、XLS（BIFF5/BIFF8）、PPT（`StreamPPT` 按幻灯片流式输出）；口令保护文件经 `-password` / `WithPassword` 解密 |
-| OpenDocument | ODT、ODS、ODP |
+| Office（OOXML） | DOCX、XLSX、XLSB（公式缓存值）、PPTX；加密 OOXML 经 `-password` / `WithPassword` 解密；`StreamXLSX`（XLSX/XLSB 行流）、`StreamPPTX`（单页幻灯片 IR 文档）与 `StreamDOCX`（单块 IR 文档）流式读取 |
+| Office（旧版二进制） | DOC、XLS（BIFF5/BIFF8）、PPT（`StreamPPT` 按幻灯片、`StreamDOC` 按块、`StreamXLS` 按行流式输出）；口令保护文件经 `-password` / `WithPassword` 解密 |
+| OpenDocument | ODT、ODS、ODP；`StreamODT` 按块流式输出，`StreamODS` 按行流式输出 |
 | 标记 / 文本 | HTML（Readability + DOM 兜底）、Markdown、TXT、CSV、TSV、RTF；`StreamCSV` / `StreamTSV` 按记录流式读取 |
 | 电子书 / 邮件 | EPUB（`StreamEPUB` 按章节流式输出）、MHTML、EML、Outlook MSG |
 | 归档容器 | ZIP 容器(附件可经 `WithRecursion` / `-recurse-depth` 递归解析;单条目访问:`Inspect` 列出中央目录含条目 ID,`ParseEntry` / `-entry <id|路径>` 只解析选中条目;`OpenArchive` 复用已解析的目录提供 `Entries` / `ReadEntry` / `Parse`) |

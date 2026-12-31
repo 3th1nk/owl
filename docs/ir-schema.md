@@ -320,16 +320,26 @@ not an IR document itself:
   slide group; slide entries additionally carry `width`/`height` canvas
   facts in pt), `pages` (one per page for PDF/OFD documents; page entries
   carry `width`/`height` page facts in pt; a cross-page merged node belongs
-  to its leading page) or `none` (other flow documents: exactly one entry,
-  `id: "doc"`).
+  to its leading page), `chapters` (one per EPUB chapter group; chapter
+  entries carry the spine idref or path as their label, and the book title
+  node rides along with slice 0) or `none` (other flow documents: exactly one
+  entry, `id: "doc"`).
 - `entries[i].file` points at a standalone IR document of the same
   `schema` — fresh node pool, media remapped, slide and page slices carrying
   their page fact — decodable with `UnmarshalJSON` and rendered without the
   rest of the document. `file` and `bytes` are transfer hints filled by the
   exporter; the API leaves them empty.
-- Entry `id` is `sheet-N` / `slide-N` / `page-N` / `doc`; `label` repeats the
-  worksheet name, slide label or `Page N`. Entry order matches document order,
+- Entry `id` is `sheet-N` / `slide-N` / `page-N` / `chapter-N` / `doc`;
+  `label` repeats the worksheet name, slide label, `Page N`, chapter spine
+  idref/path (empty for flow documents). Entry order matches document order,
   and slice numbering in `file` names matches entry order.
+- `owl.StreamSlices(ctx, src, yield, opts...)` produces the same manifest and
+  standalone slice documents directly from the streaming backends for
+  XLSX/XLSB, XLS, ODS, PPTX, PPT, PDF, OFD, EPUB and DOCX/ODT/DOC, falling
+  back to `Parse` + `Manifest`/`Slice` otherwise; the CLI `json-slices`
+  format uses it. Streamed sheet slices carry the worksheet group and its
+  streamed table grid; sheet metadata that only `Parse` collects (hidden
+  state, comments, table-part metadata) is not included in those payloads.
 
 ### Content list fields
 

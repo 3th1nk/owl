@@ -39,8 +39,23 @@ func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOption
 		doc.AddChild(doc.Root, id)
 	}
 	return book.forEachChapter(ctx, func(ch *epubChapterData) error {
-		return projectEPUBChapter(ctx, doc, book, ch, opts)
+		groupID := doc.NewNode()
+		g := doc.Node(groupID)
+		g.Layer = LayerBody
+		g.Type = LabelGroup
+		g.Group = &Group{Kind: GroupChapter, Label: epubChapterLabel(ch)}
+		doc.AddChild(doc.Root, groupID)
+		return projectEPUBChapter(ctx, doc, book, ch, opts, groupID)
 	})
+}
+
+// epubChapterLabel returns the chapter's stable label (spine idref, falling
+// back to its package path).
+func epubChapterLabel(ch *epubChapterData) string {
+	if ch.id != "" {
+		return ch.id
+	}
+	return ch.path
 }
 
 // epubBook is the opened EPUB container: package document, reading-order
@@ -142,9 +157,9 @@ func (b *epubBook) forEachChapter(ctx context.Context, fn func(*epubChapterData)
 	return nil
 }
 
-// projectEPUBChapter projects one chapter part into doc through the HTML (or
-// standalone SVG) backend with package-relative image resolution.
-func projectEPUBChapter(ctx context.Context, doc *Document, b *epubBook, ch *epubChapterData, opts parseOptions) error {
+// projectEPUBChapter projects one chapter part into doc under parent through
+// the HTML (or standalone SVG) backend with package-relative image resolution.
+func projectEPUBChapter(ctx context.Context, doc *Document, b *epubBook, ch *epubChapterData, opts parseOptions, parent NodeID) error {
 	chapterDir := path.Dir(ch.path)
 	media := &htmlMedia{ctx: ctx, store: opts.store, resolve: func(src string) (string, []byte, string, bool) {
 		href := strings.TrimSpace(src)
@@ -170,15 +185,15 @@ func projectEPUBChapter(ctx context.Context, doc *Document, b *epubBook, ch *epu
 		return ref, img, b.itemTypes[ref], true
 	}}
 	if ch.svg {
-		parseEPUBSVGSpine(doc, ch.data, media)
+		parseEPUBSVGSpine(doc, ch.data, media, parent)
 		return nil
 	}
-	return parseHTMLWith(ctx, doc, decodeXMLCharset(ch.data), doc.Root, false, media)
+	return parseHTMLWith(ctx, doc, decodeXMLCharset(ch.data), parent, false, media)
 }
 
 // parseEPUBSVGSpine projects a standalone SVG spine item (minimal counterpart of
 // DocVortex convert_svg_spine): extracts title/desc/text content and static image refs.
-func parseEPUBSVGSpine(doc *Document, data []byte, media *htmlMedia) {
+func parseEPUBSVGSpine(doc *Document, data []byte, media *htmlMedia, parent NodeID) {
 	tree, _ := ooxml.ParseTree(decodeXMLCharset(data))
 	if tree == nil {
 		return
@@ -193,7 +208,7 @@ func parseEPUBSVGSpine(doc *Document, data []byte, media *htmlMedia) {
 		n.Layer = LayerBody
 		n.Type = LabelText
 		n.Text = s
-		doc.AddChild(doc.Root, id)
+		doc.AddChild(parent, id)
 	}
 	var walk func(n *ooxml.TreeNode)
 	walk = func(n *ooxml.TreeNode) {
@@ -203,7 +218,7 @@ func parseEPUBSVGSpine(doc *Document, data []byte, media *htmlMedia) {
 				emitText(svgNodeText(c))
 			case "image":
 				if href := strings.TrimSpace(c.Attr("href")); href != "" {
-					addSVGPicture(doc, media, href)
+					addSVGPicture(doc, media, href, parent)
 				}
 			case "defs", "style", "script", "clipPath", "mask", "pattern", "symbol":
 				// skip invisible definition subtrees
@@ -233,7 +248,7 @@ func svgNodeText(n *ooxml.TreeNode) string {
 }
 
 // addSVGPicture registers an SVG image reference as media and creates a picture node.
-func addSVGPicture(doc *Document, media *htmlMedia, href string) {
+func addSVGPicture(doc *Document, media *htmlMedia, href string, parent NodeID) {
 	m := Media{Ref: href}
 	if media != nil && media.resolve != nil {
 		if ref, data, mime, ok := media.resolve(href); ok {
@@ -253,7 +268,7 @@ func addSVGPicture(doc *Document, media *htmlMedia, href string) {
 	n.Layer = LayerBody
 	n.Type = LabelPicture
 	n.Media = &MediaRef{Index: idx}
-	doc.AddChild(doc.Root, id)
+	doc.AddChild(parent, id)
 }
 
 // epubRootfile returns the full-path of the first rootfile in container.xml.
