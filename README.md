@@ -237,7 +237,7 @@ writes this file.
 | Office (legacy binary) | DOC, XLS (BIFF5/BIFF8), PPT; password-protected files via `-password` / `WithPassword` |
 | OpenDocument | ODT, ODS, ODP |
 | Markup / text | HTML (Readability + DOM fallback), Markdown, TXT, CSV, TSV, RTF; `StreamCSV` / `StreamTSV` record streaming |
-| E-books / mail | EPUB, MHTML, EML, Outlook MSG |
+| E-books / mail | EPUB (chapter streaming via `StreamEPUB`), MHTML, EML, Outlook MSG |
 | Archives | ZIP containers (attachments parse recursively with `WithRecursion` / `-recurse-depth`; per-entry access: `Inspect` lists the central directory with IDs, `ParseEntry` / `-entry <id|path>` parses one entry without decompressing the rest, and `OpenArchive` reuses the parsed directory for `Entries` / `ReadEntry` / `Parse`) |
 | Chinese OFD | OFD; page-wise streaming via `StreamOFD` |
 | Images | JPEG, PNG, GIF, BMP, TIFF, WebP (through OCR) |

@@ -20,40 +20,67 @@ import (
 // heading and stored in root attr epub.title; chapter images are read by
 // package-relative path and stored via the HTML media pipeline into ResourceStore.
 func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOptions) error {
-	z, err := archive.OpenPackage(data, 20000, 256<<20, 512<<20)
+	book, err := openEPUBBook(data)
 	if err != nil {
 		return err
 	}
-	containerPath := "META-INF/container.xml"
-	container, err := z.Read(containerPath)
-	if err != nil {
-		return fmt.Errorf("epub: missing %s: %w", containerPath, err)
-	}
-	opfPath, err := epubRootfile(decodeXMLCharset(container))
-	if err != nil {
-		return err
-	}
-	opfData, err := z.Read(opfPath)
-	if err != nil {
-		return fmt.Errorf("epub: read OPF: %w", err)
-	}
-	pkg, err := parseOPF(decodeXMLCharset(opfData))
-	if err != nil {
-		return err
-	}
-	if pkg.Title != "" {
+	if book.pkg.Title != "" {
 		root := doc.Node(doc.Root)
 		if root.Attrs == nil {
 			root.Attrs = Attrs{}
 		}
-		root.Attrs["epub.title"] = pkg.Title
+		root.Attrs["epub.title"] = book.pkg.Title
 		id := doc.NewNode()
 		n := doc.Node(id)
 		n.Layer = LayerBody
 		n.Type = LabelTitle
 		n.Level = 1
-		n.Text = pkg.Title
+		n.Text = book.pkg.Title
 		doc.AddChild(doc.Root, id)
+	}
+	return book.forEachChapter(ctx, func(ch *epubChapterData) error {
+		return projectEPUBChapter(ctx, doc, book, ch, opts)
+	})
+}
+
+// epubBook is the opened EPUB container: package document, reading-order
+// spine and manifest MIME map. Shared by parseEPUB and StreamEPUB.
+type epubBook struct {
+	z         *archive.Package
+	pkg       *opfPackage
+	opfDir    string
+	itemTypes map[string]string
+}
+
+// epubChapterData is one readable spine chapter part.
+type epubChapterData struct {
+	id   string
+	path string
+	data []byte
+	svg  bool
+}
+
+func openEPUBBook(data []byte) (*epubBook, error) {
+	z, err := archive.OpenPackage(data, 20000, 256<<20, 512<<20)
+	if err != nil {
+		return nil, err
+	}
+	containerPath := "META-INF/container.xml"
+	container, err := z.Read(containerPath)
+	if err != nil {
+		return nil, fmt.Errorf("epub: missing %s: %w", containerPath, err)
+	}
+	opfPath, err := epubRootfile(decodeXMLCharset(container))
+	if err != nil {
+		return nil, err
+	}
+	opfData, err := z.Read(opfPath)
+	if err != nil {
+		return nil, fmt.Errorf("epub: read OPF: %w", err)
+	}
+	pkg, err := parseOPF(decodeXMLCharset(opfData))
+	if err != nil {
+		return nil, err
 	}
 	opfDir := path.Dir(opfPath)
 	if opfDir == "." {
@@ -74,14 +101,20 @@ func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOption
 		}
 		itemTypes[archive.NormalizeName(path.Join(opfDir, strings.TrimPrefix(h, "/")))] = it.MediaType
 	}
-	for _, ref := range pkg.Spine {
+	return &epubBook{z: z, pkg: pkg, opfDir: opfDir, itemTypes: itemTypes}, nil
+}
+
+// forEachChapter walks the spine in reading order, skipping linear=no items,
+// unsupported media types and missing chapter parts (matching parseEPUB).
+func (b *epubBook) forEachChapter(ctx context.Context, fn func(*epubChapterData) error) error {
+	for _, ref := range b.pkg.Spine {
 		if err := ctxErr(ctx); err != nil {
 			return err
 		}
 		if strings.EqualFold(ref.Linear, "no") {
 			continue
 		}
-		item, ok := pkg.Items[ref.IDRef]
+		item, ok := b.pkg.Items[ref.IDRef]
 		if !ok || item.Href == "" {
 			continue
 		}
@@ -96,44 +129,51 @@ func parseEPUB(ctx context.Context, doc *Document, data []byte, opts parseOption
 		if u, err := url.PathUnescape(href); err == nil {
 			href = u
 		}
-		full := path.Clean(path.Join(opfDir, strings.TrimPrefix(href, "/")))
-		chapter, err := z.Read(full)
+		full := path.Clean(path.Join(b.opfDir, strings.TrimPrefix(href, "/")))
+		chapter, err := b.z.Read(full)
 		if err != nil {
 			continue // a missing chapter does not fail the whole book
 		}
-		chapterDir := path.Dir(full)
-		media := &htmlMedia{ctx: ctx, store: opts.store, resolve: func(src string) (string, []byte, string, bool) {
-			href := strings.TrimSpace(src)
-			if href == "" {
-				return "", nil, "", false
-			}
-			if i := strings.IndexAny(href, "#?"); i >= 0 {
-				href = href[:i]
-			}
-			if u, err := url.PathUnescape(href); err == nil {
-				href = u
-			}
-			var ref string
-			if strings.HasPrefix(href, "/") {
-				ref = archive.NormalizeName(strings.TrimPrefix(href, "/"))
-			} else {
-				ref = archive.NormalizeName(path.Join(chapterDir, href))
-			}
-			img, err := z.Read(ref)
-			if err != nil {
-				return "", nil, "", false
-			}
-			return ref, img, itemTypes[ref], true
-		}}
-		if mt == "image/svg+xml" || (mt == "" && strings.HasSuffix(strings.ToLower(full), ".svg")) {
-			parseEPUBSVGSpine(doc, chapter, media)
-			continue
-		}
-		if err := parseHTMLWith(ctx, doc, decodeXMLCharset(chapter), doc.Root, false, media); err != nil {
+		svg := mt == "image/svg+xml" || (mt == "" && strings.HasSuffix(strings.ToLower(full), ".svg"))
+		if err := fn(&epubChapterData{id: ref.IDRef, path: full, data: chapter, svg: svg}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// projectEPUBChapter projects one chapter part into doc through the HTML (or
+// standalone SVG) backend with package-relative image resolution.
+func projectEPUBChapter(ctx context.Context, doc *Document, b *epubBook, ch *epubChapterData, opts parseOptions) error {
+	chapterDir := path.Dir(ch.path)
+	media := &htmlMedia{ctx: ctx, store: opts.store, resolve: func(src string) (string, []byte, string, bool) {
+		href := strings.TrimSpace(src)
+		if href == "" {
+			return "", nil, "", false
+		}
+		if i := strings.IndexAny(href, "#?"); i >= 0 {
+			href = href[:i]
+		}
+		if u, err := url.PathUnescape(href); err == nil {
+			href = u
+		}
+		var ref string
+		if strings.HasPrefix(href, "/") {
+			ref = archive.NormalizeName(strings.TrimPrefix(href, "/"))
+		} else {
+			ref = archive.NormalizeName(path.Join(chapterDir, href))
+		}
+		img, err := b.z.Read(ref)
+		if err != nil {
+			return "", nil, "", false
+		}
+		return ref, img, b.itemTypes[ref], true
+	}}
+	if ch.svg {
+		parseEPUBSVGSpine(doc, ch.data, media)
+		return nil
+	}
+	return parseHTMLWith(ctx, doc, decodeXMLCharset(ch.data), doc.Root, false, media)
 }
 
 // parseEPUBSVGSpine projects a standalone SVG spine item (minimal counterpart of

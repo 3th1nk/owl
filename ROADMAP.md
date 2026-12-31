@@ -76,10 +76,11 @@ existing workflows before expanding the public API.
   StreamXLSX peak RSS 506 → 91 MB at 4.24 → 4.64 s on the M4 development
   machine. More formats followed: `StreamPPTX` yields standalone single-slide
   IR documents matching Parse's slide subtrees, `StreamOFD` yields
-  single-page IR documents, `StreamCSV` / `StreamTSV` yield record events, and
-  `StreamXLSX` now also streams XLSB dense rows. Remaining: streaming for
-  DOCX/ODT blocks, ODS rows, legacy Office, EPUB chapters; streaming-backed
-  slice generation and page/chapter slice kinds.)
+  single-page IR documents, `StreamEPUB` yields single-chapter IR documents,
+  `StreamCSV` / `StreamTSV` yield record events, and `StreamXLSX` now also
+  streams XLSB dense rows. Remaining: streaming for DOCX/ODT blocks, ODS rows
+  and legacy Office; streaming-backed slice generation and page/chapter slice
+  kinds.)
 - Evaluate bounded batch concurrency and progress reporting under load, including a worker-per-core process pattern for OCR batch throughput where single-document parsing is single-threaded; publish throughput scaling with core count.
 - Evaluate overlapping table-structure recognition with text recognition inside a page and bounded concurrent page windows where memory allows, measuring real CPU speedup and peak RSS before adopting.
 
