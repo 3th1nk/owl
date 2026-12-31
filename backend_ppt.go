@@ -37,7 +37,7 @@ func parsePPT(ctx context.Context, doc *Document, data []byte, password string, 
 		}
 	}
 	pictures, _ := f.Stream("Pictures")
-	slides, err := ppt.Parse(stream, pictures)
+	slides, err := ppt.ParseCtx(ctx, stream, pictures)
 	if err != nil {
 		return err
 	}

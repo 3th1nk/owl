@@ -216,3 +216,63 @@ func TestParseODSCancelResponsive(t *testing.T) {
 	}
 	assertCancelResponsive(t, "wide.ods", buildWideODS(t, 100000))
 }
+
+// buildWideHTML assembles an HTML document with paras <p> blocks.
+func buildWideHTML(t *testing.T, paras int) []byte {
+	t.Helper()
+	var sb strings.Builder
+	sb.WriteString("<html><head><title>wide</title></head><body>")
+	for i := 0; i < paras; i++ {
+		fmt.Fprintf(&sb, "<p>baseline measurement paragraph %d document parsing resource extraction</p>", i)
+	}
+	sb.WriteString("</body></html>")
+	return []byte(sb.String())
+}
+
+func TestParseHTMLCancelResponsive(t *testing.T) {
+	if testing.Short() {
+		t.Skip("large-fixture cancellation test")
+	}
+	// The reader wrapper polls ctx at read granularity, so the full ratio
+	// assertion holds.
+	assertCancelResponsive(t, "wide.html", buildWideHTML(t, 200000))
+}
+
+// buildWideMD assembles a Markdown document with paras shallow paragraphs
+// (parse-heavy projection dominates over the goldmark pass).
+func buildWideMD(paras int) []byte {
+	var sb strings.Builder
+	sb.WriteString("# wide document\n\n")
+	for i := 0; i < paras; i++ {
+		fmt.Fprintf(&sb, "baseline measurement paragraph %d document parsing resource extraction\n\n", i)
+	}
+	return []byte(sb.String())
+}
+
+func TestParseMDCancelResponsive(t *testing.T) {
+	if testing.Short() {
+		t.Skip("large-fixture cancellation test")
+	}
+	data := buildWideMD(200000)
+	t0 := time.Now()
+	if _, err := Parse(t.Context(), NewSource("wide.md", bytes.NewReader(data))); err != nil {
+		t.Fatalf("full parse: %v", err)
+	}
+	full := time.Since(t0)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	timer := time.AfterFunc(full/4, cancel)
+	t1 := time.Now()
+	_, err := Parse(ctx, NewSource("wide.md", bytes.NewReader(data)))
+	timer.Stop()
+	elapsed := time.Since(t1)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled parse completed successfully (latency %v of full %v)", elapsed, full)
+	}
+	// The goldmark AST pass is a single uninterruptible call and dominates
+	// shallow-paragraph documents (~80% of total), so the bound here is 9/10.
+	if elapsed > full*9/10 {
+		t.Errorf("cancel returned after %v (full parse %v)", elapsed, full)
+	}
+}

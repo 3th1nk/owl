@@ -179,21 +179,16 @@ func cloneNode(n *xhtml.Node) *xhtml.Node {
 	return cloneNodeTrack(n, nil, nil)
 }
 
-// cloneNodeTrack deep-copies a node while propagating the original DOM path map:
-// - dst != nil && src == nil: treat n's tree as the original tree and write DOMPath(n) into dst[cp] for each element;
-// - dst != nil && src != nil: copy src[n] into dst[cp] (second copy during fallback retries).
+// cloneNodeTrack deep-copies a node while propagating the original DOM path
+// map: src holds precomputed paths of the original tree (buildPaths), dst
+// receives them for the copies. Both maps may be nil when no tracking is
+// needed.
 func cloneNodeTrack(n *xhtml.Node, src, dst map[*xhtml.Node]string) *xhtml.Node {
 	cp := *n
 	cp.Parent, cp.FirstChild, cp.LastChild, cp.PrevSibling, cp.NextSibling = nil, nil, nil, nil, nil
 	cp.Attr = append([]xhtml.Attribute(nil), n.Attr...)
-	if dst != nil && n.Type == xhtml.ElementNode {
-		if src != nil {
-			if p, ok := src[n]; ok {
-				dst[&cp] = p
-			}
-		} else {
-			dst[&cp] = DOMPath(n)
-		}
+	if dst != nil && src != nil && n.Type == xhtml.ElementNode {
+		dst[&cp] = src[n]
 	}
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		cc := cloneNodeTrack(c, src, dst)
@@ -207,6 +202,42 @@ func cloneNodeTrack(n *xhtml.Node, src, dst map[*xhtml.Node]string) *xhtml.Node 
 		cp.LastChild = cc
 	}
 	return &cp
+}
+
+// buildPaths precomputes the DOMPath of every element in one pass: per parent,
+// same-tag totals are counted once and ordinals assigned in document order, so
+// a flat document with hundreds of thousands of siblings costs O(n) instead of
+// the quadratic per-node ancestor scans DOMPath performs.
+func buildPaths(root *xhtml.Node) map[*xhtml.Node]string {
+	paths := map[*xhtml.Node]string{}
+	var walk func(n *xhtml.Node, prefix string)
+	walk = func(n *xhtml.Node, prefix string) {
+		totals := map[string]int{}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if c.Type == xhtml.ElementNode {
+				totals[c.Data]++
+			}
+		}
+		seen := map[string]int{}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if c.Type != xhtml.ElementNode {
+				continue
+			}
+			seen[c.Data]++
+			part := c.Data
+			if totals[c.Data] > 1 {
+				part += "[" + strconv.Itoa(seen[c.Data]) + "]"
+			}
+			p := part
+			if prefix != "" {
+				p = prefix + ">" + part
+			}
+			paths[c] = p
+			walk(c, p)
+		}
+	}
+	walk(root, "")
+	return paths
 }
 
 // DOMPath builds the tag path from html to the node, with an ordinal among
@@ -248,18 +279,7 @@ func countSucceeding(n *xhtml.Node) int {
 // BuildDOMPaths pre-records the original DOM path of every element node so
 // later in-place pruning keeps stable locators.
 func BuildDOMPaths(root *xhtml.Node) map[*xhtml.Node]string {
-	paths := map[*xhtml.Node]string{}
-	var walk func(*xhtml.Node)
-	walk = func(n *xhtml.Node) {
-		if n.Type == xhtml.ElementNode {
-			paths[n] = DOMPath(n)
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
-		}
-	}
-	walk(root)
-	return paths
+	return buildPaths(root)
 }
 
 // setTag changes an element's tag name in place. x/net/html tree operations

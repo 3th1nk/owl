@@ -4,6 +4,7 @@
 package ppt
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -69,9 +70,22 @@ type record struct {
 
 // Parse parses the PowerPoint Document stream and optional Pictures stream
 // and returns slides in presentation order.
+// Parse parses the PowerPoint Document stream without cancellation polling.
 func Parse(stream, pictures []byte) ([]Slide, error) {
+	return ParseCtx(nil, stream, pictures)
+}
+
+// ParseCtx parses the PowerPoint Document stream, polling ctx per record in
+// the container walk and per slide in the slide loops. ctx may be nil.
+func ParseCtx(ctx context.Context, stream, pictures []byte) ([]Slide, error) {
 	if len(stream) < 8 {
 		return nil, errors.New("ppt: stream too short")
+	}
+	poll := func() error {
+		if ctx == nil {
+			return nil
+		}
+		return ctx.Err()
 	}
 	var slides []Slide
 	top, ok := parseTopLevel(stream)
@@ -117,6 +131,9 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 		var find func(off, end, depth int)
 		find = func(off, end, depth int) {
 			for off+8 <= end {
+				if err := poll(); err != nil {
+					return
+				}
 				r, ok := readRecordAt(stream, off)
 				if !ok || off+8+r.length > end {
 					return
@@ -210,6 +227,11 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 			}
 		}
 		find(docRec.off+8, docRec.off+8+docRec.length, 0)
+		// The walk exits early on cancellation; report it instead of using a
+		// partial slide order.
+		if err := poll(); err != nil {
+			return nil, err
+		}
 	}
 	// Bind notes to slides via NotesAtom.slideIdRef; unbound notes fall back in order.
 	notesBySlide := map[int][]string{}
@@ -257,6 +279,9 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 	unboundIdx := 0
 	if len(order) > 0 {
 		for _, entry := range order {
+			if err := poll(); err != nil {
+				return nil, err
+			}
 			off, ok := persist[entry.ref]
 			if !ok || seen[off] {
 				continue
@@ -286,6 +311,9 @@ func Parse(stream, pictures []byte) ([]Slide, error) {
 	}
 	if len(slides) == 0 {
 		for i := range top {
+			if err := poll(); err != nil {
+				return nil, err
+			}
 			if top[i].typ == recSlide {
 				sl := parseSlide(stream, top[i])
 				setSlideElements(&sl, top[i].data, images, slideW, slideH, fallbackMaster, hyperlinks, charts)

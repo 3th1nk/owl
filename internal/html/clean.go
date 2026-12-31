@@ -72,6 +72,9 @@ func (e *Extractor) replaceBrs(elem *xhtml.Node) {
 // removeNodes removes nodes matching the filter (cf. _removeNodes).
 func (e *Extractor) removeNodes(nodes []*xhtml.Node, filterFn ...func(*xhtml.Node) bool) {
 	for i := len(nodes) - 1; i >= 0; i-- {
+		if err := e.poll(); err != nil {
+			return
+		}
 		node := nodes[i]
 		if node.Parent == nil {
 			continue
@@ -92,6 +95,9 @@ func (e *Extractor) removeNodes(nodes []*xhtml.Node, filterFn ...func(*xhtml.Nod
 func (e *Extractor) prepArticle(articleContent *xhtml.Node) {
 	e.cleanStyles(articleContent)
 	e.markDataTables(articleContent)
+	if e.abort() {
+		return
+	}
 
 	e.cleanConditionally(articleContent, "form")
 	e.cleanConditionally(articleContent, "fieldset")
@@ -101,8 +107,15 @@ func (e *Extractor) prepArticle(articleContent *xhtml.Node) {
 	e.clean(articleContent, "link")
 	e.clean(articleContent, "aside")
 
+	if e.abort() {
+		return
+	}
+
 	// Clean low-value top-level article nodes whose class/id contains "share".
 	for _, topCandidate := range ElementChildren(articleContent) {
+		if err := e.poll(); err != nil {
+			return
+		}
 		e.cleanMatchedNodes(topCandidate, func(n *xhtml.Node) bool {
 			matchString := classAttr(n) + " " + idAttr(n)
 			return readabilityRegexps.shareElements.MatchString(matchString) &&
@@ -110,12 +123,19 @@ func (e *Extractor) prepArticle(articleContent *xhtml.Node) {
 		})
 	}
 
+	if e.abort() {
+		return
+	}
 	e.clean(articleContent, "iframe")
 	e.clean(articleContent, "input")
 	e.clean(articleContent, "textarea")
 	e.clean(articleContent, "select")
 	e.clean(articleContent, "button")
 	e.cleanHeaders(articleContent)
+
+	if e.abort() {
+		return
+	}
 
 	// Handle tables, lists, and DIVs last; earlier cleanup affects the decisions.
 	e.cleanConditionally(articleContent, "table")
@@ -337,6 +357,9 @@ func (e *Extractor) cleanStyles(n *xhtml.Node) {
 		removeAttr(n, "height")
 	}
 	for cur := firstElement(n); cur != nil; cur = nextElement(cur) {
+		if err := e.poll(); err != nil {
+			return
+		}
 		e.cleanStyles(cur)
 	}
 }
@@ -355,6 +378,9 @@ func (e *Extractor) cleanClasses(n *xhtml.Node) {
 		removeAttr(n, "class")
 	}
 	for cur := firstElement(n); cur != nil; cur = nextElement(cur) {
+		if err := e.poll(); err != nil {
+			return
+		}
 		e.cleanClasses(cur)
 	}
 }
@@ -363,6 +389,9 @@ func (e *Extractor) cleanClasses(n *xhtml.Node) {
 func (e *Extractor) simplifyNestedElements(articleContent *xhtml.Node) {
 	node := articleContent
 	for node != nil {
+		if err := e.poll(); err != nil {
+			return
+		}
 		if node.Parent != nil && (tag(node) == "DIV" || tag(node) == "SECTION") {
 			if isElementWithoutContent(node) {
 				node = e.removeAndGetNext(node)
@@ -533,6 +562,9 @@ func commaCount(n *xhtml.Node) int {
 // markDataTables marks data tables (cf. _markDataTables).
 func (e *Extractor) markDataTables(root *xhtml.Node) {
 	for _, table := range CollectByTag(root, "table") {
+		if err := e.poll(); err != nil {
+			return
+		}
 		switch {
 		case Attr(table, "role") == "presentation":
 			e.dataTable[table] = false

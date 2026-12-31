@@ -38,6 +38,24 @@ These decisions are final and should not be reopened:
 - Never execute embedded scripts or macros; parsing writes nothing to disk (media
   storage is injected by the caller); support `context` cancellation and resource
   limits.
+- **Cancellation contract (uniform for every backend, measured 2026-12-31 — see
+  the "Cancellation behavior" section in docs/benchmarks.md)**: every unbounded
+  loop (XML token stream, record walk, paragraph/block scan, container tree,
+  per-entry/per-attachment/per-page iteration) polls `ctx` at a masked-tick
+  interval whose overhead is one increment + compare per unit; engine-style
+  interfaces (`owl.OCR`, `owl.LayoutEngine`) take `ctx` as the first parameter
+  with the documented latency bound (one in-flight inference); parsers that only
+  accept a reader poll through a canceling-reader wrapper (HTML); parsers that
+  are a single uninterruptible call over in-memory bytes (goldmark Markdown AST
+  pass) are bounded by that pass and the surrounding projection must poll.
+  A cancellation must never surface as a partial result with a nil error:
+  early-exiting walks report the cancellation at the Read/Parse layer, and
+  tolerance/degradation paths (partial-workbook `continue`, layout degrade,
+  OCR fallbacks) check `ctx` first — a cancel is not a format failure. New
+  formats land with a cancellation test when a synthetic corpus can be built:
+  cancel at ¼ of the full-parse duration, assert `errors.Is(err,
+  context.Canceled)` and that the cancelled run returns well before the full
+  parse would have (`parse_cancel_test.go` is the template).
 
 ## Working conventions
 

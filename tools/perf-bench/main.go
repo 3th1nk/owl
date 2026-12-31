@@ -509,6 +509,8 @@ func runGen(args []string) {
 	csvLines := fs.String("csv-lines", "", "synthetic CSV: line counts")
 	rtfParas := fs.String("rtf-paras", "", "synthetic RTF: paragraph counts")
 	txtLines := fs.String("txt-lines", "", "synthetic TXT: line counts")
+	htmlParas := fs.String("html-paras", "", "synthetic HTML: paragraph counts")
+	mdParas := fs.String("md-paras", "", "synthetic Markdown: paragraph counts")
 	fs.Parse(args)
 
 	if err := os.MkdirAll(*out, 0o755); err != nil {
@@ -567,6 +569,14 @@ func runGen(args []string) {
 	for _, n := range ints(*txtLines) {
 		n := n
 		jobs = append(jobs, genJob{filepath.Join(*out, fmt.Sprintf("txt_%d.txt", n)), func(s string) error { return genTXT(s, n) }, fmt.Sprintf("%d lines", n)})
+	}
+	for _, n := range ints(*htmlParas) {
+		n := n
+		jobs = append(jobs, genJob{filepath.Join(*out, fmt.Sprintf("html_%d.html", n)), func(s string) error { return genHTML(s, n) }, fmt.Sprintf("%d paragraphs", n)})
+	}
+	for _, n := range ints(*mdParas) {
+		n := n
+		jobs = append(jobs, genJob{filepath.Join(*out, fmt.Sprintf("md_%d.md", n)), func(s string) error { return genMD(s, n) }, fmt.Sprintf("%d paragraphs", n)})
 	}
 	for _, j := range jobs {
 		t0 := time.Now()
@@ -1086,6 +1096,53 @@ func genTXT(path string, lines int) error {
 	w := bufio.NewWriterSize(f, 1<<20)
 	for i := 0; i < lines; i++ {
 		if _, err := fmt.Fprintf(w, "baseline measurement line %d document parsing resource\n", i); err != nil {
+			return err
+		}
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+// genHTML writes an HTML document with `paras` paragraphs.
+func genHTML(path string, paras int) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := bufio.NewWriterSize(f, 1<<20)
+	if _, err := io.WriteString(w, "<html><head><title>perf</title></head><body>"); err != nil {
+		return err
+	}
+	for i := 0; i < paras; i++ {
+		if _, err := fmt.Fprintf(w, "<p>baseline measurement paragraph %d document parsing resource extraction</p>", i); err != nil {
+			return err
+		}
+	}
+	if _, err := io.WriteString(w, "</body></html>"); err != nil {
+		return err
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+// genMD writes a Markdown document with `paras` shallow paragraphs.
+func genMD(path string, paras int) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := bufio.NewWriterSize(f, 1<<20)
+	if _, err := io.WriteString(w, "# perf document\n\n"); err != nil {
+		return err
+	}
+	for i := 0; i < paras; i++ {
+		if _, err := fmt.Fprintf(w, "baseline measurement paragraph %d document parsing resource extraction\n\n", i); err != nil {
 			return err
 		}
 	}

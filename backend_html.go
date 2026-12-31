@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -38,8 +39,14 @@ func parseHTMLWith(ctx context.Context, doc *Document, data []byte, parent NodeI
 	if err := ctxErr(ctx); err != nil {
 		return err
 	}
-	parsed, err := xhtml.Parse(bytes.NewReader(data))
+	parsed, err := xhtml.Parse(&cancelReader{r: bytes.NewReader(data), ctx: ctx})
 	if err != nil {
+		return err
+	}
+	// The extraction/clone pass and the following projection are O(n) walks
+	// without inner polling: report a cancel that lands in them instead of
+	// projecting a partial tree.
+	if err := ctxErr(ctx); err != nil {
 		return err
 	}
 	// Collect footnote/endnote elements and remove them from the body tree first
@@ -57,11 +64,16 @@ func parseHTMLWith(ctx context.Context, doc *Document, data []byte, parent NodeI
 		h.media = media[0]
 	}
 	var content *xhtml.Node
-	if extracted, paths := htmlextract.ExtractWithPaths(parsed); extracted != nil {
+	if extracted, paths := htmlextract.ExtractWithPaths(ctx, parsed); extracted != nil {
 		content = extracted
 		h.mode = "readability"
 		h.originPaths = paths
 	} else {
+		// Extraction failure degrades to full-document conversion — but a
+		// cancellation is not an extraction failure and must not fall back.
+		if err := ctxErr(ctx); err != nil {
+			return err
+		}
 		// full mode records unpruned original-tree paths first, matching readability's original-tree provenance criterion.
 		h.originPaths = htmlextract.BuildDOMPaths(parsed)
 		content = fullDocumentContent(parsed)
@@ -588,12 +600,13 @@ func htmlTextAlign(n *xhtml.Node) string {
 // table cells).
 func collectHTMLAligns(root *xhtml.Node) map[string]string {
 	m := map[string]string{}
+	paths := htmlextract.BuildDOMPaths(root)
 	var walk func(*xhtml.Node)
 	walk = func(n *xhtml.Node) {
 		if n.Type == xhtml.ElementNode &&
 			(blockTags[n.Data] || n.Data == "li" || n.Data == "td" || n.Data == "th" || htmlHeadingLevel(n.Data) > 0) {
 			if a := htmlTextAlign(n); a != "" {
-				m[htmlextract.DOMPath(n)] = a
+				m[paths[n]] = a
 			}
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
@@ -850,4 +863,21 @@ func (h *htmlParser) recordLink(a *xhtml.Node, owner NodeID) {
 		return
 	}
 	node.Links = append(node.Links, href)
+}
+
+// cancelReader aborts reads once ctx is done: streaming parsers (net/html)
+// poll at read granularity, so cancellation latency stays within one buffer
+// of input. ctx may be nil.
+type cancelReader struct {
+	r   io.Reader
+	ctx context.Context
+}
+
+func (cr *cancelReader) Read(p []byte) (int, error) {
+	if cr.ctx != nil {
+		if err := cr.ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
+	return cr.r.Read(p)
 }

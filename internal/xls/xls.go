@@ -5,6 +5,7 @@
 package xls
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -177,8 +178,26 @@ func Probe(workbook []byte) (encrypted bool, sheets int) {
 	return false, sheets
 }
 
-// Parse parses a Workbook stream (BIFF8 or BIFF5).
+// Parse parses a Workbook stream (BIFF8 or BIFF5) without cancellation polling.
 func Parse(workbook []byte, password string) ([]Sheet, error) {
+	return ParseCtx(nil, workbook, password)
+}
+
+// pollXlsCtx reports the context error every 1024 records (nil ctx is valid).
+func pollXlsCtx(ctx context.Context, ticks *int) error {
+	if ctx == nil {
+		return nil
+	}
+	if *ticks++; *ticks&1023 == 0 {
+		return ctx.Err()
+	}
+	return nil
+}
+
+// ParseCtx parses a Workbook stream (BIFF8 or BIFF5), polling ctx per slice
+// of records in the globals and per-sheet walks so cancellation stays
+// responsive on large workbooks. ctx may be nil.
+func ParseCtx(ctx context.Context, workbook []byte, password string) ([]Sheet, error) {
 	if len(workbook) < 8 {
 		return nil, errors.New("xls: stream too short")
 	}
@@ -196,6 +215,7 @@ func Parse(workbook []byte, password string) ([]Sheet, error) {
 	}
 	// Globals substream.
 	off := 0
+	ticks := 0
 	var (
 		sheets          []boundSheet
 		sstSegs         [][]byte
@@ -216,6 +236,9 @@ func Parse(workbook []byte, password string) ([]Sheet, error) {
 		externPayloads  [][]byte
 	)
 	for off+4 <= len(workbook) {
+		if err := pollXlsCtx(ctx, &ticks); err != nil {
+			return nil, err
+		}
 		typ := binary.LittleEndian.Uint16(workbook[off:])
 		ln := int(binary.LittleEndian.Uint16(workbook[off+2:]))
 		if off+4+ln > len(workbook) {
@@ -346,8 +369,13 @@ func Parse(workbook []byte, password string) ([]Sheet, error) {
 			continue
 		}
 		sb := &sheetBuilder{cells: map[int]map[int]rawCell{}, links: map[[2]int]string{}}
-		if err := parseSheet(workbook, bs.offset, sb, sst, xfFmts, formats, date1904, biff8, codepage, bstore, idx, externSheets); err != nil {
-			continue // one failed sheet must not fail the whole workbook
+		if err := parseSheet(ctx, workbook, bs.offset, sb, sst, xfFmts, formats, date1904, biff8, codepage, bstore, idx, externSheets); err != nil {
+			// One failed sheet must not fail the whole workbook — but a
+			// cancellation is not a sheet failure and must abort.
+			if ctx != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			continue
 		}
 		sh := sb.build(bs.name, bs.hidden, xfFonts, xfAligns, fonts, biff8)
 		outIdx := len(out)
@@ -425,7 +453,7 @@ func parseBoundSheet(data []byte, biff8 bool, codepage int) (boundSheet, bool) {
 	return boundSheet{name: name, offset: pos, hidden: state != 0, sheetType: sheetType}, true
 }
 
-func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []sharedString, xfFmts []int, formats map[int]string, date1904, biff8 bool, codepage int, bstore map[int]Image, sheetIndex int, externSheets []int) error {
+func parseSheet(ctx context.Context, workbook []byte, start int, sb *sheetBuilder, sst []sharedString, xfFmts []int, formats map[int]string, date1904, biff8 bool, codepage int, bstore map[int]Image, sheetIndex int, externSheets []int) error {
 	if start+4 > len(workbook) {
 		return errors.New("xls: sheet offset out of range")
 	}
@@ -441,7 +469,11 @@ func parseSheet(workbook []byte, start int, sb *sheetBuilder, sst []sharedString
 	var chartRecords []biffRecord
 	depth := 0
 	off := start
+	ticks := 0
 	for off+4 <= len(workbook) {
+		if err := pollXlsCtx(ctx, &ticks); err != nil {
+			return err
+		}
 		typ := binary.LittleEndian.Uint16(workbook[off:])
 		ln := int(binary.LittleEndian.Uint16(workbook[off+2:]))
 		if off+4+ln > len(workbook) {

@@ -4,6 +4,7 @@
 package doc
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -72,6 +73,14 @@ type Result struct {
 // (images), returning results with heading levels, lists, tables, images,
 // headers/footers, and footnotes.
 func Parse(wordDoc, table, data []byte) (*Result, error) {
+	return ParseCtx(nil, wordDoc, table, data)
+}
+
+// ParseCtx is Parse with cooperative cancellation: ctx may be nil. The
+// character-level paragraph scan (the dominant pass on large documents) polls
+// ctx every 64k characters; a cancel never yields a truncated Result — it
+// returns an error.
+func ParseCtx(ctx context.Context, wordDoc, table, data []byte) (*Result, error) {
 	if len(wordDoc) < 0x1AA {
 		return nil, errors.New("doc: WordDocument stream too short")
 	}
@@ -107,20 +116,23 @@ func Parse(wordDoc, table, data []byte) (*Result, error) {
 	charRuns := parseChpxRuns(wordDoc, table)
 	lists := parseListTables(wordDoc, table)
 	res := &Result{}
-	mainParas := scanParas(raw, pieces, runs, charRuns, styleLevels, styleProps, 0, ccpText, lists, true, data)
+	mainParas := scanParas(ctx, raw, pieces, runs, charRuns, styleLevels, styleProps, 0, ccpText, lists, true, data)
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	res.Blocks = buildMainBlocks(mainParas, floatingPictures(wordDoc, table))
 	if ccpFtn > 0 {
-		res.Footnotes = noteTexts(raw, pieces, wordDoc, table, 3, ccpText, ccpFtn)
+		res.Footnotes = noteTexts(ctx, raw, pieces, wordDoc, table, 3, ccpText, ccpFtn)
 	}
 	if ccpEdn > 0 {
 		endnoteBase := ccpText + ccpFtn + ccpHdd + ccpMcr + ccpAtn
-		if notes := noteTexts(raw, pieces, wordDoc, table, 47, endnoteBase, ccpEdn); len(notes) > 0 {
+		if notes := noteTexts(ctx, raw, pieces, wordDoc, table, 47, endnoteBase, ccpEdn); len(notes) > 0 {
 			res.Footnotes = append(res.Footnotes, notes...)
 		}
 	}
 	if ccpHdd > 0 {
 		base := ccpText + ccpFtn
-		res.Headers, res.Footers = headerFooterTexts(raw, pieces, wordDoc, table, base, ccpHdd)
+		res.Headers, res.Footers = headerFooterTexts(ctx, raw, pieces, wordDoc, table, base, ccpHdd)
 	}
 	if fc, lcb := fibPair(wordDoc, 51); lcb > 0 && fc >= 0 && fc+lcb <= len(table) {
 		authors := sttbStrings(table[fc : fc+lcb])
@@ -144,7 +156,7 @@ func ParseSimple(wordDoc []byte) (*Result, error) {
 	lid := int(binary.LittleEndian.Uint16(wordDoc[6:]))
 	raw := decodeLegacyBytes(wordDoc[fcMin:fcMac], lid)
 	var blocks []Block
-	for _, p := range scanParas(raw, nil, nil, nil, nil, nil, 0, len(raw)+1, nil, false, nil) {
+	for _, p := range scanParas(nil, raw, nil, nil, nil, nil, nil, 0, len(raw)+1, nil, false, nil) {
 		blocks = append(blocks, Block{Text: p.text})
 	}
 	return &Result{Blocks: blocks}, nil

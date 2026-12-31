@@ -72,7 +72,7 @@ func parseDOC(ctx context.Context, doc *Document, data []byte, password string, 
 				return err
 			}
 		}
-		res, err = docbin.Parse(wd, table, dataStream)
+		res, err = docbin.ParseCtx(ctx, wd, table, dataStream)
 		if err != nil {
 			return err
 		}

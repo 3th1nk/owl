@@ -1,5 +1,6 @@
 package doc
 
+import "context"
 import (
 	"encoding/binary"
 	"sort"
@@ -379,7 +380,10 @@ type docField struct {
 // resolves heading, list, and table properties from PAPX and the style chain.
 // When main is false all property lookups are skipped (footnote/header/footer
 // stories only extract text).
-func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, styleLevels map[int]int, styleProps map[int]papxRun, startCP, endCP int, lists *listTables, main bool, data []byte) []para {
+// scanParas walks the raw text and emits paragraphs; ctx may be nil. On
+// cancellation it returns the paragraphs scanned so far — the caller must
+// check ctx before using the result.
+func scanParas(ctx context.Context, raw string, pieces []piece, runs []papxRun, charRuns []charRun, styleLevels map[int]int, styleProps map[int]papxRun, startCP, endCP int, lists *listTables, main bool, data []byte) []para {
 	var (
 		out         []para
 		cur         strings.Builder
@@ -509,7 +513,15 @@ func scanParas(raw string, pieces []piece, runs []papxRun, charRuns []charRun, s
 			out = append(out, p)
 		}
 	}
+	ticks := 0
 	for _, r := range raw {
+		if ctx != nil {
+			if ticks++; ticks&65535 == 0 {
+				if err := ctx.Err(); err != nil {
+					return out
+				}
+			}
+		}
 		step := 1
 		if r > 0xFFFF {
 			step = 2 // supplementary-plane characters occupy two UTF-16 code units in Word CP space
@@ -1023,10 +1035,10 @@ func headerStoryRanges(wordDoc, table []byte) [][2]int {
 
 // headerFooterTexts groups header/footer story paragraphs by story type: the
 // first 6 PlcfHdd entries are reserved, then 6 per section (0/1/4 headers, 2/3/5 footers).
-func headerFooterTexts(raw string, pieces []piece, wordDoc, table []byte, base, ccpHdd int) (headers, footers []string) {
+func headerFooterTexts(ctx context.Context, raw string, pieces []piece, wordDoc, table []byte, base, ccpHdd int) (headers, footers []string) {
 	ranges := headerStoryRanges(wordDoc, table)
 	if len(ranges) == 0 {
-		for _, p := range scanParas(raw, pieces, nil, nil, nil, nil, base, base+ccpHdd, nil, false, nil) {
+		for _, p := range scanParas(ctx, raw, pieces, nil, nil, nil, nil, base, base+ccpHdd, nil, false, nil) {
 			if p.text != "" {
 				headers = append(headers, p.text)
 			}
@@ -1043,7 +1055,7 @@ func headerFooterTexts(raw string, pieces []piece, wordDoc, table []byte, base, 
 			continue
 		}
 		isHeader := story == 0 || story == 1 || story == 4
-		for _, p := range scanParas(raw, pieces, nil, nil, nil, nil, base+start, base+end, nil, false, nil) {
+		for _, p := range scanParas(ctx, raw, pieces, nil, nil, nil, nil, base+start, base+end, nil, false, nil) {
 			if p.text == "" {
 				continue
 			}
@@ -1060,7 +1072,7 @@ func headerFooterTexts(raw string, pieces []piece, wordDoc, table []byte, base, 
 // noteTexts extracts each note's text by the CP boundaries of the footnote/endnote
 // text PLC (pairIdx: 3=PlcffndTxt, 47=PlcfendTxt); if boundaries are missing,
 // falls back to emitting the whole story paragraph by paragraph.
-func noteTexts(raw string, pieces []piece, wordDoc, table []byte, pairIdx int, base, storyLen int) []string {
+func noteTexts(ctx context.Context, raw string, pieces []piece, wordDoc, table []byte, pairIdx int, base, storyLen int) []string {
 	var out []string
 	fc, lcb := fibPair(wordDoc, pairIdx)
 	if lcb >= 8 && lcb%4 == 0 && fc >= 0 && fc+lcb <= len(table) {
@@ -1072,7 +1084,7 @@ func noteTexts(raw string, pieces []piece, wordDoc, table []byte, pairIdx int, b
 				continue
 			}
 			var parts []string
-			for _, p := range scanParas(raw, pieces, nil, nil, nil, nil, base+start, base+end, nil, false, nil) {
+			for _, p := range scanParas(ctx, raw, pieces, nil, nil, nil, nil, base+start, base+end, nil, false, nil) {
 				if p.text != "" {
 					parts = append(parts, p.text)
 				}
@@ -1083,7 +1095,7 @@ func noteTexts(raw string, pieces []piece, wordDoc, table []byte, pairIdx int, b
 		}
 	}
 	if len(out) == 0 {
-		for _, p := range scanParas(raw, pieces, nil, nil, nil, nil, base, base+storyLen, nil, false, nil) {
+		for _, p := range scanParas(ctx, raw, pieces, nil, nil, nil, nil, base, base+storyLen, nil, false, nil) {
 			if p.text != "" {
 				out = append(out, p.text)
 			}

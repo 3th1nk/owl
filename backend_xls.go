@@ -28,7 +28,7 @@ func parseXLS(ctx context.Context, doc *Document, data []byte, password string, 
 			return fmt.Errorf("xls: %w", err)
 		}
 	}
-	sheets, err := xls.Parse(stream, password)
+	sheets, err := xls.ParseCtx(ctx, stream, password)
 	if err != nil {
 		if errors.Is(err, xls.ErrPasswordRequired) {
 			return fmt.Errorf("%w: %v", ErrPasswordRequired, err)

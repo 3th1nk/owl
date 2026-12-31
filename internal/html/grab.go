@@ -1,6 +1,7 @@
 package html
 
 import (
+	"context"
 	"math"
 
 	xhtml "golang.org/x/net/html"
@@ -26,6 +27,27 @@ type Extractor struct {
 	origPaths map[*xhtml.Node]string
 	flags     int
 	attempts  []attempt
+	ctx       context.Context // nil = no cancellation polling
+	ticks     int
+}
+
+// poll reports the context error every 8192 visited nodes across the
+// extraction walks (nil ctx is valid).
+func (e *Extractor) poll() error {
+	if e.ctx == nil {
+		return nil
+	}
+	if e.ticks++; e.ticks&8191 == 0 {
+		return e.ctx.Err()
+	}
+	return nil
+}
+
+// abort reports whether the context is already canceled — checked between
+// whole-tree passes (CollectByTag scans have no inner poll points, so the
+// per-pass latency bound is one scan).
+func (e *Extractor) abort() bool {
+	return e.ctx != nil && e.ctx.Err() != nil
 }
 
 // Extract extracts main content from a parsed HTML document and returns the
@@ -34,21 +56,25 @@ type Extractor struct {
 // root should be the result of html.Parse; extraction runs on a document copy
 // and does not affect root.
 func Extract(root *xhtml.Node) *xhtml.Node {
-	content, _ := ExtractWithPaths(root)
+	content, _ := ExtractWithPaths(nil, root)
 	return content
 }
 
 // ExtractWithPaths is like Extract but also returns a map from copied element
 // nodes to their original DOM paths, so downstream in readability mode can
-// produce provenance paths matching the full original tree.
-func ExtractWithPaths(root *xhtml.Node) (*xhtml.Node, map[*xhtml.Node]string) {
+// produce provenance paths matching the full original tree. ctx may be nil;
+// when canceled, extraction stops at the next walk poll and returns nil (the
+// caller must check ctx before falling back to full-document conversion).
+func ExtractWithPaths(ctx context.Context, root *xhtml.Node) (*xhtml.Node, map[*xhtml.Node]string) {
+	orig := buildPaths(root)
 	paths := map[*xhtml.Node]string{}
 	e := &Extractor{
-		doc:       cloneNodeTrack(root, nil, paths),
+		doc:       cloneNodeTrack(root, orig, paths),
 		scores:    map[*xhtml.Node]*score{},
 		dataTable: map[*xhtml.Node]bool{},
 		origPaths: paths,
 		flags:     flagStripUnlikelys | flagWeightClasses | flagCleanConditionally,
+		ctx:       ctx,
 	}
 	if b := e.findByTag(e.doc, "body"); b != nil {
 		e.body = b
@@ -60,6 +86,11 @@ func ExtractWithPaths(root *xhtml.Node) (*xhtml.Node, map[*xhtml.Node]string) {
 		return nil, nil
 	}
 	e.postProcessContent(content)
+	// Post-processing walks exit early on cancellation; report it instead of
+	// returning partially cleaned content.
+	if e.ctx != nil && e.ctx.Err() != nil {
+		return nil, nil
+	}
 	return content, e.origPaths
 }
 
@@ -164,6 +195,9 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 
 		// Pre-clean traversal.
 		for node != nil {
+			if err := e.poll(); err != nil {
+				return nil
+			}
 			matchString := classAttr(node) + " " + idAttr(node)
 
 			if !isProbablyVisible(node) {
@@ -213,6 +247,9 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 		// Paragraph scoring: distribute scores to ancestor levels.
 		var candidates []*xhtml.Node
 		for _, el := range elementsToScore {
+			if err := e.poll(); err != nil {
+				return nil
+			}
 			if el.Parent == nil || !isElement(el.Parent) {
 				continue
 			}
@@ -368,6 +405,9 @@ func (e *Extractor) grabArticle() *xhtml.Node {
 		siblings := ElementChildren(parentOfTopCandidate)
 
 		for s := 0; s < len(siblings); s++ {
+			if err := e.poll(); err != nil {
+				return nil
+			}
 			sibling := siblings[s]
 			appendIt := false
 
