@@ -254,7 +254,9 @@ func associateCaptions(doc *Document) {
 				if gap < -edgeOverlap || gap > maxGap {
 					continue
 				}
-				if gap < bestGap {
+				// Ties break to the earlier node (document order): map iteration
+				// order must not decide which caption line is claimed.
+				if gap < bestGap || (gap == bestGap && (best == nil || n.ID < best.ID)) {
 					best, bestGap = n, gap
 				}
 			}

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/3th1nk/owl/internal/pdf/interpret"
+	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
 func lineAt(y, size float64, pageH float64, text string, page int) Line {
@@ -294,4 +295,24 @@ func mixFontLine(fontA, fontB string) Line {
 		glyphs = append(glyphs, interpret.Glyph{X: 50 + float64(i)*5, X1: 55 + float64(i)*5, Y: 400, Size: 10, Text: string(r), FontName: font})
 	}
 	return buildLine(glyphs, 1, 612, 792)
+}
+
+// TestStructListTieDeterministic: a body line whose marks split evenly
+// between two /LI items keeps one dominant item across calls (map iteration
+// order must not decide it; the smaller item identity wins ties).
+func TestStructListTieDeterministic(t *testing.T) {
+	lists := map[int64]syntax.ListMark{
+		101: {Item: 7, Level: 0, Ordered: true},
+		202: {Item: 3, Level: 0, Ordered: false},
+	}
+	for i := 0; i < 16; i++ {
+		classified := [][]ClassifiedLine{{
+			{Text: "item text", Kind: KindBody, Marks: map[int64]int{101: 2, 202: 2}},
+		}}
+		ApplyStructLists(classified, lists)
+		cl := classified[0][0]
+		if !cl.List || cl.ListOrdered {
+			t.Fatalf("iteration %d: dominant list item listed=%v ordered=%v, want item 3 (unordered, smaller identity wins ties)", i, cl.List, cl.ListOrdered)
+		}
+	}
 }

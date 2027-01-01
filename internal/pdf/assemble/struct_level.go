@@ -155,7 +155,9 @@ func ApplyStructLists(classified [][]ClassifiedLine, lists map[int64]syntax.List
 			}
 			bestItem, bestN := -1, 0
 			for it, n := range itemChars {
-				if n > bestN {
+				// Ties break to the smaller item identity: map iteration order
+				// must not decide the dominant list item.
+				if n > bestN || (n == bestN && (bestItem < 0 || it < bestItem)) {
 					bestItem, bestN = it, n
 				}
 			}

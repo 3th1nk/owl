@@ -786,3 +786,36 @@ func TestParsePDFPlacementFloodGuard(t *testing.T) {
 		t.Errorf("flood: picture nodes = %d, want 1 (guard)", got)
 	}
 }
+
+// TestAssociateTableCaptionTieDeterministic: two candidate caption lines at
+// the same gap from the table top edge tie; the earlier node (document order)
+// must win on every call, never map iteration order.
+func TestAssociateTableCaptionTieDeterministic(t *testing.T) {
+	newDoc := func() (*Document, *Node) {
+		doc := &Document{Schema: SchemaVersion, Root: 0, Nodes: []*Node{{ID: 0, Type: LabelGroup, Group: &Group{Kind: GroupRoot}}}}
+		mkText := func(text string, x0, x1 float64) *Node {
+			id := doc.NewNode()
+			n := doc.Node(id)
+			n.Layer, n.Type, n.Text = LayerBody, LabelText, text
+			n.Prov = []Provenance{{Page: 1, BBox: &Rect{X0: x0, Y0: 80, X1: x1, Y1: 90}}}
+			doc.AddChild(doc.Root, id)
+			return n
+		}
+		mkText("Table 1 Left Caption", 50, 120)
+		mkText("Table 1 Right Caption", 130, 200)
+		tbl := doc.NewNode()
+		tn := doc.Node(tbl)
+		tn.Layer, tn.Type = LayerBody, LabelTable
+		tn.Table = &TableData{Rows: 2, Cols: 2, Cells: [][]Cell{{{Text: "a"}, {Text: "b"}}, {{Text: "1"}, {Text: "2"}}}}
+		tn.Prov = []Provenance{{Page: 1, BBox: &Rect{X0: 50, Y0: 92, X1: 200, Y1: 150}}}
+		doc.AddChild(doc.Root, tbl)
+		return doc, tn
+	}
+	for i := 0; i < 16; i++ {
+		doc, tn := newDoc()
+		associateCaptions(doc)
+		if got, _ := tn.Attrs["pdf.table_caption"].(string); got != "Table 1 Left Caption" {
+			t.Fatalf("iteration %d: table caption = %q, want the earlier line (smaller node ID wins ties)", i, got)
+		}
+	}
+}
