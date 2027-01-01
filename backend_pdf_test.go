@@ -5,6 +5,7 @@ import (
 	"compress/zlib"
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -819,5 +820,95 @@ func TestPDFOrderedListContainers(t *testing.T) {
 	}
 	if !strings.Contains(string(cl), `"sub_type": "decimal"`) {
 		t.Errorf("content_list missing ordered sub_type: %s", cl)
+	}
+}
+
+// TestPDFLineProvenanceBBox locks the digital line bbox orientation: a line
+// baseline at Y with font size s spans [Y-0.3s, Y+0.8s] in PDF user space,
+// which flips to top-down Y0 = pageH-Y-0.8s, Y1 = pageH-Y+0.3s.
+func TestPDFLineProvenanceBBox(t *testing.T) {
+	doc := parseSourceBytes(t, "doc.pdf", buildTestPDF(t))
+	var title *Node
+	Walk(doc, func(n *Node) bool {
+		if n.Type == LabelTitle && n.Text == "Annual Report" {
+			title = n
+		}
+		return true
+	})
+	if title == nil || len(title.Prov) == 0 || title.Prov[0].BBox == nil {
+		t.Fatalf("title or BBox missing")
+	}
+	bb := title.Prov[0].BBox
+	wantY0 := 792.0 - 720.0 - 0.8*18
+	wantY1 := 792.0 - 720.0 + 0.3*18
+	if math.Abs(bb.Y0-wantY0) > 0.6 || math.Abs(bb.Y1-wantY1) > 0.6 {
+		t.Errorf("title bbox Y = [%.2f, %.2f], want [%.2f, %.2f]", bb.Y0, bb.Y1, wantY0, wantY1)
+	}
+}
+
+// TestPDFListNestingStyles: a nested PDF list projects as a nested GroupList
+// under the parent item, Markdown indents nested items, and the PDF geometry
+// export synthesizes target-format markers for marker-free list item text.
+func TestPDFListNestingStyles(t *testing.T) {
+	content := "BT /F1 10 Tf 72 700 Td (1. Outer) Tj ET\n" +
+		"BT /F1 10 Tf 90 680 Td (1. Nested) Tj ET\n" +
+		"BT /F1 10 Tf 72 660 Td (2. Outer two) Tj ET\n"
+	var buf bytes.Buffer
+	offsets := map[int]int{}
+	writeObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
+	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>`)
+	writeObj(4, `<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding /BaseFont /Helvetica >>`)
+	offsets[5] = buf.Len()
+	fmt.Fprintf(&buf, "5 0 obj\n<< /Length %d >>\nstream\n%sendstream\nendobj\n", len(content), content)
+	xref := buf.Len()
+	buf.WriteString("xref\n0 6\n0000000000 65535 f\r\n")
+	for n := 1; n <= 5; n++ {
+		fmt.Fprintf(&buf, "%010d 00000 n\r\n", offsets[n])
+	}
+	buf.WriteString("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n")
+	fmt.Fprintf(&buf, "%d\n%%%%EOF\n", xref)
+
+	doc := parseSourceBytes(t, "nested-list.pdf", buf.Bytes())
+	var rootList *Node
+	Walk(doc, func(n *Node) bool {
+		if rootList == nil && n.Type == LabelGroup && n.Group != nil && n.Group.Kind == GroupList {
+			rootList = n
+		}
+		return true
+	})
+	if rootList == nil || len(rootList.Children) != 2 {
+		t.Fatalf("root list = %+v, want 2 items", rootList)
+	}
+	outer := doc.Node(rootList.Children[0])
+	if outer == nil || outer.Text != "Outer" || len(outer.Children) != 1 {
+		t.Fatalf("outer item = %+v, want nested list child", outer)
+	}
+	nested := doc.Node(outer.Children[0])
+	if nested == nil || nested.Type != LabelGroup || nested.Group == nil || nested.Group.Kind != GroupList || len(nested.Children) != 1 {
+		t.Fatalf("nested list = %+v, want 1 item", nested)
+	}
+	if inner := doc.Node(nested.Children[0]); inner == nil || inner.Text != "Nested" {
+		t.Fatalf("nested item = %+v", inner)
+	}
+	md := Markdown(doc)
+	for _, want := range []string{"\n1. Outer\n", "\n    1. Nested\n", "\n2. Outer two\n"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("Markdown missing %q:\n%s", want, md)
+		}
+	}
+	var pdf bytes.Buffer
+	if err := PDF(doc, &pdf); err != nil {
+		t.Fatalf("PDF: %v", err)
+	}
+	streams := pdfTestStreams(t, pdf.Bytes())
+	for _, want := range []string{"312E204F75746572", "312E204E6573746564", "322E204F757465722074776F"} {
+		if !strings.Contains(streams, want) {
+			t.Errorf("re-exported PDF content stream missing marker text %q", want)
+		}
 	}
 }

@@ -151,7 +151,11 @@ func EPUB(doc *Document, w io.Writer, opts ...Option) error {
 	css := `body { font-family: serif; margin: 1em; }
 h1, h2, h3, h4, h5, h6 { font-family: sans-serif; }
 table { border-collapse: collapse; margin: 1em 0; }
-td, th { border: 1px solid #999; padding: 2pt 6pt; }
+td, th { border: 1px solid #999; padding: 2pt 6pt; text-align: left; vertical-align: top; }
+th { background: #f2f2f2; }
+pre { background: #f6f8fa; border: 1px solid #dddddd; padding: 4pt 6pt; }
+code { font-family: monospace; }
+img { max-width: 100%; height: auto; }
 figure { margin: 1em 0; text-align: center; }
 p.formula { text-align: center; }
 `
@@ -263,15 +267,15 @@ func epubBody(doc *Document, id NodeID, b *strings.Builder, mediaBy map[int]int,
 			*anchor++
 			open = fmt.Sprintf(`<h%d id="h-%d">`, lvl, *anchor)
 		}
-		b.WriteString(open + escapeHTML(n.Text) + "</h" + t + ">\n")
+		b.WriteString(open + htmlLink(n.Text, n.Links) + "</h" + t + ">\n")
 	case LabelText, LabelUnknown:
 		if n.Text != "" {
-			b.WriteString("<p>" + escapeHTML(n.Text) + "</p>\n")
+			b.WriteString("<p>" + htmlLink(n.Text, n.Links) + "</p>\n")
 		}
 	case LabelListItem:
 		if parent := doc.Node(n.Parent); parent == nil || parent.Group == nil || parent.Group.Kind != GroupList {
 			if n.Text != "" {
-				b.WriteString("<p>" + escapeHTML(n.Text) + "</p>\n")
+				b.WriteString("<p>" + htmlLink(n.Text, n.Links) + "</p>\n")
 			}
 		}
 	case LabelCode:
@@ -315,27 +319,16 @@ func epubBody(doc *Document, id NodeID, b *strings.Builder, mediaBy map[int]int,
 		}
 	case LabelGroup:
 		if n.Group != nil && n.Group.Kind == GroupList {
-			tag := "ul"
-			if ordered, _ := n.Attrs["md.ordered"].(bool); ordered {
-				tag = "ol"
-			}
-			b.WriteString("<" + tag + ">\n")
-			for _, c := range n.Children {
-				cn := doc.Node(c)
-				if cn == nil || (cn.Text == "" && len(cn.Children) == 0) {
-					continue
-				}
-				text := cn.Text
-				if marker, _ := cn.Attrs["docx.marker"].(string); marker != "" {
-					text = marker + " " + text
-				}
-				b.WriteString("<li>" + escapeHTML(text))
-				for _, gc := range cn.Children {
-					epubBody(doc, gc, b, mediaBy, degraded, anchor)
-				}
-				b.WriteString("</li>\n")
-			}
-			b.WriteString("</" + tag + ">\n")
+			ordered, _ := n.Attrs["md.ordered"].(bool)
+			writeListHTML(doc, b, n.Children, ordered,
+				func(cn *Node, b *strings.Builder) {
+					b.WriteString(listItemHTMLText(cn))
+				},
+				func(cn *Node, b *strings.Builder) {
+					for _, gc := range cn.Children {
+						epubBody(doc, gc, b, mediaBy, degraded, anchor)
+					}
+				})
 			return // list items already consumed
 		}
 	}

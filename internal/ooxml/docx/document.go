@@ -429,7 +429,9 @@ func readPara(n *ooxml.TreeNode, rels ooxml.Rels, r *docReader) *Para {
 		case "txbxContent":
 			return // text box content is collected as separate blocks by paraBlocks
 		case "hyperlink":
-			if id := el.Attr("id"); id != "" {
+			if anchor := el.Attr("anchor"); anchor != "" {
+				para.Links = append(para.Links, "#"+anchor)
+			} else if id := el.Attr("id"); id != "" {
 				// w:hyperlink/@r:id resolves to a relationship whose Target is the
 				// link destination: an absolute URL for TargetMode="External" (the
 				// common web/email case) or an in-package path otherwise.
@@ -437,7 +439,6 @@ func readPara(n *ooxml.TreeNode, rels ooxml.Rels, r *docReader) *Para {
 					para.Links = append(para.Links, rel.Target)
 				}
 			}
-			// Anchor links have no rel; collect their text as usual.
 			for _, c := range el.Children {
 				walk(c)
 			}

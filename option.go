@@ -31,10 +31,11 @@ type options struct {
 
 	recursion *recursionState // attachment recursive-parse state shared across nested parses; nil = disabled (attachments stay media)
 
-	mediaSource     func(ref string) ([]byte, error) // export direction: fetch media bytes by Media.Ref; nil = read from disk path
-	pdfFontPath     string                           // CJK embedded font for PDF export (TrueType path)
-	pdfFontBoldPath string                           // CJK bold variant for PDF export (empty = bold CJK falls back to the regular font)
-	gfmTables       bool                             // export direction: Markdown simple tables render as GFM pipe tables (default: HTML-in-Markdown)
+	mediaSource        func(ref string) ([]byte, error) // export direction: fetch media bytes by Media.Ref; nil = read from disk path
+	pdfFontPath        string                           // CJK embedded font for PDF export (TrueType path)
+	pdfFontBoldPath    string                           // CJK bold variant for PDF export (empty = bold CJK falls back to the regular font)
+	gfmTables          bool                             // export direction: Markdown simple tables render as GFM pipe tables (default: HTML-in-Markdown)
+	noPDFRepeatHeaders bool                             // PDF reflow: disable repeating table header rows across page breaks (default: repeat)
 }
 
 // WithGFMTables renders Markdown tables as GFM pipe tables when the table is
@@ -154,6 +155,14 @@ func WithRTLDstOrder(mode string) Option {
 // WithMediaDir suffices; the library manages subdirectories.
 func WithResourceStore(store ResourceStore) Option {
 	return func(o *options) { o.store = store }
+}
+
+// WithPDFRepeatTableHeaders controls whether PDF reflow repeats a table's
+// header rows at the top of each continuation page when the table splits
+// across pages. Enabled by default, matching document engines (Word tblHeader,
+// HTML thead printing, Typst/pdfmake); disable for strict single-pass layout.
+func WithPDFRepeatTableHeaders(enabled bool) Option {
+	return func(o *options) { o.noPDFRepeatHeaders = !enabled }
 }
 
 // WithPDFFont sets the CJK embedded font for PDF export (a single TrueType

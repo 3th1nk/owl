@@ -109,10 +109,10 @@ func TestParsePDFMixedPageRenderedOCR(t *testing.T) {
 		t.Fatalf("OCR line missing BBox")
 	}
 	bb := got.Prov[0].BBox
-	// Pixels y=10..30 -> user space y=70..90; line center y=80, font height 20.
-	// Prov BBox Y0 = pageH - Y - size*0.3 = 100-80-6 = 14, Y1 = 100-80+16 = 36.
+	// Pixels y=10..30 -> user space y=70..90; OCR lines carry the center Y=80
+	// and font height 20, so the 1.1em box is centered at 80: [100-80-11, 100-80+11].
 	for name, pair := range map[string][2]float64{
-		"X0": {bb.X0, 20}, "X1": {bb.X1, 120}, "Y0": {bb.Y0, 14}, "Y1": {bb.Y1, 36},
+		"X0": {bb.X0, 20}, "X1": {bb.X1, 120}, "Y0": {bb.Y0, 9}, "Y1": {bb.Y1, 31},
 	} {
 		if math.Abs(pair[0]-pair[1]) > 1.5 {
 			t.Fatalf("BBox.%s=%.2f, want ~%.2f (full BBox: %+v)", name, pair[0], pair[1], bb)
@@ -183,8 +183,8 @@ func TestParsePDFRotatedMixedPageRenderedOCR(t *testing.T) {
 	}
 	bb := got.Prov[0].BBox
 	// Display page 100x200: pixels y=10..30 -> line center y=180, font size 20 ->
-	// Prov Y0 = 200-180-6 = 14, X0=10, X1=90.
-	if math.Abs(bb.X0-10) > 1.5 || math.Abs(bb.X1-90) > 1.5 || math.Abs(bb.Y0-14) > 1.5 || math.Abs(bb.Y1-36) > 1.5 {
+	// centered 1.1em box Y0 = 200-180-11 = 9, Y1 = 31, X0=10, X1=90.
+	if math.Abs(bb.X0-10) > 1.5 || math.Abs(bb.X1-90) > 1.5 || math.Abs(bb.Y0-9) > 1.5 || math.Abs(bb.Y1-31) > 1.5 {
 		t.Fatalf("rotated page BBox mapping wrong: %+v", bb)
 	}
 }

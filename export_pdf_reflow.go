@@ -47,10 +47,13 @@ type pdfReflow struct {
 	annots   []pdfAnnot
 	tb       *taggedBuilder
 	slideOff bool // a GroupSlide container was laid out (next one starts a fresh page)
+	// repeatTableHeaders repeats header rows on continuation pages (default true).
+	repeatTableHeaders bool
+	listCounters       map[listCounterKey]int
 }
 
 func newPDFReflow(doc *Document, rc *pdfRunCtx, pageW, pageH float64, imgName map[int]string, imgSize map[int][2]int, tb *taggedBuilder) *pdfReflow {
-	f := &pdfReflow{doc: doc, rc: rc, pageW: pageW, pageH: pageH, margin: pdfFlowMargin, imgName: imgName, imgSize: imgSize, tb: tb}
+	f := &pdfReflow{doc: doc, rc: rc, pageW: pageW, pageH: pageH, margin: pdfFlowMargin, imgName: imgName, imgSize: imgSize, tb: tb, repeatTableHeaders: true}
 	f.width = pageW - 2*pdfFlowMargin
 	if f.width < 72 {
 		f.width = 72
@@ -113,7 +116,7 @@ func (f *pdfReflow) body(id NodeID) {
 		f.formula(n.Text)
 	case LabelGroup:
 		if n.Group != nil && n.Group.Kind == GroupList {
-			f.list(n, 0)
+			f.list(n)
 			return
 		}
 		// Deck containers (PPTX/ODP/PPT slides) each start on a fresh page; the
@@ -276,11 +279,13 @@ func cellAlign(c *Cell) string {
 	return ""
 }
 
-// list lays out a list container: each item has a marker and hanging indent,
-// nested lists use level+1.
-func (f *pdfReflow) list(g *Node, level int) {
+// list lays out a list container: each item has a marker and hanging indent;
+// item depth comes from listItemLevel (structural nesting or backend level attrs).
+func (f *pdfReflow) list(g *Node) {
 	ordered, _ := g.Attrs["md.ordered"].(bool)
-	counter := 0
+	if f.listCounters == nil {
+		f.listCounters = map[listCounterKey]int{}
+	}
 	f.tb.push("L")
 	defer f.tb.pop()
 	for _, ch := range g.Children {
@@ -289,20 +294,22 @@ func (f *pdfReflow) list(g *Node, level int) {
 			continue
 		}
 		if cn.Type == LabelGroup && cn.Group != nil && cn.Group.Kind == GroupList {
-			f.list(cn, level+1)
+			f.list(cn)
 			continue
 		}
+		itemLevel := listItemLevel(f.doc, cn)
 		marker := ""
 		if m, _ := cn.Attrs["docx.marker"].(string); m != "" {
 			marker = m
 		} else if ordered {
-			counter++
-			marker = fmt.Sprintf("%d.", counter)
+			num := nextOrderedListNumber(f.listCounters, g.ID, itemLevel)
+			marker = fmt.Sprintf("%d.", num)
 		} else {
-			marker = "•"
+			bullets := [...]string{"•", "–", "·"}
+			marker = bullets[itemLevel%len(bullets)]
 		}
 		if cn.Type == LabelListItem || cn.Text != "" {
-			f.listItem(marker, cn.Text, cn.Links, nodeAlign(cn), level)
+			f.listItem(marker, cn.Text, cn.Links, nodeAlign(cn), itemLevel)
 		}
 		for _, gc := range cn.Children {
 			gcn := f.doc.Node(gc)
@@ -310,7 +317,7 @@ func (f *pdfReflow) list(g *Node, level int) {
 				continue
 			}
 			if gcn.Type == LabelGroup && gcn.Group != nil && gcn.Group.Kind == GroupList {
-				f.list(gcn, level+1)
+				f.list(gcn)
 			} else {
 				f.body(gc)
 			}
@@ -318,19 +325,20 @@ func (f *pdfReflow) list(g *Node, level int) {
 	}
 }
 
-// listItem lays out a single list item: marker at the left edge of the first
-// line, wrapped and continuation lines align with the text start; a single
-// hyperlink target covers the item's text block, and center/right alignment
-// applies to the text area (justify falls back to left).
+// listItem lays out a single list item: the marker hangs left of the text
+// column so the item text stays aligned with the document margin (nested
+// levels indent both), wrapped and continuation lines align with the text
+// start; a single hyperlink target covers the item's text block, and
+// center/right alignment applies to the text area (justify falls back to left).
 func (f *pdfReflow) listItem(marker, text string, links []string, align string, level int) {
 	size := pdfBodySize
 	lead := size * pdfBodyLead
 	indent := float64(level) * 18
-	x := f.margin + indent
+	textX := f.margin + indent
 	markerW := f.rc.runWidth([]rune(marker), f.rc.latin, size)
 	gap := size * 0.5
-	textX := x + markerW + gap
-	avail := f.width - indent - markerW - gap
+	markerX := textX - markerW - gap
+	avail := f.width - indent
 	if avail < 24 {
 		avail = 24
 	}
@@ -351,7 +359,7 @@ func (f *pdfReflow) listItem(marker, text string, links []string, align string, 
 			lblEl := f.tb.push("Lbl")
 			lblMc := f.tb.mark(lblEl, f.idx)
 			bdcOpen(&f.pages[f.idx].content, "Lbl", lblMc)
-			f.drawLine(marker, f.rc.latin, "/F1", size, x, false)
+			f.drawLine(marker, f.rc.latin, "/F1", size, markerX, false)
 			bdcClose(&f.pages[f.idx].content)
 			f.tb.pop()
 		}
@@ -519,7 +527,8 @@ func (f *pdfReflow) picture(n *Node) {
 }
 
 // table lays out a table: compute overall layout first (column widths, row
-// heights, wrapping), then paginate and draw row by row.
+// heights, wrapping), then paginate and draw row by row; when a table splits
+// across pages the header rows repeat at the top of the continuation page.
 func (f *pdfReflow) table(td *TableData) {
 	tl := pdfLayoutTable(f.rc, td, f.width, pdfTableSize)
 	if tl == nil {
@@ -527,15 +536,54 @@ func (f *pdfReflow) table(td *TableData) {
 	}
 	f.top += 2
 	tableEl := f.tb.push("Table")
-	for r := 0; r < tl.rows; r++ {
+	rowNeed := func(r int) float64 {
 		need := tl.rowH[r]
 		for _, hi := range tl.holdByRow[r] {
 			if hh := tl.holderHeight(&tl.hold[hi]); hh > need {
 				need = hh
 			}
 		}
-		f.ensure(need)
-		drawPDFTableRow(&f.pages[f.idx].content, f.pageH, f.margin, f.top, tl, r, f.rc, f.tb, tableEl, f.idx)
+		return need
+	}
+	headerH := 0.0
+	head := tl.head
+	if !f.repeatTableHeaders {
+		head = 0
+	}
+	if head > tl.rows {
+		head = tl.rows
+	}
+	for r := 0; r < head; r++ {
+		headerH += tl.rowH[r]
+	}
+	if head > 0 && head < tl.rows {
+		f.ensure(headerH + rowNeed(head))
+	}
+	headerCells := make([][]int, head)
+	pageOfRow := -1
+	for r := 0; r < tl.rows; r++ {
+		need := rowNeed(r)
+		repeatHeader := head > 0 && r >= head
+		if repeatHeader {
+			if f.top+headerH+need > f.pageH-f.margin && f.top > f.margin+0.01 {
+				f.newPage()
+			}
+		} else {
+			f.ensure(need)
+		}
+		if f.idx != pageOfRow {
+			if pageOfRow >= 0 && repeatHeader {
+				for hr := 0; hr < head; hr++ {
+					drawPDFTableRow(&f.pages[f.idx].content, f.pageH, f.margin, f.top, tl, hr, f.rc, f.tb, tableEl, f.idx, headerCells[hr], head)
+					f.top += tl.rowH[hr]
+				}
+			}
+			pageOfRow = f.idx
+		}
+		cells := drawPDFTableRow(&f.pages[f.idx].content, f.pageH, f.margin, f.top, tl, r, f.rc, f.tb, tableEl, f.idx, nil, 0)
+		if r < head {
+			headerCells[r] = cells
+		}
 		f.top += tl.rowH[r]
 	}
 	f.tb.pop()
@@ -555,11 +603,11 @@ type pdfTableCell struct {
 // pdfTableLayout is the table layout result (column widths, row heights,
 // per-cell wrapped lines).
 type pdfTableLayout struct {
-	rows, cols      int
-	colW, rowH      []float64
-	hold            []pdfTableCell
-	holdByRow       [][]int
-	size, lead, pad float64
+	rows, cols, head int
+	colW, rowH       []float64
+	hold             []pdfTableCell
+	holdByRow        [][]int
+	size, lead, pad  float64
 }
 
 // spanWidth returns the total width of cs columns starting at col.
@@ -575,6 +623,20 @@ func (tl *pdfTableLayout) spanWidth(col, cs int) float64 {
 func (tl *pdfTableLayout) holderHeight(h *pdfTableCell) float64 {
 	var hh float64
 	for r := h.row; r < h.row+h.rs && r < tl.rows; r++ {
+		hh += tl.rowH[r]
+	}
+	return hh
+}
+
+// holderHeightClipped returns the holder height clipped to rows before limitRow;
+// repeated header cells that rowspan into the body must not overdraw the body.
+func (tl *pdfTableLayout) holderHeightClipped(h *pdfTableCell, limitRow int) float64 {
+	end := h.row + h.rs
+	if end > limitRow {
+		end = limitRow
+	}
+	var hh float64
+	for r := h.row; r < end && r < tl.rows; r++ {
 		hh += tl.rowH[r]
 	}
 	return hh
@@ -658,6 +720,7 @@ func pdfLayoutTable(rc *pdfRunCtx, td *TableData, width, size float64) *pdfTable
 	for head < len(td.Cells) && rowHasHeader(td.Cells[head]) {
 		head++
 	}
+	tl.head = head
 	for r := 0; r < rows; r++ {
 		for c := 0; c < cols; c++ {
 			if occ[r][c] {
@@ -782,20 +845,31 @@ func pdfLayoutTable(rc *pdfRunCtx, td *TableData, width, size float64) *pdfTable
 // drawPDFTableRow draws all owning cells starting at row (borders, header
 // shading, and text, including row/column spans). top is the row top's
 // distance from page top. Decorative ruling stays outside the structure
-// marks; each cell's text is one TH/TD content item.
-func drawPDFTableRow(b *strings.Builder, pageH, x, top float64, tl *pdfTableLayout, row int, rc *pdfRunCtx, tb *taggedBuilder, tableEl, page int) {
-	rowEl := tb.push("TR")
-	_ = rowEl
-	_ = tableEl
-	defer tb.pop()
-	for _, hi := range tl.holdByRow[row] {
+// marks; each cell's text is one TH/TD content item. When reuse is non-nil
+// (repeated header rows on a continuation page) no new structure elements are
+// created: the existing cell elements receive a fresh mark on the new page.
+// Returns the row's cell element indices on a normal draw.
+func drawPDFTableRow(b *strings.Builder, pageH, x, top float64, tl *pdfTableLayout, row int, rc *pdfRunCtx, tb *taggedBuilder, tableEl, page int, reuse []int, limitRow int) []int {
+	if reuse == nil {
+		rowEl := tb.push("TR")
+		_ = rowEl
+		_ = tableEl
+		defer tb.pop()
+	}
+	var cells []int
+	for j, hi := range tl.holdByRow[row] {
 		h := &tl.hold[hi]
 		cx := x
-		for j := 0; j < h.col; j++ {
-			cx += tl.colW[j]
+		for col := 0; col < h.col; col++ {
+			cx += tl.colW[col]
 		}
 		cw := tl.spanWidth(h.col, h.cs)
 		hh := tl.holderHeight(h)
+		clipped := false
+		if limitRow > 0 && h.row+h.rs > limitRow {
+			hh = tl.holderHeightClipped(h, limitRow)
+			clipped = true
+		}
 		y := pageH - (top + hh)
 		if h.bold {
 			fmt.Fprintf(b, "q 0.94 g %s %s %s %s re f Q\n", num2s(cx), num2s(y), num2s(cw), num2s(hh))
@@ -809,10 +883,27 @@ func drawPDFTableRow(b *strings.Builder, pageH, x, top float64, tl *pdfTableLayo
 		if h.bold {
 			role = "TH"
 		}
-		cellEl := tb.push(role)
+		cellEl := 0
+		pushed := false
+		if reuse != nil && j < len(reuse) {
+			cellEl = reuse[j]
+		} else {
+			cellEl = tb.push(role)
+			pushed = true
+		}
 		mcid := tb.mark(cellEl, page)
 		bdcOpen(b, role, mcid)
-		for i, line := range h.lines {
+		lines := h.lines
+		if clipped {
+			maxLines := 0
+			if hh > 2*tl.pad {
+				maxLines = int((hh - 2*tl.pad + 0.01) / tl.lead)
+			}
+			if maxLines < len(lines) {
+				lines = lines[:maxLines]
+			}
+		}
+		for i, line := range lines {
 			if line == "" {
 				continue
 			}
@@ -832,8 +923,12 @@ func drawPDFTableRow(b *strings.Builder, pageH, x, top float64, tl *pdfTableLayo
 			rc.placeText(b, line, res, lat, tl.size, tx, baseline, h.bold)
 		}
 		bdcClose(b)
-		tb.pop()
+		if pushed {
+			cells = append(cells, cellEl)
+			tb.pop()
+		}
 	}
+	return cells
 }
 
 // pdfWrapLines wraps text into multiple lines by width (newlines force

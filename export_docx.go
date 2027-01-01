@@ -18,6 +18,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/3th1nk/owl/internal/ooxml/docx"
 )
@@ -28,7 +29,7 @@ var docxEpoch = epubEpoch
 // docxRel is a relationship entry in document.xml.rels.
 type docxRel struct {
 	id     string // rIdN
-	typ    string // relationship type tail (styles/numbering/image)
+	typ    string // relationship type tail (styles/numbering/image/hyperlink)
 	target string
 }
 
@@ -56,6 +57,7 @@ func DOCX(doc *Document, w io.Writer, opts ...Option) error {
 		imgRel:    map[int]int{}, // doc.Media index -> image sequence number (1-based)
 		degraded:  map[int]bool{},
 	}
+	c.prepassBookmarks(doc)
 	// Pre-collect media: read and assign rIds (failed reads are not embedded and marked degraded).
 	var used []int
 	seen := map[int]bool{}
@@ -118,6 +120,7 @@ func DOCX(doc *Document, w io.Writer, opts ...Option) error {
 		})
 	}
 	rels = append(rels, images...)
+	rels = append(rels, c.linkRels...)
 
 	zw := zip.NewWriter(w)
 	files := []struct{ name, data string }{
@@ -216,7 +219,11 @@ func docxDocumentRels(rels []docxRel) string {
 	b.WriteString(xmlDecl)
 	b.WriteString(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` + "\n")
 	for _, r := range rels {
-		fmt.Fprintf(&b, `<Relationship Id="%s" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/%s" Target="%s"/>`+"\n", r.id, r.typ, r.target)
+		mode := ""
+		if r.typ == "hyperlink" {
+			mode = ` TargetMode="External"`
+		}
+		fmt.Fprintf(&b, `<Relationship Id="%s" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/%s" Target="%s"%s/>`+"\n", r.id, r.typ, escapeHTML(r.target), mode)
 	}
 	b.WriteString(`</Relationships>` + "\n")
 	return b.String()
@@ -280,14 +287,140 @@ type docxMedia struct {
 
 // docxCtx is the export state.
 type docxCtx struct {
-	doc       *Document
-	readMedia func(string) ([]byte, error)
-	imgRel    map[int]int // doc.Media index -> image sequence number (1-based, 0 = not embedded)
-	media     []docxMedia
-	degraded  map[int]bool
-	nums      []docxNum
-	numID     int // allocated numId count (numId starts at 1)
-	curPage   int // page break tracking (page of previous block)
+	doc              *Document
+	readMedia        func(string) ([]byte, error)
+	imgRel           map[int]int // doc.Media index -> image sequence number (1-based, 0 = not embedded)
+	media            []docxMedia
+	degraded         map[int]bool
+	nums             []docxNum
+	numID            int // allocated numId count (numId starts at 1)
+	curPage          int // page break tracking (page of previous block)
+	linkRel          map[string]string
+	linkRels         []docxRel
+	bookmarkSeq      int
+	bookmarkIDs      map[string]int
+	headingBookmarks map[NodeID]string
+	anchorNames      map[string]bool
+}
+
+// docxBookmarkBase converts heading text to a Word-valid bookmark base name:
+// lowercase letters/digits/underscore, '_' separators, and a letter (h_)
+// prefix when the text starts with a digit. Truncated to Word's 40-rune limit.
+func docxBookmarkBase(s string) string {
+	var b strings.Builder
+	sep := false
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_':
+			b.WriteRune(r)
+			sep = false
+		case r == ' ' || r == '\t' || r == '\n' || r == '-':
+			if !sep && b.Len() > 0 {
+				b.WriteByte('_')
+				sep = true
+			}
+		}
+	}
+	out := strings.Trim(b.String(), "_")
+	if out == "" {
+		out = "section"
+	}
+	rs := []rune(out)
+	if len(rs) == 0 || !unicode.IsLetter(rs[0]) {
+		out = "h_" + out
+		rs = []rune(out)
+	}
+	if len(rs) > 40 {
+		out = string(rs[:40])
+	}
+	return out
+}
+
+// bookmarkName returns a unique Word bookmark name for a heading.
+func (c *docxCtx) bookmarkName(text string) string {
+	base := docxBookmarkBase(text)
+	name := base
+	if c.bookmarkIDs == nil {
+		c.bookmarkIDs = map[string]int{}
+	}
+	for i := 2; c.bookmarkIDs[name] > 0; i++ {
+		suffix := fmt.Sprintf("_%d", i)
+		trimmed := base
+		if rs := []rune(trimmed); len(rs)+len(suffix) > 40 {
+			trimmed = string(rs[:40-len(suffix)])
+		}
+		name = trimmed + suffix
+	}
+	c.bookmarkIDs[name]++
+	return name
+}
+
+// prepassBookmarks allocates heading bookmarks before body generation so
+// #fragment links can validate their anchor target.
+func (c *docxCtx) prepassBookmarks(doc *Document) {
+	c.headingBookmarks = map[NodeID]string{}
+	c.anchorNames = map[string]bool{}
+	Walk(doc, func(n *Node) bool {
+		switch n.Layer {
+		case LayerFurniture, LayerBackground, LayerInvisible, LayerNotes:
+			return false
+		}
+		if (n.Type == LabelTitle || n.Type == LabelSectionHeader) && strings.TrimSpace(n.Text) != "" {
+			name := c.bookmarkName(n.Text)
+			c.headingBookmarks[n.ID] = name
+			c.anchorNames[name] = true
+		}
+		return true
+	})
+}
+
+// anchorName returns the internal bookmark name for a fragment: an existing
+// heading bookmark (exact or normalized) when available, otherwise the raw
+// fragment, preserving internal-reference semantics.
+func (c *docxCtx) anchorName(fragment string) string {
+	if c.anchorNames[fragment] {
+		return fragment
+	}
+	if base := docxBookmarkBase(fragment); c.anchorNames[base] {
+		return base
+	}
+	return fragment
+}
+
+// hyperlinkID allocates an external relationship id for a link target.
+func (c *docxCtx) hyperlinkID(url string) string {
+	if id, ok := c.linkRel[url]; ok {
+		return id
+	}
+	if c.linkRel == nil {
+		c.linkRel = map[string]string{}
+	}
+	id := "rId" + strconv.Itoa(3+len(c.media)+len(c.linkRels))
+	c.linkRels = append(c.linkRels, docxRel{id: id, typ: "hyperlink", target: url})
+	c.linkRel[url] = id
+	return id
+}
+
+// writeRuns writes one text run, wrapped in w:hyperlink for a single link
+// target: #fragment targets stay internal w:anchor links, others use an
+// external relationship.
+func (c *docxCtx) writeRuns(b *strings.Builder, text string, links []string, rpr string) {
+	if len(links) == 1 && links[0] != "" {
+		url := links[0]
+		if strings.HasPrefix(url, "#") {
+			if len(url) == 1 {
+				b.WriteString(`<w:r>` + rpr + `<w:t xml:space="preserve">` + escapeHTML(text) + `</w:t></w:r>`)
+				return
+			}
+			anchor := c.anchorName(url[1:])
+			b.WriteString(`<w:hyperlink w:anchor="` + escapeHTML(anchor) + `"><w:r>` + rpr + `<w:t xml:space="preserve">` + escapeHTML(text) + `</w:t></w:r></w:hyperlink>`)
+			return
+		}
+		id := c.hyperlinkID(url)
+		b.WriteString(`<w:hyperlink r:id="` + id + `"><w:r>` + rpr + `<w:t xml:space="preserve">` + escapeHTML(text) + `</w:t></w:r></w:hyperlink>`)
+		return
+	}
+	b.WriteString(`<w:r>` + rpr + `<w:t xml:space="preserve">` + escapeHTML(text) + `</w:t></w:r>`)
 }
 
 // docxRun emits one w:r/w:t (preserving whitespace).
@@ -336,7 +469,7 @@ func docxParagraph(b *strings.Builder, style, font, text string) {
 
 // docxParagraphAlign emits a normal paragraph with a raw pPr fragment
 // (alignment); used by the alignment projection.
-func docxParagraphAlign(b *strings.Builder, style, font, text, alignPPr string) {
+func (c *docxCtx) docxParagraphAlign(b *strings.Builder, style, font, text string, links []string, alignPPr string) {
 	ppr := ""
 	if style != "" || alignPPr != "" {
 		ppr = "<w:pPr>"
@@ -349,7 +482,9 @@ func docxParagraphAlign(b *strings.Builder, style, font, text, alignPPr string) 
 	if font != "" {
 		rpr = `<w:rPr><w:rFonts w:ascii="` + font + `" w:hAnsi="` + font + `"/></w:rPr>`
 	}
-	b.WriteString("<w:p>" + ppr + "<w:r>" + rpr + `<w:t xml:space="preserve">` + escapeHTML(text) + `</w:t></w:r></w:p>` + "\n")
+	b.WriteString("<w:p>" + ppr)
+	c.writeRuns(b, text, links, rpr)
+	b.WriteString("</w:p>\n")
 }
 
 // docxBody recursively generates body blocks.
@@ -385,21 +520,30 @@ func (c *docxCtx) body(n *Node, b *strings.Builder) {
 			lvl = 6
 		}
 		fmt.Fprintf(b, `<w:p><w:pPr><w:pStyle w:val="Heading%d"/><w:outlineLvl w:val="%d"/>%s</w:pPr>`, lvl, lvl-1, docxAlignPPr(n))
-		docxRun(b, n.Text)
+		bmID := 0
+		if name := c.headingBookmarks[n.ID]; name != "" {
+			c.bookmarkSeq++
+			bmID = c.bookmarkSeq
+			fmt.Fprintf(b, `<w:bookmarkStart w:id="%d" w:name="%s"/>`, bmID, escapeHTML(name))
+		}
+		c.writeRuns(b, n.Text, n.Links, "")
+		if bmID != 0 {
+			fmt.Fprintf(b, `<w:bookmarkEnd w:id="%d"/>`, bmID)
+		}
 		b.WriteString("</w:p>\n")
 	case LabelText, LabelUnknown:
 		if n.Text != "" {
-			docxParagraphAlign(b, "", "", n.Text, docxAlignPPr(n))
+			c.docxParagraphAlign(b, "", "", n.Text, n.Links, docxAlignPPr(n))
 		}
 	case LabelListItem:
 		if parent := c.doc.Node(n.Parent); parent == nil || parent.Group == nil || parent.Group.Kind != GroupList {
 			if n.Text != "" {
-				docxParagraphAlign(b, "", "", n.Text, docxAlignPPr(n))
+				c.docxParagraphAlign(b, "", "", n.Text, n.Links, docxAlignPPr(n))
 			}
 		}
 	case LabelCode:
-		// Code block: monospace paragraph with w:br between lines.
-		b.WriteString("<w:p><w:r><w:rPr><w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\"/></w:rPr>")
+		// Code block: monospace shaded paragraph with w:br between lines.
+		b.WriteString(`<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F6F8FA"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/></w:rPr>`)
 		lines := strings.Split(strings.TrimRight(n.Text, "\n"), "\n")
 		for i, line := range lines {
 			if i > 0 {
@@ -436,7 +580,7 @@ func (c *docxCtx) body(n *Node, b *strings.Builder) {
 			c.numID++
 			c.nums = append(c.nums, docxNum{numID: c.numID, abstract: abstract})
 			for _, item := range n.Children {
-				c.listItem(c.doc.Node(item), n, c.numID, 0, b)
+				c.listItem(c.doc.Node(item), n, c.numID, b)
 			}
 			return // list items already consumed
 		}
@@ -447,18 +591,22 @@ func (c *docxCtx) body(n *Node, b *strings.Builder) {
 	}
 }
 
-// listItem emits a list item paragraph (numPr); nested sublists use depth+1.
-func (c *docxCtx) listItem(n *Node, parent *Node, numID, ilvl int, b *strings.Builder) {
+// listItem emits a list item paragraph (numPr); the level comes from the
+// shared listItemLevel helper.
+func (c *docxCtx) listItem(n *Node, parent *Node, numID int, b *strings.Builder) {
 	if n == nil {
 		return
+	}
+	ilvl := listItemLevel(c.doc, n)
+	if ilvl > 8 {
+		ilvl = 8
 	}
 	fmt.Fprintf(b, `<w:p><w:pPr><w:numPr><w:ilvl w:val="%d"/><w:numId w:val="%d"/></w:numPr></w:pPr>`, ilvl, numID)
 	if n.Text != "" {
 		if marker, _ := n.Attrs["docx.marker"].(string); marker != "" {
-			docxRun(b, marker+" "+n.Text)
-		} else {
-			docxRun(b, n.Text)
+			docxRun(b, marker+" ")
 		}
+		c.writeRuns(b, n.Text, n.Links, "")
 	}
 	b.WriteString("</w:p>\n")
 	// Nested list groups: child numbering, depth +1 (capped at 8).
@@ -474,12 +622,8 @@ func (c *docxCtx) listItem(n *Node, parent *Node, numID, ilvl int, b *strings.Bu
 		}
 		c.numID++
 		c.nums = append(c.nums, docxNum{numID: c.numID, abstract: abstract})
-		next := ilvl + 1
-		if next > 8 {
-			next = 8
-		}
 		for _, item := range cn.Children {
-			c.listItem(c.doc.Node(item), cn, c.numID, next, b)
+			c.listItem(c.doc.Node(item), cn, c.numID, b)
 		}
 	}
 }
@@ -554,6 +698,9 @@ func (c *docxCtx) table(n *Node, b *strings.Builder) {
 				if cs > 1 {
 					tcPr += fmt.Sprintf(`<w:gridSpan w:val="%d"/>`, cs)
 				}
+				if header || cell.Header {
+					tcPr += `<w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/>`
+				}
 				if tcPr != "" {
 					tcPr = `<w:tcPr>` + tcPr + `</w:tcPr>`
 				}
@@ -572,7 +719,7 @@ func (c *docxCtx) table(n *Node, b *strings.Builder) {
 							b.WriteString(`<w:br/>`)
 						}
 						if line != "" {
-							b.WriteString(`<w:r><w:t xml:space="preserve">` + escapeHTML(line) + `</w:t></w:r>`)
+							c.writeRuns(b, line, cell.Links, "")
 						}
 					}
 				}

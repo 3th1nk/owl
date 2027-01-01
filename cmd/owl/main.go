@@ -85,6 +85,7 @@ func runParse(args []string) {
 	deskew := fs.Bool("deskew", false, "deskew small-angle scanned pages (projection method, detects within ±5°, rotates only above 0.3°)")
 	pages := fs.String("pages", "", "PDF page selection (e.g. 1,3-5, 1-based original page numbers; only selected pages are parsed, IR page numbers are not reordered)")
 	pdfFont := fs.String("pdf-font", "", "CJK font for PDF export (TrueType path; required when the document contains non-Latin text; embedded as a glyph subset on export)")
+	pdfRepeatHeaders := fs.Bool("pdf-repeat-table-headers", true, "pdf export reflow: repeat table header rows on continuation pages when a table splits across pages")
 	gfmTables := fs.Bool("gfm-tables", false, "md export: render simple tables (no spans/nested tables) as GFM pipe tables instead of HTML-in-Markdown; complex tables keep HTML")
 	region := fs.String("region", "", "extract one page region before export: page:x0,y0,x1,y1 in pt (top-left origin, crop semantics; PDF-style paginated documents)")
 	chunkBudget := fs.Int("chunk-budget", 0, "chunks format: per-chunk character budget (0 = unbounded, one passage per section)")
@@ -131,7 +132,7 @@ func runParse(args []string) {
 	}
 	defer f.Close()
 
-	opts := []owl.Option{owl.WithPassword(*password), owl.WithAltText(*altText)}
+	opts := []owl.Option{owl.WithPassword(*password), owl.WithAltText(*altText), owl.WithPDFRepeatTableHeaders(*pdfRepeatHeaders)}
 	if *useOCR || *layoutModelDir != "" || *formulaModelDir != "" {
 		engOpts := []ocr.Option{}
 		if *ocrModelDir != "" {

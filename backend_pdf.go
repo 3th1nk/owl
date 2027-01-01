@@ -63,6 +63,11 @@ func parsePDF(ctx context.Context, doc *Document, data []byte, opts parseOptions
 	// split and emitted per segment), and reading-order insertion runs per segment.
 	if structTables != nil {
 		pageStructTables = buildStructTablesAll(pageMarkGlyphs, structTables, pageSizes)
+		for pi := range pageStructTables {
+			if scratches[pi] != nil && len(scratches[pi].ruleGeom) > 0 {
+				attachRuledTableGeometry(pageStructTables[pi], scratches[pi].ruleGeom, pageSizes[pi].Height)
+			}
+		}
 	}
 	// /Alt geometry: OBJR /Obj object number <-> image placement bbox (collected in the page loop).
 	if structData != nil {
@@ -215,28 +220,45 @@ func pageIndexOf(pages []*syntax.Dict) map[*syntax.Dict]int {
 	return idx
 }
 
+// pdfListFrame is one open list container by nesting depth: listItem nests
+// sublists under the preceding item at the parent depth, matching the HTML
+// backend convention, so every exporter renders nesting natively.
+type pdfListFrame struct {
+	group    NodeID
+	ordered  bool
+	lastItem NodeID
+}
+
 // pdfProjector holds the second-pass projection context.
 type pdfProjector struct {
 	doc     *Document
 	pageNum int  // IR page number (original page number under WithPages, no renumbering)
 	curPage Page // current page size (for Y flips in prov/table)
 	lineNum int
-	list    NodeID // current contiguous list container, 0 means none
-	// listOrdered mirrors the container's ordered flag for the run-split rule.
-	listOrdered bool
-	dbg         *debugTrace // optional layout-geometry trace (nil = no collection)
+	lists   []pdfListFrame // open list containers by nesting level
+	dbg     *debugTrace    // optional layout-geometry trace (nil = no collection)
 }
 
+// resetList breaks the current list run.
+func (p *pdfProjector) resetList() { p.lists = p.lists[:0] }
+
 // prov builds line provenance: page number, flipped line rect, and line number.
+// Digital lines carry a baseline (ascent 0.8em, descent 0.3em); OCR lines carry
+// the line-box center (box height 1.1em, matching the scale used by the PDF
+// export baseline recovery).
 func (p *pdfProjector) prov(ln assemble.Line) []Provenance {
 	page := p.curPage
+	above, below := 0.8, 0.3
+	if ln.CenterY {
+		above, below = 0.55, 0.55
+	}
 	return []Provenance{{
 		Page: p.pageNum,
 		BBox: &Rect{
 			X0: ln.X0,
-			Y0: page.Height - ln.Y - ln.Size*0.3,
+			Y0: page.Height - ln.Y - ln.Size*above,
 			X1: ln.X1,
-			Y1: page.Height - ln.Y + ln.Size*0.8,
+			Y1: page.Height - ln.Y + ln.Size*below,
 		},
 		Locators: []Locator{{Kind: LocatorLine, Value: strconv.Itoa(p.lineNum)}},
 	}}
@@ -244,6 +266,7 @@ func (p *pdfProjector) prov(ln assemble.Line) []Provenance {
 
 // furniture projects a header/footer line into the furniture layer.
 func (p *pdfProjector) furniture(text, part string, ln assemble.Line) {
+	p.resetList()
 	if strings.TrimSpace(text) == "" {
 		return
 	}
@@ -271,7 +294,7 @@ func (p *pdfProjector) annotation(text string, pageNum int) {
 
 // heading projects a heading (the first top-tier one is the document title).
 func (p *pdfProjector) heading(cl assemble.ClassifiedLine) {
-	p.list, p.listOrdered = 0, false
+	p.resetList()
 	id := p.doc.NewNode()
 	n := p.doc.Node(id)
 	n.Layer = LayerBody
@@ -285,21 +308,46 @@ func (p *pdfProjector) heading(cl assemble.ClassifiedLine) {
 	p.doc.AddChild(p.doc.Root, id)
 }
 
-// listItem projects a list item: consecutive items share one container, broken
-// at page boundaries and when the ordered flag changes (a numbered run and a
-// bullet run are distinct lists).
+// newListGroup creates a list container node with its ordering flags.
+func (p *pdfProjector) newListGroup(ordered bool) NodeID {
+	id := p.doc.NewNode()
+	g := p.doc.Node(id)
+	g.Layer = LayerBody
+	g.Type = LabelGroup
+	g.Group = &Group{Kind: GroupList}
+	g.Attrs = Attrs{"pdf.ordered": ordered, "md.ordered": ordered}
+	return id
+}
+
+// listItem projects a list item: consecutive items share one container, nested
+// levels become sublists under the parent item, and an ordered-flag change
+// starts a sibling list (a numbered run and a bullet run are distinct lists).
 func (p *pdfProjector) listItem(cl assemble.ClassifiedLine) {
-	if p.list == 0 || p.listOrdered != cl.ListOrdered {
-		id := p.doc.NewNode()
-		g := p.doc.Node(id)
-		g.Layer = LayerBody
-		g.Type = LabelGroup
-		g.Group = &Group{Kind: GroupList}
-		g.Attrs = Attrs{"pdf.ordered": cl.ListOrdered, "md.ordered": cl.ListOrdered}
-		p.doc.AddChild(p.doc.Root, id)
-		p.list = id
-		p.listOrdered = cl.ListOrdered
+	level := cl.ListLevel
+	if level < 0 {
+		level = 0
 	}
+	if level > len(p.lists) {
+		level = len(p.lists)
+	}
+	for level > 0 && p.lists[level-1].lastItem == 0 {
+		level--
+	}
+	if len(p.lists) > level+1 {
+		p.lists = p.lists[:level+1]
+	}
+	parent := p.doc.Root
+	if level > 0 {
+		parent = p.lists[level-1].lastItem
+	}
+	if len(p.lists) == level {
+		p.lists = append(p.lists, pdfListFrame{group: p.newListGroup(cl.ListOrdered), ordered: cl.ListOrdered})
+		p.doc.AddChild(parent, p.lists[level].group)
+	} else if p.lists[level].ordered != cl.ListOrdered {
+		p.lists[level] = pdfListFrame{group: p.newListGroup(cl.ListOrdered), ordered: cl.ListOrdered}
+		p.doc.AddChild(parent, p.lists[level].group)
+	}
+	frame := &p.lists[level]
 	id := p.doc.NewNode()
 	n := p.doc.Node(id)
 	n.Layer = LayerBody
@@ -309,14 +357,17 @@ func (p *pdfProjector) listItem(cl assemble.ClassifiedLine) {
 		n.Attrs = Attrs{"pdf.level": cl.ListLevel}
 	}
 	n.Prov = p.prov(cl.Line)
-	p.doc.AddChild(p.list, id)
+	p.doc.AddChild(frame.group, id)
+	frame.lastItem = id
 }
 
 // structTableOut is a structure-tree table ready for projection.
 type structTableOut struct {
 	td    *TableData
 	bbox  Rect
-	owner int // 1-based source structure-tree table identity for cross-page merging
+	owner int       // 1-based source structure-tree table identity for cross-page merging
+	rowY  []float64 // ruled row boundaries (user space, descending) when the table is visibly ruled
+	colX  []float64 // ruled column boundaries (user space, ascending)
 }
 
 // tableIsLayoutLike detects layout tables: a 1x1 single cell, or a multi-column
@@ -443,6 +494,61 @@ func buildStructTablesAll(pageMarks []map[int64][]interpret.Glyph, tables []*syn
 		sort.Slice(out[pi], func(i, j int) bool { return out[pi][i].bbox.Y0 < out[pi][j].bbox.Y0 })
 	}
 	return out
+}
+
+// attachRuledTableGeometry enriches structure-tree table segments with the
+// ruled grid when the same table is also visibly ruled: the structure tree
+// carries no cell geometry, so its bbox is text-tight (the debug view draws
+// that box and it appears to cut through the last column). A ruled table
+// matches when its grid dimensions agree and its rule bbox contains the glyph
+// bbox; the ruled bbox and column boundaries then replace the glyph-derived
+// ones.
+func attachRuledTableGeometry(tables []structTableOut, ruled []*assemble.Table, pageH float64) {
+	for i := range tables {
+		st := &tables[i]
+		rows, cols := len(st.td.Cells), st.td.Cols
+		var best *assemble.Table
+		bestArea := math.Inf(1)
+		for _, tb := range ruled {
+			if len(tb.Cells) != rows || len(tb.RowY) != rows+1 || len(tb.ColX) != cols+1 {
+				continue
+			}
+			rect := ruledTableRect(tb, pageH)
+			if rectOverlapFrac(st.bbox, rect) < 0.9 {
+				continue
+			}
+			if area := (rect.X1 - rect.X0) * (rect.Y1 - rect.Y0); area < bestArea {
+				best, bestArea = tb, area
+			}
+		}
+		if best == nil {
+			continue
+		}
+		st.bbox = ruledTableRect(best, pageH)
+		st.rowY = append([]float64(nil), best.RowY...)
+		st.colX = append([]float64(nil), best.ColX...)
+		st.td.ColX = append([]float64(nil), best.ColX...)
+	}
+}
+
+// ruledTableRect converts a ruled table's user-space bbox to page-local
+// top-left coordinates.
+func ruledTableRect(tb *assemble.Table, pageH float64) Rect {
+	return Rect{X0: tb.X0, Y0: pageH - tb.Y1, X1: tb.X1, Y1: pageH - tb.Y0}
+}
+
+// rectOverlapFrac returns the fraction of a covered by b.
+func rectOverlapFrac(a, b Rect) float64 {
+	area := (a.X1 - a.X0) * (a.Y1 - a.Y0)
+	if area <= 0 {
+		return 0
+	}
+	w := math.Min(a.X1, b.X1) - math.Max(a.X0, b.X0)
+	h := math.Min(a.Y1, b.Y1) - math.Max(a.Y0, b.Y0)
+	if w <= 0 || h <= 0 {
+		return 0
+	}
+	return w * h / area
 }
 
 // structTableGrid builds the grid for one structure-tree table. It first
@@ -619,6 +725,7 @@ func stripSpacerCols(td *TableData) {
 
 // table projects a ruled table: grid text is filled in order with coordinates flipped to top-left origin.
 func (p *pdfProjector) table(tb *assemble.Table, media []mediaNode) {
+	p.resetList()
 	td := tableData(tb.Cells)
 	td.ColX = append([]float64(nil), tb.ColX...)
 	attachCellMedia(td, tb, media, p.curPage.Height)
@@ -736,6 +843,7 @@ func holderCell(cells [][]assemble.TableCell, r, c int) (int, int) {
 // so readable image descriptions (common in Word/Acrobat exports) enter the
 // text layer for RAG retrieval.
 func (p *pdfProjector) altText(text string, pageNum int, bbox *Rect) {
+	p.resetList()
 	if strings.TrimSpace(text) == "" {
 		return
 	}
@@ -754,23 +862,28 @@ func (p *pdfProjector) altText(text string, pageNum int, bbox *Rect) {
 }
 
 // dataTable projects a structure-tree table: the grid already contains spans
-// and header flags, and the bbox is accumulated from cell glyphs (used by
-// callers in page order). owner carries the source Table identity so
+// and header flags, and the bbox comes from cell glyphs (or from the matching
+// ruled grid when visibly ruled). owner carries the source Table identity so
 // cross-page segments merge unambiguously.
-func (p *pdfProjector) dataTable(td *TableData, bbox Rect, owner int) {
+func (p *pdfProjector) dataTable(st structTableOut) {
+	p.resetList()
 	id := p.doc.NewNode()
 	n := p.doc.Node(id)
 	n.Layer = LayerBody
 	n.Type = LabelTable
-	n.Table = td
+	n.Table = st.td
+	bbox := st.bbox
 	n.Prov = []Provenance{{Page: p.pageNum, BBox: &bbox}}
-	n.structTableOwner = owner
+	n.structTableOwner = st.owner
+	if p.dbg != nil && len(st.colX) >= 2 && len(st.rowY) >= 2 {
+		p.dbg.addTableGrid(p.pageNum, bbox, st.rowY, st.colX, p.curPage.Height, len(st.td.Cells), st.td.Cols)
+	}
 	p.doc.AddChild(p.doc.Root, id)
 }
 
 // body projects a body line.
 func (p *pdfProjector) body(text string, ln assemble.Line) {
-	p.list, p.listOrdered = 0, false
+	p.resetList()
 	if strings.TrimSpace(text) == "" {
 		return
 	}

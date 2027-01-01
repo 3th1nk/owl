@@ -199,7 +199,8 @@ owl upgrade                                  # 自更新到最新 GitHub release
 `-ocr`、`-layout-model-dir`、`-formula-model-dir`、`-ocr-rec-model-dir`、
 `-ocr-rec-model-root`（按页面/行自动路由多语种识别模型包）、
 `-render-dpi`、`-pages`、`-password`、`-entry`（按 ID 或路径选择归档条目）、
-`-recurse-depth`（附件递归深度）、`-media-dir`、`-pdf-font`、`-deskew`、
+`-recurse-depth`（附件递归深度）、`-media-dir`、`-pdf-font`、
+`-pdf-repeat-table-headers`（PDF reflow 跨页重复表头，默认开启）、`-deskew`、
 `-gfm-tables`（Markdown 简单表格输出 GFM 管道表）、`-region page:x0,y0,x1,y1`
 （pt,左上原点;只导出与该页面区域相交的内容）、`-chunk-budget` 与 `-chunk-overlap`（`-format chunks` 的检索片段预算与回看重叠;
 每块自带标题路径与源溯源,表格渲染为 GFM,`owl.SectionText` 可把命中块扩展回整节）。`-format info` 不解析正文,

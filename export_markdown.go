@@ -15,7 +15,7 @@ func Markdown(doc *Document, opts ...Option) string {
 		opt(&o)
 	}
 	var b strings.Builder
-	exportNode(doc, doc.Root, &b, map[NodeID]int{}, o.gfmTables, nil)
+	exportNode(doc, doc.Root, &b, map[listCounterKey]int{}, o.gfmTables, nil)
 	return b.String()
 }
 
@@ -42,7 +42,7 @@ func MarkdownMapped(doc *Document, opts ...Option) (string, []MarkdownSpan) {
 	}
 	var b strings.Builder
 	var spans []MarkdownSpan
-	exportNode(doc, doc.Root, &b, map[NodeID]int{}, o.gfmTables, &spans)
+	exportNode(doc, doc.Root, &b, map[listCounterKey]int{}, o.gfmTables, &spans)
 	return b.String(), spans
 }
 
@@ -50,7 +50,7 @@ func MarkdownMapped(doc *Document, opts ...Option) (string, []MarkdownSpan) {
 // items emitted per ordered-list container; gfmTables selects the plain pipe
 // table form over HTML-in-Markdown; spans (when non-nil) records the output
 // range of every node's own content.
-func exportNode(doc *Document, id NodeID, b *strings.Builder, listCounter map[NodeID]int, gfmTables bool, spans *[]MarkdownSpan) {
+func exportNode(doc *Document, id NodeID, b *strings.Builder, listCounter map[listCounterKey]int, gfmTables bool, spans *[]MarkdownSpan) {
 	n := doc.Node(id)
 	if n == nil {
 		return
@@ -64,29 +64,32 @@ func exportNode(doc *Document, id NodeID, b *strings.Builder, listCounter map[No
 	start := b.Len()
 	switch n.Type {
 	case LabelTitle, LabelSectionHeader:
-		b.WriteString("\n" + strings.Repeat("#", maxInt(n.Level, 1)) + " " + n.Text + "\n")
+		b.WriteString("\n" + strings.Repeat("#", maxInt(n.Level, 1)) + " " + mdLink(n.Text, n.Links) + "\n")
 	case LabelText:
 		if n.Text != "" {
-			b.WriteString("\n" + n.Text + "\n")
+			b.WriteString("\n" + mdLink(n.Text, n.Links) + "\n")
 		}
 	case LabelListItem:
 		// Items with a real numbering marker (DOCX numbering restored) prefer
 		// it; synthetic counting is only used for ordered containers without
-		// markers (PDF path).
+		// markers (PDF path). Nesting depth indents wrapped list markers.
+		level := listItemLevel(doc, n)
+		indent := strings.Repeat("    ", level)
+		text := mdLink(n.Text, n.Links)
 		if marker, _ := n.Attrs["docx.marker"].(string); marker != "" {
-			b.WriteString("\n" + marker + " " + n.Text + "\n")
+			b.WriteString("\n" + indent + marker + " " + text + "\n")
 			break
 		}
 		parent := doc.Node(n.Parent)
 		if parent != nil && parent.Group != nil && parent.Group.Kind == GroupList {
 			if ordered, _ := parent.Attrs["md.ordered"].(bool); ordered {
-				listCounter[parent.ID]++
-				b.WriteString("\n" + fmt.Sprintf("%d.", listCounter[parent.ID]) + " " + n.Text + "\n")
+				num := nextOrderedListNumber(listCounter, parent.ID, level)
+				b.WriteString("\n" + indent + fmt.Sprintf("%d.", num) + " " + text + "\n")
 			} else {
-				b.WriteString("\n- " + n.Text + "\n")
+				b.WriteString("\n" + indent + "- " + text + "\n")
 			}
 		} else {
-			b.WriteString("\n- " + n.Text + "\n")
+			b.WriteString("\n" + indent + "- " + text + "\n")
 		}
 	case LabelCode:
 		lang, _ := n.Attrs["md.lang"].(string)
@@ -122,6 +125,27 @@ func exportNode(doc *Document, id NodeID, b *strings.Builder, listCounter map[No
 	for _, c := range n.Children {
 		exportNode(doc, c, b, listCounter, gfmTables, spans)
 	}
+}
+
+// mdLink wraps text as a Markdown link when the node carries one target;
+// brackets in the label and spaces/parens in the destination are escaped.
+func mdLink(text string, links []string) string {
+	if len(links) != 1 || links[0] == "" {
+		return text
+	}
+	label := strings.NewReplacer(
+		`\`, `\\`,
+		`[`, `\[`,
+		`]`, `\]`,
+		`*`, `\*`,
+		`_`, `\_`,
+		"`", "\\`",
+	).Replace(text)
+	url := links[0]
+	if strings.ContainsAny(url, " \t\r\n()<>") {
+		url = "<" + strings.NewReplacer("<", "%3C", ">", "%3E", "\r", "%0D", "\n", "%0A").Replace(url) + ">"
+	}
+	return "[" + label + "](" + url + ")"
 }
 
 // gfmPlainTable reports whether a table can round-trip through the GFM pipe

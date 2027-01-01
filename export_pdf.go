@@ -396,6 +396,7 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 			return true
 		})
 		// Render content streams page by page.
+		listCounters := map[listCounterKey]int{}
 		for pi := range pp {
 			pageH := pp[pi].h
 			fallbackY := 60.0
@@ -441,7 +442,7 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 							tableEl := tb.push("Table")
 							top := bb.Y0
 							for r := 0; r < tl.rows; r++ {
-								drawPDFTableRow(&pp[pi].content, pageH, bb.X0, top, tl, r, rc, tb, tableEl, pi)
+								drawPDFTableRow(&pp[pi].content, pageH, bb.X0, top, tl, r, rc, tb, tableEl, pi, nil, 0)
 								top += tl.rowH[r]
 							}
 							tb.pop()
@@ -452,6 +453,10 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 				text := n.Text
 				if n.Type == LabelTable {
 					text = pdfTableText(n)
+				} else if n.Type == LabelListItem {
+					if marker := pdfListMarker(doc, n, listCounters); marker != "" {
+						text = marker + " " + text
+					}
 				}
 				if text == "" {
 					continue
@@ -469,7 +474,7 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 						size = 14
 					}
 					x = bb.X0
-					y = pageH - bb.Y1 + 0.8*h // baseline (mirror of prov construction)
+					y = pageH - bb.Y1 + 0.3*(h/1.1) // baseline (mirror of prov construction)
 					if y < 8 {
 						y = 8
 					}
@@ -496,6 +501,7 @@ func PDF(doc *Document, w io.Writer, opts ...Option) error {
 		}
 	} else {
 		rf := newPDFReflow(doc, rc, pages[0].Width, pages[0].Height, imgName, imgSize, tb)
+		rf.repeatTableHeaders = !o.noPDFRepeatHeaders
 		rf.layout()
 		pp = rf.pages
 		outlines = append(outlines, rf.outlines...)
@@ -601,6 +607,25 @@ func (c *pdfRunCtx) placeLine(b *strings.Builder, text string, bold bool, size, 
 		}
 		c.placeText(b, line, res, lat, size, x, cur, bold)
 	}
+}
+
+// pdfListMarker returns the target-format marker for a list item on the
+// geometry path: PDF-derived list items carry marker-free text, so the marker
+// is synthesized from the container's ordering and the item's nesting level.
+func pdfListMarker(doc *Document, n *Node, counters map[listCounterKey]int) string {
+	if m, _ := n.Attrs["docx.marker"].(string); m != "" {
+		return m
+	}
+	parent := doc.Node(n.Parent)
+	if parent == nil || parent.Group == nil || parent.Group.Kind != GroupList {
+		return ""
+	}
+	level := listItemLevel(doc, n)
+	if ordered, _ := parent.Attrs["md.ordered"].(bool); ordered {
+		return strconv.Itoa(nextOrderedListNumber(counters, parent.ID, level)) + "."
+	}
+	bullets := [...]string{"•", "–", "·"}
+	return bullets[level%len(bullets)]
 }
 
 // pdfTableText degrades a table to row text (in-cell newlines become spaces,

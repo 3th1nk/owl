@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"math"
 	"testing"
 )
 
@@ -97,7 +98,7 @@ func TestParsePDFOCRScanPage(t *testing.T) {
 	if bb.X0 != 100 || bb.X1 != 300 {
 		t.Errorf("BBox horizontal mismatch: %v", bb)
 	}
-	if bb.Y0 != 70 || bb.Y1 != 180 { // Y=100, Size=100 -> [Y-30, Y+80]
+	if math.Abs(bb.Y0-45) > 0.5 || math.Abs(bb.Y1-155) > 0.5 { // Y=100, Size=100 -> centered 1.1em box [Y-55, Y+55]
 		t.Errorf("BBox vertical mismatch: %v", bb)
 	}
 }

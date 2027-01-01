@@ -153,6 +153,7 @@ type pdfPageScratch struct {
 	pageNum         int
 	size            Page
 	tables          []*assemble.Table
+	ruleGeom        []*assemble.Table // ruled grids under structure-tree tables (geometry only)
 	markGlyphs      map[int64][]interpret.Glyph
 	annotTexts      []string
 	ocrLines        []assemble.Line
@@ -462,6 +463,7 @@ func (p *pdfParseCtx) runPage(ctx context.Context, doc *Document, pi int, pg *pd
 	}
 	// Structure-tree table lines are claimed first (>= half coverage): excluded from ruled-table detection and text flow.
 	var unclaimed []assemble.Line
+	structLines := false
 	if p.tableMarks != nil {
 		for _, ln := range lines {
 			total, claimed := 0, 0
@@ -472,6 +474,7 @@ func (p *pdfParseCtx) runPage(ctx context.Context, doc *Document, pi int, pg *pd
 				}
 			}
 			if total > 0 && claimed*2 >= total {
+				structLines = true
 				continue
 			}
 			unclaimed = append(unclaimed, ln)
@@ -494,6 +497,13 @@ func (p *pdfParseCtx) runPage(ctx context.Context, doc *Document, pi int, pg *pd
 	}
 	var consumed map[int]bool
 	pg.tables, consumed = assemble.DetectTables(paths, glyphs, detect, w, h)
+	if structLines {
+		// The structure-tree pass claimed this table's lines, so ruled detection
+		// above saw none inside its cells. Run a geometry-only pass with all
+		// lines to recover the rule grid for the same table (projection uses the
+		// structure semantics; this supplies the real bbox and column grid).
+		pg.ruleGeom, _ = assemble.DetectTables(paths, glyphs, lines, w, h)
+	}
 	if detectIdx != nil {
 		mapped := make(map[int]bool, len(unclaimed))
 		for i, c := range consumed {
@@ -608,7 +618,7 @@ func projectPDFPageClassified(proj *pdfProjector, pageNum int, size Page, pg *pd
 	proj.pageNum = pageNum
 	proj.curPage = size
 	proj.lineNum = 0
-	proj.list = 0 // list container breaks at page boundaries
+	proj.resetList() // list container breaks at page boundaries
 	// Reading order across a page's tables: ruled tables arrive sorted
 	// top-down from DetectTables, but borderless stream tables are appended
 	// afterwards; restore the top-down order for interleaving.
@@ -630,7 +640,7 @@ func projectPDFPageClassified(proj *pdfProjector, pageNum int, size Page, pg *pd
 			ti++
 		}
 		for sti < len(structTables) && structTables[sti].bbox.Y0 <= lineTop {
-			proj.dataTable(structTables[sti].td, structTables[sti].bbox, structTables[sti].owner)
+			proj.dataTable(structTables[sti])
 			sti++
 		}
 		for ai < len(altNodes) && altNodes[ai].bbox != nil && altNodes[ai].bbox.Y0 <= lineTop {
@@ -659,7 +669,7 @@ func projectPDFPageClassified(proj *pdfProjector, pageNum int, size Page, pg *pd
 		proj.table(tb[ti], mediaNodes) // tables whose top edge is below the last line
 	}
 	for ; sti < len(structTables); sti++ {
-		proj.dataTable(structTables[sti].td, structTables[sti].bbox, structTables[sti].owner)
+		proj.dataTable(structTables[sti])
 	}
 	// Picture node tail fallback (images whose top edge is below the last line).
 	for ; mi < len(mediaNodes); mi++ {

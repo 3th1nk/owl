@@ -125,6 +125,15 @@ func TestEPUBStructure(t *testing.T) {
 			t.Errorf("opf missing %q", want)
 		}
 	}
+	css := string(mustZipFile(zr, "OEBPS/styles.css"))
+	for _, want := range []string{
+		"td, th { border: 1px solid #999; padding: 2pt 6pt; text-align: left; vertical-align: top; }",
+		"th { background: #f2f2f2; }",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("styles.css missing %q", want)
+		}
+	}
 	content := string(mustZipFile(zr, "OEBPS/content.xhtml"))
 	for _, want := range []string{
 		`<h1 id="h-1">`, `<li>Step A</li>`, `<td>A</td>`,

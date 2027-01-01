@@ -229,6 +229,9 @@ func (s *pdfStreamer) projectPage(ctx context.Context, pi int, pg *pdfPageScratc
 	var structTables []structTableOut
 	if len(s.state.structTables) > 0 {
 		structTables = buildStructTablesPage(pg.markGlyphs, s.state.structTables, pg.size, pg.pageNum)
+		if len(pg.ruleGeom) > 0 {
+			attachRuledTableGeometry(structTables, pg.ruleGeom, pg.size.Height)
+		}
 	}
 	alts := s.altNodes(pg.pageNum, pg.size)
 	var mediaNodes []mediaNode

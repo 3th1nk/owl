@@ -170,7 +170,7 @@ func TestDOCXNumbering(t *testing.T) {
 		}
 	}
 	md := Markdown(doc)
-	for _, want := range []string{"# 1. General", "\n1. Download\n", "\na) Checksum\n", "\nb) Signature\n", "\n2. Install\n", "\n- Key points\n"} {
+	for _, want := range []string{"# 1. General", "\n1. Download\n", "\n    a) Checksum\n", "\n    b) Signature\n", "\n2. Install\n", "\n- Key points\n"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("Markdown missing %q:\n%s", want, md)
 		}

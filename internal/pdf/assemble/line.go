@@ -26,7 +26,8 @@ const (
 type Line struct {
 	Text                  string
 	X0, X1                float64 // horizontal extent of the line (user space, origin bottom-left)
-	Y                     float64 // line baseline center
+	Y                     float64 // line baseline (user space); vertical line-box center when CenterY is set
+	CenterY               bool    // Y is the OCR line box center rather than a glyph baseline
 	Size                  float64 // max font size within the line
 	Page                  int     // page number, 1-based
 	PageWidth, PageHeight float64

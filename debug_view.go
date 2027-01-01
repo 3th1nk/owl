@@ -17,8 +17,9 @@ import (
 
 // debugTableGrid is one recognized table's geometry in display pt (top-left
 // origin, y down), captured at projection time for the debug view. Grids
-// exist for ruled/stream/OCR table detection; structure-tree tables carry
-// only their bounding box.
+// exist for ruled/stream/OCR table detection and for visibly ruled
+// structure-tree tables; unruled structure-tree tables carry only their
+// bounding box.
 type debugTableGrid struct {
 	page       int
 	rect       Rect

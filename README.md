@@ -219,8 +219,9 @@ Useful flags: `-format text|md|html|epub|docx|xlsx|pdf|content_list|json|json-sl
 `-ocr`, `-layout-model-dir`, `-formula-model-dir`, `-ocr-rec-model-dir`,
 `-ocr-rec-model-root` (automatic per-page/per-line script routing across language packs),
 `-render-dpi`, `-pages`, `-password`, `-entry` (archive entry by ID or path),
-`-recurse-depth` (attachment recursion depth), `-media-dir`, `-pdf-font`, `-deskew`,
-`-gfm-tables` (Markdown simple tables as GFM pipe tables), `-region
+`-recurse-depth` (attachment recursion depth), `-media-dir`, `-pdf-font`,
+`-pdf-repeat-table-headers` (PDF reflow repeats table header rows on continuation pages; default on),
+`-deskew`, `-gfm-tables` (Markdown simple tables as GFM pipe tables), `-region
 page:x0,y0,x1,y1` (pt, top-left origin; export only the content intersecting
 that page region), `-chunk-budget` and `-chunk-overlap` (retrieval passage
 size and trailing overlap for `-format chunks`; heading paths and source

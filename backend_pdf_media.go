@@ -184,6 +184,7 @@ func (s mediaNodeSlice) Swap(i, j int)      { s[i], s[j] = s[j], s[i] }
 // picture projects a picture node (Media already extracted and stored; caption
 // text was recorded into pdf.caption by associateCaptions).
 func (p *pdfProjector) picture(mn mediaNode) {
+	p.resetList()
 	id := p.doc.NewNode()
 	n := p.doc.Node(id)
 	n.Layer = LayerBody

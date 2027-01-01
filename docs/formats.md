@@ -91,18 +91,18 @@ Common contract:
 
 | Export | Notes |
 |---|---|
-| `Markdown(doc)` | Headings, lists, tables as HTML-in-Markdown (spans and nested tables preserved), formulas, images; `<br/>` for line breaks inside cells. `WithGFMTables` opts plain tables (no spans/nested tables) into GFM pipe tables; complex tables keep HTML |
+| `Markdown(doc)` | Headings, lists, tables as HTML-in-Markdown (spans and nested tables preserved), formulas, images, single-target links (escaped labels / angle-bracket destinations when needed); `<br/>` for line breaks inside cells. `WithGFMTables` opts plain tables (no spans/nested tables) into GFM pipe tables; complex tables keep HTML |
 | `MarkdownMapped(doc)` | The same Markdown projection plus per-block source mapping: byte-offset spans in output order, each carrying its IR node and provenance (`md[span.Start:span.End]` renders the block; `span.Prov` gives the originating locations — a paragraph merged across two PDF pages carries both page rectangles). Byte offsets are Go string indices |
-| `HTML(doc)` | Semantic HTML document, `<thead>`/`<th>` table semantics, MathML formulas |
+| `HTML(doc)` | Semantic HTML document, `<thead>`/`<th>` table semantics, MathML formulas, single-target links, default CSS for tables/code/formulas/images |
 | `Text(doc)` | Plain-text projection |
 | `ContentList(doc)` | MinerU-compatible block-level JSON (`type` + `bbox`, captions, image paths) |
 | `JSONL(doc, w)` | The ContentList projection as newline-delimited JSON, one block per line, for streaming consumers |
 | `Tables(doc)` / `CSVTable` / `TSVTable` | Tables in document order; CSV with RFC 4180 quoting, TSV with tab/newline folding; cell text kept verbatim, span-covered grid slots become empty cells |
 | `MarshalJSON(doc)` / `UnmarshalJSON` | Full IR JSON, round-trippable |
-| `DOCX(doc, w)` | Content-faithful DOCX: styles, numbering, tables (spans/header rows/nested), inline images, formulas as native OMML, page breaks |
+| `DOCX(doc, w)` | Content-faithful DOCX: styles, numbering, tables (spans/header rows/nested, header shading), inline images, formulas as native OMML, hyperlinks (internal `#fragment` links export as `w:anchor` with Word-valid heading bookmarks), page breaks |
 | `XLSX(doc, w)` | Tables as one sheet each: cell text verbatim as inline strings, span merges, wrapText for multi-line cells, no other styling; images anchored to their cells (`Cell.Media`, filled by the ruled PDF table path) embed as oneCellAnchor drawings at natural pixel size; errors on a table-less document |
-| `EPUB(doc, w)` | Valid EPUB 3 container: navigation from top-level headings, CSS, embedded media, deterministic output |
-| `PDF(doc, w)` | Layout-preserving placement when the document has page geometry, otherwise automatic reflow pagination with each deck slide (PPTX/ODP/PPT) starting a fresh page; real ruled tables, images (JPEG passthrough with native color space, PNG with alpha via SMask), embedded CJK subset font (`WithPDFFont`, optional bold variant `WithPDFFontBold`), hierarchical bookmarks from heading levels, URI link annotations, paragraph and table-cell alignment rendering in reflow, Tagged PDF structure tree (headings/tables/lists/figures with Alt text, ParentTree + MarkedContent MCIDs), compressed content streams |
+| `EPUB(doc, w)` | Valid EPUB 3 container: navigation from top-level headings, CSS (tables/code/formulas/images), hyperlinks, embedded media, deterministic output |
+| `PDF(doc, w)` | Layout-preserving placement when the document has page geometry, otherwise automatic reflow pagination with each deck slide (PPTX/ODP/PPT) starting a fresh page; real ruled tables (header rows repeat across page breaks in reflow; `WithPDFRepeatTableHeaders(false)` disables), images (JPEG passthrough with native color space, PNG with alpha via SMask), embedded CJK subset font (`WithPDFFont`, optional bold variant `WithPDFFontBold`), hierarchical bookmarks from heading levels, URI link annotations, paragraph and table-cell alignment rendering in reflow, Tagged PDF structure tree (headings/tables/lists/figures with Alt text, ParentTree + MarkedContent MCIDs), compressed content streams |
 | `RenderPage(ctx, data, page)` | PDF page to `*image.RGBA` plus page width/height in pt and rotation |
 | `DebugView(ctx, data, w)` | Offline self-contained HTML debug view (PDF input): rendered page bitmaps overlaid with body-block boundaries numbered in reading order, recognized table grids, caption associations and per-page parse diagnostics; images embedded as data URLs, no JavaScript |
 | `Region(doc, page, rect)` | Filters a parsed document to the nodes intersecting one page region — the same page-local pt coordinates (top-left origin) as provenance and the debug view. Crop semantics: overlapping nodes are kept whole (no mid-node clipping); export-hidden layers dropped; returns a new document |
@@ -148,5 +148,11 @@ DOCX, XLSX and PDF exports are read through `WithMediaSource` (default: from dis
   `WithPDFFont`; without it exporting non-Latin text fails fast. An optional bold
   variant can be injected via `WithPDFFontBold`; without it bold CJK falls back to
   the regular font.
+- **PDF reflow repeated table headers.** When a table splits across pages, its
+  header rows repeat on continuation pages by default. The repeated content
+  reuses the original TH structure marks (the tagged tree keeps one header row
+  while the content stream draws it on each page), so strict PDF/UA validators
+  may report a content-item/structure mismatch; `WithPDFRepeatTableHeaders(false)`
+  disables repetition.
 - **No Office layout engine.** Exporters preserve content and structure, not the exact
   pixel layout of the source application.

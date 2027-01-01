@@ -15,6 +15,16 @@ func HTML(doc *Document) string {
 	if title := firstTitle(doc); title != "" {
 		b.WriteString("<title>" + escapeHTML(title) + "</title>\n")
 	}
+	b.WriteString(`<style>
+table { border-collapse: collapse; margin: 1em 0; }
+th, td { border: 1px solid #999; padding: 4px 8px; text-align: left; vertical-align: top; }
+th { background: #f2f2f2; }
+pre { background: #f6f8fa; border: 1px solid #dddddd; padding: 8px 10px; overflow: auto; }
+code { font-family: monospace; }
+p.formula { text-align: center; margin: 1em 0; }
+img { max-width: 100%; height: auto; }
+</style>
+`)
 	b.WriteString("</head>\n<body>\n")
 	htmlNode(doc, doc.Root, &b)
 	b.WriteString("</body>\n</html>\n")
@@ -64,16 +74,16 @@ func htmlNode(doc *Document, id NodeID, b *strings.Builder) {
 			lvl = 6
 		}
 		t := fmt.Sprint(lvl)
-		b.WriteString("<h" + t + nodeAlignAttr(n) + ">" + escapeHTML(n.Text) + "</h" + t + ">\n")
+		b.WriteString("<h" + t + nodeAlignAttr(n) + ">" + htmlLink(n.Text, n.Links) + "</h" + t + ">\n")
 	case LabelText, LabelUnknown:
 		if n.Text != "" {
-			b.WriteString("<p" + nodeAlignAttr(n) + ">" + escapeHTML(n.Text) + "</p>\n")
+			b.WriteString("<p" + nodeAlignAttr(n) + ">" + htmlLink(n.Text, n.Links) + "</p>\n")
 		}
 	case LabelListItem:
 		// Items inside a list container are emitted by the container; stray items fall back to paragraphs.
 		if parent := doc.Node(n.Parent); parent == nil || parent.Group == nil || parent.Group.Kind != GroupList {
 			if n.Text != "" {
-				b.WriteString("<p" + nodeAlignAttr(n) + ">" + escapeHTML(n.Text) + "</p>\n")
+				b.WriteString("<p" + nodeAlignAttr(n) + ">" + htmlLink(n.Text, n.Links) + "</p>\n")
 			}
 		}
 	case LabelCode:
@@ -101,28 +111,16 @@ func htmlNode(doc *Document, id NodeID, b *strings.Builder) {
 		}
 	case LabelGroup:
 		if n.Group != nil && n.Group.Kind == GroupList {
-			tag := "ul"
-			if ordered, _ := n.Attrs["md.ordered"].(bool); ordered {
-				tag = "ol"
-			}
-			b.WriteString("<" + tag + ">\n")
-			for _, c := range n.Children {
-				cn := doc.Node(c)
-				if cn == nil || (cn.Text == "" && len(cn.Children) == 0) {
-					continue
-				}
-				text := cn.Text
-				// Items with a real numbering marker (DOCX numbering restored) merge it into the content.
-				if marker, _ := cn.Attrs["docx.marker"].(string); marker != "" {
-					text = marker + " " + text
-				}
-				b.WriteString("<li>" + escapeHTML(text))
-				for _, gc := range cn.Children {
-					htmlNode(doc, gc, b) // nested lists and other child structures recurse inside li
-				}
-				b.WriteString("</li>\n")
-			}
-			b.WriteString("</" + tag + ">\n")
+			ordered, _ := n.Attrs["md.ordered"].(bool)
+			writeListHTML(doc, b, n.Children, ordered,
+				func(cn *Node, b *strings.Builder) {
+					b.WriteString(listItemHTMLText(cn))
+				},
+				func(cn *Node, b *strings.Builder) {
+					for _, gc := range cn.Children {
+						htmlNode(doc, gc, b) // nested lists and other child structures recurse inside li
+					}
+				})
 			return // list items already consumed
 		}
 	}
@@ -212,7 +210,7 @@ func tableHTML(td *TableData) string {
 						attrs += ` style="text-align: ` + v + `"`
 					}
 				}
-				b.WriteString("<" + tag + attrs + ">" + cellHTMLText(cell.Text))
+				b.WriteString("<" + tag + attrs + ">" + cellHTMLTextLinks(cell.Text, cell.Links))
 				for _, nt := range cell.NestedTables { // true nesting: child table inside a cell (same shape as docling)
 					b.WriteString("\n" + tableHTML(nt))
 				}
@@ -235,6 +233,125 @@ func tableHTML(td *TableData) string {
 	return b.String()
 }
 
+// listItemLevel returns a list item's nesting depth: structural GroupList
+// nesting minus the container level, elevated by flat-backend level attrs
+// (pdf.level, docx.level, doc.level, pptx.level). This is the single depth
+// source for every exporter.
+func listItemLevel(doc *Document, n *Node) int {
+	depth := 0
+	for pid := n.Parent; pid != 0 && pid != doc.Root; {
+		p := doc.Node(pid)
+		if p == nil || p.Parent == pid {
+			break
+		}
+		if p.Type == LabelGroup && p.Group != nil && p.Group.Kind == GroupList {
+			depth++
+		}
+		pid = p.Parent
+	}
+	if depth > 0 {
+		depth--
+	}
+	for _, key := range []string{"pdf.level", "docx.level", "doc.level", "pptx.level"} {
+		if lv, ok := n.Attrs[key].(int); ok && lv > depth {
+			depth = lv
+		}
+	}
+	if depth < 0 {
+		return 0
+	}
+	return depth
+}
+
+// listCounterKey identifies one ordered list slot: a container plus a nesting
+// level, so flat-level lists number each level independently.
+type listCounterKey struct {
+	container NodeID
+	level     int
+}
+
+// nextOrderedListNumber advances the ordered counter for (container, level)
+// and resets deeper levels so a new parent item restarts nested sublists.
+func nextOrderedListNumber(counters map[listCounterKey]int, container NodeID, level int) int {
+	for k := range counters {
+		if k.container == container && k.level > level {
+			delete(counters, k)
+		}
+	}
+	key := listCounterKey{container: container, level: level}
+	counters[key]++
+	return counters[key]
+}
+
+// listItemHTMLText renders one list item's text (link + restored numbering
+// marker) as HTML.
+func listItemHTMLText(cn *Node) string {
+	text := htmlLink(cn.Text, cn.Links)
+	// Items with a real numbering marker (DOCX numbering restored) merge it into the content.
+	if marker, _ := cn.Attrs["docx.marker"].(string); marker != "" {
+		text = marker + " " + text
+	}
+	return text
+}
+
+// writeListHTML renders a list container's direct children, nesting items by
+// listItemLevel so both structural nested lists and flat level attributes
+// (DOCX/PPTX/DOC/PDF) produce nested <ul>/<ol> markup.
+func writeListHTML(doc *Document, b *strings.Builder, children []NodeID, ordered bool,
+	writeItem func(cn *Node, b *strings.Builder),
+	writeChildren func(cn *Node, b *strings.Builder)) {
+	type listEntry struct {
+		cn    *Node
+		level int
+	}
+	var entries []listEntry
+	base, prev := -1, -1
+	for _, c := range children {
+		cn := doc.Node(c)
+		if cn == nil || (cn.Text == "" && len(cn.Children) == 0) {
+			continue
+		}
+		lv := listItemLevel(doc, cn)
+		if base < 0 {
+			base = lv
+		}
+		rel := lv - base
+		if rel < 0 {
+			rel = 0
+		}
+		if prev >= 0 && rel > prev+1 {
+			rel = prev + 1
+		}
+		entries = append(entries, listEntry{cn: cn, level: rel})
+		prev = rel
+	}
+	tag := "ul"
+	if ordered {
+		tag = "ol"
+	}
+	var writeLevel func(idx, level int) int
+	writeLevel = func(idx, level int) int {
+		b.WriteString("<" + tag + ">\n")
+		for idx < len(entries) {
+			e := entries[idx]
+			if e.level < level {
+				break
+			}
+			b.WriteString("<li>")
+			writeItem(e.cn, b)
+			writeChildren(e.cn, b)
+			idx++
+			if idx < len(entries) && entries[idx].level > level {
+				idx = writeLevel(idx, level+1)
+			}
+			b.WriteString("</li>\n")
+		}
+		b.WriteString("</" + tag + ">\n")
+		return idx
+	}
+	writeLevel(0, 0)
+}
+
 // rowHasHeader reports whether a row contains a header cell.
 func rowHasHeader(row []Cell) bool {
 	for _, c := range row {
@@ -248,6 +365,23 @@ func rowHasHeader(row []Cell) bool {
 // cellHTMLText escapes cell text and renders in-cell newlines as <br/>.
 func cellHTMLText(s string) string {
 	return strings.ReplaceAll(escapeHTML(s), "\n", "<br/>")
+}
+
+// htmlLink returns escaped text wrapped in an anchor when the node carries a
+// single link target (multi-target nodes stay plain text, matching PDF).
+func htmlLink(text string, links []string) string {
+	if len(links) == 1 && links[0] != "" {
+		return `<a href="` + escapeHTML(links[0]) + `">` + escapeHTML(text) + `</a>`
+	}
+	return escapeHTML(text)
+}
+
+// cellHTMLTextLinks renders cell text with an optional single link target.
+func cellHTMLTextLinks(text string, links []string) string {
+	if len(links) == 1 && links[0] != "" {
+		return `<a href="` + escapeHTML(links[0]) + `">` + cellHTMLText(text) + `</a>`
+	}
+	return cellHTMLText(text)
 }
 
 var htmlEscaper = strings.NewReplacer(

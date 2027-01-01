@@ -375,6 +375,7 @@ func ocrLinesToAssembly(ols []OCRLine, pw, ph float64, iw, ih int, page int) ([]
 			X0:        x0 * sx,
 			X1:        x1 * sx,
 			Y:         ph - (y0+y1)/2*sy,
+			CenterY:   true,
 			Size:      size,
 			Page:      page,
 			PageWidth: pw, PageHeight: ph,
@@ -390,6 +391,7 @@ func ocrLinesToAssembly(ols []OCRLine, pw, ph float64, iw, ih int, page int) ([]
 // classes become LabelTitle (doc_title L1 / paragraph_title L2), and the rest
 // are body text.
 func (p *pdfProjector) ocrLine(ln assemble.Line, class string) {
+	p.resetList()
 	id := p.doc.NewNode()
 	n := p.doc.Node(id)
 	n.Layer = LayerBody
@@ -1255,6 +1257,7 @@ func implausibleLineText(s string) bool {
 // in image pixel coordinates and converted to user space (Y flipped, top-left
 // origin, matching the BBox convention); LaTeX is stored in Node.Text.
 func (p *pdfProjector) formulaRegion(box [4]float64, latex string, iw, ih int) {
+	p.resetList()
 	page := p.curPage
 	sx, sy := page.Width/float64(iw), page.Height/float64(ih)
 	id := p.doc.NewNode()
