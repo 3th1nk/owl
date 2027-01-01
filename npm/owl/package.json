@@ -1,7 +1,7 @@
 {
   "name": "@3th1nk/owl",
   "version": "0.0.0",
-  "description": "Universal document parsing CLI (pure Go): PDF, DOCX, XLSX, PPTX, ODT, DOC, PPT, XLS, XLSB, OFD and images to IR JSON, Markdown, HTML or content_list; exports EPUB, DOCX and PDF; embedded OCR for scanned documents.",
+  "description": "Universal document parsing CLI (pure Go): PDF, Office/OpenDocument, markup, e-books, mail, archives and images to IR JSON, Markdown, HTML or content_list; exports DOCX, XLSX, EPUB and PDF; embedded OCR for scanned documents.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
