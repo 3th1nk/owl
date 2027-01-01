@@ -5,11 +5,11 @@ go 1.27
 require (
 	github.com/d-fuji/jpeg2000 v0.0.0-20260723165233-0971f6693ff9
 	github.com/dkrisman/gobig2 v0.0.0-20260513123937-51e39052fde6
-	github.com/gomlx/compute v0.1.48
-	github.com/gomlx/compute-cuda v0.1.13
-	github.com/gomlx/go-darwinml v0.1.26
-	github.com/gomlx/gomlx v0.28.56
-	github.com/gomlx/onnx-gomlx v0.5.53
+	github.com/gomlx/compute v0.1.49
+	github.com/gomlx/compute-cuda v0.1.14
+	github.com/gomlx/go-darwinml v0.1.27
+	github.com/gomlx/gomlx v0.28.57
+	github.com/gomlx/onnx-gomlx v0.5.54
 	github.com/mrjoshuak/go-jpeg2000 v1.5.13-0.20260823160216-2948150e9dea
 	github.com/yuin/goldmark v1.8.8
 	golang.org/x/image v0.49.0
@@ -20,7 +20,7 @@ require (
 require (
 	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/go-logr/logr v1.4.3 // indirect
-	github.com/gomlx/compute-onnx v0.1.49 // indirect
+	github.com/gomlx/compute-onnx v0.1.50 // indirect
 	github.com/gomlx/exceptions v0.0.3 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
