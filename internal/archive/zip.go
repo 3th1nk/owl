@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"strings"
 	"time"
@@ -130,13 +131,14 @@ func (r *Reader) ReadEntry(id int, limit int64) (string, []byte, error) {
 	return name, payload, nil
 }
 
-// entryName decodes an entry name: the Unicode Path extra field wins, then
-// the UTF-8 flag, then bytes that are already valid UTF-8 (generators that
-// forget the flag), then GB18030 for legacy East-Asian names (invalid
-// sequences, shown as replacement runes, fall back to CP437). The name is
-// never normalized: duplicates and case stay as recorded.
+// entryName decodes an entry name: the Unicode Path extra field wins (only
+// when it carries the CRC of this name), then the UTF-8 flag, then bytes that
+// are already valid UTF-8 (generators that forget the flag), then GB18030 for
+// legacy East-Asian names (invalid sequences, shown as replacement runes,
+// fall back to CP437). The name is never normalized: duplicates and case stay
+// as recorded.
 func entryName(f *zip.File) string {
-	if name, ok := unicodePathExtra(f.Extra); ok {
+	if name, ok := unicodePathExtra(f.Extra, f.Name); ok {
 		return name
 	}
 	if f.Flags&0x800 != 0 || utf8.ValidString(f.Name) {
@@ -152,8 +154,11 @@ func entryName(f *zip.File) string {
 }
 
 // unicodePathExtra extracts the UTF-8 name from a Unicode Path Extra Field
-// (header 0x7075: version byte, name CRC32, UTF-8 name; APPNOTE 5.8.8.1).
-func unicodePathExtra(extra []byte) (string, bool) {
+// (header 0x7075: version byte, name CRC32, UTF-8 name; APPNOTE 5.8.8.1). The
+// field only applies to the name it accompanies: versions above 1 and a CRC
+// that does not match the header name are ignored, so a stale field cannot
+// override the recorded name.
+func unicodePathExtra(extra []byte, name string) (string, bool) {
 	for len(extra) >= 4 {
 		tag := binary.LittleEndian.Uint16(extra)
 		size := int(binary.LittleEndian.Uint16(extra[2:]))
@@ -161,9 +166,10 @@ func unicodePathExtra(extra []byte) (string, bool) {
 			return "", false
 		}
 		body := extra[4 : 4+size]
-		if tag == 0x7075 && len(body) >= 5 {
-			if name := string(body[5:]); utf8.ValidString(name) {
-				return name, true
+		if tag == 0x7075 && len(body) >= 5 && body[0] <= 1 &&
+			binary.LittleEndian.Uint32(body[1:5]) == crc32.ChecksumIEEE([]byte(name)) {
+			if s := string(body[5:]); utf8.ValidString(s) {
+				return s, true
 			}
 		}
 		extra = extra[4+size:]

@@ -482,7 +482,7 @@ func TestZipEntryNameEncodings(t *testing.T) {
 		// UTF-8 bytes without the flag (forgotten by the generator).
 		{name: utf8Name, data: []byte("hello")},
 		// GBK stored name plus a Unicode Path extra field carrying UTF-8.
-		{name: gbkName, data: []byte("hello"), extra: unicodePathExtraField("合同.txt")},
+		{name: gbkName, data: []byte("hello"), extra: unicodePathExtraField(gbkName, "合同.txt")},
 		// Bytes invalid in GB18030 fall back to CP437 (x/text's CP437 table
 		// maps 0xFF to NBSP).
 		{name: []byte{0xFF, 'x', '.', 't', 'x', 't'}, data: []byte("hello")},
@@ -507,11 +507,12 @@ func TestZipEntryNameEncodings(t *testing.T) {
 	}
 }
 
-// unicodePathExtraField builds a Unicode Path Extra Field (0x7075).
-func unicodePathExtraField(name string) []byte {
+// unicodePathExtraField builds a Unicode Path Extra Field (0x7075) for the
+// stored header name: the CRC32 of that name, then the UTF-8 name.
+func unicodePathExtraField(stored []byte, name string) []byte {
 	body := make([]byte, 5+len(name))
 	body[0] = 1 // version
-	binary.LittleEndian.PutUint32(body[1:], 0)
+	binary.LittleEndian.PutUint32(body[1:], crc32.ChecksumIEEE(stored))
 	copy(body[5:], name)
 	out := make([]byte, 4+len(body))
 	binary.LittleEndian.PutUint16(out[0:], 0x7075)
