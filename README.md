@@ -128,6 +128,8 @@ doc, err := owl.Parse(ctx, src,
 )
 ```
 
+Upgrading from v0.1.0: the engine's direct page, image and layout entry points and the `owl.OCR` / `owl.LayoutEngine` interfaces take a `context.Context` first — `ocr.Engine.RecognizeImage(ctx, img)`, `RecognizePage(ctx, w, h, rgb)`, `RecognizeLayout(ctx, w, h, rgb)`, `RecognizeLayoutPage(ctx, w, h, rgb)`, and the interface methods `RecognizePage(ctx, ...)` / `RecognizeLayoutPage(ctx, ...)`. Pass a context (or `context.Background()`) to cancel long inference; the engine stops between pipeline stages, bounded by one in-flight inference.
+
 ### Render a PDF page to an image
 
 ```go

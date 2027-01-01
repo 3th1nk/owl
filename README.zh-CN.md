@@ -116,6 +116,8 @@ doc, err := owl.Parse(ctx, src,
 )
 ```
 
+从 v0.1.0 升级：引擎的页面、图片与版面识别直调入口以及 `owl.OCR` / `owl.LayoutEngine` 接口改为 `context.Context` 首参——`ocr.Engine.RecognizeImage(ctx, img)`、`RecognizePage(ctx, w, h, rgb)`、`RecognizeLayout(ctx, w, h, rgb)`、`RecognizeLayoutPage(ctx, w, h, rgb)`，接口方法 `RecognizePage(ctx, ...)` / `RecognizeLayoutPage(ctx, ...)`。传入 context（或 `context.Background()`）即可取消长推理；引擎在管线阶段之间停止，至多等待一次在飞推理。
+
 ### 把 PDF 页面渲染为位图
 
 ```go
