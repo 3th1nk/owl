@@ -2,16 +2,17 @@ package owl
 
 // The archive surface of the root package: the public per-entry API over
 // generic containers (ZIP and the tar family), the guardrail policy it shares
-// with the per-container backends (backend_zip.go, backend_tar.go) and the
-// entry-listing step both backends project through. Container mechanics
-// (central directory, tar header walk, per-entry reads, name decoding, the
-// path-keyed package reader) live in internal/archive. Without recursion a
-// container backend emits an entry listing (capped); with WithRecursion,
-// entries whose sniffed format has a backend fold in as attachment content
-// subtrees, and unsupported entries stay in the listing.
+// with the container backends and the shared projection both backends
+// (backend_zip.go, backend_tar.go) dispatch to. Container mechanics (central
+// directory, tar header walk, per-entry reads, name decoding, the path-keyed
+// package reader) live in internal/archive. Without recursion a container
+// backend emits an entry listing (capped); with WithRecursion, entries whose
+// sniffed format has a backend fold in as attachment content subtrees, and
+// unsupported entries stay in the listing.
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -267,6 +268,49 @@ func archiveListingStep(ctx context.Context, doc *Document, name string, data []
 	n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: part + "-entry:" + name}}}}
 	doc.AddChild(doc.Root, id)
 	return listed + 1
+}
+
+// errArchiveReadBudget stops a listing walk once the materialized payloads
+// reached archiveReadCap; it is not a parse failure.
+var errArchiveReadBudget = errors.New("owl: archive read budget reached")
+
+// parseContainer is the shared projection of the generic container backends
+// (zip, tar): one pass in archive order yields a notes-layer entry listing
+// under the given format prefix, capped at archiveListCap, with WithRecursion
+// folding supported entries in as attachment content subtrees. The listing
+// shares the ordinal contract of Inspect — every readable entry appears under
+// its stored name, so duplicate names stay separate records and names are
+// never normalized — as in mainstream archive tools. Unreadable or empty
+// entries are skipped; the payloads materialized by one parse share the
+// archive read cap.
+func parseContainer(ctx context.Context, doc *Document, data []byte, o parseOptions, part string) error {
+	c, err := archive.Open(ctx, data, archiveLimits())
+	if err != nil {
+		return err
+	}
+	root := doc.Node(doc.Root)
+	if root.Attrs == nil {
+		root.Attrs = Attrs{}
+	}
+	root.Attrs[part+".entries"] = len(c.Entries())
+
+	listed := 0
+	var read int64
+	err = c.Walk(ctx, func(e archive.Entry, payload []byte, err error) error {
+		if err != nil || len(payload) == 0 {
+			return nil // unreadable/empty entry: listing only mentions readable payloads
+		}
+		read += int64(len(payload))
+		if read > archiveReadCap {
+			return errArchiveReadBudget
+		}
+		listed = archiveListingStep(ctx, doc, e.Name, payload, o, listed, part)
+		return nil
+	})
+	if errors.Is(err, errArchiveReadBudget) {
+		return nil
+	}
+	return err
 }
 
 func archiveEntryList(entries []archive.Entry) []ArchiveEntry {

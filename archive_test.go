@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"hash/crc32"
 	"reflect"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -652,7 +651,7 @@ func TestArchiveContainerParity(t *testing.T) {
 		{"arch.tar", buildTARArchive(t, false, files...), FormatTAR, "tar"},
 		{"arch.tar.gz", buildTARArchive(t, true, files...), FormatTAR, "tar"},
 	}
-	var wantShape, wantEntries, wantListing []string
+	var wantShape, wantEntries []string
 	for _, c := range containers {
 		src := func() *Source { return NewSource(c.name, bytes.NewReader(c.data)) }
 		info, err := Inspect(t.Context(), src())
@@ -707,7 +706,8 @@ func TestArchiveContainerParity(t *testing.T) {
 		if raw, err := a.ReadEntry(t.Context(), 3); err != nil || !bytes.Equal(raw, xlsx) {
 			t.Errorf("%s: ReadEntry(3) = %d bytes, %v; want the %d xlsx bytes", c.name, len(raw), err, len(xlsx))
 		}
-		// The container parse lists the same entries (order differs by backend).
+		// The container parse lists the same entries in archive order for
+		// every container.
 		doc, err := Parse(t.Context(), src())
 		if err != nil {
 			t.Fatalf("%s: Parse: %v", c.name, err)
@@ -719,18 +719,13 @@ func TestArchiveContainerParity(t *testing.T) {
 			}
 			return true
 		})
-		sort.Strings(listing)
-		if wantListing == nil {
-			wantListing = listing
-		} else if strings.Join(listing, "|") != strings.Join(wantListing, "|") {
-			t.Errorf("%s: listing = %v, want %v", c.name, listing, wantListing)
+		want := []string{"notes.txt (11 bytes)", "data.csv (8 bytes)", fmt.Sprintf("报价单.xlsx (%d bytes)", len(xlsx)), "raw.bin (4 bytes)"}
+		if strings.Join(listing, "|") != strings.Join(want, "|") {
+			t.Errorf("%s: listing = %v, want archive order %v", c.name, listing, want)
 		}
 		if got := doc.Node(doc.Root).Attrs[c.part+".entries"]; got != len(files) {
 			t.Errorf("%s: %s.entries = %v, want %d", c.name, c.part, got, len(files))
 		}
-	}
-	if len(wantListing) != 4 {
-		t.Errorf("listing has %d entries, want 4 (directory and empty file skipped)", len(wantListing))
 	}
 }
 

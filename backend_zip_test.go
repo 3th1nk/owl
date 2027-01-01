@@ -6,6 +6,7 @@ package owl
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -21,6 +22,51 @@ func TestParseZIPListing(t *testing.T) {
 	}
 	if !strings.Contains(collectText(doc), "notes.txt") {
 		t.Errorf("entry listing missing notes.txt")
+	}
+}
+
+// TestParseZIPListingArchiveOrder: the listing follows the central directory
+// under the stored names — duplicate names stay separate records and nothing
+// is sorted or normalized — matching Inspect and mainstream archive tools.
+func TestParseZIPListingArchiveOrder(t *testing.T) {
+	data := buildZIPOrdered(t, []zipFixture{
+		{"b.txt", []byte("second")},
+		{"sub/", nil},
+		{"a.txt", []byte("first")},
+		{`docs\readme.md`, []byte("stored name")},
+		{"a.txt", []byte("third")},
+		{"empty.txt", nil},
+	})
+	doc, err := Parse(t.Context(), NewSource("arch.zip", bytes.NewReader(data)))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	var names, anchors []string
+	Walk(doc, func(n *Node) bool {
+		if n.Attrs["zip.part"] == "entry" {
+			names = append(names, n.Text)
+			anchors = append(anchors, n.Prov[0].Locators[0].Value)
+		}
+		return true
+	})
+	if want := "b.txt (6 bytes)|a.txt (5 bytes)|docs\\readme.md (11 bytes)|a.txt (5 bytes)"; strings.Join(names, "|") != want {
+		t.Errorf("listing = %v, want archive order %s", names, want)
+	}
+	if want := "zip-entry:b.txt|zip-entry:a.txt|zip-entry:docs\\readme.md|zip-entry:a.txt"; strings.Join(anchors, "|") != want {
+		t.Errorf("anchors = %v, want %s", anchors, want)
+	}
+	if got := doc.Node(doc.Root).Attrs["zip.entries"]; got != 6 {
+		t.Errorf("zip.entries = %v, want 6 (every entry counted)", got)
+	}
+	// Inspect names the same entries in the same order.
+	var listed []string
+	for _, e := range inspectEntries(t, data) {
+		if !e.IsDir && e.Size > 0 {
+			listed = append(listed, fmt.Sprintf("%s (%d bytes)", e.Name, e.Size))
+		}
+	}
+	if strings.Join(listed, "|") != strings.Join(names, "|") {
+		t.Errorf("Inspect order %v differs from the Parse listing %v", listed, names)
 	}
 }
 
@@ -73,13 +119,14 @@ func TestRecursionZIPNested(t *testing.T) {
 // TestRecursionDepthNotInflatedByFailure: a failed attachment parse consumes
 // its depth attempt exactly once — a later sibling must not inherit extra
 // budget (Codex-reported: an explicit depth++ on the failure path plus the
-// deferred restore granted +1 per failure).
+// deferred restore granted +1 per failure). The broken sibling is stored
+// first so the walk reaches it before the nested archive.
 func TestRecursionDepthNotInflatedByFailure(t *testing.T) {
-	inner := buildZIP(t, map[string][]byte{"inner.txt": []byte("inner content")})
-	base := buildZIP(t, map[string][]byte{"nested/inner.zip": inner})
-	withBroken := buildZIP(t, map[string][]byte{
-		"broken.pdf":       []byte("%PDF-1.7 garbage not a real pdf"),
-		"nested/inner.zip": inner,
+	inner := buildZIPOrdered(t, []zipFixture{{"inner.txt", []byte("inner content")}})
+	base := buildZIPOrdered(t, []zipFixture{{"nested/inner.zip", inner}})
+	withBroken := buildZIPOrdered(t, []zipFixture{
+		{"broken.pdf", []byte("%PDF-1.7 garbage not a real pdf")},
+		{"nested/inner.zip", inner},
 	})
 	parse := func(data []byte) int {
 		doc, err := Parse(t.Context(), NewSource("outer.zip", bytes.NewReader(data)), WithRecursion(1))
