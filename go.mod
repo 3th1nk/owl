@@ -10,7 +10,7 @@ require (
 	github.com/gomlx/go-darwinml v0.1.27
 	github.com/gomlx/gomlx v0.28.57
 	github.com/gomlx/onnx-gomlx v0.5.54
-	github.com/mrjoshuak/go-jpeg2000 v1.5.13-0.20260823160216-2948150e9dea
+	github.com/mrjoshuak/go-jpeg2000 v1.6.0-beta.15
 	github.com/yuin/goldmark v1.8.8
 	golang.org/x/image v0.49.0
 	golang.org/x/net v0.65.0
