@@ -1,15 +1,17 @@
 // Package archive provides container-level access to archive formats. The
-// format-neutral Container interface covers index-backed containers (zip:
-// entries are read by ID without touching unrelated payloads) and sequential
-// ones (a listing is one decompression pass and reading an entry decompresses
-// the stream again up to its offset); zip.go implements it. The generic
-// container backend and the per-entry public API consume it; document
-// packages with path semantics (EPUB/ODF/OFD) use Package; OOXML keeps its
-// own reader in internal/ooxml.
+// format-neutral Container interface covers index-backed containers (zip and
+// plain tar: entries are read by ID without touching unrelated payloads) and
+// sequential ones (tar.gz/tar.bz2: listing is one decompression pass and
+// reading an entry decompresses the stream again up to its offset); zip.go and
+// tar.go implement it. The generic container backends and the per-entry public
+// API consume it; document packages with path semantics (EPUB/ODF/OFD) use
+// Package; OOXML keeps its own reader in internal/ooxml.
 package archive
 
 import (
 	"bytes"
+	"compress/bzip2"
+	"compress/gzip"
 	"context"
 	"fmt"
 	"strings"
@@ -24,16 +26,28 @@ import (
 type Kind int
 
 const (
-	Zip Kind = iota + 1 // central-directory indexed
+	Zip      Kind = iota + 1 // central-directory indexed
+	Tar                      // uncompressed tar, entry offsets indexed
+	TarGZip                  // tar in a gzip stream, sequential
+	TarBZip2                 // tar in a bzip2 stream, sequential
 )
 
 func (k Kind) String() string {
 	switch k {
 	case Zip:
 		return "zip"
+	case Tar:
+		return "tar"
+	case TarGZip:
+		return "tar.gz"
+	case TarBZip2:
+		return "tar.bz2"
 	}
 	return fmt.Sprintf("archive.Kind(%d)", int(k))
 }
+
+// IsTar reports whether the kind is one of the tar containers (any filter).
+func (k Kind) IsTar() bool { return k >= Tar }
 
 // Limits bounds the listing and the reads of a generic archive; a zero field
 // disables that cap. Callers pass the policy; this package carries no
@@ -77,18 +91,47 @@ type Container interface {
 }
 
 // Open sniffs the container format and builds its listing: zip parses the
-// central directory. Scans poll ctx.
+// central directory, plain tar walks the headers and compressed tar
+// decompresses the stream once. Scans poll ctx.
 func Open(ctx context.Context, data []byte, limits Limits) (Container, error) {
-	if kind, _ := Sniff(data); kind == Zip {
+	kind, ok := Sniff(data)
+	if !ok {
+		return nil, fmt.Errorf("archive: unrecognized container")
+	}
+	switch kind {
+	case Zip:
 		return openZip(data, limits)
+	case Tar, TarGZip, TarBZip2:
+		return openTar(ctx, data, kind, limits)
 	}
 	return nil, fmt.Errorf("archive: unrecognized container")
 }
 
-// Sniff identifies the container format from the leading bytes.
+// Sniff identifies the container format from the leading bytes: zip and plain
+// tar by magic, compressed tar only when the first decompressed block is a
+// valid tar header (a gzipped single file is not an archive). The peek reads
+// one tar block of decompressed output.
 func Sniff(data []byte) (Kind, bool) {
-	if bytes.HasPrefix(data, []byte("PK\x03\x04")) {
+	switch {
+	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
 		return Zip, true
+	case isTarHeader(data):
+		return Tar, true
+	case len(data) > 2 && data[0] == 0x1f && data[1] == 0x8b:
+		zr, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return 0, false
+		}
+		defer zr.Close()
+		if !firstBlockIsTar(zr) {
+			return 0, false
+		}
+		return TarGZip, true
+	case len(data) > 4 && bytes.HasPrefix(data, []byte("BZh")) && data[3] >= '1' && data[3] <= '9':
+		if !firstBlockIsTar(bzip2.NewReader(bytes.NewReader(data))) {
+			return 0, false
+		}
+		return TarBZip2, true
 	}
 	return 0, false
 }

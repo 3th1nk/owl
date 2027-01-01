@@ -30,8 +30,9 @@ var (
 	// EML/MSG payloads are already in memory and are returned without a budget.
 	ErrAttachmentLimit = errors.New("owl: attachment budget exceeded")
 	// ErrSizeCap means a package part or archive entry exceeded a built-in
-	// size cap (256 MiB per part or entry, 512 MiB per package or archive) in
-	// OOXML, ODF, EPUB or ZIP input; errors.Is matches it from Parse, the
-	// Stream* functions and Archive reads.
+	// size cap (256 MiB per part or entry, 512 MiB per package or archive, an
+	// 8 GiB decompression scan for compressed tar) in OOXML, ODF, EPUB, ZIP or
+	// TAR input; errors.Is matches it from Parse, the Stream* functions and
+	// Archive reads.
 	ErrSizeCap = sizecap.Err
 )

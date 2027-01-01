@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -79,8 +80,8 @@ func runParse(args []string) {
 	formulaModelDir := fs.String("formula-model-dir", "", "formula model directory (formula.onnx + tokenizer.json, PP-FormulaNet_plus-M; requires -layout-model-dir; display_formula regions emit LaTeX blocks, inline_formula regions are written back into the line text)")
 	altText := fs.Bool("alt", true, "emit Tagged PDF /Alt alternative text (readable descriptions of images/formulas) as body content")
 	mediaDir := fs.String("media-dir", "", "media root directory (enables PDF image extraction; the library hosts <root>/<doc name>-<8-char digest>/ subdirectories to isolate documents)")
-	recurseDepth := fs.Int("recurse-depth", 0, "parse container attachments recursively up to N levels (EML/MSG/ZIP; 0 = attachments stay media)")
-	entrySel := fs.String("entry", "", "zip archives: parse only the selected entry (ID from the -format info listing, or exact entry path; ambiguous paths report their IDs)")
+	recurseDepth := fs.Int("recurse-depth", 0, "parse container attachments recursively up to N levels (EML/MSG/ZIP/TAR; 0 = attachments stay media)")
+	entrySel := fs.String("entry", "", "ZIP/TAR archives: parse only the selected entry (ID from the -format info listing, or exact entry path; ambiguous paths report their IDs)")
 	deskew := fs.Bool("deskew", false, "deskew small-angle scanned pages (projection method, detects within ±5°, rotates only above 0.3°)")
 	pages := fs.String("pages", "", "PDF page selection (e.g. 1,3-5, 1-based original page numbers; only selected pages are parsed, IR page numbers are not reordered)")
 	pdfFont := fs.String("pdf-font", "", "CJK font for PDF export (TrueType path; required when the document contains non-Latin text; embedded as a glyph subset on export)")
@@ -457,42 +458,40 @@ func runParse(args []string) {
 	}
 }
 
-// parseInput parses the input document, or a single zip entry when -entry is
-// given: the selection is resolved against Inspect's central-directory
-// listing (IDs stay valid past the 200-entry text listing cap), then only
-// that entry is decompressed and parsed.
+// parseInput parses the input document, or a single archive entry when -entry
+// is given: the selection is resolved against the archive listing (IDs stay
+// valid past the 200-entry text listing cap), then only that entry is
+// decompressed and parsed. One listing serves both steps, so a compressed tar
+// is not decompressed twice.
 func parseInput(ctx context.Context, input string, f *os.File, entrySel string, opts []owl.Option) (*owl.Document, error) {
 	if entrySel == "" {
 		return owl.Parse(ctx, owl.NewSource(input, f), opts...)
 	}
-	info, err := owl.Inspect(ctx, owl.NewSource(input, f), opts...)
+	a, err := owl.OpenArchive(ctx, owl.NewSource(input, f))
 	if err != nil {
-		return nil, fmt.Errorf("inspect for -entry: %w", err)
-	}
-	if info.Format != owl.FormatZIP {
-		return nil, fmt.Errorf("-entry requires a zip archive, got %s", info.Format)
+		if errors.Is(err, owl.ErrUnsupported) {
+			return nil, fmt.Errorf("-entry requires a ZIP or TAR archive: %w", err)
+		}
+		return nil, fmt.Errorf("open archive for -entry: %w", err)
 	}
 	id, err := strconv.Atoi(strings.TrimSpace(entrySel))
 	if err != nil {
 		var hits []int
-		for _, e := range info.Entries {
+		for _, e := range a.Entries() {
 			if e.Name == entrySel {
 				hits = append(hits, e.ID)
 			}
 		}
 		switch len(hits) {
 		case 0:
-			return nil, fmt.Errorf("zip: entry not found: %s", entrySel)
+			return nil, fmt.Errorf("archive: entry not found: %s", entrySel)
 		case 1:
 			id = hits[0]
 		default:
-			return nil, fmt.Errorf("zip: ambiguous entry name %q (ids %v); select by id", entrySel, hits)
+			return nil, fmt.Errorf("archive: ambiguous entry name %q (ids %v); select by id", entrySel, hits)
 		}
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return nil, err
-	}
-	return owl.ParseEntry(ctx, owl.NewSource(input, f), id, opts...)
+	return a.Parse(ctx, id, opts...)
 }
 
 // versionLine reports the build identity: a release stamp when the binary was

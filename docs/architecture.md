@@ -37,7 +37,7 @@ input bytes ──► format detection (magic bytes, extension fallback)
 
 ### Format detection
 
-`internal/detect` identifies formats by magic bytes first (PDF, ZIP-based OOXML/ODF/EPUB,
+`internal/detect` identifies formats by magic bytes first (PDF, ZIP-based OOXML/ODF/EPUB, tar,
 RTF, OLE2/CFB, images, HTML), falling back to file extensions and content heuristics.
 Unrecognized text input falls back to plain text; unknown binary input returns an error.
 
@@ -147,7 +147,7 @@ over color-managed exactness (ICCBased color spaces are approximated by componen
 - `Parse` accepts a `context.Context` and checks cancellation inside backend loops.
 - Hard limits cover document nesting depth, stream decompression size, content-stream
   operand counts, OOXML entry/part sizes and XLSX output size.
-- Package parts and archive entries are capped at 256 MiB each and 512 MiB per package or archive (OOXML, ODF, EPUB, ZIP); a read that exceeds a cap fails with an error matching `errors.Is(err, owl.ErrSizeCap)` from `Parse`, the `Stream*` functions and `Archive` reads, and PDF embedded-file budget rejections match `owl.ErrAttachmentLimit`.
+- Package parts and archive entries are capped at 256 MiB each and 512 MiB per package or archive (OOXML, ODF, EPUB, ZIP, TAR), and one pass over a compressed tar (indexing, reading an entry, listing) is capped at 8 GiB of decompressed bytes; a read that exceeds a cap fails with an error matching `errors.Is(err, owl.ErrSizeCap)` from `Parse`, the `Stream*` functions and `Archive` reads, and PDF embedded-file budget rejections match `owl.ErrAttachmentLimit`.
 - The parser and PDF/filter paths are fuzzed in CI.
 
 ## Package layout
@@ -161,10 +161,12 @@ owl/
 │   ├── pdf/{syntax,font,interpret,assemble,raster}
 │   ├── ocr/{infer,geom,imops,pipeline}
 │   ├── ooxml/{docx,pptx,xlsx}
-│   ├── cfb, doc, xls, ppt, officeart, rtf, html, mathml, xycut, detect
+│   ├── cfb, doc, xls, ppt, officeart, rtf, html, mathml, xycut, detect, archive
 ├── cmd/owl                 CLI parser/exporter
 ├── cmd/owlcmp, owl-table, owlbench   Development/benchmark tools
 ├── tools/                  Corpus/model fetch and evaluation scripts
 ├── testdata/               Small in-repo regression fixtures
 └── docs/                   User-facing documentation (this file, formats, models, benchmarks)
 ```
+
+`internal/archive` is the format-neutral container layer behind the generic archive API (`Inspect` entries, `ParseEntry`, `OpenArchive`): a `Container` lists entries by ordinal ID, reads one entry under caller-supplied limits and walks the container in one pass; `zip.go` and `tar.go` implement it, so another container format (7z, for example) is one more file plus a sniff case. Root files are named by family: `backend_<format>[_<topic>].go` holds the parse backends, `stream_<format>.go` the incremental streaming backends and `export_<format>.go` the exporters; cross-cutting surfaces are named by concept (`archive.go` with `backend_zip.go` / `backend_tar.go`, `attachment*.go`, `slice*.go`), and each test file mirrors its source file.

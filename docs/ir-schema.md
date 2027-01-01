@@ -260,13 +260,14 @@ parsing. The JSON shape is `DocInfo`:
 | `title`, `author`, `subject`, `created`, `modified`, `producer` | string | document metadata where cheaply available (`/Info`, docProps, ODF `meta.xml`, EML headers, EPUB OPF) |
 | `page_count`, `sheet_count`, `slide_count`, `chapter_count` | int | format-specific counts (0/omitted when unavailable) |
 | `attachments` | array | embedded attachment listing shared by EML, MSG and PDF: `{id, name, mime, size}`; `id` is **1-based** and addresses the same item in `OpenAttachments` / `Attachments.Read` / `Attachments.Parse`; `size` is the stated size when known |
-| `entries` | array | ZIP central-directory listing: `{id, name, is_dir, size, compressed_size, modified, encrypted}`; `id` is the archive-scoped 1-based ordinal accepted by `ParseEntry` / `OpenArchive`; names are decoded, never normalized |
+| `entries` | array | Archive entry listing (ZIP central directory, TAR header walk): `{id, name, is_dir, size, compressed_size, modified, encrypted}`; `id` is the archive-scoped 1-based ordinal accepted by `ParseEntry` / `OpenArchive`; names are decoded, never normalized |
 
 PDF embedded-file notes: `name` prefers `/UF`, then `/F`, then the name-tree
 key; `size` prefers `/Params /Size`, then `/DL`, then `/Length`; MIME uses
 `/Subtype` (extension fallback). MSG attachments with neither a name nor
-readable data are skipped. ZIP entries are not decompressed by `Inspect`, so
-corrupt unrelated entries do not affect the listing.
+readable data are skipped. ZIP entries are not decompressed by `Inspect` and a
+compressed tar needs one decompression pass to list, so corrupt unrelated zip
+entries do not affect the listing.
 
 ## Wire projections
 

@@ -71,6 +71,7 @@ These decisions are final and should not be reopened:
 - Write the minimum code that solves the problem; do not add unrequested features,
   abstractions or configurability; do not handle impossible cases.
 - Tool layout: `cmd/` holds the stable, workflow-documented CLIs (`owl`, `owlcmp`, `owl-table`, ...); `tools/` groups evaluation and experiment scaffolding by pipeline family and may mix Python/Shell/Go `main` packages (e.g. the outline-eval family `headings` + `outline_gt.py` + `outline_eval.py`, the `ocr-bench` experiment mains).
+- Root file naming: `<family>_<format>[_<topic>].go` with the families `backend_` (parse backends), `stream_` (incremental streaming) and `export_` (exporters); cross-cutting surfaces are named by concept (`archive.go` + `backend_<format>.go`, `attachment*.go`, `slice*.go`), core types one lowercase word per file, multi-word names joined with underscores; a test file mirrors its source file (`backend_zip_test.go`), and only cross-cutting suites are named by theme (`parse_cancel_test.go`).
 
 - Edit existing files with exact replacements (`old_string` / `new_string`) only; if a
   match fails, re-read the source and retry; never rewrite content with scripts or

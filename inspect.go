@@ -43,7 +43,7 @@ type DocInfo struct {
 	SlideCount   int              `json:"slide_count,omitempty"`   // PPTX slides
 	ChapterCount int              `json:"chapter_count,omitempty"` // EPUB spine entries
 	Attachments  []AttachmentInfo `json:"attachments,omitempty"`   // EML attachments, PDF embedded files
-	Entries      []ArchiveEntry   `json:"entries,omitempty"`       // ZIP central-directory listing (ParseEntry selects by ID)
+	Entries      []ArchiveEntry   `json:"entries,omitempty"`       // archive entry listing (ZIP, TAR); ParseEntry selects by ID
 }
 
 // AttachmentInfo names one embedded file without extracting it. ID is the
@@ -110,7 +110,7 @@ func Inspect(ctx context.Context, src *Source, opts ...Option) (*DocInfo, error)
 		ierr = inspectEML(data, info)
 	case FormatMSG:
 		ierr = inspectMSG(data, info)
-	case FormatZIP:
+	case FormatZIP, FormatTAR:
 		ierr = inspectArchive(ctx, data, info)
 	}
 	if ierr != nil {
@@ -438,7 +438,8 @@ func decodeMSGString(raw []byte, suffix string) string {
 }
 
 // inspectArchive lists the full entry listing of a generic container (IDs,
-// decoded names, stated sizes; zip reads no payload). Unlike the parse-path
+// decoded names, stated sizes): zip reads no payload, while a compressed tar
+// needs one decompression pass to reach every header. Unlike the parse-path
 // text listing, the listing is not capped at 200: ParseEntry addresses
 // entries by ID beyond it.
 func inspectArchive(ctx context.Context, data []byte, info *DocInfo) error {

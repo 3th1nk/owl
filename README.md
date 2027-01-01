@@ -248,7 +248,7 @@ writes this file.
 | OpenDocument | ODT, ODS, ODP; ODT block streaming via `StreamODT`, ODS row streaming via `StreamODS` |
 | Markup / text | HTML (Readability + DOM fallback), Markdown, TXT, CSV, TSV, RTF; `StreamCSV` / `StreamTSV` record streaming |
 | E-books / mail | EPUB (chapter streaming via `StreamEPUB`), MHTML, EML, Outlook MSG |
-| Archives | ZIP containers (attachments parse recursively with `WithRecursion` / `-recurse-depth`; per-entry access: `Inspect` lists the central directory with IDs, `ParseEntry` / `-entry <id|path>` parses one entry without decompressing the rest, and `OpenArchive` reuses the parsed directory for `Entries` / `ReadEntry` / `Parse`) |
+| Archives | ZIP and TAR containers (tar, tar.gz/tgz, tar.bz2; attachments parse recursively with `WithRecursion` / `-recurse-depth`; per-entry access: `Inspect` lists the entries with IDs, `ParseEntry` / `-entry <id|path>` parses one entry (ZIP reads it alone; a compressed tar decompresses up to it), and `OpenArchive` reuses the listing for `Entries` / `ReadEntry` / `Parse`) |
 | Chinese OFD | OFD; page-wise streaming via `StreamOFD` |
 | Images | JPEG, PNG, GIF, BMP, TIFF, WebP (through OCR) |
 

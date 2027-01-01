@@ -73,6 +73,7 @@ func TestProvenanceCoverageCrossFormat(t *testing.T) {
 		{"csv", "", "a,b\n1,2\n"},
 		{"msg", "", "msg"}, // built below (CFB writer)
 		{"zip", "", "zip"}, // built below (archive/zip)
+		{"tar", "", "tar"}, // built below (archive/tar)
 	}
 	for _, fx := range fixtures {
 		t.Run(fx.name, func(t *testing.T) {
@@ -91,6 +92,8 @@ func TestProvenanceCoverageCrossFormat(t *testing.T) {
 				w.Write([]byte("readme"))
 				zw.Close()
 				fx.data = buf.String()
+			case "tar":
+				fx.data = string(buildTARArchive(t, false, tarFile{"readme.txt", []byte("readme"), false}))
 			}
 			if fx.path != "" {
 				data, err := os.ReadFile(fx.path)

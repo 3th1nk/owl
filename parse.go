@@ -124,6 +124,8 @@ func parseSniffed(ctx context.Context, src *Source, data []byte, o options) (*Do
 		err = parseMSG(ctx, doc, data, o)
 	case FormatZIP:
 		err = parseZIP(ctx, doc, data, o)
+	case FormatTAR:
+		err = parseTAR(ctx, doc, data, o)
 	default:
 		// Recognized format with no backend yet: report separately from unknown formats.
 		if doc.Format != FormatUnknown {
@@ -227,6 +229,8 @@ func mimeOf(f Format) string {
 		return "application/vnd.ms-outlook"
 	case FormatZIP:
 		return "application/zip"
+	case FormatTAR:
+		return "application/x-tar"
 	case FormatImage:
 		// MIME is refined to the concrete subformat; the image backend backfills
 		// doc.Source.MIME after decoding.

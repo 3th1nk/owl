@@ -7,6 +7,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/3th1nk/owl/internal/archive"
 	"github.com/3th1nk/owl/internal/cfb"
 	"github.com/3th1nk/owl/internal/msg"
 )
@@ -40,6 +41,7 @@ const (
 	PPT      Format = "ppt"
 	MSG      Format = "msg"
 	ZIP      Format = "zip"
+	TAR      Format = "tar"
 	Unknown  Format = "unknown"
 )
 
@@ -89,6 +91,8 @@ func byMagic(data []byte) Format {
 		return PDF
 	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
 		return sniffZip(data)
+	case isTarContainer(data):
+		return TAR
 	case looksLikeRTF(data):
 		return RTF
 	case bytes.HasPrefix(data, []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")):
@@ -238,6 +242,14 @@ func readZipHead(f *zip.File, n int) string {
 	buf := make([]byte, n)
 	m, _ := rc.Read(buf)
 	return strings.TrimSpace(string(buf[:m]))
+}
+
+// isTarContainer reports a tar archive, plain or gzip/bzip2-compressed (the
+// container sniff peeks one decompressed block of a compressed stream, so a
+// compressed single file is not mistaken for one).
+func isTarContainer(data []byte) bool {
+	kind, ok := archive.Sniff(data)
+	return ok && kind.IsTar()
 }
 
 // looksLikeRTF reports whether content is RTF: after skipping a BOM and

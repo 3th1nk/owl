@@ -8,12 +8,10 @@ package owl
 
 import (
 	"context"
-	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/3th1nk/owl/internal/archive"
-	"github.com/3th1nk/owl/internal/detect"
 )
 
 func parseZIP(ctx context.Context, doc *Document, data []byte, o parseOptions) error {
@@ -42,29 +40,7 @@ func parseZIP(ctx context.Context, doc *Document, data []byte, o parseOptions) e
 		if err != nil || len(data) == 0 {
 			continue // unreadable/empty entry: listing only mentions readable payloads
 		}
-		// Recursion: supported formats fold in as content subtrees.
-		if o.recursion != nil && listed < maxAttachmentFiles &&
-			supportedAttachmentFormat(Format(detect.Sniff(name, data))) {
-			if listed >= archiveListCap {
-				// fallthrough: recursion is not bounded by the listing cap
-			}
-			merged := parseAttachmentDocument(ctx, doc, doc.Root, name, data, o)
-			if merged {
-				continue
-			}
-		}
-		if listed >= archiveListCap {
-			continue // listing cap reached; only recursed content is emitted
-		}
-		listed++
-		id := doc.NewNode()
-		n := doc.Node(id)
-		n.Layer = LayerNotes
-		n.Type = LabelText
-		n.Text = fmt.Sprintf("%s (%d bytes)", name, len(data))
-		n.Attrs = Attrs{"zip.part": "entry"}
-		n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: "zip-entry:" + name}}}}
-		doc.AddChild(doc.Root, id)
+		listed = archiveListingStep(ctx, doc, name, data, o, listed, "zip")
 	}
 	return nil
 }

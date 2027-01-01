@@ -218,7 +218,7 @@ HTML 调试视图（页面位图叠加内容块、阅读顺序与表格网格,�
 | OpenDocument | ODT、ODS、ODP；`StreamODT` 按块流式输出，`StreamODS` 按行流式输出 |
 | 标记 / 文本 | HTML（Readability + DOM 兜底）、Markdown、TXT、CSV、TSV、RTF；`StreamCSV` / `StreamTSV` 按记录流式读取 |
 | 电子书 / 邮件 | EPUB（`StreamEPUB` 按章节流式输出）、MHTML、EML、Outlook MSG |
-| 归档容器 | ZIP 容器(附件可经 `WithRecursion` / `-recurse-depth` 递归解析;单条目访问:`Inspect` 列出中央目录含条目 ID,`ParseEntry` / `-entry <id|路径>` 只解析选中条目;`OpenArchive` 复用已解析的目录提供 `Entries` / `ReadEntry` / `Parse`) |
+| 归档容器 | ZIP 与 TAR 容器（tar、tar.gz/tgz、tar.bz2；附件可经 `WithRecursion` / `-recurse-depth` 递归解析；单条目访问：`Inspect` 列出条目含 ID，`ParseEntry` / `-entry <id|路径>` 只解析选中条目（ZIP 只读该条目；压缩 tar 解压到该条目为止），`OpenArchive` 复用已列出的清单提供 `Entries` / `ReadEntry` / `Parse`） |
 | 中文 OFD | OFD；`StreamOFD` 按页流式输出单页 IR 文档 |
 | 图片 | JPEG、PNG、GIF、BMP、TIFF、WebP（走 OCR） |
 

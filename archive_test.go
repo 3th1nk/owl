@@ -7,17 +7,21 @@ package owl
 // The container backend is tested in backend_zip_test.go.
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
 
@@ -569,5 +573,202 @@ func TestArchiveReadCap(t *testing.T) {
 	}
 	if _, err := a.ReadEntry(t.Context(), 999); err == nil || !strings.Contains(err.Error(), "out of range") {
 		t.Fatalf("out-of-range after budget check error = %v", err)
+	}
+}
+
+// tarFile is one entry for the stdlib-writer tar builder.
+type tarFile struct {
+	name string
+	data []byte
+	dir  bool
+}
+
+// buildTARArchive assembles a tar stream (stdlib writer); gzipOn wraps it in
+// the gzip filter.
+func buildTARArchive(t *testing.T, gzipOn bool, entries ...tarFile) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, e := range entries {
+		hdr := &tar.Header{Name: e.name, Mode: 0o644, ModTime: time.Unix(1700000000, 0)}
+		if e.dir {
+			hdr.Typeflag = tar.TypeDir
+		} else {
+			hdr.Typeflag = tar.TypeReg
+			hdr.Size = int64(len(e.data))
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatalf("tar write header %s: %v", e.name, err)
+		}
+		if len(e.data) > 0 {
+			if _, err := tw.Write(e.data); err != nil {
+				t.Fatalf("tar write %s: %v", e.name, err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("tar close: %v", err)
+	}
+	if !gzipOn {
+		return buf.Bytes()
+	}
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	if _, err := zw.Write(buf.Bytes()); err != nil {
+		t.Fatalf("gzip write: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+	return gz.Bytes()
+}
+
+// TestArchiveContainerParity: the same files packaged as zip, tar and tar.gz
+// behave the same through Inspect, ParseEntry, OpenArchive and Parse.
+func TestArchiveContainerParity(t *testing.T) {
+	xlsx, err := osReadFile("testdata/xlsx/sample-xlsx-multisheet.xlsx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := []tarFile{
+		{name: "notes.txt", data: []byte("hello world")},
+		{name: "data.csv", data: []byte("a,b\n1,2\n")},
+		{name: "报价单.xlsx", data: xlsx},
+		{name: "sub/", dir: true},
+		{name: "empty.txt"},
+		{name: "raw.bin", data: []byte{0, 1, 2, 3}},
+	}
+	var zf []zipFixture
+	for _, f := range files {
+		zf = append(zf, zipFixture{f.name, f.data})
+	}
+	containers := []struct {
+		name   string
+		data   []byte
+		format Format
+		part   string
+	}{
+		{"arch.zip", buildZIPOrdered(t, zf), FormatZIP, "zip"},
+		{"arch.tar", buildTARArchive(t, false, files...), FormatTAR, "tar"},
+		{"arch.tar.gz", buildTARArchive(t, true, files...), FormatTAR, "tar"},
+	}
+	var wantShape, wantEntries, wantListing []string
+	for _, c := range containers {
+		src := func() *Source { return NewSource(c.name, bytes.NewReader(c.data)) }
+		info, err := Inspect(t.Context(), src())
+		if err != nil {
+			t.Fatalf("%s: Inspect: %v", c.name, err)
+		}
+		if info.Format != c.format {
+			t.Errorf("%s: format = %v, want %v", c.name, info.Format, c.format)
+		}
+		shape := make([]string, len(info.Entries))
+		for i, e := range info.Entries {
+			shape[i] = fmt.Sprintf("%d:%s:%v:%d", e.ID, e.Name, e.IsDir, e.Size)
+			if e.Encrypted {
+				t.Errorf("%s: entry %d flagged encrypted", c.name, e.ID)
+			}
+		}
+		if wantShape == nil {
+			wantShape = shape
+		} else if strings.Join(shape, "|") != strings.Join(wantShape, "|") {
+			t.Errorf("%s: listing = %v, want %v", c.name, shape, wantShape)
+		}
+		// Per-entry access: the same documents and the same failure classes.
+		var got []string
+		for id := 1; id <= len(files); id++ {
+			doc, err := ParseEntry(t.Context(), src(), id)
+			switch {
+			case err == nil:
+				got = append(got, string(doc.Format)+"|"+doc.Source.MIME+"|"+Text(doc))
+			case errors.Is(err, ErrEmptySource):
+				got = append(got, "empty")
+			case errors.Is(err, ErrUnknownFormat):
+				got = append(got, "unknown")
+			case strings.Contains(err.Error(), "is a directory"):
+				got = append(got, "directory")
+			default:
+				t.Fatalf("%s: ParseEntry(%d): %v", c.name, id, err)
+			}
+		}
+		if wantEntries == nil {
+			wantEntries = got
+		} else if strings.Join(got, "|") != strings.Join(wantEntries, "|") {
+			t.Errorf("%s: per-entry results differ from the first container", c.name)
+		}
+		// The reusable archive view mirrors the stateless API.
+		a, err := OpenArchive(t.Context(), src())
+		if err != nil {
+			t.Fatalf("%s: OpenArchive: %v", c.name, err)
+		}
+		if !reflect.DeepEqual(a.Entries(), info.Entries) {
+			t.Errorf("%s: Archive.Entries differs from Inspect", c.name)
+		}
+		if raw, err := a.ReadEntry(t.Context(), 3); err != nil || !bytes.Equal(raw, xlsx) {
+			t.Errorf("%s: ReadEntry(3) = %d bytes, %v; want the %d xlsx bytes", c.name, len(raw), err, len(xlsx))
+		}
+		// The container parse lists the same entries (order differs by backend).
+		doc, err := Parse(t.Context(), src())
+		if err != nil {
+			t.Fatalf("%s: Parse: %v", c.name, err)
+		}
+		var listing []string
+		Walk(doc, func(n *Node) bool {
+			if n.Attrs[c.part+".part"] == "entry" {
+				listing = append(listing, n.Text)
+			}
+			return true
+		})
+		sort.Strings(listing)
+		if wantListing == nil {
+			wantListing = listing
+		} else if strings.Join(listing, "|") != strings.Join(wantListing, "|") {
+			t.Errorf("%s: listing = %v, want %v", c.name, listing, wantListing)
+		}
+		if got := doc.Node(doc.Root).Attrs[c.part+".entries"]; got != len(files) {
+			t.Errorf("%s: %s.entries = %v, want %d", c.name, c.part, got, len(files))
+		}
+	}
+	if len(wantListing) != 4 {
+		t.Errorf("listing has %d entries, want 4 (directory and empty file skipped)", len(wantListing))
+	}
+}
+
+// TestArchiveBZ2Fixture: the committed bzip2 tar (the stdlib has no bzip2
+// writer; built once with `/usr/bin/tar --format=ustar -cf sample.tar docs
+// 空目录 && bzip2 -9 sample.tar`) goes through the same API.
+func TestArchiveBZ2Fixture(t *testing.T) {
+	data, err := osReadFile("testdata/tar/sample-bz2.tar.bz2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := func() *Source { return NewSource("sample-bz2.tar.bz2", bytes.NewReader(data)) }
+	info, err := Inspect(t.Context(), src())
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if info.Format != FormatTAR {
+		t.Fatalf("format = %v, want tar", info.Format)
+	}
+	var shape []string
+	for _, e := range info.Entries {
+		shape = append(shape, fmt.Sprintf("%d:%s:%v:%d", e.ID, e.Name, e.IsDir, e.Size))
+	}
+	if want := "1:docs/:true:0|2:docs/data.csv:false:8|3:docs/readme.md:false:44|4:空目录/:true:0"; strings.Join(shape, "|") != want {
+		t.Errorf("listing = %v, want %s", shape, want)
+	}
+	doc, err := ParseEntry(t.Context(), src(), 2)
+	if err != nil || doc.Format != FormatCSV || len(Tables(doc)) != 1 {
+		t.Errorf("ParseEntry(2) = %v, %v, %d tables; want a CSV with one table", doc.Format, err, len(Tables(doc)))
+	}
+	if doc, err = ParseEntry(t.Context(), src(), 3); err != nil || !strings.Contains(Text(doc), "bzip2 fixture") {
+		t.Errorf("ParseEntry(3) = %v, %v; want the readme text", doc.Format, err)
+	}
+	a, err := OpenArchive(t.Context(), src())
+	if err != nil {
+		t.Fatalf("OpenArchive: %v", err)
+	}
+	if raw, err := a.ReadEntry(t.Context(), 2); err != nil || string(raw) != "a,b\n1,2\n" {
+		t.Errorf("ReadEntry(2) = %q, %v", raw, err)
 	}
 }

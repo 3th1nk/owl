@@ -1,13 +1,14 @@
 package owl
 
 // The archive surface of the root package: the public per-entry API over
-// generic containers and the guardrail policy it shares with the per-container
-// backend (backend_zip.go). Container mechanics (central directory, per-entry
-// reads, name decoding, the path-keyed package reader) live in
-// internal/archive. Without recursion a container backend emits an entry
-// listing (capped); with WithRecursion, entries whose sniffed format has a
-// backend fold in as attachment content subtrees, and unsupported entries stay
-// in the listing.
+// generic containers (ZIP and the tar family), the guardrail policy it shares
+// with the per-container backends (backend_zip.go, backend_tar.go) and the
+// entry-listing step both backends project through. Container mechanics
+// (central directory, tar header walk, per-entry reads, name decoding, the
+// path-keyed package reader) live in internal/archive. Without recursion a
+// container backend emits an entry listing (capped); with WithRecursion,
+// entries whose sniffed format has a backend fold in as attachment content
+// subtrees, and unsupported entries stay in the listing.
 
 import (
 	"context"
@@ -36,10 +37,17 @@ const archiveReadCap = 512 << 20
 // archive would otherwise flood the text flow with filename noise.
 const archiveListCap = 200
 
-// archiveLimits is the guardrail policy the public API passes to
-// internal/archive.
+// archiveScanCap bounds the decompressed bytes one pass over a compressed tar
+// may consume (indexing, reading an entry, listing the container). Sequential
+// containers are rescanned from their start, so this is the CPU bound of one
+// call; it is deliberately far above archiveReadCap because a scan passes over
+// payloads it never materializes.
+const archiveScanCap = 8 << 30
+
+// archiveLimits is the guardrail policy the public API and the container
+// backends pass to internal/archive.
 func archiveLimits() archive.Limits {
-	return archive.Limits{MaxEntries: archiveMaxEntries, MaxEntry: archiveEntryReadCap}
+	return archive.Limits{MaxEntries: archiveMaxEntries, MaxEntry: archiveEntryReadCap, MaxScan: archiveScanCap}
 }
 
 // ArchiveEntry describes one archive listing record without reading its
@@ -51,18 +59,20 @@ type ArchiveEntry struct {
 	Name           string `json:"name"`                      // decoded name; never normalized
 	IsDir          bool   `json:"is_dir,omitempty"`          // explicit directory entry (name ends in /)
 	Size           int64  `json:"size,omitempty"`            // stated uncompressed size
-	CompressedSize int64  `json:"compressed_size,omitempty"` // stated compressed size
-	Modified       string `json:"modified,omitempty"`        // best-effort "2006-01-02 15:04:05" (DOS fields carry no zone)
+	CompressedSize int64  `json:"compressed_size,omitempty"` // stated compressed size (0 = unknown for compressed tar)
+	Modified       string `json:"modified,omitempty"`        // best-effort "2006-01-02 15:04:05" (zip DOS fields carry no zone; tar times are UTC)
 	Encrypted      bool   `json:"encrypted,omitempty"`       // per-entry zip crypto flag
 }
 
 // ParseEntry parses one archive entry, selected by its archive-scoped ID from
-// Inspect's zip entry listing, into a standalone document. Only the selected
-// entry is decompressed; other entries are never read, so corrupt unrelated
-// entries do not affect the result. The output follows the normal format
-// dispatch (sniffed from the entry name and payload); unsupported formats
-// return ErrUnsupported. Recursion, media and password options behave as in
-// Parse.
+// Inspect's entry listing, into a standalone document. Only the selected
+// entry is decompressed: zip reads it at random and never touches the other
+// entries, so corrupt unrelated entries do not affect the result; a
+// compressed tar has no directory and decompresses its stream from the start
+// up to the entry (bounded by an 8 GiB scan cap). The output follows the
+// normal format dispatch (sniffed from the entry name and payload);
+// unsupported formats return ErrUnsupported. Recursion, media and password
+// options behave as in Parse.
 func ParseEntry(ctx context.Context, src *Source, id int, opts ...Option) (*Document, error) {
 	if src == nil {
 		return nil, ErrEmptySource
@@ -97,10 +107,11 @@ func ParseEntry(ctx context.Context, src *Source, id int, opts ...Option) (*Docu
 	return parseSniffed(ctx, childSrc, payload, o)
 }
 
-// Archive is a reusable view of one ZIP archive: the central directory is
-// parsed once at OpenArchive and shared by Entries, ReadEntry and Parse, so
-// sequential previews of many entries do not reparse the directory or re-read
-// the archive bytes. Entry IDs and limits match Inspect/ParseEntry (one entry
+// Archive is a reusable view of one ZIP or TAR archive: the entry listing is
+// built once at OpenArchive and shared by Entries, ReadEntry and Parse, so
+// sequential previews of many entries do not re-index the archive or re-read
+// its bytes (a compressed tar still decompresses its stream up to the entry
+// on every read). Entry IDs and limits match Inspect/ParseEntry (one entry
 // bounded by 256 MiB, cumulative decompressed bytes across the Archive bounded
 // by 512 MiB). The archive bytes are retained for the Archive's lifetime;
 // Entries, ReadEntry and Parse are safe for concurrent use.
@@ -113,9 +124,10 @@ type Archive struct {
 	read      int64 // cumulative decompressed bytes returned so far
 }
 
-// OpenArchive opens a generic ZIP archive for repeated entry access. The
-// source bytes are read once and retained; the format must be a generic ZIP
-// archive (OOXML, EPUB and other document packages are not archive inputs).
+// OpenArchive opens a generic ZIP or TAR archive (plain, gzip or bzip2) for
+// repeated entry access. The source bytes are read once and retained; the
+// format must be a generic archive (OOXML, EPUB and other document packages
+// are not archive inputs).
 func OpenArchive(ctx context.Context, src *Source) (*Archive, error) {
 	if src == nil {
 		return nil, ErrEmptySource
@@ -127,8 +139,10 @@ func OpenArchive(ctx context.Context, src *Source) (*Archive, error) {
 	if err != nil {
 		return nil, err
 	}
-	if Format(detect.Sniff(src.Name, data)) != FormatZIP {
-		return nil, fmt.Errorf("%w: OpenArchive supports ZIP archives only", ErrUnsupported)
+	switch Format(detect.Sniff(src.Name, data)) {
+	case FormatZIP, FormatTAR:
+	default:
+		return nil, fmt.Errorf("%w: OpenArchive supports ZIP and TAR archives only", ErrUnsupported)
 	}
 	c, err := archive.Open(ctx, data, archiveLimits())
 	if err != nil {
@@ -142,8 +156,8 @@ func OpenArchive(ctx context.Context, src *Source) (*Archive, error) {
 	}, nil
 }
 
-// Entries returns a copy of the archive's central-directory listing in
-// central-directory order. IDs address entries in ReadEntry and Parse.
+// Entries returns a copy of the archive's listing: central-directory order
+// for zip, archive order for tar. IDs address entries in ReadEntry and Parse.
 func (a *Archive) Entries() []ArchiveEntry {
 	if a == nil {
 		return nil
@@ -154,7 +168,7 @@ func (a *Archive) Entries() []ArchiveEntry {
 // ReadEntry decompresses one entry selected by its archive-scoped ID and
 // returns its raw bytes without format parsing (name comes from Entries). The
 // entry is bounded by the per-entry and cumulative archive budgets; corrupt
-// unrelated entries are never read.
+// unrelated zip entries are never read.
 func (a *Archive) ReadEntry(ctx context.Context, id int) ([]byte, error) {
 	if a == nil {
 		return nil, ErrEmptySource
@@ -164,7 +178,7 @@ func (a *Archive) ReadEntry(ctx context.Context, id int) ([]byte, error) {
 }
 
 // Parse parses one archive entry selected by its archive-scoped ID into a
-// standalone document, reusing the archive's cached directory. Options behave
+// standalone document, reusing the archive's cached listing. Options behave
 // as in ParseEntry (recursion, media, password); the output matches ParseEntry
 // on the same entry.
 func (a *Archive) Parse(ctx context.Context, id int, opts ...Option) (*Document, error) {
@@ -217,14 +231,42 @@ func (a *Archive) readEntry(ctx context.Context, id int) (string, []byte, error)
 	return name, payload, nil
 }
 
-// archiveEntries lists a container without reading any payload (the Inspect
-// listing), mapped to the public ArchiveEntry shape.
+// archiveEntries lists a container for Inspect, mapped to the public
+// ArchiveEntry shape: zip reads no payload, a compressed tar needs one
+// decompression pass to reach every header.
 func archiveEntries(ctx context.Context, data []byte) ([]ArchiveEntry, error) {
 	c, err := archive.Open(ctx, data, archiveLimits())
 	if err != nil {
 		return nil, err
 	}
 	return archiveEntryList(c.Entries()), nil
+}
+
+// archiveListingStep is the entry policy shared by the container backends,
+// applied to one readable payload: with recursion, an entry whose sniffed
+// format has a backend folds in as an attachment content subtree; otherwise it
+// counts toward the listing cap and, within it, becomes a notes-layer listing
+// node under the given format prefix ("zip", "tar"). It returns the updated
+// number of listed entries.
+func archiveListingStep(ctx context.Context, doc *Document, name string, data []byte, o parseOptions, listed int, part string) int {
+	if o.recursion != nil && listed < maxAttachmentFiles &&
+		supportedAttachmentFormat(Format(detect.Sniff(name, data))) {
+		if parseAttachmentDocument(ctx, doc, doc.Root, name, data, o) {
+			return listed
+		}
+	}
+	if listed >= archiveListCap {
+		return listed // listing cap reached; only recursed content is emitted
+	}
+	id := doc.NewNode()
+	n := doc.Node(id)
+	n.Layer = LayerNotes
+	n.Type = LabelText
+	n.Text = fmt.Sprintf("%s (%d bytes)", name, len(data))
+	n.Attrs = Attrs{part + ".part": "entry"}
+	n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: part + "-entry:" + name}}}}
+	doc.AddChild(doc.Root, id)
+	return listed + 1
 }
 
 func archiveEntryList(entries []archive.Entry) []ArchiveEntry {

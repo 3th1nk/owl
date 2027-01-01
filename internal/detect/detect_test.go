@@ -1,9 +1,13 @@
 package detect
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
+	"os"
 	"testing"
+	"time"
 )
 
 // zipBytes builds a zip byte stream containing the named files for OOXML magic-number tests.
@@ -41,6 +45,65 @@ func TestSniffMagic(t *testing.T) {
 	}
 	for _, c := range cases {
 		if got := Sniff(c.name+".bin", c.data); got != c.want {
+			t.Errorf("Sniff(%q) = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// tarBytes builds a tar stream carrying the named files.
+func tarBytes(t *testing.T, names ...string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, name := range names {
+		hdr := &tar.Header{Name: name, Mode: 0o644, Size: 1, ModTime: time.Unix(1700000000, 0)}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatalf("tar.WriteHeader: %v", err)
+		}
+		tw.Write([]byte("x"))
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("tar.Close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// TestSniffTar: plain, gzip and bzip2 tar archives are one format regardless
+// of the file name; a compressed single file is not a tar archive.
+func TestSniffTar(t *testing.T) {
+	plain := tarBytes(t, "docs/readme.md")
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	zw.Write(plain)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	bz2, err := os.ReadFile("../../testdata/tar/sample-bz2.tar.bz2")
+	if err != nil {
+		t.Fatalf("bzip2 fixture: %v", err)
+	}
+	var single bytes.Buffer
+	zw = gzip.NewWriter(&single)
+	zw.Write([]byte("hello world"))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		data []byte
+		want Format
+	}{
+		{"release.tar", plain, TAR},
+		{"release.TAR", plain, TAR},
+		{"release.tar.gz", gz.Bytes(), TAR},
+		{"release.tgz", gz.Bytes(), TAR},
+		{"release.tar.bz2", bz2, TAR},
+		{"noext", plain, TAR},
+		{"release.7z", []byte{'7', 'z', 0xbc, 0xaf, 0x27, 0x1c, 0, 4, 0, 0, 1}, Unknown},
+		{"notes.txt.gz", single.Bytes(), Unknown}, // a compressed single file is not a container
+	}
+	for _, c := range cases {
+		if got := Sniff(c.name, c.data); got != c.want {
 			t.Errorf("Sniff(%q) = %q, want %q", c.name, got, c.want)
 		}
 	}

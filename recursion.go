@@ -45,7 +45,7 @@ func (s *prefixedStore) Put(ctx context.Context, name string, r ReadSeeker) (str
 func supportedAttachmentFormat(f Format) bool {
 	switch f {
 	case FormatPDF, FormatDOCX, FormatXLSX, FormatXLSB, FormatPPTX,
-		FormatDOC, FormatXLS, FormatPPT, FormatMSG, FormatZIP, FormatEML, FormatMHTML,
+		FormatDOC, FormatXLS, FormatPPT, FormatMSG, FormatZIP, FormatTAR, FormatEML, FormatMHTML,
 		FormatEPUB, FormatODT, FormatODS, FormatODP, FormatOFD, FormatRTF,
 		FormatHTML, FormatMarkdown, FormatText, FormatCSV, FormatTSV:
 		return true

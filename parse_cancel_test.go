@@ -330,3 +330,58 @@ func TestParseMDCancelResponsive(t *testing.T) {
 		}
 	}
 }
+
+// wideTARBZ2 returns the committed bzip2 tar whose single entry is a 64 MiB
+// periodic pattern (the stdlib has no bzip2 writer; built once with
+// `python3 -c "import sys; sys.stdout.buffer.write(b'abcdefgh' * (8 << 20))" >
+// pattern.bin && touch -t 202001010000 pattern.bin && tar --format=ustar -cf
+// cyc.tar pattern.bin && bzip2 -9 cyc.tar`). The pattern compresses to a few
+// KB, so the fixture is tiny, while every decompression pass is CPU-bound
+// (an inverse BWT per 900 KB block, hundreds of milliseconds in total).
+func wideTARBZ2(t *testing.T) []byte {
+	t.Helper()
+	data, err := osReadFile("testdata/tar/sample-cyclic.tar.bz2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// TestParseTARCancelResponsive: a compressed tar is indexed (one decompression
+// pass) and then walked (a second pass); both poll ctx and a cancel at a
+// quarter of the full parse must return well before half of it.
+func TestParseTARCancelResponsive(t *testing.T) {
+	if testing.Short() {
+		t.Skip("large-fixture cancellation test")
+	}
+	assertCancelResponsive(t, "wide.tar.bz2", wideTARBZ2(t))
+}
+
+// TestInspectTARCancelResponsive: the Inspect listing of a compressed tar is
+// one decompression pass and must observe cancellation like the parse walk.
+func TestInspectTARCancelResponsive(t *testing.T) {
+	if testing.Short() {
+		t.Skip("large-fixture cancellation test")
+	}
+	data := wideTARBZ2(t)
+	src := func() *Source { return NewSource("wide.tar.bz2", bytes.NewReader(data)) }
+	t0 := time.Now()
+	if _, err := Inspect(t.Context(), src()); err != nil {
+		t.Fatalf("full inspect: %v", err)
+	}
+	full := time.Since(t0)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	timer := time.AfterFunc(full/4, cancel)
+	t1 := time.Now()
+	_, err := Inspect(ctx, src())
+	timer.Stop()
+	elapsed := time.Since(t1)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled inspect completed successfully (latency %v of full %v); cancellation not observed", elapsed, full)
+	}
+	if elapsed > full/2 {
+		t.Errorf("cancel returned after %v (full inspect %v); checkpoints too coarse", elapsed, full)
+	}
+}

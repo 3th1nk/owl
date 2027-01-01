@@ -31,5 +31,6 @@ const (
 	FormatPPT      = detect.PPT
 	FormatMSG      = detect.MSG
 	FormatZIP      = detect.ZIP
+	FormatTAR      = detect.TAR
 	FormatUnknown  = detect.Unknown
 )
