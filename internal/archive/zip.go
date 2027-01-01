@@ -1,65 +1,46 @@
-// Package archive provides container-level access to archive formats: central
-// directory listing and per-entry reads for zip (random access; unrelated
-// entries are never decompressed). The generic ZIP backend and the per-entry
-// public API consume it; document packages with path semantics (EPUB/ODF/OFD)
-// use Package; OOXML keeps its own reader in internal/ooxml.
 package archive
 
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
 	"io"
 	"strings"
-	"time"
 	"unicode/utf8"
 
-	"golang.org/x/text/encoding/charmap"
-	"golang.org/x/text/encoding/simplifiedchinese"
+	"github.com/3th1nk/owl/internal/sizecap"
 )
 
-// Entry is one central-directory record: identity and stated sizes, no
-// payload read. ID is the 1-based ordinal (archive-scoped handle, stable for
-// the same bytes); names are decoded and never normalized, so duplicate
-// names and explicit directory entries stay distinct records.
-type Entry struct {
-	ID             int
-	Name           string
-	IsDir          bool
-	Size           int64
-	CompressedSize int64
-	Modified       time.Time
-	Encrypted      bool
+// zipContainer lists a zip archive from its central directory. Entries are
+// read by ID at random: unrelated entries are never decompressed, so a corrupt
+// entry does not affect the others.
+type zipContainer struct {
+	zr     *zip.Reader
+	limits Limits
 }
 
-// Reader is a reusable central-directory index over zip bytes: Open parses the
-// directory once and Entries/ReadEntry reuse it without reparsing. Methods are
-// safe for concurrent use; data must stay valid for the Reader's lifetime.
-type Reader struct {
-	zr *zip.Reader
-}
-
-// Open parses the central directory. maxEntries <= 0 disables the entry-count
-// cap (ReadEntry's legacy stateless path); callers listing archives pass the
-// policy cap.
-func Open(data []byte, maxEntries int) (*Reader, error) {
+// openZip parses the central directory; MaxEntries caps the listing.
+func openZip(data []byte, limits Limits) (Container, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, fmt.Errorf("zip: open: %w", err)
 	}
-	if maxEntries > 0 && len(zr.File) > maxEntries {
-		return nil, fmt.Errorf("zip: entry count %d exceeds cap %d", len(zr.File), maxEntries)
+	if limits.MaxEntries > 0 && len(zr.File) > limits.MaxEntries {
+		return nil, fmt.Errorf("zip: entry count %d exceeds cap %d", len(zr.File), limits.MaxEntries)
 	}
-	return &Reader{zr: zr}, nil
+	return &zipContainer{zr: zr, limits: limits}, nil
 }
+
+func (c *zipContainer) Kind() Kind { return Zip }
 
 // Entries lists the central directory without decompressing any payload.
 // Order is central-directory order.
-func (r *Reader) Entries() []Entry {
-	out := make([]Entry, 0, len(r.zr.File))
-	for i, f := range r.zr.File {
+func (c *zipContainer) Entries() []Entry {
+	out := make([]Entry, 0, len(c.zr.File))
+	for i, f := range c.zr.File {
 		out = append(out, entryFromFile(i+1, f))
 	}
 	return out
@@ -77,34 +58,16 @@ func entryFromFile(id int, f *zip.File) Entry {
 	}
 }
 
-// Central lists the central directory without decompressing any payload.
-// Order is central-directory order.
-func Central(data []byte, maxEntries int) ([]Entry, error) {
-	r, err := Open(data, maxEntries)
-	if err != nil {
-		return nil, err
+// ReadEntry decompresses entry id from the cached directory, bounded by
+// MaxEntry; the CRC check runs at end of stream (stdlib). Directory, encrypted
+// and out-of-range selections fail with distinct errors; the decoded entry
+// name comes back alongside the payload. One entry is one bounded
+// decompression, so ctx is checked around it rather than polled inside.
+func (c *zipContainer) ReadEntry(ctx context.Context, id int) (string, []byte, error) {
+	if id < 1 || id > len(c.zr.File) {
+		return "", nil, fmt.Errorf("zip: entry id %d out of range (1..%d)", id, len(c.zr.File))
 	}
-	return r.Entries(), nil
-}
-
-// ReadEntry decompresses one entry selected by ID, bounded by limit; the CRC
-// check runs at end of stream (stdlib). Directory, encrypted and out-of-range
-// selections fail with distinct errors; the decoded entry name comes back
-// alongside the payload.
-func ReadEntry(data []byte, id int, limit int64) (string, []byte, error) {
-	r, err := Open(data, 0)
-	if err != nil {
-		return "", nil, err
-	}
-	return r.ReadEntry(id, limit)
-}
-
-// ReadEntry decompresses entry id from the cached directory, bounded by limit.
-func (r *Reader) ReadEntry(id int, limit int64) (string, []byte, error) {
-	if id < 1 || id > len(r.zr.File) {
-		return "", nil, fmt.Errorf("zip: entry id %d out of range (1..%d)", id, len(r.zr.File))
-	}
-	f := r.zr.File[id-1]
+	f := c.zr.File[id-1]
 	name := entryName(f)
 	if strings.HasSuffix(f.Name, "/") {
 		return "", nil, fmt.Errorf("zip: entry %d is a directory: %s", id, name)
@@ -112,45 +75,67 @@ func (r *Reader) ReadEntry(id int, limit int64) (string, []byte, error) {
 	if f.Flags&0x1 != 0 {
 		return "", nil, fmt.Errorf("zip: entry %d is encrypted (legacy zip crypto not supported): %s", id, name)
 	}
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
 	rc, err := f.Open()
 	if err != nil {
 		return "", nil, fmt.Errorf("zip: entry %d: open: %w", id, err)
 	}
 	defer rc.Close()
+	limit := c.limits.MaxEntry
 	hint := int64(f.UncompressedSize64)
-	if hint > limit { // claimed size exceeds the cap we will reject anyway: do not preallocate
+	if limit > 0 && hint > limit { // claimed size exceeds the cap we will reject anyway: do not preallocate
 		hint = 0
 	}
-	payload, err := readAllHint(io.LimitReader(rc, limit+1), hint)
+	var r io.Reader = rc
+	if limit > 0 {
+		r = io.LimitReader(rc, limit+1)
+	}
+	payload, err := readAllHint(r, hint)
 	if err != nil {
 		return "", nil, fmt.Errorf("zip: entry %d: read: %w", id, err)
 	}
-	if int64(len(payload)) > limit {
-		return "", nil, fmt.Errorf("%w: entry %d (cap %d bytes)", ErrEntryTooLarge, id, limit)
+	if limit > 0 && int64(len(payload)) > limit {
+		return "", nil, fmt.Errorf("%w: entry %d (cap %d bytes)", sizecap.Err, id, limit)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
 	}
 	return name, payload, nil
 }
 
+// Walk visits the entries in central-directory order; directory entries are
+// skipped and an unreadable one is reported through fn's err.
+func (c *zipContainer) Walk(ctx context.Context, fn func(Entry, []byte, error) error) error {
+	for i, f := range c.zr.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		e := entryFromFile(i+1, f)
+		if e.IsDir {
+			continue
+		}
+		_, payload, err := c.ReadEntry(ctx, e.ID)
+		if err := fn(e, payload, err); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // entryName decodes an entry name: the Unicode Path extra field wins (only
-// when it carries the CRC of this name), then the UTF-8 flag, then bytes that
-// are already valid UTF-8 (generators that forget the flag), then GB18030 for
-// legacy East-Asian names (invalid sequences, shown as replacement runes,
-// fall back to CP437). The name is never normalized: duplicates and case stay
-// as recorded.
+// when it carries the CRC of this name), then the UTF-8 flag, then the legacy
+// byte fallbacks. The name is never normalized: duplicates and case stay as
+// recorded.
 func entryName(f *zip.File) string {
 	if name, ok := unicodePathExtra(f.Extra, f.Name); ok {
 		return name
 	}
-	if f.Flags&0x800 != 0 || utf8.ValidString(f.Name) {
+	if f.Flags&0x800 != 0 {
 		return f.Name
 	}
-	if dec, err := simplifiedchinese.GB18030.NewDecoder().Bytes([]byte(f.Name)); err == nil && !strings.ContainsRune(string(dec), utf8.RuneError) {
-		return string(dec)
-	}
-	if dec, err := charmap.CodePage437.NewDecoder().Bytes([]byte(f.Name)); err == nil {
-		return string(dec)
-	}
-	return f.Name
+	return decodeLegacyName(f.Name)
 }
 
 // unicodePathExtra extracts the UTF-8 name from a Unicode Path Extra Field

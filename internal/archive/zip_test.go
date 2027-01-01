@@ -3,6 +3,7 @@ package archive
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"errors"
 	"hash/crc32"
 	"io"
@@ -31,14 +32,34 @@ func buildStoredZip(t *testing.T, entries []Entry) []byte {
 	return buf.Bytes()
 }
 
+// listZip opens data and returns its listing.
+func listZip(t *testing.T, data []byte, maxEntries int) ([]Entry, error) {
+	t.Helper()
+	c, err := Open(context.Background(), data, Limits{MaxEntries: maxEntries})
+	if err != nil {
+		return nil, err
+	}
+	return c.Entries(), nil
+}
+
+// readZipEntry opens data with limits and reads one entry by ID.
+func readZipEntry(t *testing.T, data []byte, limits Limits, id int) (string, []byte, error) {
+	t.Helper()
+	c, err := Open(context.Background(), data, limits)
+	if err != nil {
+		return "", nil, err
+	}
+	return c.ReadEntry(context.Background(), id)
+}
+
 func TestCentralListing(t *testing.T) {
 	data := buildStoredZip(t, []Entry{
 		{Name: "docs/notes.txt", Size: 5},
 		{Name: "空目录/", IsDir: true},
 	})
-	entries, err := Central(data, 20000)
+	entries, err := listZip(t, data, 20000)
 	if err != nil {
-		t.Fatalf("Central: %v", err)
+		t.Fatalf("list: %v", err)
 	}
 	if len(entries) != 2 || entries[0].ID != 1 || entries[1].ID != 2 {
 		t.Fatalf("entries = %+v, want ordinal IDs 1..2", entries)
@@ -49,7 +70,7 @@ func TestCentralListing(t *testing.T) {
 	if !entries[1].IsDir {
 		t.Errorf("entry 2 not flagged as directory")
 	}
-	if _, err := Central(data, 1); err == nil || !strings.Contains(err.Error(), "exceeds cap") {
+	if _, err := listZip(t, data, 1); err == nil || !strings.Contains(err.Error(), "exceeds cap") {
 		t.Errorf("cap error = %v", err)
 	}
 }
@@ -59,21 +80,63 @@ func TestReadEntryChecks(t *testing.T) {
 		{Name: "big.txt", Size: 64},
 		{Name: "sub/", IsDir: true},
 	})
-	if _, _, err := ReadEntry(data, 1, 32); err == nil || !strings.Contains(err.Error(), "size cap") {
+	if _, _, err := readZipEntry(t, data, Limits{MaxEntry: 32}, 1); err == nil || !strings.Contains(err.Error(), "size cap") {
 		t.Errorf("cap error = %v, want a size cap message", err)
 	}
-	name, payload, err := ReadEntry(data, 1, 64)
+	name, payload, err := readZipEntry(t, data, Limits{MaxEntry: 64}, 1)
 	if err != nil || name != "big.txt" || len(payload) != 64 {
 		t.Errorf("exact-cap read = %d bytes name %q err %v; want 64, big.txt, nil", len(payload), name, err)
 	}
-	if _, _, err := ReadEntry(data, 2, 1<<20); err == nil || !strings.Contains(err.Error(), "is a directory") {
+	if name, payload, err := readZipEntry(t, data, Limits{}, 1); err != nil || name != "big.txt" || len(payload) != 64 {
+		t.Errorf("uncapped read = %d bytes name %q err %v; want 64, big.txt, nil", len(payload), name, err)
+	}
+	if _, _, err := readZipEntry(t, data, Limits{MaxEntry: 1 << 20}, 2); err == nil || !strings.Contains(err.Error(), "is a directory") {
 		t.Errorf("directory error = %v", err)
 	}
-	if _, _, err := ReadEntry(data, 3, 1<<20); err == nil || !strings.Contains(err.Error(), "out of range") {
+	if _, _, err := readZipEntry(t, data, Limits{MaxEntry: 1 << 20}, 3); err == nil || !strings.Contains(err.Error(), "out of range") {
 		t.Errorf("range error = %v", err)
 	}
-	if _, _, err := ReadEntry([]byte("%PDF-1.7\nnope"), 1, 1<<20); err == nil || !strings.Contains(err.Error(), "zip: open") {
-		t.Errorf("non-zip error = %v", err)
+	if _, _, err := readZipEntry(t, []byte("%PDF-1.7\nnope"), Limits{}, 1); err == nil || !strings.Contains(err.Error(), "unrecognized container") {
+		t.Errorf("non-archive error = %v", err)
+	}
+}
+
+// TestZipWalk: entries in central-directory order, directories skipped, an
+// over-cap entry reported through the callback instead of ending the walk.
+func TestZipWalk(t *testing.T) {
+	data := buildStoredZip(t, []Entry{
+		{Name: "b.txt", Size: 8},
+		{Name: "dir/", IsDir: true},
+		{Name: "a.txt", Size: 4},
+	})
+	c, err := Open(context.Background(), data, Limits{MaxEntry: 6})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	var names []string
+	var failed []string
+	err = c.Walk(context.Background(), func(e Entry, payload []byte, err error) error {
+		names = append(names, e.Name)
+		if err != nil {
+			failed = append(failed, e.Name)
+		} else if len(payload) != int(e.Size) {
+			t.Errorf("%s: payload = %d bytes, want %d", e.Name, len(payload), e.Size)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	if strings.Join(names, ",") != "b.txt,a.txt" {
+		t.Errorf("walked = %v, want b.txt,a.txt (directory skipped)", names)
+	}
+	if len(failed) != 1 || failed[0] != "b.txt" {
+		t.Errorf("failed entries = %v, want [b.txt] (over cap)", failed)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := c.Walk(ctx, func(Entry, []byte, error) error { return nil }); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled walk = %v, want context.Canceled", err)
 	}
 }
 
@@ -123,9 +186,9 @@ func TestUnicodePathExtraField(t *testing.T) {
 		{"version above 1", unicodePathField(2, match, current), legacy},
 		{"invalid UTF-8 name", unicodePathField(1, match, "\xff"), legacy},
 	} {
-		entries, err := Central(buildUnicodePathZip(t, string(header), tc.extra), 10)
+		entries, err := listZip(t, buildUnicodePathZip(t, string(header), tc.extra), 10)
 		if err != nil {
-			t.Fatalf("%s: Central: %v", tc.desc, err)
+			t.Fatalf("%s: list: %v", tc.desc, err)
 		}
 		if len(entries) != 1 {
 			t.Fatalf("%s: entries = %d, want 1", tc.desc, len(entries))

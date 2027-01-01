@@ -1,48 +1,53 @@
 package owl
 
-// The ZIP surface of the root package: the generic-container backend, the
-// public per-entry API and their guardrail policy. Container mechanics
-// (central directory, per-entry reads, name decoding, the path-keyed package
-// reader) live in internal/archive. Without recursion the parse emits an
-// entry listing (capped); with WithRecursion, entries whose sniffed format
-// has a backend fold in as attachment content subtrees, and unsupported
-// entries stay in the listing.
+// The archive surface of the root package: the public per-entry API over
+// generic containers and the guardrail policy it shares with the per-container
+// backend (backend_zip.go). Container mechanics (central directory, per-entry
+// reads, name decoding, the path-keyed package reader) live in
+// internal/archive. Without recursion a container backend emits an entry
+// listing (capped); with WithRecursion, entries whose sniffed format has a
+// backend fold in as attachment content subtrees, and unsupported entries stay
+// in the listing.
 
 import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"sort"
-	"strings"
 	"sync"
 
 	"github.com/3th1nk/owl/internal/archive"
 	"github.com/3th1nk/owl/internal/detect"
 )
 
-// zipMaxEntries bounds the central-directory listing (both Inspect and
-// ParseEntry) — the same guard the OOXML-family package reader applies.
-const zipMaxEntries = 20000
+// archiveMaxEntries bounds the entry listing (both Inspect and ParseEntry) —
+// the same guard the OOXML-family package reader applies.
+const archiveMaxEntries = 20000
 
-// zipEntryReadCap bounds one entry's decompressed size (the shared per-part
+// archiveEntryReadCap bounds one entry's decompressed size (the shared per-part
 // cap of the zip package readers).
-const zipEntryReadCap = 256 << 20
+const archiveEntryReadCap = 256 << 20
 
-// zipArchiveReadCap bounds the cumulative decompressed bytes an Archive
-// returns across ParseEntry-equivalent Parse and ReadEntry calls (the same
-// total budget the recursive zip backend applies per task).
-const zipArchiveReadCap = 512 << 20
+// archiveReadCap bounds the cumulative decompressed bytes an Archive returns
+// across Parse and ReadEntry calls (the same total budget the recursive zip
+// backend applies per task).
+const archiveReadCap = 512 << 20
 
-// zipListCap bounds the entry listing emitted for a container: a 20k-entry
+// archiveListCap bounds the entry listing emitted for a container: a 20k-entry
 // archive would otherwise flood the text flow with filename noise.
-const zipListCap = 200
+const archiveListCap = 200
 
-// ArchiveEntry describes one zip central-directory record without reading its
+// archiveLimits is the guardrail policy the public API passes to
+// internal/archive.
+func archiveLimits() archive.Limits {
+	return archive.Limits{MaxEntries: archiveMaxEntries, MaxEntry: archiveEntryReadCap}
+}
+
+// ArchiveEntry describes one archive listing record without reading its
 // payload: identity, decoded name and stated sizes. IDs are archive-scoped
 // (valid for the same archive bytes) and remain the address even when the
 // parse-path text listing is capped below the entry count.
 type ArchiveEntry struct {
-	ID             int    `json:"id"`                        // 1-based central-directory ordinal
+	ID             int    `json:"id"`                        // 1-based listing ordinal
 	Name           string `json:"name"`                      // decoded name; never normalized
 	IsDir          bool   `json:"is_dir,omitempty"`          // explicit directory entry (name ends in /)
 	Size           int64  `json:"size,omitempty"`            // stated uncompressed size
@@ -77,7 +82,11 @@ func ParseEntry(ctx context.Context, src *Source, id int, opts ...Option) (*Docu
 	if o.store == nil && o.mediaDir != "" {
 		o.store = &DirStore{Dir: filepath.Join(o.mediaDir, mediaScope(src))}
 	}
-	name, payload, err := archive.ReadEntry(data, id, zipEntryReadCap)
+	c, err := archive.Open(ctx, data, archiveLimits())
+	if err != nil {
+		return nil, err
+	}
+	name, payload, err := c.ReadEntry(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -96,12 +105,12 @@ func ParseEntry(ctx context.Context, src *Source, id int, opts ...Option) (*Docu
 // by 512 MiB). The archive bytes are retained for the Archive's lifetime;
 // Entries, ReadEntry and Parse are safe for concurrent use.
 type Archive struct {
-	reader  *archive.Reader
-	data    []byte
-	src     Source
-	entries []ArchiveEntry
-	mu      sync.Mutex
-	read    int64 // cumulative decompressed bytes returned so far
+	container archive.Container
+	data      []byte
+	src       Source
+	entries   []ArchiveEntry
+	mu        sync.Mutex
+	read      int64 // cumulative decompressed bytes returned so far
 }
 
 // OpenArchive opens a generic ZIP archive for repeated entry access. The
@@ -121,15 +130,15 @@ func OpenArchive(ctx context.Context, src *Source) (*Archive, error) {
 	if Format(detect.Sniff(src.Name, data)) != FormatZIP {
 		return nil, fmt.Errorf("%w: OpenArchive supports ZIP archives only", ErrUnsupported)
 	}
-	reader, err := archive.Open(data, zipMaxEntries)
+	c, err := archive.Open(ctx, data, archiveLimits())
 	if err != nil {
 		return nil, err
 	}
 	return &Archive{
-		reader:  reader,
-		data:    data,
-		src:     *src,
-		entries: archiveEntryList(reader.Entries()),
+		container: c,
+		data:      data,
+		src:       *src,
+		entries:   archiveEntryList(c.Entries()),
 	}, nil
 }
 
@@ -186,12 +195,12 @@ func (a *Archive) readEntry(ctx context.Context, id int) (string, []byte, error)
 		return "", nil, err
 	}
 	a.mu.Lock()
-	if a.read >= zipArchiveReadCap {
+	if a.read >= archiveReadCap {
 		a.mu.Unlock()
-		return "", nil, fmt.Errorf("%w: archive read cap exceeded (%d bytes)", ErrSizeCap, zipArchiveReadCap)
+		return "", nil, fmt.Errorf("%w: archive read cap exceeded (%d bytes)", ErrSizeCap, archiveReadCap)
 	}
 	a.mu.Unlock()
-	name, payload, err := a.reader.ReadEntry(id, zipEntryReadCap)
+	name, payload, err := a.container.ReadEntry(ctx, id)
 	if err != nil {
 		return "", nil, err
 	}
@@ -199,23 +208,23 @@ func (a *Archive) readEntry(ctx context.Context, id int) (string, []byte, error)
 		return "", nil, err
 	}
 	a.mu.Lock()
-	if a.read+int64(len(payload)) > zipArchiveReadCap {
+	if a.read+int64(len(payload)) > archiveReadCap {
 		a.mu.Unlock()
-		return "", nil, fmt.Errorf("%w: archive read cap exceeded (%d bytes)", ErrSizeCap, zipArchiveReadCap)
+		return "", nil, fmt.Errorf("%w: archive read cap exceeded (%d bytes)", ErrSizeCap, archiveReadCap)
 	}
 	a.read += int64(len(payload))
 	a.mu.Unlock()
 	return name, payload, nil
 }
 
-// zipCentralEntries maps the internal central-directory listing to the public
-// ArchiveEntry shape.
-func zipCentralEntries(data []byte, maxEntries int) ([]ArchiveEntry, error) {
-	entries, err := archive.Central(data, maxEntries)
+// archiveEntries lists a container without reading any payload (the Inspect
+// listing), mapped to the public ArchiveEntry shape.
+func archiveEntries(ctx context.Context, data []byte) ([]ArchiveEntry, error) {
+	c, err := archive.Open(ctx, data, archiveLimits())
 	if err != nil {
 		return nil, err
 	}
-	return archiveEntryList(entries), nil
+	return archiveEntryList(c.Entries()), nil
 }
 
 func archiveEntryList(entries []archive.Entry) []ArchiveEntry {
@@ -235,57 +244,4 @@ func archiveEntryList(entries []archive.Entry) []ArchiveEntry {
 		out = append(out, a)
 	}
 	return out
-}
-
-func parseZIP(ctx context.Context, doc *Document, data []byte, o parseOptions) error {
-	pkg, err := archive.OpenPackage(data, 20000, 256<<20, 512<<20)
-	if err != nil {
-		return err
-	}
-	names := pkg.Names()
-	sort.Strings(names)
-
-	root := doc.Node(doc.Root)
-	if root.Attrs == nil {
-		root.Attrs = Attrs{}
-	}
-	root.Attrs["zip.entries"] = len(names)
-
-	listed := 0
-	for _, name := range names {
-		if err := ctxErr(ctx); err != nil {
-			return err
-		}
-		if strings.HasSuffix(name, "/") {
-			continue // directory entry
-		}
-		data, err := pkg.Read(name)
-		if err != nil || len(data) == 0 {
-			continue // unreadable/empty entry: listing only mentions readable payloads
-		}
-		// Recursion: supported formats fold in as content subtrees.
-		if o.recursion != nil && listed < maxAttachmentFiles &&
-			supportedAttachmentFormat(Format(detect.Sniff(name, data))) {
-			if listed >= zipListCap {
-				// fallthrough: recursion is not bounded by the listing cap
-			}
-			merged := parseAttachmentDocument(ctx, doc, doc.Root, name, data, o)
-			if merged {
-				continue
-			}
-		}
-		if listed >= zipListCap {
-			continue // listing cap reached; only recursed content is emitted
-		}
-		listed++
-		id := doc.NewNode()
-		n := doc.Node(id)
-		n.Layer = LayerNotes
-		n.Type = LabelText
-		n.Text = fmt.Sprintf("%s (%d bytes)", name, len(data))
-		n.Attrs = Attrs{"zip.part": "entry"}
-		n.Prov = []Provenance{{Locators: []Locator{{Kind: LocatorAnchor, Value: "zip-entry:" + name}}}}
-		doc.AddChild(doc.Root, id)
-	}
-	return nil
 }

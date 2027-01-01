@@ -111,7 +111,7 @@ func Inspect(ctx context.Context, src *Source, opts ...Option) (*DocInfo, error)
 	case FormatMSG:
 		ierr = inspectMSG(data, info)
 	case FormatZIP:
-		ierr = inspectZIP(data, info)
+		ierr = inspectArchive(ctx, data, info)
 	}
 	if ierr != nil {
 		return nil, ierr
@@ -437,11 +437,12 @@ func decodeMSGString(raw []byte, suffix string) string {
 	return strings.TrimRight(string(raw), "\x00")
 }
 
-// inspectZIP lists the full central directory (IDs, decoded names, stated
-// sizes; no payload is decompressed). Unlike the parse-path text listing, the
-// listing is not capped at 200: ParseEntry addresses entries by ID beyond it.
-func inspectZIP(data []byte, info *DocInfo) error {
-	entries, err := zipCentralEntries(data, zipMaxEntries)
+// inspectArchive lists the full entry listing of a generic container (IDs,
+// decoded names, stated sizes; zip reads no payload). Unlike the parse-path
+// text listing, the listing is not capped at 200: ParseEntry addresses
+// entries by ID beyond it.
+func inspectArchive(ctx context.Context, data []byte, info *DocInfo) error {
+	entries, err := archiveEntries(ctx, data)
 	if err != nil {
 		return err
 	}

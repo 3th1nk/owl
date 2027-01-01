@@ -2,9 +2,9 @@ package archive
 
 // Package is the shared zip package reader for spec'd document packages
 // (EPUB/ODF/OFD): path normalization, size caps, and cumulative read caps
-// (aligned with the OOXML package reader's protection criteria). Unlike
-// Entry/Central (generic archives, ordinal identity), a Package is
-// path-keyed: names normalize, duplicates collapse, and lookups tolerate
+// (aligned with the OOXML package reader's protection criteria). Unlike the
+// generic Container (ordinal identity), a Package is path-keyed: names
+// normalize, duplicates collapse, and lookups tolerate
 // case differences (the EPUB spec is case-sensitive, but real generators
 // commonly produce mixed-case samples).
 
