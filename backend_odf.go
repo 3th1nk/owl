@@ -11,6 +11,34 @@ import (
 	"github.com/3th1nk/owl/internal/ooxml"
 )
 
+// odfParse holds the state of a single ODF parse: container, styles and media registry.
+type odfParse struct {
+	ctx         context.Context
+	doc         *Document
+	z           *archive.Package
+	store       ResourceStore
+	styles      *odfStyles
+	listStyles  map[string]bool
+	styleLevels map[string]int
+	media       map[string]int  // package path -> Media index (shared entry when the same image is referenced multiple times)
+	masters     []odfMasterPage // master pages in document order (page geometry)
+	block       int             // running content-block ordinal (anchor provenance)
+	slide       int             // current ODP slide number (0 = not a slide)
+	sheet       string          // current ODS sheet name (table provenance)
+	ticks       int             // cancellation-poll counter for the ODT block walk
+}
+
+// odfProv locates an ODF content node: slides anchor to the slide number plus
+// block ordinal, other content to the block ordinal alone.
+func (op *odfParse) odfProv() []Provenance {
+	if op.slide > 0 {
+		return []Provenance{{Locators: []Locator{{Kind: LocatorAnchor,
+			Value: "slide:" + strconv.Itoa(op.slide) + ":block:" + strconv.Itoa(op.block)}}}}
+	}
+	return []Provenance{{Locators: []Locator{{Kind: LocatorAnchor,
+		Value: "block:" + strconv.Itoa(op.block)}}}}
+}
+
 // parseODF parses OpenDocument (ODT/ODS/ODP) input: reads content.xml (optionally
 // styles.xml for extra styles) and projects it to IR by format (including image
 // media, rich-text styles, footnotes, and hidden table filtering).
