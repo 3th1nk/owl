@@ -215,10 +215,11 @@ owl models use layout-v4            # register as the default in ~/.owl/config.j
 owl upgrade                         # self-update to the latest GitHub release
 ```
 
-Useful flags: `-format text|md|html|epub|docx|xlsx|pdf|content_list|json|jsonl|csv|tsv|info|debug|chunks`,
+Useful flags: `-format text|md|html|epub|docx|xlsx|pdf|content_list|json|json-slices|jsonl|csv|tsv|info|debug|chunks`,
 `-ocr`, `-layout-model-dir`, `-formula-model-dir`, `-ocr-rec-model-dir`,
 `-ocr-rec-model-root` (automatic per-page/per-line script routing across language packs),
-`-render-dpi`, `-pages`, `-password`, `-media-dir`, `-pdf-font`, `-deskew`,
+`-render-dpi`, `-pages`, `-password`, `-entry` (archive entry by ID or path),
+`-recurse-depth` (attachment recursion depth), `-media-dir`, `-pdf-font`, `-deskew`,
 `-gfm-tables` (Markdown simple tables as GFM pipe tables), `-region
 page:x0,y0,x1,y1` (pt, top-left origin; export only the content intersecting
 that page region), `-chunk-budget` and `-chunk-overlap` (retrieval passage
@@ -226,12 +227,12 @@ size and trailing overlap for `-format chunks`; heading paths and source
 provenance ride on every chunk, tables render as GFM, and `owl.SectionText`
 expands a hit to its whole section).
 `-format info` reports format, metadata, encryption, counts and attachment
-listings (EML/MSG attachments and PDF embedded files with IDs, names, MIME
-types and stated sizes) without parsing content; `owl.OpenAttachments` exposes
-the same listing with `Attachments.Read` / `Parse` for one selected attachment
-without extracting the rest. `-format debug` writes a self-contained HTML
-debug view (page bitmaps with block, reading-order and table-grid overlays
-plus diagnostics).
+listings (EML/MSG attachments, PDF embedded files and Office embedded documents
+with IDs, names, MIME types and stated sizes) without parsing content;
+`owl.OpenAttachments` exposes the same listing with `Attachments.Read` /
+`Parse` for one selected attachment without extracting the rest. `-format
+debug` writes a self-contained HTML debug view (page bitmaps with block,
+reading-order and table-grid overlays plus diagnostics).
 
 Model directories and the OCR backend can be set persistently in
 `$OWL_HOME/config.json` (default `~/.owl/config.json`, Windows
@@ -245,7 +246,7 @@ writes this file.
 | Input | Formats |
 |---|---|
 | PDF | Digital text path (encryption R2–R6, xref recovery, fonts/CMaps, tagged structure tree, tables, multi-column reading order) and scanned pages via OCR; page-wise streaming via `StreamPDF` (standalone single-page IR documents); `OpenAttachments` lists and reads PDF embedded files on demand, `WithRecursion` parses them recursively |
-| Office (OOXML) | DOCX, XLSX, XLSB (cached formula values), PPTX; password-encrypted OOXML via `-password` / `WithPassword`; incremental streaming via `StreamXLSX` (XLSX/XLSB rows), `StreamPPTX` (single-slide IR documents) and `StreamDOCX` (single-block IR documents) |
+| Office (OOXML) | DOCX, XLSX, XLSB (cached formula values), PPTX; password-encrypted OOXML via `-password` / `WithPassword`; incremental streaming via `StreamXLSX` (XLSX/XLSB rows), `StreamPPTX` (single-slide IR documents) and `StreamDOCX` (single-block IR documents); embedded documents under `word/embeddings/`, `xl/embeddings/` and `ppt/embeddings/` via `Inspect`, `OpenAttachments` and `WithRecursion` |
 | Office (legacy binary) | DOC, XLS (BIFF5/BIFF8), PPT (slide streaming via `StreamPPT`, DOC block streaming via `StreamDOC`, XLS row streaming via `StreamXLS`); password-protected files via `-password` / `WithPassword` |
 | OpenDocument | ODT, ODS, ODP; ODT block streaming via `StreamODT`, ODS row streaming via `StreamODS` |
 | Markup / text | HTML (Readability + DOM fallback), Markdown, TXT, CSV, TSV, RTF; `StreamCSV` / `StreamTSV` record streaming |

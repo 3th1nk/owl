@@ -195,14 +195,15 @@ owl models use layout-v4                     # 在 ~/.owl/config.json 中登记�
 owl upgrade                                  # 自更新到最新 GitHub release
 ```
 
-常用 flag：`-format text|md|html|epub|docx|xlsx|pdf|content_list|json|jsonl|csv|tsv|info|debug|chunks`、
+常用 flag：`-format text|md|html|epub|docx|xlsx|pdf|content_list|json|json-slices|jsonl|csv|tsv|info|debug|chunks`、
 `-ocr`、`-layout-model-dir`、`-formula-model-dir`、`-ocr-rec-model-dir`、
 `-ocr-rec-model-root`（按页面/行自动路由多语种识别模型包）、
-`-render-dpi`、`-pages`、`-password`、`-media-dir`、`-pdf-font`、`-deskew`、
+`-render-dpi`、`-pages`、`-password`、`-entry`（按 ID 或路径选择归档条目）、
+`-recurse-depth`（附件递归深度）、`-media-dir`、`-pdf-font`、`-deskew`、
 `-gfm-tables`（Markdown 简单表格输出 GFM 管道表）、`-region page:x0,y0,x1,y1`
 （pt,左上原点;只导出与该页面区域相交的内容）、`-chunk-budget` 与 `-chunk-overlap`（`-format chunks` 的检索片段预算与回看重叠;
 每块自带标题路径与源溯源,表格渲染为 GFM,`owl.SectionText` 可把命中块扩展回整节）。`-format info` 不解析正文,
-只报告格式、元数据、加密状态、页/表/片计数与附件清单（EML/MSG 附件与 PDF 嵌入文件的 ID、名称、MIME 与声明大小）;`owl.OpenAttachments` 提供同一清单,并通过 `Attachments.Read` / `Parse` 按 ID 访问单个附件而无需提取其余内容;`-format debug` 生成自包含的
+只报告格式、元数据、加密状态、页/表/片计数与附件清单（EML/MSG 附件、PDF 嵌入文件与 Office 嵌入文档的 ID、名称、MIME 与声明大小）;`owl.OpenAttachments` 提供同一清单,并通过 `Attachments.Read` / `Parse` 按 ID 访问单个附件而无需提取其余内容;`-format debug` 生成自包含的
 HTML 调试视图（页面位图叠加内容块、阅读顺序与表格网格,附诊断信息）。
 
 模型目录与推理后端可在 `$OWL_HOME/config.json`（默认 `~/.owl/config.json`，Windows 为
@@ -215,7 +216,7 @@ HTML 调试视图（页面位图叠加内容块、阅读顺序与表格网格,�
 | 输入 | 格式 |
 |---|---|
 | PDF | 数字版文本路径（加密 R2–R6、xref 修复、字体/CMap、Tagged 结构树、表格、多栏阅读序）；扫描页走 OCR；`StreamPDF` 逐页流式输出单页 IR 文档；`OpenAttachments` 列出/按需读取 PDF 嵌入文件，`WithRecursion` 递归解析嵌入文件 |
-| Office（OOXML） | DOCX、XLSX、XLSB（公式缓存值）、PPTX；加密 OOXML 经 `-password` / `WithPassword` 解密；`StreamXLSX`（XLSX/XLSB 行流）、`StreamPPTX`（单页幻灯片 IR 文档）与 `StreamDOCX`（单块 IR 文档）流式读取 |
+| Office（OOXML） | DOCX、XLSX、XLSB（公式缓存值）、PPTX；加密 OOXML 经 `-password` / `WithPassword` 解密；`StreamXLSX`（XLSX/XLSB 行流）、`StreamPPTX`（单页幻灯片 IR 文档）与 `StreamDOCX`（单块 IR 文档）流式读取；`word/embeddings/`、`xl/embeddings/`、`ppt/embeddings/` 下的嵌入文档可通过 `Inspect`、`OpenAttachments` 与 `WithRecursion` 访问 |
 | Office（旧版二进制） | DOC、XLS（BIFF5/BIFF8）、PPT（`StreamPPT` 按幻灯片、`StreamDOC` 按块、`StreamXLS` 按行流式输出）；口令保护文件经 `-password` / `WithPassword` 解密 |
 | OpenDocument | ODT、ODS、ODP；`StreamODT` 按块流式输出，`StreamODS` 按行流式输出 |
 | 标记 / 文本 | HTML（Readability + DOM 兜底）、Markdown、TXT、CSV、TSV、RTF；`StreamCSV` / `StreamTSV` 按记录流式读取 |
