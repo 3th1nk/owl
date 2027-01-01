@@ -44,6 +44,11 @@ func parseDOCX(ctx context.Context, doc *Document, data []byte, opts parseOption
 	// Comments and footnotes -> notes layer.
 	proj.notes(dx.Comments, "comment")
 	proj.notes(dx.Footnotes, "footnote")
+	if opts.recursion != nil {
+		if err := projectOOXMLAttachments(ctx, doc, pkg, "docx", opts); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

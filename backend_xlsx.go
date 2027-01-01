@@ -20,7 +20,7 @@ const maxSheetTextChars = 64 << 20 // 64M characters (~128MB UTF-16)
 // parseXLSX projects a workbook into IR: one container node per worksheet, with
 // a table node under it. Merged cells become top-left spans; the first row is
 // marked as header when all text.
-func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
+func parseXLSX(ctx context.Context, doc *Document, data []byte, opts parseOptions) error {
 	pkg, err := ooxml.Open(data, ooxml.DefaultLimits())
 	if err != nil {
 		return err
@@ -141,6 +141,11 @@ func parseXLSX(ctx context.Context, doc *Document, data []byte) error {
 				return err
 			}
 			addXLSXComments(doc, groupID, entry.Name, comments)
+		}
+	}
+	if opts.recursion != nil {
+		if err := projectOOXMLAttachments(ctx, doc, pkg, "xlsx", opts); err != nil {
+			return err
 		}
 	}
 	return nil

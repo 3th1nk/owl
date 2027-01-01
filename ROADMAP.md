@@ -167,7 +167,12 @@ existing workflows before expanding the public API.
   nodes and parse recursively through the shared attachment hook; the same
   discovery code backs `OpenAttachments` / `Attachments.List` / `Read` /
   `Parse` for on-demand EML, MSG and PDF attachment access. Office embedded
-  packages remain.)
+  packages shipped 2027-01-01: OOXML parts under `word|xl|ppt/embeddings/`
+  (nested packages and OLE compound objects, whose `\x01Ole10Native` or
+  `Package` payload is unwrapped) and ODF `Object N/` text/spreadsheet/
+  presentation subdocuments use the same `Inspect` listing, on-demand
+  `OpenAttachments` / `Attachments.Read` / `Parse` and `WithRecursion`
+  notes-node + attachment-group folding model, budgets and diagnostics.)
 - Build on ZIP inspection to list central-directory entries and parse a
   selected entry by archive-scoped ID without decompressing unrelated files.
   Preserve duplicate names and empty directories. Check cancellation and

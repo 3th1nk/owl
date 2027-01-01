@@ -214,10 +214,11 @@ func WithRenderDPI(dpi int) Option {
 // intent). PDF image extraction (WithPDFMedia) and DOCX/PPTX image persistence
 // both go through this directory.
 // WithRecursion enables opt-in recursive parsing of container attachments
-// (EML/MSG/ZIP/MHTML): attachments whose detected format has a backend are
-// parsed into child IRs merged under attachment group subtrees. depth bounds
-// nesting (0 disables); file count and cumulative expanded bytes are capped
-// task-wide, and the shared context/time budget applies to nested parses.
+// (EML/MSG/ZIP/TAR/MHTML, PDF embedded files and Office embedded packages):
+// attachments whose detected format has a backend are parsed into child IRs
+// merged under attachment group subtrees. depth bounds nesting (0 disables);
+// file count and cumulative expanded bytes are capped task-wide, and the
+// shared context/time budget applies to nested parses.
 func WithRecursion(depth int) Option {
 	return func(o *options) {
 		if depth > 0 {

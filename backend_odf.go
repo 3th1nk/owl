@@ -42,7 +42,7 @@ func (op *odfParse) odfProv() []Provenance {
 // parseODF parses OpenDocument (ODT/ODS/ODP) input: reads content.xml (optionally
 // styles.xml for extra styles) and projects it to IR by format (including image
 // media, rich-text styles, footnotes, and hidden table filtering).
-func parseODF(ctx context.Context, doc *Document, data []byte, format Format, store ResourceStore) error {
+func parseODF(ctx context.Context, doc *Document, data []byte, format Format, opts parseOptions) error {
 	z, err := archive.OpenPackage(data, 20000, 256<<20, 512<<20)
 	if err != nil {
 		return err
@@ -98,7 +98,7 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format, st
 		ctx:         ctx,
 		doc:         doc,
 		z:           z,
-		store:       store,
+		store:       opts.store,
 		styles:      styles,
 		listStyles:  listStyles,
 		styleLevels: resolveODFStyleLevels(styleParents),
@@ -149,6 +149,11 @@ func parseODF(ctx context.Context, doc *Document, data []byte, format Format, st
 		collectODFMasterAux(doc, stylesTree)
 	}
 	appendODFNotes(doc, contentTree)
+	if opts.recursion != nil {
+		if err := projectODFAttachments(ctx, doc, z, opts); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

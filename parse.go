@@ -89,7 +89,7 @@ func parseSniffed(ctx context.Context, src *Source, data []byte, o options) (*Do
 	case FormatTSV:
 		err = parseTSV(ctx, doc, data)
 	case FormatXLSX, FormatXLSB:
-		err = parseXLSX(ctx, doc, data)
+		err = parseXLSX(ctx, doc, data, o)
 	case FormatDOCX:
 		err = parseDOCX(ctx, doc, data, o)
 	case FormatPPTX:
@@ -111,7 +111,7 @@ func parseSniffed(ctx context.Context, src *Source, data []byte, o options) (*Do
 	case FormatEPUB:
 		err = parseEPUB(ctx, doc, data, o)
 	case FormatODT, FormatODS, FormatODP:
-		err = parseODF(ctx, doc, data, doc.Format, o.store)
+		err = parseODF(ctx, doc, data, doc.Format, o)
 	case FormatOFD:
 		err = parseOFD(ctx, doc, data, o.store)
 	case FormatPPT:

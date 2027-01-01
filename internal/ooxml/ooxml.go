@@ -98,6 +98,26 @@ func (p *Package) Has(name string) bool { return p.has(name) }
 // Names returns the actual spellings of parts in the package.
 func (p *Package) Names() []string { return p.names }
 
+// PartSize reports a part's uncompressed size from the zip directory without
+// reading its payload.
+func (p *Package) PartSize(name string) (int64, bool) {
+	f, ok := p.files[NormalizeName(name)]
+	if !ok {
+		return 0, false
+	}
+	return int64(f.UncompressedSize64), true
+}
+
+// ContentTypeOf returns the declared content type of a part from
+// [Content_Types].xml (Override first, Default extension fallback), or "" when
+// undeclared.
+func (p *Package) ContentTypeOf(part string) string {
+	if p.ct == nil {
+		return ""
+	}
+	return p.ct.Of(part)
+}
+
 // Part reads part bytes, bounded by MaxPart and MaxTotal.
 func (p *Package) Part(name string) ([]byte, error) {
 	f, ok := p.files[NormalizeName(name)]

@@ -42,7 +42,7 @@ type DocInfo struct {
 	SheetCount   int              `json:"sheet_count,omitempty"`   // XLSX/XLS worksheets
 	SlideCount   int              `json:"slide_count,omitempty"`   // PPTX slides
 	ChapterCount int              `json:"chapter_count,omitempty"` // EPUB spine entries
-	Attachments  []AttachmentInfo `json:"attachments,omitempty"`   // EML attachments, PDF embedded files
+	Attachments  []AttachmentInfo `json:"attachments,omitempty"`   // EML/MSG attachments, PDF embedded files, Office embedded documents
 	Entries      []ArchiveEntry   `json:"entries,omitempty"`       // archive entry listing (ZIP, TAR); ParseEntry selects by ID
 }
 
@@ -221,6 +221,7 @@ func inspectOOXML(data []byte, info *DocInfo) error {
 			info.SlideCount = len(slides)
 		}
 	}
+	info.Attachments = ooxmlEmbeddedInfos(pkg)
 	return nil
 }
 
@@ -264,25 +265,25 @@ func inspectCFB(data []byte, info *DocInfo) error {
 	return nil
 }
 
-// inspectODF reads meta.xml metadata (counts are not reported yet).
+// inspectODF reads meta.xml metadata and embedded-document listings (counts
+// are not reported yet).
 func inspectODF(data []byte, info *DocInfo) error {
 	z, err := archive.OpenPackage(data, 20000, 256<<20, 512<<20)
 	if err != nil {
 		return err
 	}
-	meta, err := z.Read("meta.xml")
-	if err != nil {
-		return nil // metadata optional
+	info.Attachments = odfEmbeddedInfos(z)
+	if meta, err := z.Read("meta.xml"); err == nil {
+		get := map[string]*string{
+			"title":         &info.Title,
+			"creator":       &info.Author,
+			"subject":       &info.Subject,
+			"creation-date": &info.Created,
+			"date":          &info.Modified,
+			"generator":     &info.Producer,
+		}
+		xmlLocalText(meta, get)
 	}
-	get := map[string]*string{
-		"title":         &info.Title,
-		"creator":       &info.Author,
-		"subject":       &info.Subject,
-		"creation-date": &info.Created,
-		"date":          &info.Modified,
-		"generator":     &info.Producer,
-	}
-	xmlLocalText(meta, get)
 	return nil
 }
 

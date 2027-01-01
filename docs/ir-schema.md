@@ -213,7 +213,8 @@ be preserved by consumers (forward compatibility).
 | `doc.revision.authors` | string | root attr: unique revision authors, comma-joined |
 | `doc.revision.count` | int | root attr: number of revision spans |
 | `docx.level` / `docx.marker` | int / string | DOCX list nesting / marker |
-| `docx.part` | string | DOCX notes-layer part (e.g. `footnote`) |
+| `docx.part` | string | DOCX notes-layer part (e.g. `footnote`, `attachment`) |
+| `docx.attachment` / `xlsx.attachment` / `pptx.attachment` / `odf.attachment` | string | on Office attachment nodes only when the payload was not expanded: `over_budget` (read budget) or `unreadable`; such nodes carry no media entry |
 | `eml.subject` / `eml.from` / `eml.to` / `eml.cc` / `eml.date` / `eml.message-id` | string | decoded RFC 5322 headers (root) |
 | `eml.mode` | string | body selection: `html` or `text` (root) |
 | `eml.part` | string | `attachment` on notes-layer attachment nodes |
@@ -226,7 +227,7 @@ be preserved by consumers (forward compatibility).
 | `layout.class` | string | optional layout-model class routed to the node |
 | `md.lang` | string | fenced-code language (Markdown info string) |
 | `md.ordered` | bool | canonical list ordering flag the exporters read; set by the Markdown, DOCX, DOC, PPT, PPTX (a:buAutoNum), PDF (marker form), HTML, ODF and RTF backends |
-| `odf.part` | string | ODF notes-layer part (e.g. `chart`) |
+| `odf.part` | string | ODF notes-layer part (e.g. `chart`, `attachment`) |
 | `pdf.caption` | string | image caption association |
 | `pdf.table_caption` | string | table caption association |
 | `pdf.level` | int | PDF list nesting level |
@@ -234,14 +235,14 @@ be preserved by consumers (forward compatibility).
 | `pdf.attachment` | string | on PDF attachment nodes only when the payload was not expanded: `over_budget` (read budget) or `unreadable` (no or undecodable stream); such nodes carry no media entry |
 | `pptx.level` | int | PPTX list nesting level |
 | `pptx.notes` / `ppt.notes` / `odp.notes` | bool | speaker notes node |
-| `pptx.part` | string | PPTX notes-layer part (e.g. `chart.title`) |
+| `pptx.part` | string | PPTX notes-layer part (e.g. `chart.title`, `attachment`) |
 | `rtf.marker` | string | RTF list marker |
 | `xls.row` / `xls.col` | int | XLS chart anchor cell |
 | `xls.part` | string | XLS notes-layer part (e.g. `chart`) |
 | `xls.rich_runs` | []map | cell attr: rich-text formatting runs; each entry carries `start` (int, rune offset into `Cell.Text`, applying up to the next run's start) plus the run font as `font_name` / `font_size` / `bold` / `italic` when set |
 | `xls.state` | string | `hidden` worksheet container |
 | `xlsx.hasLinks` | bool | worksheet contains hyperlinks |
-| `xlsx.part` | string | XLSX notes-layer part (e.g. `comment`) |
+| `xlsx.part` | string | XLSX/XLSB notes-layer part (e.g. `comment`, `attachment`) |
 | `xlsx.rich_runs` | []map | cell attr: rich-text formatting runs (shared strings and inline strings); same entry shape as `xls.rich_runs` |
 | `xlsx.ref` | string | comment anchor cell reference |
 | `xlsx.state` | string | `hidden` worksheet container |
@@ -259,15 +260,19 @@ parsing. The JSON shape is `DocInfo`:
 | `encrypted` | bool | container-level encryption state |
 | `title`, `author`, `subject`, `created`, `modified`, `producer` | string | document metadata where cheaply available (`/Info`, docProps, ODF `meta.xml`, EML headers, EPUB OPF) |
 | `page_count`, `sheet_count`, `slide_count`, `chapter_count` | int | format-specific counts (0/omitted when unavailable) |
-| `attachments` | array | embedded attachment listing shared by EML, MSG and PDF: `{id, name, mime, size}`; `id` is **1-based** and addresses the same item in `OpenAttachments` / `Attachments.Read` / `Attachments.Parse`; `size` is the stated size when known |
+| `attachments` | array | embedded attachment listing shared by EML, MSG, PDF embedded files and Office embedded packages: `{id, name, mime, size}`; `id` is **1-based** and addresses the same item in `OpenAttachments` / `Attachments.Read` / `Attachments.Parse`; `size` is the stated size when known |
 | `entries` | array | Archive entry listing (ZIP central directory, TAR header walk): `{id, name, is_dir, size, compressed_size, modified, encrypted}`; `id` is the archive-scoped 1-based ordinal accepted by `ParseEntry` / `OpenArchive`; names are decoded, never normalized |
 
 PDF embedded-file notes: `name` prefers `/UF`, then `/F`, then the name-tree
 key; `size` prefers `/Params /Size`, then `/DL`, then `/Length`; MIME uses
-`/Subtype` (extension fallback). MSG attachments with neither a name nor
-readable data are skipped. ZIP entries are not decompressed by `Inspect` and a
-compressed tar needs one decompression pass to list, so corrupt unrelated zip
-entries do not affect the listing.
+`/Subtype` (extension fallback). Office package attachments: `name` is the
+package part path (OOXML, e.g. `word/embeddings/Microsoft_Excel_Worksheet1.xlsx`)
+or the object directory (ODF, `Object 1`); `size` is the part/object
+uncompressed size; MIME comes from the package content type (OOXML) or the
+manifest media type (ODF), with an extension fallback. MSG attachments with
+neither a name nor readable data are skipped. ZIP entries are not decompressed
+by `Inspect` and a compressed tar needs one decompression pass to list, so
+corrupt unrelated zip entries do not affect the listing.
 
 ## Wire projections
 

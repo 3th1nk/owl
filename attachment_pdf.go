@@ -160,9 +160,10 @@ var (
 	errAttachmentCountCap = fmt.Errorf("%w: file count cap exceeded", ErrAttachmentLimit)
 )
 
-// attachmentBudget bounds PDF embedded-file decoding for both the on-demand
-// Attachments path and the recursive parse path: per-entry cap, cumulative
-// decoded cap, and (for recursion) a file-count cap. The stated payload size
+// attachmentBudget bounds lazily decoded embedded attachments (PDF streams
+// and Office package parts) for both the on-demand Attachments path and the
+// recursive parse path: per-entry cap, cumulative decoded cap, and (for
+// recursion) a file-count cap. The stated payload size
 // is checked before decoding so oversized attachments are rejected without
 // materializing them, but it is only a producer hint: /Params /Size and /DL
 // are decoded sizes, /Length is the encoded size, and any of them may be

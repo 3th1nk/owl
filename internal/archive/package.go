@@ -89,6 +89,16 @@ func (z *Package) lookup(name string) *zip.File {
 // Has reports whether an entry exists.
 func (z *Package) Has(name string) bool { return z.lookup(name) != nil }
 
+// Size reports an entry's uncompressed size from the zip directory without
+// reading its payload.
+func (z *Package) Size(name string) (int64, bool) {
+	f := z.lookup(name)
+	if f == nil {
+		return 0, false
+	}
+	return int64(f.UncompressedSize64), true
+}
+
 // Read reads entry bytes, bounded by per-part and cumulative caps.
 func (z *Package) Read(name string) ([]byte, error) {
 	f := z.lookup(name)

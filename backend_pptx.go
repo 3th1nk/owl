@@ -35,6 +35,11 @@ func parsePPTX(ctx context.Context, doc *Document, data []byte, opts parseOption
 			return err
 		}
 	}
+	if opts.recursion != nil {
+		if err := projectOOXMLAttachments(ctx, doc, pkg, "pptx", opts); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

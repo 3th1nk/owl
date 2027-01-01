@@ -24,7 +24,8 @@ var (
 	// either no password was supplied (WithPassword) or the supplied password
 	// did not decrypt it.
 	ErrPasswordRequired = errors.New("owl: password required or incorrect for encrypted document")
-	// ErrAttachmentLimit means a PDF embedded file exceeded a read budget
+	// ErrAttachmentLimit means a lazily decoded embedded attachment (PDF
+	// embedded file or Office embedded package) exceeded a read budget
 	// (per-entry size, cumulative bytes or file count); errors.Is matches the
 	// more specific errors returned by Attachments.Read and Attachments.Parse.
 	// EML/MSG payloads are already in memory and are returned without a budget.

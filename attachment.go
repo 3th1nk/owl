@@ -1,9 +1,11 @@
 package owl
 
 // On-demand attachment access for containers with embedded files: EML/MSG
-// attachments and PDF /Names/EmbeddedFiles entries. OpenAttachments parses
-// only the container structure; Attachments.Read/Parse extract one selected
-// attachment without parsing the rest.
+// attachments, PDF /Names/EmbeddedFiles entries and Office embedded packages
+// (OOXML DOCX/XLSX/XLSB/PPTX parts under word|xl|ppt/embeddings/, ODF
+// Object N/ subdocuments). OpenAttachments parses only the container
+// structure; Attachments.Read/Parse extract one selected attachment without
+// parsing the rest.
 
 import (
 	"context"
@@ -11,28 +13,34 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/3th1nk/owl/internal/archive"
 	"github.com/3th1nk/owl/internal/detect"
 	"github.com/3th1nk/owl/internal/msg"
+	"github.com/3th1nk/owl/internal/ooxml"
 	"github.com/3th1nk/owl/internal/pdf/syntax"
 )
 
-// Attachment read budgets for PDF embedded-file streams (mirroring the ZIP
-// Archive's per-entry and cumulative caps).
+// Attachment read budgets for lazily decoded embedded files (PDF streams and
+// Office embedded documents; mirroring the ZIP Archive's per-entry and
+// cumulative caps).
 const (
 	attachmentEntryReadCap = 256 << 20
 	attachmentsReadCap     = 512 << 20
 )
 
 // Attachments is a reusable view over the embedded attachments of a container
-// (EML, MSG or PDF embedded files): attachment listing metadata is collected
-// once at OpenAttachments, and Read/Parse extract one selected attachment by
-// its 1-based ID. List is safe for concurrent use; Read and Parse are safe for
-// concurrent use on independent IDs (PDF stream reads are serialized).
+// (EML, MSG, PDF embedded files, or Office embedded packages): attachment
+// listing metadata is collected once at OpenAttachments, and Read/Parse
+// extract one selected attachment by its 1-based ID. List is safe for
+// concurrent use; Read and Parse are safe for concurrent use on independent
+// IDs (lazy package/stream reads are serialized).
 type Attachments struct {
 	format  Format
 	entries []attachmentEntry
 	pdf     *syntax.Document
 	streams []*syntax.Stream
+	oxml    *ooxml.Package
+	odf     *archive.Package
 	mu      sync.Mutex
 	budget  attachmentBudget
 }
@@ -40,11 +48,15 @@ type Attachments struct {
 type attachmentEntry struct {
 	info    AttachmentInfo
 	payload []byte
+	part    string // OOXML package part name (lazy read)
+	odfDir  string // ODF object directory, e.g. "Object 1" (lazy repackage)
+	odfMime string // synthetic mimetype for the repackaged ODF package
 }
 
-// OpenAttachments opens the embedded attachment list of an EML, MSG or PDF
-// source without extracting payloads eagerly (PDF streams stay lazy). Options
-// use only the password for PDF decryption. Other formats return
+// OpenAttachments opens the embedded attachment list of an EML, MSG, PDF or
+// Office package source without extracting payloads eagerly (PDF streams and
+// Office package parts stay lazy). Options use the password for PDF
+// decryption and encrypted OOXML containers. Other formats return
 // ErrUnsupported.
 func OpenAttachments(ctx context.Context, src *Source, opts ...Option) (*Attachments, error) {
 	if src == nil {
@@ -59,6 +71,10 @@ func OpenAttachments(ctx context.Context, src *Source, opts ...Option) (*Attachm
 		opt(&o)
 	}
 	if err := ctxErr(ctx); err != nil {
+		return nil, err
+	}
+	data, err = prepareEncryptedOOXML(data, o.password)
+	if err != nil {
 		return nil, err
 	}
 	format := Format(detect.Sniff(src.Name, data))
@@ -129,8 +145,59 @@ func OpenAttachments(ctx context.Context, src *Source, opts ...Option) (*Attachm
 			a.streams = append(a.streams, files[i].stm)
 		}
 		return a, nil
+	case FormatDOCX, FormatXLSX, FormatXLSB, FormatPPTX:
+		limits := ooxml.DefaultLimits()
+		limits.MaxPart = attachmentEntryReadCap + 1
+		limits.MaxTotal = attachmentEntryReadCap + attachmentsReadCap + 1
+		pkg, perr := ooxml.Open(data, limits)
+		if perr != nil {
+			return nil, perr
+		}
+		if err := ctxErr(ctx); err != nil {
+			return nil, err
+		}
+		atts := ooxmlEmbeddedAttachments(pkg)
+		a := &Attachments{
+			format:  format,
+			entries: make([]attachmentEntry, 0, len(atts)),
+			oxml:    pkg,
+			budget: attachmentBudget{
+				entryCap: attachmentEntryReadCap,
+				totalCap: attachmentsReadCap,
+			},
+		}
+		for i := range atts {
+			a.entries = append(a.entries, attachmentEntry{info: atts[i].info, part: atts[i].part})
+		}
+		return a, nil
+	case FormatODT, FormatODS, FormatODP:
+		z, perr := archive.OpenPackage(data, 20000, attachmentEntryReadCap+1, attachmentEntryReadCap+attachmentsReadCap+1)
+		if perr != nil {
+			return nil, perr
+		}
+		if err := ctxErr(ctx); err != nil {
+			return nil, err
+		}
+		atts := odfEmbeddedAttachments(z)
+		a := &Attachments{
+			format:  format,
+			entries: make([]attachmentEntry, 0, len(atts)),
+			odf:     z,
+			budget: attachmentBudget{
+				entryCap: attachmentEntryReadCap,
+				totalCap: attachmentsReadCap,
+			},
+		}
+		for i := range atts {
+			a.entries = append(a.entries, attachmentEntry{
+				info:    atts[i].info,
+				odfDir:  atts[i].odfDir,
+				odfMime: atts[i].odfMime,
+			})
+		}
+		return a, nil
 	default:
-		return nil, fmt.Errorf("%w: OpenAttachments supports EML/MSG/PDF input only", ErrUnsupported)
+		return nil, fmt.Errorf("%w: OpenAttachments supports EML/MSG/PDF/Office package input only", ErrUnsupported)
 	}
 }
 
@@ -147,9 +214,10 @@ func (a *Attachments) List() []AttachmentInfo {
 	return out
 }
 
-// Read returns the raw bytes of the selected attachment (1-based ID). For PDF
-// embedded files the stream is decoded lazily under per-entry (256 MiB) and
-// cumulative (512 MiB) budgets.
+// Read returns the raw bytes of the selected attachment (1-based ID). A PDF
+// embedded stream and an Office embedded package part are decoded lazily under
+// per-entry (256 MiB) and cumulative (512 MiB) budgets; an OLE compound part
+// returns its unwrapped original-document payload.
 func (a *Attachments) Read(ctx context.Context, id int) ([]byte, error) {
 	if a == nil {
 		return nil, ErrEmptySource
@@ -160,7 +228,7 @@ func (a *Attachments) Read(ctx context.Context, id int) ([]byte, error) {
 	if id < 1 || id > len(a.entries) {
 		return nil, fmt.Errorf("attachment id %d out of range (1..%d)", id, len(a.entries))
 	}
-	if a.pdf == nil {
+	if a.pdf == nil && a.oxml == nil && a.odf == nil {
 		payload := a.entries[id-1].payload
 		out := make([]byte, len(payload))
 		copy(out, payload)
@@ -171,10 +239,21 @@ func (a *Attachments) Read(ctx context.Context, id int) ([]byte, error) {
 	if err := ctxErr(ctx); err != nil {
 		return nil, err
 	}
-	data, err := a.budget.readPDF(a.pdf, pdfEmbeddedFile{
-		info: a.entries[id-1].info,
-		stm:  a.streams[id-1],
-	})
+	var (
+		data []byte
+		err  error
+	)
+	switch {
+	case a.pdf != nil:
+		data, err = a.budget.readPDF(a.pdf, pdfEmbeddedFile{
+			info: a.entries[id-1].info,
+			stm:  a.streams[id-1],
+		})
+	case a.oxml != nil:
+		data, err = readOOXMLAttachment(a.oxml, &a.entries[id-1], &a.budget)
+	default:
+		data, err = readODFAttachment(a.odf, &a.entries[id-1], &a.budget)
+	}
 	if err != nil {
 		return nil, err
 	}
